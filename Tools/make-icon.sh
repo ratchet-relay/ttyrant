@@ -10,3 +10,5 @@ for size in 16 32 128 256 512; do
     double=$((size * 2))
     sips -z $double $double "$master" --out "$set_dir/icon_${size}@2x.png" >/dev/null
 done
+# The copy the app shows in the Dock while it runs, whatever build it is.
+sips -z 512 512 "$master" --out Sources/TTYrantUI/Resources/AppIcon.png >/dev/null

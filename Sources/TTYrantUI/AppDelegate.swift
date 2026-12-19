@@ -28,6 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastLeftDock: Dock?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The Dock shows this while the app runs. A build started with
+        // `swift run` has no bundle to take an icon from, and the Dock can
+        // hold on to a stale one for the installed app.
+        if let icon = Bundle.module.url(forResource: "AppIcon", withExtension: "png").flatMap(NSImage.init(contentsOf:)) {
+            NSApp.applicationIconImage = icon
+        }
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
         appearanceStore.onChange = { [weak self] in

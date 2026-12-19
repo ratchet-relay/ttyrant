@@ -35,7 +35,8 @@ let package = Package(
         ),
         .target(
             name: "TTYrantUI",
-            dependencies: ["TTYrantKit", "TerminalEngine", "SwiftTermEngine"]
+            dependencies: ["TTYrantKit", "TerminalEngine", "SwiftTermEngine"],
+            resources: [.process("Resources")]
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.
         .executableTarget(
