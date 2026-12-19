@@ -148,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .previousTab: activeController?.selectTab(offset: -1)
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
+        case .openInFinder: activeController?.openActiveDirectoryInFinder()
         case .closePane:
             if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }) {
                 controller.closeActivePane()
@@ -229,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newTab, nil, .splitRight, .splitDown, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newTab, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .clear]))
         let window = menu("Window", [.focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab])
         main.addItem(window)

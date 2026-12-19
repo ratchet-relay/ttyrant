@@ -15,6 +15,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     private(set) var title = "Shell"
     var onTitleChange: (() -> Void)?
+    var onDirectoryChange: (() -> Void)?
     var onExit: ((TerminalPane) -> Void)?
     var onNotification: ((_ title: String, _ body: String) -> Void)?
 
@@ -113,11 +114,12 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     }
 
     func terminalEngine(_ engine: any TerminalEngine, didChangeDirectory directory: String?) {
-        guard let directory else {
+        if let directory {
+            reportedDirectory = directory.hasPrefix("file://") ? URL(string: directory)?.path : directory
+        } else {
             reportedDirectory = nil
-            return
         }
-        reportedDirectory = directory.hasPrefix("file://") ? URL(string: directory)?.path : directory
+        onDirectoryChange?()
     }
 
     func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String) {

@@ -1,7 +1,7 @@
 import AppKit
 import TTYrantKit
 
-/// One window: a tab bar over the selected tab's panes. The layout model
+/// One window: a tab bar over the selected tab's panes, and a status bar under them. The layout model
 /// says what is where; the panes themselves are kept by id, so moving a tab
 /// around, or to another window, never touches a running terminal.
 @MainActor
@@ -11,6 +11,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var treeViews: [TabID: SplitTreeView] = [:]
     let tabBar = TabBarView(frame: .zero)
     private let center = NSView()
+    let statusBar = StatusBarView(frame: .zero)
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
 
@@ -39,9 +40,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.frame = NSRect(x: 0, y: 600 - TabBarView.height, width: 900, height: TabBarView.height)
         tabBar.autoresizingMask = [.width, .minYMargin]
         tabBar.delegate = self
-        center.frame = NSRect(x: 0, y: 0, width: 900, height: 600 - TabBarView.height)
+        statusBar.frame = NSRect(x: 0, y: 0, width: 900, height: StatusBarView.height)
+        statusBar.autoresizingMask = [.width, .maxYMargin]
+        statusBar.onOpenDirectory = { [weak self] in self?.openActiveDirectoryInFinder() }
+        center.frame = NSRect(
+            x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height)
         center.autoresizingMask = [.width, .height]
         content.addSubview(center)
+        content.addSubview(statusBar)
         content.addSubview(tabBar)
         window.contentView = content
 
@@ -84,7 +90,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func wire(_ pane: TerminalPane, _ id: PaneID) {
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
+        pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
         pane.onExit = { [weak self] _ in self?.remove(id) }
+    }
+
+    /// Opens the directory of the pane that has the keyboard in Finder.
+    func openActiveDirectoryInFinder() {
+        guard let directory = activePane?.currentDirectory else { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+            NSSound.beep()
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
     }
 
     func split(_ axis: SplitAxis) {
@@ -179,6 +197,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         for paneID in tab.panes {
             guard let pane = panes.removeValue(forKey: paneID) else { continue }
             pane.onTitleChange = nil
+            pane.onDirectoryChange = nil
             pane.onExit = nil
             pane.view.removeFromSuperview()
             moved[paneID] = pane
@@ -232,6 +251,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let items = layout.tabs.map { TabBarItem(id: $0.id, title: panes[$0.activePane]?.title ?? "Shell") }
         tabBar.update(items: items, selected: layout.selectedTab)
         window?.title = activePane?.title ?? "TTYrant"
+        updateStatusBar()
+    }
+
+    private func updateStatusBar() {
+        statusBar.show(directory: activePane?.currentDirectory)
     }
 
     // MARK: TabBarDelegate

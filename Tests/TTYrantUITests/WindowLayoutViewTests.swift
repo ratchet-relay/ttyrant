@@ -113,3 +113,33 @@ import TTYrantKit
         close(controller)
     }
 }
+
+@MainActor
+@Suite struct StatusBarViewTests {
+    @Test func showsTheDirectoryAndOpensItOnAClick() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 600, height: StatusBarView.height))
+        #expect(bar.shownPath == nil)
+
+        bar.show(directory: NSHomeDirectory() + "/projects")
+        #expect(bar.shownPath == "~/projects")
+
+        var opened = 0
+        bar.onOpenDirectory = { opened += 1 }
+        bar.layoutSubtreeIfNeeded()
+        let button = bar.subviews.compactMap { $0 as? NSButton }.first
+        button?.performClick(nil)
+        #expect(opened == 1)
+        #expect((button?.frame.maxX ?? 0) <= 600)
+
+        bar.show(directory: nil)
+        #expect(bar.shownPath == nil)
+    }
+
+    @Test func aLongPathStaysInsideANarrowBar() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 120, height: StatusBarView.height))
+        bar.show(directory: "/a/very/long/path/that/does/not/fit/in/a/narrow/window")
+        bar.layoutSubtreeIfNeeded()
+        let button = bar.subviews.compactMap { $0 as? NSButton }.first
+        #expect((button?.frame.maxX ?? 999) <= 110)
+    }
+}
