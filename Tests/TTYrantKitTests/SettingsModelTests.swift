@@ -187,6 +187,35 @@ import Testing
         #expect(unknown.problems.count == 1)
     }
 
+    @Test func theAppFontIsKeptApartFromTheShells() {
+        var appearance = Appearance()
+        #expect(appearance.appFontFamily == nil)
+        #expect(appearance.appFontSize == 13)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("app"))
+
+        appearance.appFontFamily = "Helvetica Neue"
+        appearance.appFontSize = 15
+        appearance.fontFamily = "Menlo"
+        appearance.cursorShape = .bar
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+
+        let shellReset = appearance.withDefaultShell
+        #expect(shellReset.appFontFamily == "Helvetica Neue")
+        #expect(shellReset.appFontSize == 15)
+        #expect(shellReset.fontFamily == nil)
+        #expect(shellReset.cursorShape == .block)
+
+        let appReset = appearance.withDefaultApp
+        #expect(appReset.appFontFamily == nil)
+        #expect(appReset.appFontSize == 13)
+        #expect(appReset.fontFamily == "Menlo")
+        #expect(appReset.cursorShape == .bar)
+
+        let tooBig = Appearance(json: Data(#"{"app": {"font": {"size": 40}}}"#.utf8))
+        #expect(tooBig.appFontSize == 13)
+        #expect(tooBig.problems.count == 1)
+    }
+
     @Test func hexColors() {
         #expect(RGB(hex: "#0a10ff") == RGB(red: 10, green: 16, blue: 255))
         #expect(RGB(red: 10, green: 16, blue: 255).hex == "#0a10ff")

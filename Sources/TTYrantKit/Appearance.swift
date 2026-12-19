@@ -1,14 +1,19 @@
 import Foundation
 
-/// How terminals look. A nil font family is the system monospaced font,
-/// and a nil color is the default one below.
+/// How the app and its terminals look. The app's part is the font of its
+/// own text: tab titles and the status bar. The rest is the shell's: what a
+/// terminal draws. A nil font family is the system font (monospaced for
+/// terminals), and a nil color is the default one below.
 ///
 /// The file is JSON:
-/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
     public static let fontSizeRange = 6.0...72.0
+    public static let defaultAppFontSize = 13.0
+    /// Kept to what the tab bar and the status bar have room for.
+    public static let appFontSizeRange = 10.0...16.0
     public static let defaultForeground = "#d2d4da"
     public static let defaultBackground = "#17191d"
     /// The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan
@@ -17,6 +22,10 @@ public struct Appearance: Equatable, Sendable {
         "#33373f", "#cf9a9a", "#9bc59d", "#cfc692", "#94aacf", "#bd9fcc", "#8cbdc3", "#d2d4da",
         "#555b66", "#deb0b0", "#b0d6b2", "#ddd5a8", "#abbede", "#ceb5da", "#a5d0d5", "#eceef2",
     ]
+
+    /// The font of the app's own text.
+    public var appFontFamily: String?
+    public var appFontSize = Appearance.defaultAppFontSize
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -40,6 +49,16 @@ public struct Appearance: Equatable, Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
             problems.append("The config file is not a JSON object; using the defaults.")
             return
+        }
+        if let app = object["app"] as? [String: Any], let font = app["font"] as? [String: Any] {
+            if let family = font["family"] as? String, !family.isEmpty { appFontFamily = family }
+            if let size = font["size"] as? Double {
+                if Self.appFontSizeRange.contains(size) {
+                    appFontSize = size
+                } else {
+                    problems.append("app.font.size must be between 10 and 16.")
+                }
+            }
         }
         if let font = object["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { fontFamily = family }
@@ -87,6 +106,23 @@ public struct Appearance: Equatable, Sendable {
         return rgb.hex
     }
 
+    /// These settings with the app's part put back to the defaults.
+    public var withDefaultApp: Appearance {
+        var copy = self
+        copy.appFontFamily = nil
+        copy.appFontSize = Self.defaultAppFontSize
+        return copy
+    }
+
+    /// These settings with the shell's part put back to the defaults.
+    public var withDefaultShell: Appearance {
+        var copy = Appearance()
+        copy.appFontFamily = appFontFamily
+        copy.appFontSize = appFontSize
+        copy.problems = problems
+        return copy
+    }
+
     public func encoded() -> Data {
         var font: [String: Any] = ["size": fontSize]
         font["family"] = fontFamily
@@ -97,6 +133,10 @@ public struct Appearance: Equatable, Sendable {
         colors["cursor"] = cursor
         colors["ansi"] = palette
         var object: [String: Any] = ["font": font]
+        var appFont: [String: Any] = [:]
+        appFont["family"] = appFontFamily
+        if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
+        if !appFont.isEmpty { object["app"] = ["font": appFont] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }
         if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }

@@ -15,6 +15,24 @@ extension Appearance {
         return .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
+    /// The font for the app's own text, or the system font when the family
+    /// is not installed.
+    var appFont: NSFont {
+        let size = CGFloat(appFontSize)
+        if let appFontFamily,
+            let font = NSFont(descriptor: NSFontDescriptor().withFamily(appFontFamily), size: size),
+            font.familyName == appFontFamily
+        {
+            return font
+        }
+        return .systemFont(ofSize: size)
+    }
+
+    /// Every installed family, by name.
+    static let allFamilies: [String] = NSFontManager.shared.availableFontFamilies
+        .filter { !$0.hasPrefix(".") }
+        .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
     var terminalCursor: TerminalCursor {
         let shape: TerminalCursor.Shape =
             switch cursorShape {

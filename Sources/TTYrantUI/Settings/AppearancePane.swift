@@ -1,6 +1,87 @@
 import SwiftUI
 import TTYrantKit
 
+/// What the config file had that could not be used.
+struct AppearanceProblems: View {
+    let problems: [String]
+
+    var body: some View {
+        if !problems.isEmpty {
+            Section("Skipped Entries in the File") {
+                ForEach(problems, id: \.self) { problem in
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                }
+            }
+        }
+    }
+}
+
+/// The last row of both appearance pages.
+struct AppearanceFileButtons: View {
+    let store: AppearanceStore
+    let openFile: (URL) -> Void
+    /// The settings with this page's part put back to the defaults.
+    let defaults: (Appearance) -> Appearance
+
+    var body: some View {
+        Section {
+            HStack {
+                Button("Open Config File") {
+                    store.ensureFileExists()
+                    openFile(AppearanceStore.fileURL)
+                }
+                Spacer()
+                Button("Restore Defaults") { store.edit { $0 = defaults($0) } }
+                    .disabled(store.appearance == defaults(store.appearance))
+            }
+        }
+    }
+}
+
+/// The look of the app's own text.
+struct AppAppearancePane: View {
+    let store: AppearanceStore
+    let openFile: (URL) -> Void
+
+    private var appearance: Appearance { store.appearance }
+
+    private var family: Binding<String?> {
+        Binding(get: { appearance.appFontFamily }, set: { family in store.edit { $0.appFontFamily = family } })
+    }
+
+    private var size: Binding<Double> {
+        Binding(get: { appearance.appFontSize }, set: { size in store.edit { $0.appFontSize = size } })
+    }
+
+    var body: some View {
+        SettingsPage(section: .appAppearance) {
+            AppearanceProblems(problems: appearance.problems)
+
+            Section("Font") {
+                Picker("Font", selection: family) {
+                    Text("System").tag(String?.none)
+                    Divider()
+                    ForEach(Appearance.allFamilies, id: \.self) { name in
+                        Text(name).tag(String?.some(name))
+                    }
+                    if let current = appearance.appFontFamily, !Appearance.allFamilies.contains(current) {
+                        Text("\(current) (not installed)").tag(String?.some(current))
+                    }
+                }
+                LabeledContent("Size") {
+                    Stepper(value: size, in: Appearance.appFontSizeRange, step: 1) {
+                        Text("\(appearance.appFontSize.formatted()) pt").monospacedDigit()
+                    }
+                }
+            }
+
+            AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultApp)
+        }
+    }
+}
+
+/// The look of the terminals.
 struct AppearancePane: View {
     let store: AppearanceStore
     let openFile: (URL) -> Void
@@ -44,15 +125,8 @@ struct AppearancePane: View {
     }
 
     var body: some View {
-        SettingsPage(section: .appearance) {
-            if !appearance.problems.isEmpty {
-                Section("Skipped Entries in the File") {
-                    ForEach(appearance.problems, id: \.self) { problem in
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
-                    }
-                }
-            }
+        SettingsPage(section: .shellAppearance) {
+            AppearanceProblems(problems: appearance.problems)
 
             Section {
                 Text("ttyrant ~ % echo \"The quick brown fox\"")
@@ -114,17 +188,7 @@ struct AppearancePane: View {
                 Text("A program can still set its own cursor.")
             }
 
-            Section {
-                HStack {
-                    Button("Open Config File") {
-                        store.ensureFileExists()
-                        openFile(AppearanceStore.fileURL)
-                    }
-                    Spacer()
-                    Button("Restore Defaults") { store.edit { $0 = Appearance() } }
-                        .disabled(appearance == Appearance())
-                }
-            }
+            AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultShell)
         }
     }
 }

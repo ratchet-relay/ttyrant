@@ -11,6 +11,12 @@ final class StatusBarView: NSView {
     private static let textColor = NSColor(calibratedWhite: 0.62, alpha: 1)
 
     var onOpenDirectory: (() -> Void)?
+    var font = NSFont.systemFont(ofSize: 13) {
+        didSet {
+            guard font != oldValue else { return }
+            setTitle(pathButton.title)
+        }
+    }
     private let pathButton = NSButton(title: "", target: nil, action: nil)
 
     override init(frame: NSRect) {
@@ -40,10 +46,13 @@ final class StatusBarView: NSView {
         guard let directory else { return }
         let text = PathDisplay.abbreviated(directory, home: NSHomeDirectory())
         guard text != pathButton.title else { return }
-        pathButton.attributedTitle = NSAttributedString(
-            string: text,
-            attributes: [.foregroundColor: Self.textColor, .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
+        setTitle(text)
         pathButton.setAccessibilityLabel("Directory: \(text)")
+    }
+
+    private func setTitle(_ text: String) {
+        pathButton.attributedTitle = NSAttributedString(
+            string: text, attributes: [.foregroundColor: Self.textColor, .font: font])
         needsLayout = true
     }
 

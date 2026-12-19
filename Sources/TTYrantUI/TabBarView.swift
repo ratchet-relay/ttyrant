@@ -48,6 +48,10 @@ final class TabBarView: NSView {
     private var items: [TabBarItem] = []
     private var selected: TabID?
     private var views: [TabID: TabItemView] = [:]
+    /// The font of the tab titles.
+    var font = NSFont.systemFont(ofSize: 13) {
+        didSet { views.values.forEach { $0.font = font } }
+    }
     private let addButton: NSButton
     private let dropIndicator = NSView()
     private let strip = NSView()
@@ -144,6 +148,7 @@ final class TabBarView: NSView {
 
     private func makeItemView(_ id: TabID) -> TabItemView {
         let view = TabItemView(id: id, bar: self)
+        view.font = font
         views[id] = view
         addSubview(view, positioned: .below, relativeTo: dropIndicator)
         return view
@@ -402,6 +407,14 @@ private final class TabItemView: NSView {
 
     var isSelected = false { didSet { refresh() } }
 
+    var font: NSFont {
+        get { label.font ?? .systemFont(ofSize: 13) }
+        set {
+            label.font = newValue
+            needsLayout = true
+        }
+    }
+
     init(id: TabID, bar: TabBarView) {
         self.id = id
         self.bar = bar
@@ -409,7 +422,6 @@ private final class TabItemView: NSView {
         closeButton = NSButton(image: image, target: nil, action: nil)
         super.init(frame: .zero)
 
-        label.font = .systemFont(ofSize: 12)
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
 

@@ -52,6 +52,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         window.contentView = content
 
         centerWindowButtons()
+        apply(app.appearance)
 
         responderObservation = window.observe(\.firstResponder) { [weak self] _, _ in
             Task { @MainActor in self?.responderChanged() }
@@ -70,6 +71,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func pane(_ id: PaneID) -> TerminalPane? { panes[id] }
 
     func apply(_ appearance: Appearance) {
+        tabBar.font = appearance.appFont
+        statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
     }
 

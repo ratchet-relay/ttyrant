@@ -4,14 +4,16 @@ import TTYrantKit
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case keybindings
-    case appearance
+    case appAppearance
+    case shellAppearance
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .keybindings: "Keyboard Shortcuts"
-        case .appearance: "Appearance"
+        case .appAppearance: "App Appearance"
+        case .shellAppearance: "Shell Appearance"
         }
     }
 
@@ -19,22 +21,26 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .keybindings:
             "Choose the keys that run each action, and keys that type text into the terminal. Changes apply as you make them."
-        case .appearance:
-            "Set the font and colors of every terminal. Changes apply to open terminals as you make them."
+        case .appAppearance:
+            "Set the font of the app's own text: tab titles and the status bar. Changes apply to open windows as you make them."
+        case .shellAppearance:
+            "Set the font, cursor and colors of every terminal. Changes apply to open terminals as you make them."
         }
     }
 
     var symbol: String {
         switch self {
         case .keybindings: "keyboard.fill"
-        case .appearance: "paintpalette.fill"
+        case .appAppearance: "macwindow"
+        case .shellAppearance: "apple.terminal.fill"
         }
     }
 
     var color: Color {
         switch self {
         case .keybindings: .gray
-        case .appearance: .blue
+        case .appAppearance: .purple
+        case .shellAppearance: .blue
         }
     }
 }
@@ -218,7 +224,8 @@ struct SettingsView: View {
             Group {
                 switch section {
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
-                case .appearance: AppearancePane(store: appearance, openFile: openFile)
+                case .appAppearance: AppAppearancePane(store: appearance, openFile: openFile)
+                case .shellAppearance: AppearancePane(store: appearance, openFile: openFile)
                 }
             }
             .frame(width: Self.detailWidth)
