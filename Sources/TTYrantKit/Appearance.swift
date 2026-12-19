@@ -4,7 +4,7 @@ import Foundation
 /// and a nil color is the default one below.
 ///
 /// The file is JSON:
-/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -25,6 +25,7 @@ public struct Appearance: Equatable, Sendable {
     /// Whether the cursor blinks or stays solid. A program can still ask
     /// for its own cursor; this is what it gets otherwise.
     public var cursorBlinks = true
+    public var cursorShape = CursorShape.block
     /// Colors as `#rrggbb`.
     public var foreground: String?
     public var background: String?
@@ -51,8 +52,16 @@ public struct Appearance: Equatable, Sendable {
             }
             if let bold = font["bold"] as? Bool { boldFont = bold }
         }
-        if let cursor = object["cursor"] as? [String: Any], let blink = cursor["blink"] as? Bool {
-            cursorBlinks = blink
+        if let cursor = object["cursor"] as? [String: Any] {
+            if let blink = cursor["blink"] as? Bool { cursorBlinks = blink }
+            if let shape = cursor["shape"] {
+                if let known = (shape as? String).flatMap(CursorShape.init(rawValue:)) {
+                    cursorShape = known
+                } else {
+                    let names = CursorShape.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
+                    problems.append("cursor.shape must be one of \(names).")
+                }
+            }
         }
         if let colors = object["colors"] as? [String: Any] {
             foreground = color("foreground", in: colors)
@@ -88,12 +97,22 @@ public struct Appearance: Equatable, Sendable {
         colors["cursor"] = cursor
         colors["ansi"] = palette
         var object: [String: Any] = ["font": font]
-        if !cursorBlinks { object["cursor"] = ["blink": false] }
+        var cursor: [String: Any] = [:]
+        if !cursorBlinks { cursor["blink"] = false }
+        if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }
+        if !cursor.isEmpty { object["cursor"] = cursor }
         if !colors.isEmpty { object["colors"] = colors }
         let data = try? JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         return (data ?? Data("{}".utf8)) + Data("\n".utf8)
     }
+}
+
+/// The cursor's shape, named as the config file names it.
+public enum CursorShape: String, CaseIterable, Sendable {
+    case block
+    case bar
+    case underline
 }
 
 /// A color as three bytes, written `#rrggbb`.

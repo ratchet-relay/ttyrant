@@ -23,7 +23,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     init(id: PaneID, directory: String?, appearance: Appearance) {
         // The one line that picks the emulator.
-        engine = SwiftTermEngine(cursorBlinks: appearance.cursorBlinks)
+        engine = SwiftTermEngine(cursor: appearance.terminalCursor)
         super.init()
         engine.delegate = self
         view.content = engine.view
@@ -78,7 +78,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
             background: color(appearance.background ?? Appearance.defaultBackground),
             cursor: appearance.cursor.flatMap(NSColor.init(hex:)),
             palette: (appearance.palette ?? Appearance.defaultPalette).map(color))
-        engine.setCursorBlinks(appearance.cursorBlinks)
+        engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
         view.layer?.backgroundColor = color(appearance.background ?? Appearance.defaultBackground).cgColor
     }

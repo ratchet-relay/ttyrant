@@ -13,18 +13,17 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     /// SwiftTerm has no way to draw bold text in the regular font, so when
     /// that is asked for, bold is taken out of the program's output instead.
     private var boldFilter: BoldFilter? = BoldFilter()
-    private var cursorBlinks: Bool
+    private var cursor: TerminalCursor
     private var shellEvents: TerminalOscObservation?
 
     public var view: NSView { terminalView }
 
-    /// The cursor's kind is asked for here, not only through
-    /// `setCursorBlinks`, because SwiftTerm fixes at creation what a program
+    /// The cursor is asked for here, not only through `setCursor`, because SwiftTerm fixes at creation what a program
     /// gets back when it resets the cursor.
-    public init(cursorBlinks: Bool = true) {
-        self.cursorBlinks = cursorBlinks
+    public init(cursor: TerminalCursor = TerminalCursor()) {
+        self.cursor = cursor
         var options = TerminalOptions.default
-        options.cursorStyle = cursorBlinks ? .blinkBlock : .steadyBlock
+        options.cursorStyle = Self.style(cursor)
         terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
         defaultCursorColor = terminalView.caretColor
         super.init()
@@ -92,11 +91,19 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         if colors.count == 16 { terminalView.installColors(colors) }
     }
 
-    public func setCursorBlinks(_ blinks: Bool) {
+    public func setCursor(_ cursor: TerminalCursor) {
         // Only on a change, so a cursor a program picked is left alone.
-        guard blinks != cursorBlinks else { return }
-        cursorBlinks = blinks
-        terminalView.setCursorStyle(blinks ? .blinkBlock : .steadyBlock)
+        guard cursor != self.cursor else { return }
+        self.cursor = cursor
+        terminalView.setCursorStyle(Self.style(cursor))
+    }
+
+    private static func style(_ cursor: TerminalCursor) -> CursorStyle {
+        switch cursor.shape {
+        case .block: cursor.blinks ? .blinkBlock : .steadyBlock
+        case .bar: cursor.blinks ? .blinkBar : .steadyBar
+        case .underline: cursor.blinks ? .blinkUnderline : .steadyUnderline
+        }
     }
 
     public func setDrawsBoldText(_ drawsBold: Bool) {

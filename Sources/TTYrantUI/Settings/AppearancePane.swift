@@ -18,6 +18,10 @@ struct AppearancePane: View {
         Binding(get: { appearance.cursorBlinks }, set: { blinks in store.edit { $0.cursorBlinks = blinks } })
     }
 
+    private var shape: Binding<CursorShape> {
+        Binding(get: { appearance.cursorShape }, set: { shape in store.edit { $0.cursorShape = shape } })
+    }
+
     private var family: Binding<String?> {
         Binding(get: { appearance.fontFamily }, set: { family in store.edit { $0.fontFamily = family } })
     }
@@ -92,14 +96,21 @@ struct AppearancePane: View {
             }
 
             Section {
-                Picker("Cursor", selection: blinks) {
+                Picker("Shape", selection: shape) {
+                    Text("Block").tag(CursorShape.block)
+                    Text("Bar").tag(CursorShape.bar)
+                    Text("Underline").tag(CursorShape.underline)
+                }
+                Picker("Style", selection: blinks) {
                     Text("Blinking").tag(true)
                     Text("Solid").tag(false)
                 }
                 .pickerStyle(.segmented)
                 ColorPicker("Color", selection: color(\.cursor, .selectedControlColor), supportsOpacity: false)
+            } header: {
+                Text("Cursor")
             } footer: {
-                Text("A program can still set its own cursor. A terminal that is already open keeps the old kind for programs that reset it.")
+                Text("A program can still set its own cursor. A terminal that is already open keeps the old one for programs that reset it.")
             }
 
             Section {

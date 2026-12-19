@@ -173,6 +173,20 @@ import Testing
         #expect(Appearance(json: Data(#"{"cursor": {"blink": "no"}}"#.utf8)).cursorBlinks)
     }
 
+    @Test func theCursorShapeIsReadAndSaved() {
+        var appearance = Appearance()
+        #expect(appearance.cursorShape == .block)
+        for shape in CursorShape.allCases {
+            appearance.cursorShape = shape
+            #expect(Appearance(json: appearance.encoded()) == appearance)
+        }
+        #expect(Appearance(json: Data(#"{"cursor": {"shape": "underline"}}"#.utf8)).cursorShape == .underline)
+
+        let unknown = Appearance(json: Data(#"{"cursor": {"shape": "wedge"}}"#.utf8))
+        #expect(unknown.cursorShape == .block)
+        #expect(unknown.problems.count == 1)
+    }
+
     @Test func hexColors() {
         #expect(RGB(hex: "#0a10ff") == RGB(red: 10, green: 16, blue: 255))
         #expect(RGB(red: 10, green: 16, blue: 255).hex == "#0a10ff")

@@ -1,4 +1,5 @@
 import AppKit
+import TerminalEngine
 import TTYrantKit
 
 extension Appearance {
@@ -12,6 +13,16 @@ extension Appearance {
             return font
         }
         return .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    var terminalCursor: TerminalCursor {
+        let shape: TerminalCursor.Shape =
+            switch cursorShape {
+            case .block: .block
+            case .bar: .bar
+            case .underline: .underline
+            }
+        return TerminalCursor(shape: shape, blinks: cursorBlinks)
     }
 
     /// The installed families a terminal can use, by name.
