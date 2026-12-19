@@ -144,6 +144,13 @@ private struct AgentRow: View {
                         .foregroundStyle(percent >= 80 ? Agent.State.done.color : Color(white: 0.5))
                         .help("Context used")
                 }
+                // The slot stays when it is not thinking, so the numbers line up.
+                Image(systemName: "ellipsis")
+                    .symbolEffect(.variableColor.iterative.dimInactiveLayers, isActive: agent.state == .working)
+                    .foregroundStyle(Agent.State.working.color)
+                    .frame(width: 16)
+                    .opacity(agent.state == .working ? 1 : 0)
+                    .help("Thinking")
             }
             HStack(spacing: 4) {
                 Text(agent.state.label)
