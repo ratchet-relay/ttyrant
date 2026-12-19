@@ -122,6 +122,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
+        agentsModel.onNew = { [weak self] in self?.newAgent() }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -190,9 +191,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         ids.filter { panes[$0]?.hasForegroundJob ?? false }.count
     }
 
-    private func makePane(directory: String?) -> PaneID {
+    private func makePane(directory: String?, startupCommand: String? = nil) -> PaneID {
         let id = PaneID()
-        let pane = TerminalPane(id: id, directory: directory, appearance: app?.appearance ?? Appearance())
+        let pane = TerminalPane(
+            id: id, directory: directory, appearance: app?.appearance ?? Appearance(), startupCommand: startupCommand)
         panes[id] = pane
         wire(pane, id)
         return id
@@ -272,8 +274,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Tabs
 
-    func newTab(directory: String?) {
-        layout.insert(Tab(pane: makePane(directory: directory)))
+    func newTab(directory: String?, startupCommand: String? = nil) {
+        layout.insert(Tab(pane: makePane(directory: directory, startupCommand: startupCommand)))
         refresh()
     }
 
@@ -546,6 +548,31 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if count > 0 { counts[worktree.path] = count }
         }
         if gitModel.paneCounts != counts { gitModel.paneCounts = counts }
+    }
+
+    /// Starts `claude` in a new tab. In a repository a sheet asks first
+    /// whether it gets a working tree and a branch of its own; the app makes
+    /// those only when asked, and never touches a checkout that exists.
+    func newAgent() {
+        guard let window, window.attachedSheet == nil else { return }
+        let directory = activePane?.currentDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path
+        guard let status = git.status, (directory + "/").hasPrefix(status.root + "/") else {
+            newTab(directory: directory, startupCommand: "claude")
+            return
+        }
+        let main = status.worktrees.first?.path ?? status.root
+        let model = NewAgentModel(mainWorktree: main, directory: directory, base: NewWorktree.base(in: main))
+        let sheet = NewAgentSheet.window(model)
+        model.onCancel = { [weak self, weak sheet] in
+            guard let sheet else { return }
+            window.endSheet(sheet)
+            self?.focusActivePane()
+        }
+        model.onCreate = { [weak self, weak sheet] directory in
+            if let sheet { window.endSheet(sheet) }
+            self?.newTab(directory: directory, startupCommand: "claude")
+        }
+        window.beginSheet(sheet)
     }
 
     /// Shows a pane and gives it the keyboard. False when it is not in this window.

@@ -15,6 +15,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleWorkspacesPanel = "panel.workspaces"
     case toggleGitPanel = "panel.git"
     case toggleAgentsPanel = "panel.agents"
+    case newAgent = "agent.new"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
     case closePane = "pane.close"
@@ -46,6 +47,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "Workspaces"
         case .toggleGitPanel: "Git"
         case .toggleAgentsPanel: "Agents"
+        case .newAgent: "New Agent…"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
         case .closePane: "Close Pane"
@@ -79,6 +81,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "cmd+1"
         case .toggleGitPanel: "cmd+2"
         case .toggleAgentsPanel: "cmd+3"
+        case .newAgent: "cmd+shift+a"
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
         case .closePane: "cmd+w"
@@ -103,7 +106,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .splitRight, .splitDown, .closePane, .openInFinder]),
+        ("Shell", [.newWindow, .newTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
         ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel]),

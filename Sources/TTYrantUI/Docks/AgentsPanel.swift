@@ -17,6 +17,8 @@ final class AgentsPanelModel {
     @ObservationIgnored var onSelect: (String) -> Void = { _ in }
     /// Called by the header's button that puts the panel away.
     @ObservationIgnored var onHide: () -> Void = {}
+    /// Called by the header's plus button.
+    @ObservationIgnored var onNew: () -> Void = {}
 
     init(store: AgentStore) {
         self.store = store
@@ -46,6 +48,7 @@ struct AgentsPanelView: View {
                     .font(font.weight(.semibold))
                     .foregroundStyle(Color(white: 0.88))
                 Spacer()
+                PanelHeaderButton(symbol: "plus", help: "New Agent", action: model.onNew)
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
