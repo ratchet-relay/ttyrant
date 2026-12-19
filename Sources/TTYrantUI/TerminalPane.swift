@@ -18,6 +18,8 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     var onDirectoryChange: (() -> Void)?
     var onExit: ((TerminalPane) -> Void)?
     var onNotification: ((_ title: String, _ body: String) -> Void)?
+    /// The user Command-clicked a directory in the output.
+    var onOpenDirectory: ((_ path: String) -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
     let view = PaddedView()
@@ -157,6 +159,10 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {
         NSSound.beep()
+    }
+
+    func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String) {
+        onOpenDirectory?(path)
     }
 }
 

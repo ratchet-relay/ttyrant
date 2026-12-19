@@ -57,4 +57,6 @@ public protocol TerminalEngineDelegate: AnyObject {
     /// The shell reported a prompt or a command with OSC 133.
     func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent)
     func terminalEngineDidRingBell(_ engine: any TerminalEngine)
+    /// The user Command-clicked a directory in the output.
+    func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String)
 }

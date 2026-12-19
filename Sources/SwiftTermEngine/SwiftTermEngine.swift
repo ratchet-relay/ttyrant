@@ -28,6 +28,11 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.terminalDelegate = self
         // Bold changes the weight, when it is drawn at all, never the color.
         terminalView.useBrightColors = false
+        // Links (URLs and paths) underline and open only with Command held,
+        // which is SwiftTerm's default; said here because we rely on it. A
+        // relative path is one in the shell's directory, not the app's.
+        terminalView.linkHighlightMode = .hoverWithModifier
+        terminalView.resolvesLinksAgainstShellDirectory = true
         // SwiftTerm keeps OSC 133 marks for itself; this is a copy for the app.
         // It arrives on SwiftTerm's own queue, in the order it was parsed.
         shellEvents = terminalView.observeOscEvents(codes: [133]) { [weak self] osc in
@@ -154,8 +159,18 @@ extension SwiftTermEngine: TerminalViewDelegate {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    /// A Command-click on a link. SwiftTerm has checked it by now: `link` is
+    /// an absolute URL, and a file is one that exists and is safe to open.
     public func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        guard let url = URL(string: link) else { return }
+        var isDirectory: ObjCBool = false
+        if url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+            isDirectory.boolValue, !NSWorkspace.shared.isFilePackage(atPath: url.path)
+        {
+            delegate?.terminalEngine(self, didRequestOpenDirectory: url.path)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     public func scrolled(source: TerminalView, position: Double) {}

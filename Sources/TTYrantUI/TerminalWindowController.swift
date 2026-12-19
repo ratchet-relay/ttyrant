@@ -174,6 +174,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
         pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
         pane.onExit = { [weak self] _ in self?.remove(id) }
+        pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
     }
 
     /// Opens the directory of the pane that has the keyboard in Finder.
@@ -404,6 +405,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             pane.onTitleChange = nil
             pane.onDirectoryChange = nil
             pane.onExit = nil
+            pane.onOpenDirectory = nil
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
