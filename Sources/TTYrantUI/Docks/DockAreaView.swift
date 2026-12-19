@@ -22,7 +22,7 @@ struct DockPanel {
 final class DockAreaView: NSView {
     static let stripWidth: CGFloat = 40
     /// The frame left showing between two islands and at the window's edges.
-    static let gap: CGFloat = 6
+    static let gap: CGFloat = 3
     static let islandRadius: CGFloat = 10
     static let minimumDockWidth: CGFloat = 140
     static let minimumCenterWidth: CGFloat = 200
@@ -121,7 +121,7 @@ final class DockAreaView: NSView {
     private func arrange() {
         // The tab bar's strip is frame too, so the islands leave only what
         // makes the frame above them as thick as it is at their sides.
-        let height = bounds.height - (Self.gap - TabBarView.stripHeight)
+        let height = bounds.height - max(0, Self.gap - TabBarView.stripHeight)
         var y = height
         strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         for panel in panels {
@@ -210,11 +210,11 @@ private final class DockStripButton: NSView {
 
 /// The gap between the dock and the center, which the pointer drags to
 /// resize the dock. It reaches a little way over both islands, so it is not
-/// a six point target, and shows a line while the pointer is on it.
+/// a three point target, and shows a line while the pointer is on it.
 @MainActor
 private final class DockDividerView: NSView {
     /// How far the view reaches over the island on each side of the gap.
-    static let overlap: CGFloat = 3
+    static let overlap: CGFloat = 4
 
     /// Called during a drag with the x, in the superview, the dock's edge
     /// should move to.
