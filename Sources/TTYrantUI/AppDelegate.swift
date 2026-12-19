@@ -25,7 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
         rebuildMenu()
-        openWindow(asTabOf: nil)
+        NSWindow.allowsAutomaticWindowTabbing = false
+        openWindow()
 
         // A menu item carries one shortcut. Bindings that type text, and any
         // further chord for an action, have none, so they are matched here.
@@ -41,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { openWindow(asTabOf: nil) }
+        if !hasVisibleWindows { openWindow() }
         return true
     }
 
@@ -60,29 +61,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The pane with the keyboard, when a terminal window is the key window.
     private var activePane: TerminalPane? {
-        controllers.first { $0.window === NSApp.keyWindow }?.container.activePane
+        controllers.first { $0.window === NSApp.keyWindow }?.activePane
     }
 
-    private func openWindow(asTabOf host: NSWindow?) {
-        let directory = activeController?.container.activePane?.currentDirectory
-        let controller = TerminalWindowController(directory: directory, app: self)
-        controllers.append(controller)
-        guard let window = controller.window else { return }
+    @discardableResult
+    private func openWindow(topLeft: NSPoint? = nil) -> TerminalWindowController {
+        let directory = activeController?.activePane?.currentDirectory
+        let controller = makeWindow(topLeft: topLeft)
+        controller.newTab(directory: directory)
+        return controller
+    }
 
-        if let host {
-            host.addTabbedWindow(window, ordered: .above)
-            window.makeKeyAndOrderFront(nil)
+    /// A window with no tabs yet, on screen.
+    private func makeWindow(topLeft: NSPoint?) -> TerminalWindowController {
+        let controller = TerminalWindowController(app: self)
+        controllers.append(controller)
+        guard let window = controller.window else { return controller }
+        if let topLeft {
+            window.setFrameTopLeftPoint(topLeft)
+        } else if let anchor = NSApp.keyWindow {
+            window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
         } else {
-            // Keep "New Window" a window even when the system prefers tabs.
-            window.tabbingMode = .disallowed
-            if let anchor = NSApp.keyWindow {
-                window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
-            } else {
-                window.center()
-            }
-            window.makeKeyAndOrderFront(nil)
-            window.tabbingMode = .automatic
+            window.center()
         }
+        window.makeKeyAndOrderFront(nil)
+        return controller
+    }
+
+    // MARK: Moving tabs between windows
+
+    func moveTabToNewWindow(_ id: TabID, from source: TerminalWindowController, at screenPoint: NSPoint) {
+        let size = source.window?.frame.size
+        guard let (tab, panes) = source.detach(id) else { return }
+        let controller = makeWindow(topLeft: TerminalWindowController.topLeft(forTabDroppedAt: screenPoint))
+        if let size, let window = controller.window {
+            // Keep the panes the size they were.
+            let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+            window.setContentSize(window.contentRect(forFrameRect: NSRect(origin: .zero, size: size)).size)
+            window.setFrameTopLeftPoint(topLeft)
+        }
+        controller.adopt(tab, panes: panes)
+    }
+
+    func moveTab(_ id: TabID, from source: TerminalWindowController, toWindowOf bar: TabBarView, at index: Int) {
+        guard let target = controllers.first(where: { $0.tabBar === bar }), target !== source,
+            let (tab, panes) = source.detach(id)
+        else { return }
+        target.adopt(tab, panes: panes, at: index)
+        target.window?.makeKeyAndOrderFront(nil)
     }
 
     func windowClosed(_ controller: TerminalWindowController) {
@@ -93,20 +119,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func perform(_ action: ActionID) {
         switch action {
-        case .newWindow: openWindow(asTabOf: nil)
-        case .newTab: openWindow(asTabOf: activeController?.window)
-        case .nextTab: NSApp.keyWindow?.selectNextTab(nil)
-        case .previousTab: NSApp.keyWindow?.selectPreviousTab(nil)
-        case .splitRight: activeController?.split(.right)
-        case .splitDown: activeController?.split(.down)
+        case .newWindow: openWindow()
+        case .newTab:
+            if let controller = activeController {
+                controller.newTab(directory: controller.activePane?.currentDirectory)
+            } else {
+                openWindow()
+            }
+        case .nextTab: activeController?.selectTab(offset: 1)
+        case .previousTab: activeController?.selectTab(offset: -1)
+        case .splitRight: activeController?.split(.horizontal)
+        case .splitDown: activeController?.split(.vertical)
         case .closePane:
             if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }) {
                 controller.closeActivePane()
             } else {
                 NSApp.keyWindow?.performClose(nil)
             }
-        case .focusNextPane: activeController?.container.focusNeighbor(offset: 1)
-        case .focusPreviousPane: activeController?.container.focusNeighbor(offset: -1)
+        case .focusNextPane: activeController?.focusNeighbor(offset: 1)
+        case .focusPreviousPane: activeController?.focusNeighbor(offset: -1)
         case .clear: activePane?.clear()
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
         case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))

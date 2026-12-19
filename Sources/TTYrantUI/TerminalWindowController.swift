@@ -1,96 +1,298 @@
 import AppKit
+import TTYrantKit
 
-/// One tab: a window holding a tree of panes. Tabs are native window tabs,
-/// so dragging, reordering and tearing off come from AppKit.
+/// One window: a tab bar over the selected tab's panes. The layout model
+/// says what is where; the panes themselves are kept by id, so moving a tab
+/// around, or to another window, never touches a running terminal.
 @MainActor
-final class TerminalWindowController: NSWindowController, NSWindowDelegate {
-    let container: SplitContainerView
+final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabBarDelegate {
+    private(set) var layout = WindowLayout()
+    private var panes: [PaneID: TerminalPane] = [:]
+    private var treeViews: [TabID: SplitTreeView] = [:]
+    let tabBar = TabBarView(frame: .zero)
+    private let center = NSView()
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
 
-    init(directory: String?, app: AppDelegate) {
-        let pane = TerminalPane(directory: directory)
-        container = SplitContainerView(pane: pane)
+    init(app: AppDelegate) {
         self.app = app
-
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
-        window.tabbingMode = .automatic
-        window.tabbingIdentifier = "ttyrant.terminal"
+        window.tabbingMode = .disallowed
+        // The tab bar lies in the title bar's strip, where the system moves
+        // the window on any drag, whatever the view under the pointer says.
+        // So the title bar moves nothing, and the tab bar starts window
+        // moves from its empty part.
+        window.isMovable = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
-        window.contentView = container
+        window.minSize = NSSize(width: 320, height: 200)
         super.init(window: window)
         window.delegate = self
 
-        wire(pane)
-        pane.engine.viewDidAttach()
-        window.makeFirstResponder(pane.view)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        tabBar.frame = NSRect(x: 0, y: 600 - TabBarView.height, width: 900, height: TabBarView.height)
+        tabBar.autoresizingMask = [.width, .minYMargin]
+        tabBar.delegate = self
+        center.frame = NSRect(x: 0, y: 0, width: 900, height: 600 - TabBarView.height)
+        center.autoresizingMask = [.width, .height]
+        content.addSubview(center)
+        content.addSubview(tabBar)
+        window.contentView = content
+
+        centerWindowButtons()
+
         responderObservation = window.observe(\.firstResponder) { [weak self] _, _ in
-            Task { @MainActor in self?.updateTitle() }
+            Task { @MainActor in self?.responderChanged() }
         }
-        updateTitle()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private func wire(_ pane: TerminalPane) {
-        pane.onTitleChange = { [weak self] in self?.updateTitle() }
-        pane.onExit = { [weak self] pane in self?.remove(pane) }
+    // MARK: Panes
+
+    var activePane: TerminalPane? {
+        layout.selected.flatMap { panes[$0.activePane] }
     }
 
-    private func updateTitle() {
-        window?.title = container.activePane?.title ?? "Shell"
+    func pane(_ id: PaneID) -> TerminalPane? { panes[id] }
+
+    /// Panes that are running a command right now.
+    var busyPaneCount: Int { busyCount(in: layout.panes) }
+
+    private func busyCount(in ids: [PaneID]) -> Int {
+        ids.filter { panes[$0]?.hasForegroundJob ?? false }.count
     }
 
-    func split(_ direction: SplitContainerView.Direction) {
-        let pane = TerminalPane(directory: container.activePane?.currentDirectory)
-        wire(pane)
-        container.split(direction, adding: pane)
-        updateTitle()
+    private func makePane(directory: String?) -> PaneID {
+        let id = PaneID()
+        let pane = TerminalPane(directory: directory)
+        panes[id] = pane
+        wire(pane, id)
+        return id
+    }
+
+    private func wire(_ pane: TerminalPane, _ id: PaneID) {
+        pane.onTitleChange = { [weak self] in self?.updateTitles() }
+        pane.onExit = { [weak self] _ in self?.remove(id) }
+    }
+
+    func split(_ axis: SplitAxis) {
+        guard let tab = layout.selected else { return }
+        let new = makePane(directory: activePane?.currentDirectory)
+        layout.update(tab.id) { $0.splitActivePane(along: axis, adding: new) }
+        refresh()
     }
 
     func closeActivePane() {
-        guard let pane = container.activePane else { return }
+        guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
         if pane.hasForegroundJob,
             !Confirm.ask("Close this pane?", detail: "A command is still running in it.", button: "Close")
         {
             return
         }
-        remove(pane)
+        remove(tab.activePane)
     }
 
-    private func remove(_ pane: TerminalPane) {
-        if container.close(pane) {
-            updateTitle()
-        } else {
+    /// Takes a pane out of its tab. The tab goes with its last pane, and the
+    /// window with its last tab.
+    func remove(_ id: PaneID) {
+        guard let tab = layout.tab(containing: id) else { return }
+        guard tab.panes.count > 1 else {
+            removeTab(tab.id)
+            return
+        }
+        layout.update(tab.id) { $0.close(id) }
+        panes.removeValue(forKey: id)?.terminate()
+        refresh()
+    }
+
+    func focusNeighbor(offset: Int) {
+        guard let tab = layout.selected, tab.panes.count > 1 else { return }
+        layout.update(tab.id) { $0.activate($0.neighbor(offset: offset)) }
+        focusActivePane()
+    }
+
+    private func focusActivePane() {
+        guard let pane = activePane else { return }
+        window?.makeFirstResponder(pane.view)
+    }
+
+    /// Follows the keyboard: the pane that takes it becomes its tab's active pane.
+    private func responderChanged() {
+        guard let responder = window?.firstResponder as? NSView, let tab = layout.selected,
+            let id = tab.panes.first(where: { panes[$0].map { responder.isDescendant(of: $0.view) } ?? false }),
+            id != tab.activePane
+        else { return }
+        layout.update(tab.id) { $0.activate(id) }
+        updateTitles()
+    }
+
+    // MARK: Tabs
+
+    func newTab(directory: String?) {
+        layout.insert(Tab(pane: makePane(directory: directory)))
+        refresh()
+    }
+
+    func selectTab(offset: Int) {
+        layout.selectNeighbor(offset: offset)
+        refresh()
+    }
+
+    private func closeTab(_ id: TabID) {
+        guard let tab = layout.tab(id) else { return }
+        let busy = busyCount(in: tab.panes)
+        if busy > 0 {
+            let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
+            guard Confirm.ask("Close this tab?", detail: detail, button: "Close") else { return }
+        }
+        removeTab(id)
+    }
+
+    private func removeTab(_ id: TabID) {
+        guard let tab = layout.remove(id) else { return }
+        tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
+        treeViews.removeValue(forKey: id)?.removeFromSuperview()
+        if layout.tabs.isEmpty {
             window?.close()
+        } else {
+            refresh()
         }
     }
 
-    /// Panes that are running a command right now.
-    var busyPaneCount: Int {
-        container.orderedPanes.filter(\.hasForegroundJob).count
+    /// Hands a tab and its running panes over, for another window to adopt.
+    /// A window left with no tabs closes.
+    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: TerminalPane])? {
+        guard let tab = layout.remove(id) else { return nil }
+        var moved: [PaneID: TerminalPane] = [:]
+        for paneID in tab.panes {
+            guard let pane = panes.removeValue(forKey: paneID) else { continue }
+            pane.onTitleChange = nil
+            pane.onExit = nil
+            pane.view.removeFromSuperview()
+            moved[paneID] = pane
+        }
+        treeViews.removeValue(forKey: id)?.removeFromSuperview()
+        if layout.tabs.isEmpty {
+            window?.close()
+        } else {
+            refresh()
+        }
+        return (tab, moved)
     }
 
-    // The "+" button in the tab bar.
-    override func newWindowForTab(_ sender: Any?) {
-        app?.perform(.newTab)
+    func adopt(_ tab: Tab, panes moved: [PaneID: TerminalPane], at index: Int? = nil) {
+        for (id, pane) in moved {
+            panes[id] = pane
+            wire(pane, id)
+        }
+        layout.insert(tab, at: index)
+        refresh()
     }
+
+    // MARK: Drawing the layout
+
+    /// Makes the window match the layout model.
+    private func refresh() {
+        guard let tab = layout.selected else { return }
+        let tree = treeViews[tab.id] ?? makeTreeView(for: tab.id)
+        tree.render(tab.root) { [panes] in panes[$0]?.view }
+
+        if tree.superview !== center {
+            center.subviews.forEach { $0.removeFromSuperview() }
+            tree.frame = center.bounds
+            center.addSubview(tree)
+        }
+        tab.panes.forEach { panes[$0]?.engine.viewDidAttach() }
+        focusActivePane()
+        updateTitles()
+    }
+
+    private func makeTreeView(for id: TabID) -> SplitTreeView {
+        let tree = SplitTreeView(frame: center.bounds)
+        tree.onRatioChange = { [weak self] path, ratio in
+            self?.layout.update(id) { $0.setRatio(ratio, at: path) }
+        }
+        treeViews[id] = tree
+        return tree
+    }
+
+    private func updateTitles() {
+        let items = layout.tabs.map { TabBarItem(id: $0.id, title: panes[$0.activePane]?.title ?? "Shell") }
+        tabBar.update(items: items, selected: layout.selectedTab)
+        window?.title = activePane?.title ?? "TTYrant"
+    }
+
+    // MARK: TabBarDelegate
+
+    func tabBar(_ bar: TabBarView, select id: TabID) {
+        layout.select(id)
+        refresh()
+    }
+
+    func tabBar(_ bar: TabBarView, close id: TabID) { closeTab(id) }
+
+    func tabBar(_ bar: TabBarView, move id: TabID, to index: Int) {
+        layout.move(id, to: index)
+        updateTitles()
+    }
+
+    func tabBarNewTab(_ bar: TabBarView) { app?.perform(.newTab) }
+
+    func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint) {
+        // A window's only tab is the window: move it.
+        guard layout.tabs.count > 1 else {
+            window?.setFrameTopLeftPoint(Self.topLeft(forTabDroppedAt: screenPoint))
+            updateTitles()
+            return
+        }
+        app?.moveTabToNewWindow(id, from: self, at: screenPoint)
+    }
+
+    func tabBar(_ bar: TabBarView, give id: TabID, to target: TabBarView, at index: Int) {
+        app?.moveTab(id, from: self, toWindowOf: target, at: index)
+    }
+
+    /// The window corner that puts the first tab under a drop point.
+    static func topLeft(forTabDroppedAt point: NSPoint) -> NSPoint {
+        NSPoint(x: point.x - 140, y: point.y + TabBarView.height / 2)
+    }
+
+    // MARK: NSWindowDelegate
+
+    /// Puts the close, minimize and zoom buttons level with the tabs. The
+    /// title bar puts them back whenever it lays itself out.
+    private func centerWindowButtons() {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = window.standardWindowButton(kind), let holder = button.superview else { continue }
+            let fromTop = TabBarView.tabCenterFromTop - button.frame.height / 2
+            let y = holder.isFlipped ? fromTop : holder.bounds.height - fromTop - button.frame.height
+            button.setFrameOrigin(NSPoint(x: button.frame.minX, y: y))
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) { centerWindowButtons() }
+    func windowDidExitFullScreen(_ notification: Notification) { centerWindowButtons() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         let busy = busyPaneCount
         guard busy > 0 else { return true }
-        let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
-        return Confirm.ask("Close this tab?", detail: detail, button: "Close")
+        let detail = busy == 1 ? "A command is still running in one pane." : "Commands are still running in \(busy) panes."
+        return Confirm.ask("Close this window?", detail: detail, button: "Close")
     }
 
     func windowWillClose(_ notification: Notification) {
         responderObservation = nil
-        container.orderedPanes.forEach { $0.terminate() }
+        panes.values.forEach { $0.terminate() }
+        panes = [:]
         app?.windowClosed(self)
     }
 }
