@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [TerminalWindowController] = []
     private let store = KeybindingStore()
     private let appearanceStore = AppearanceStore()
+    /// Every pane's Claude session, for the Agents panel of each window.
+    let agents = AgentStore()
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
@@ -44,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Panes still work; they only lose the shell integration.
             NSLog("Could not install the shell integration: \(error)")
         }
+        agents.start(socket: ShellIntegration.standard.agentSocket)
         // Open as the app was when it quit. The session files name the panes
         // of that run; the panes about to start will write their own.
         let state = SavedState.load()
@@ -146,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     var appearance: Appearance { appearanceStore.appearance }
+
+    /// Brings an agent's pane to the front: its window, its tab, the keyboard.
+    func reveal(pane id: String) {
+        for controller in controllers where controller.reveal(pane: id) { return }
+    }
 
     private var activeController: TerminalWindowController? {
         controllers.first { $0.window === NSApp.keyWindow } ?? controllers.first { $0.window === NSApp.mainWindow }
@@ -262,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .toggleWorkspacesPanel:
             activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
+        case .toggleAgentsPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.agentsPanel)
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
         case .openInFinder: activeController?.openActiveDirectoryInFinder()
@@ -357,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
-        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel]))
+        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel]))
         let window = menu(
             "Window",
             [

@@ -20,6 +20,10 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     var onNotification: ((_ title: String, _ body: String) -> Void)?
     /// The user Command-clicked a directory in the output.
     var onOpenDirectory: ((_ path: String) -> Void)?
+    /// The shell is back at its prompt.
+    var onPromptStarted: (() -> Void)?
+    /// The pane is closing.
+    var onTerminate: (() -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
     let view = PaddedView()
@@ -121,6 +125,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     }
 
     func terminate() {
+        onTerminate?()
         process?.terminate()
     }
 
@@ -154,7 +159,10 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {
         lastShellEvent = event
-        if event == .promptStarted { runStartupCommand() }
+        if event == .promptStarted {
+            onPromptStarted?()
+            runStartupCommand()
+        }
     }
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {

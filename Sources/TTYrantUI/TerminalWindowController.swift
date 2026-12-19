@@ -16,6 +16,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var center: NSView { area.center }
     private let workspacesModel = WorkspacesPanelModel()
     private let gitModel = GitPanelModel()
+    private let agentsModel: AgentsPanelModel
     private let git = GitMonitor()
     let statusBar = StatusBarView(frame: .zero)
     private weak var app: AppDelegate?
@@ -23,12 +24,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     static let workspacesPanel = "workspaces"
     static let gitPanel = "git"
+    static let agentsPanel = "agents"
 
     /// A dock with the panels this window has, whatever it was handed or
     /// saved with: it says only what is open and how wide.
     private static func withOurPanels(_ dock: Dock) -> Dock {
         var dock = dock
-        dock.panels = [workspacesPanel, gitPanel]
+        dock.panels = [workspacesPanel, gitPanel, agentsPanel]
         if !dock.panels.contains(dock.selectedPanel ?? "") { dock.selectedPanel = workspacesPanel }
         return dock
     }
@@ -44,6 +46,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     init(app: AppDelegate, leftDock: Dock = TerminalWindowController.defaultLeftDock) {
         self.app = app
+        agentsModel = AgentsPanelModel(store: app.agents)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         area = DockAreaView(
             frame: NSRect(
@@ -53,6 +56,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 DockPanel(
                     id: Self.gitPanel, title: "Git", symbol: "arrow.triangle.branch",
                     view: GitPanelView.hosted(gitModel)),
+                DockPanel(
+                    id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
+                    view: AgentsPanelView.hosted(agentsModel)),
             ])
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
@@ -114,6 +120,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
         workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
+        agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
+        agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -150,6 +158,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
+        agentsModel.font = appearance.appFont
         area.islandColor = appearance.backgroundColor
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
@@ -175,6 +184,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
         pane.onExit = { [weak self] _ in self?.remove(id) }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
+        // Back at a prompt, or gone: either way no Claude runs there now.
+        pane.onPromptStarted = { [weak self] in self?.app?.agents.forget(pane: id) }
+        pane.onTerminate = { [weak self] in self?.app?.agents.forget(pane: id) }
     }
 
     /// Opens the directory of the pane that has the keyboard in Finder.
@@ -406,6 +418,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             pane.onDirectoryChange = nil
             pane.onExit = nil
             pane.onOpenDirectory = nil
+            pane.onPromptStarted = nil
+            pane.onTerminate = nil
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
@@ -473,6 +487,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func updateStatusBar() {
         let directory = activePane?.currentDirectory
         statusBar.show(directory: directory)
+        agentsModel.activePane = layout.selected?.activePane.rawValue.uuidString
         // Git is asked in the background about wherever the active pane is.
         git.track(directory: directory)
         countWorktreePanes()
@@ -503,6 +518,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if count > 0 { counts[worktree.path] = count }
         }
         if gitModel.paneCounts != counts { gitModel.paneCounts = counts }
+    }
+
+    /// Shows a pane and gives it the keyboard. False when it is not in this window.
+    func reveal(pane name: String) -> Bool {
+        guard let id = panes.keys.first(where: { $0.rawValue.uuidString == name }),
+            let tab = layout.tab(containing: id)
+        else { return false }
+        layout.select(tab.id)
+        layout.update(tab.id) { $0.activate(id) }
+        refresh()
+        window?.makeKeyAndOrderFront(nil)
+        return true
     }
 
     /// Goes to a working tree: to a pane that is already in it, or else to
