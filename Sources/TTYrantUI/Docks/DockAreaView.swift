@@ -122,7 +122,8 @@ final class DockAreaView: NSView {
         // The tab bar's strip is frame too, so the islands leave only what
         // makes the frame above them as thick as it is at their sides.
         let height = bounds.height - max(0, Self.gap - TabBarView.stripHeight)
-        var y = height
+        // Clear of the frame's rounded corner above the first button.
+        var y = height - 4
         strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         for panel in panels {
             guard let button = buttons[panel.id] else { continue }

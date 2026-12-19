@@ -114,34 +114,6 @@ final class TabBarView: NSView {
 
     @objc private func addTab() { delegate?.tabBarNewTab(self) }
 
-    /// How round the bar's bottom corners are, where the strip turns down
-    /// into the window's side borders.
-    private static let edgeRadius: CGFloat = 10
-
-    /// The strip does not run square into the window's edges: at each end
-    /// it curves down into the frame at the side, the way the selected tab's
-    /// feet curve into the strip.
-    override func draw(_ dirtyRect: NSRect) {
-        let radius = Self.edgeRadius, y = Self.stripHeight, width = bounds.width
-        Self.tabColor.setFill()
-        let left = NSBezierPath()
-        left.move(to: NSPoint(x: 0, y: y))
-        left.line(to: NSPoint(x: radius, y: y))
-        left.appendArc(
-            withCenter: NSPoint(x: radius, y: y + radius), radius: radius, startAngle: 270, endAngle: 180,
-            clockwise: true)
-        left.close()
-        left.fill()
-        let right = NSBezierPath()
-        right.move(to: NSPoint(x: width, y: y))
-        right.line(to: NSPoint(x: width - radius, y: y))
-        right.appendArc(
-            withCenter: NSPoint(x: width - radius, y: y + radius), radius: radius, startAngle: 270, endAngle: 0,
-            clockwise: false)
-        right.close()
-        right.fill()
-    }
-
     // MARK: Contents
 
     func update(items: [TabBarItem], selected: TabID?) {

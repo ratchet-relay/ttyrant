@@ -77,6 +77,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
+        // The frame's top corners, over the ends of the tab bar's strip.
+        let top = 600 - TabBarView.height + TabBarView.stripHeight
+        for side in [FrameCornerView.Side.left, .right] {
+            let corner = FrameCornerView(side: side)
+            let size = FrameCornerView.radius
+            corner.frame = NSRect(x: side == .left ? 0 : 900 - size, y: top - size, width: size, height: size)
+            corner.autoresizingMask = side == .left ? [.minYMargin] : [.minXMargin, .minYMargin]
+            content.addSubview(corner)
+        }
         window.contentView = content
 
         // The panels are ours to name; a dock handed over says only what is
@@ -505,6 +514,51 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         panes.values.forEach { $0.terminate() }
         panes = [:]
         app?.windowClosed(self)
+    }
+}
+
+/// Rounds one top corner of the window's frame, the part in the selected
+/// tab's color that starts with the strip under the tabs: the strip does not
+/// run square into the window's edge but curves down into the side border,
+/// and the tab bar's color fills the corner left over.
+@MainActor
+final class FrameCornerView: NSView {
+    enum Side { case left, right }
+    static let radius: CGFloat = 10
+
+    private let side: Side
+
+    init(side: Side) {
+        self.side = side
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    // Only paint: presses go to whatever is underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = Self.radius
+        let path = NSBezierPath()
+        switch side {
+        case .left:
+            path.move(to: NSPoint(x: 0, y: 0))
+            path.line(to: NSPoint(x: 0, y: radius))
+            path.line(to: NSPoint(x: radius, y: radius))
+            path.appendArc(
+                withCenter: NSPoint(x: radius, y: 0), radius: radius, startAngle: 90, endAngle: 180, clockwise: false)
+        case .right:
+            path.move(to: NSPoint(x: radius, y: 0))
+            path.line(to: NSPoint(x: radius, y: radius))
+            path.line(to: NSPoint(x: 0, y: radius))
+            path.appendArc(
+                withCenter: NSPoint(x: 0, y: 0), radius: radius, startAngle: 90, endAngle: 0, clockwise: true)
+        }
+        path.close()
+        TabBarView.barColor.setFill()
+        path.fill()
     }
 }
 
