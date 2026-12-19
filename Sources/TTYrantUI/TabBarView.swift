@@ -451,8 +451,10 @@ private final class TabItemView: NSView {
 
     var showsSeparator = false { didSet { needsDisplay = true } }
 
-    /// How far a tab's feet flare out at the bottom, and its corner radius.
+    /// How far a tab's feet flare out at the bottom.
     private static let flare: CGFloat = 8
+    /// How round the top corners of the selected tab are.
+    private static let cornerRadius: CGFloat = 12
     private static let topInset = TabBarView.topGap
 
     private func refresh() {
@@ -477,32 +479,23 @@ private final class TabItemView: NSView {
         let top = bounds.height - Self.topInset
         if isSelected {
             // Rounded at the top, flaring out at the bottom into the strip.
+            let radius = Self.cornerRadius
             let path = NSBezierPath()
             path.move(to: NSPoint(x: 0, y: 0))
-            path.curve(
-                to: NSPoint(x: flare, y: flare),
-                controlPoint1: NSPoint(x: flare, y: 0), controlPoint2: NSPoint(x: flare, y: 0))
-            path.line(to: NSPoint(x: flare, y: top - flare))
-            path.curve(
-                to: NSPoint(x: flare * 2, y: top),
-                controlPoint1: NSPoint(x: flare, y: top), controlPoint2: NSPoint(x: flare, y: top))
-            path.line(to: NSPoint(x: bounds.width - flare * 2, y: top))
-            path.curve(
-                to: NSPoint(x: bounds.width - flare, y: top - flare),
-                controlPoint1: NSPoint(x: bounds.width - flare, y: top),
-                controlPoint2: NSPoint(x: bounds.width - flare, y: top))
-            path.line(to: NSPoint(x: bounds.width - flare, y: flare))
-            path.curve(
-                to: NSPoint(x: bounds.width, y: 0),
-                controlPoint1: NSPoint(x: bounds.width - flare, y: 0),
-                controlPoint2: NSPoint(x: bounds.width - flare, y: 0))
+            path.appendArc(from: NSPoint(x: flare, y: 0), to: NSPoint(x: flare, y: flare), radius: flare)
+            path.appendArc(from: NSPoint(x: flare, y: top), to: NSPoint(x: flare + radius, y: top), radius: radius)
+            path.appendArc(
+                from: NSPoint(x: bounds.width - flare, y: top), to: NSPoint(x: bounds.width - flare, y: top - radius),
+                radius: radius)
+            path.appendArc(
+                from: NSPoint(x: bounds.width - flare, y: 0), to: NSPoint(x: bounds.width, y: 0), radius: flare)
             path.close()
             TabBarView.tabColor.setFill()
             path.fill()
         } else if isHovered {
             TabBarView.hoverColor.setFill()
             let pill = NSRect(x: flare, y: 3, width: bounds.width - flare * 2, height: top - 3)
-            NSBezierPath(roundedRect: pill, xRadius: 8, yRadius: 8).fill()
+            NSBezierPath(roundedRect: pill, xRadius: 10, yRadius: 10).fill()
         } else if showsSeparator {
             NSColor(calibratedWhite: 0.3, alpha: 1).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
