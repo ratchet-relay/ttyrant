@@ -123,9 +123,10 @@ import Testing
 
     /// Runs the stand-in in front of a fake `claude` that prints its
     /// arguments one to a line, and returns those lines.
-    private func claude(_ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#)
-        throws -> [String]
-    {
+    private func claude(
+        _ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#,
+        behindAnotherStandIn: Bool = false
+    ) throws -> [String] {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
         try ours.write(to: integration.claudeSettings, atomically: true, encoding: .utf8)
@@ -137,10 +138,17 @@ import Testing
         try #"{"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
             .write(to: scratch.appendingPathComponent("theirs.json"), atomically: true, encoding: .utf8)
 
+        let shim = integration.shimDirectory.appendingPathComponent("claude")
+        var path = [integration.shimDirectory.path, real.path, "/usr/bin", "/bin"]
+        if behindAnotherStandIn {
+            let other = scratch.appendingPathComponent("other bin")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: shim, to: other.appendingPathComponent("claude"))
+            path.insert(other.path, at: 1)
+        }
+
         let arguments = arguments.map { $0.replacingOccurrences(of: "@scratch", with: scratch.path) }
-        let output = try run(
-            integration.shimDirectory.appendingPathComponent("claude").path, arguments,
-            environment: ["PATH": "\(integration.shimDirectory.path):\(real.path):/usr/bin:/bin"])
+        let output = try run(shim.path, arguments, environment: ["PATH": path.joined(separator: ":")])
         return output.split(separator: "\n").map {
             $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
                 .replacingOccurrences(of: scratch.path, with: "@scratch")
@@ -155,6 +163,16 @@ import Testing
         #expect(arguments.first == "--settings")
         #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
         #expect(Array(arguments[2...]) == ["--resume", "abc"])
+    }
+
+    /// A dev build started from a pane of the installed app has both
+    /// stand-ins on PATH; each took the other for the real one and they ran
+    /// each other forever.
+    @Test func shimSkipsAnotherStandIn() throws {
+        let arguments = try claude(["hi"], behindAnotherStandIn: true)
+        #expect(arguments.count == 3)
+        #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
+        #expect(arguments.last == "hi")
     }
 
     @Test func shimMergesASettingsFileIntoOurs() throws {

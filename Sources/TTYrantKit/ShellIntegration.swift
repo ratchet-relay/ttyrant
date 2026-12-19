@@ -144,6 +144,9 @@ public struct ShellIntegration: Sendable {
             [ -n "$dir" ] || continue
             [ -x "$dir/claude" ] && [ ! -d "$dir/claude" ] || continue
             [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$self_dir" ] && continue
+            # Another TTYrant's stand-in (a dev build started from a pane of the
+            # installed app has both on PATH): each would run the other forever.
+            head -c 64 "$dir/claude" 2>/dev/null | LC_ALL=C grep -q "TTYrant's stand-in" && continue
             real=$dir/claude
             break
         done
