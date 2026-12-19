@@ -21,6 +21,10 @@ public struct AgentEvent: Equatable, Sendable {
     public var contextPercent: Double?
     /// Set when a subagent made the call, not the session itself.
     public var subagentID: String?
+    /// The kind of subagent, such as `Explore`.
+    public var subagentType: String?
+    /// What the user typed, on `UserPromptSubmit`.
+    public var prompt: String?
 
     public init(paneID: String, name: String) {
         self.paneID = paneID
@@ -51,6 +55,8 @@ public struct AgentEvent: Equatable, Sendable {
         notificationType = json["notification_type"] as? String
         reason = (json["reason"] as? String) ?? (json["source"] as? String)
         subagentID = json["agent_id"] as? String
+        subagentType = json["agent_type"] as? String
+        prompt = json["prompt"] as? String
         if let model = json["model"] as? String {
             self.model = model
         } else if let model = json["model"] as? [String: Any] {
@@ -90,6 +96,28 @@ public struct Agent: Equatable, Identifiable, Sendable {
         case claude
     }
 
+    /// One tool call the session, or a subagent of it, made.
+    public struct ToolCall: Equatable, Identifiable, Sendable {
+        public let id: Int
+        public var name: String
+        public var detail: String?
+        public var date: Date
+        public var isSubagent: Bool
+        public var failed = false
+
+        public var line: String { detail.map { "\(name): \($0)" } ?? name }
+    }
+
+    /// A subagent that has started and not stopped.
+    public struct Subagent: Equatable, Identifiable, Sendable {
+        public let id: String
+        public var type: String?
+        public var since: Date
+    }
+
+    /// How many tool calls are kept.
+    public static let toolHistory = 40
+
     public var id: String { paneID }
     public let paneID: String
     /// Every event comes from Claude's hooks, so every agent is Claude.
@@ -109,6 +137,21 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var contextPercent: Double?
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
+    /// What the user last asked of it.
+    public var prompt: String?
+    /// Its latest tool calls, the newest last.
+    public var recentTools: [ToolCall] = []
+    public var subagents: [Subagent] = []
+    private var toolCount = 0
+
+    mutating func note(tool event: AgentEvent, at date: Date) {
+        guard let name = event.toolName else { return }
+        toolCount += 1
+        recentTools.append(
+            ToolCall(id: toolCount, name: name, detail: event.toolDetail, date: date, isSubagent: event.subagentID != nil))
+        if recentTools.count > Self.toolHistory { recentTools.removeFirst(recentTools.count - Self.toolHistory) }
+    }
+
     /// Set when it comes to need the user (done, or blocked) and cleared when
     /// the user has looked at its pane or it is working again.
     public var needsAttention = false
@@ -189,16 +232,27 @@ public struct AgentRoster: Equatable, Sendable {
             if event.reason == "clear" || event.reason == "startup" {
                 agent.lastMessage = nil
                 agent.contextPercent = event.contextPercent
+                agent.prompt = nil
+                agent.recentTools = []
             }
+            agent.subagents = []
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.idle)
         case "UserPromptSubmit":
+            agent.prompt = event.prompt ?? agent.prompt
             agent.denied = nil
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.working)
+        case "SubagentStart":
+            if let id = event.subagentID, !agent.subagents.contains(where: { $0.id == id }) {
+                agent.subagents.append(Agent.Subagent(id: id, type: event.subagentType, since: date))
+            }
+        case "SubagentStop":
+            agent.subagents.removeAll { $0.id == event.subagentID }
         case "PreToolUse":
+            agent.note(tool: event, at: date)
             // A subagent's tools do not replace what the session is doing.
             if event.subagentID == nil {
                 agent.toolName = event.toolName
@@ -206,6 +260,13 @@ public struct AgentRoster: Equatable, Sendable {
             }
             enter(.working)
         case "PostToolUse", "PostToolUseFailure":
+            if event.name == "PostToolUseFailure",
+                let index = agent.recentTools.lastIndex(where: {
+                    $0.name == event.toolName && $0.isSubagent == (event.subagentID != nil)
+                })
+            {
+                agent.recentTools[index].failed = true
+            }
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil

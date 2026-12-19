@@ -42,4 +42,34 @@ import TTYrantKit
         store.apply(event("PostToolUse", pane: "elsewhere"))
         #expect(store.roster.needingAttention.isEmpty)
     }
+
+    @Test func asksGitAboutAnAgentsDirectory() async throws {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-agent-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(Git.run(["init", "--quiet", "--initial-branch=trunk"], in: repo.path) != nil)
+        try "one\ntwo\n".write(to: repo.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
+        try #require(Git.run(["add", "new.txt"], in: repo.path) != nil)
+
+        let store = AgentStore()
+        var start = AgentEvent(paneID: "pane-1", name: "SessionStart")
+        start.directory = repo.path
+        store.apply(start)
+        let deadline = Date().addingTimeInterval(10)
+        while store.git["pane-1"] == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let git = try #require(store.git["pane-1"])
+        #expect(git.branch == "trunk")
+        #expect(git.worktree == nil)
+        #expect(git.files == 1)
+        #expect(git.added == 2)
+
+        // The agent gone, so is what git said of it.
+        var end = AgentEvent(paneID: "pane-1", name: "SessionEnd")
+        end.reason = "prompt_input_exit"
+        store.apply(end)
+        #expect(store.git["pane-1"] == nil)
+    }
 }

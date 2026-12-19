@@ -26,6 +26,11 @@ public struct Appearance: Equatable, Sendable {
     /// The font of the app's own text.
     public var appFontFamily: String?
     public var appFontSize = Appearance.defaultAppFontSize
+    /// The context use, in percent, from which an agent is marked as due a
+    /// `/clear`. Zero never marks one.
+    public var agentClearPercent = Appearance.defaultAgentClearPercent
+    public static let defaultAgentClearPercent = 80.0
+    public static let agentClearPercentRange = 50.0...95.0
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -49,6 +54,13 @@ public struct Appearance: Equatable, Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
             problems.append("The config file is not a JSON object; using the defaults.")
             return
+        }
+        if let agents = object["agents"] as? [String: Any], let percent = agents["clearAt"] as? Double {
+            if percent == 0 || Self.agentClearPercentRange.contains(percent) {
+                agentClearPercent = percent
+            } else {
+                problems.append("agents.clearAt must be 0, or between 50 and 95.")
+            }
         }
         if let app = object["app"] as? [String: Any], let font = app["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { appFontFamily = family }
@@ -119,6 +131,7 @@ public struct Appearance: Equatable, Sendable {
         var copy = Appearance()
         copy.appFontFamily = appFontFamily
         copy.appFontSize = appFontSize
+        copy.agentClearPercent = agentClearPercent
         copy.problems = problems
         return copy
     }
@@ -137,6 +150,7 @@ public struct Appearance: Equatable, Sendable {
         appFont["family"] = appFontFamily
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
+        if agentClearPercent != Self.defaultAgentClearPercent { object["agents"] = ["clearAt": agentClearPercent] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }
         if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }

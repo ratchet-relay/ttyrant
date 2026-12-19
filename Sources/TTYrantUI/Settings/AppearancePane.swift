@@ -81,6 +81,44 @@ struct AppAppearancePane: View {
     }
 }
 
+/// What the Agents panel says about a session.
+struct AgentsPane: View {
+    let store: AppearanceStore
+
+    private var percent: Double { store.appearance.agentClearPercent }
+
+    private var marks: Binding<Bool> {
+        Binding(
+            get: { percent > 0 },
+            set: { on in store.edit { $0.agentClearPercent = on ? Appearance.defaultAgentClearPercent : 0 } })
+    }
+
+    private var threshold: Binding<Double> {
+        Binding(get: { percent }, set: { value in store.edit { $0.agentClearPercent = value } })
+    }
+
+    var body: some View {
+        SettingsPage(section: .agents) {
+            AppearanceProblems(problems: store.appearance.problems)
+
+            Section {
+                Toggle("Mark an agent that is due a /clear", isOn: marks)
+                if percent > 0 {
+                    LabeledContent("When its context is") {
+                        Stepper(value: threshold, in: Appearance.agentClearPercentRange, step: 5) {
+                            Text("\(Int(percent))% full").monospacedDigit()
+                        }
+                    }
+                }
+            } header: {
+                Text("Context")
+            } footer: {
+                Text("A session near the end of its context works worse and costs more. The mark is a hint; nothing is cleared for you.")
+            }
+        }
+    }
+}
+
 /// The look of the terminals.
 struct AppearancePane: View {
     let store: AppearanceStore

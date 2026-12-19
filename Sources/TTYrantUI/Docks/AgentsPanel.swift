@@ -12,6 +12,27 @@ final class AgentsPanelModel {
     /// The id of this window's active pane.
     var activePane: String?
     var font = NSFont.systemFont(ofSize: 13)
+    /// The context use from which an agent is marked as due a `/clear`; zero never.
+    var clearPercent = Appearance.defaultAgentClearPercent
+    /// The agent clicked last: the one the detail shows when the active
+    /// pane has none.
+    var selectedPane: String?
+    /// Whether the detail is on show, for its button in the header.
+    var showsDetail = false
+
+    /// The agent the detail is about.
+    var detailed: Agent? {
+        let roster = store.roster
+        return activePane.flatMap { roster[$0] } ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+    }
+
+    func isDueClear(_ agent: Agent) -> Bool {
+        guard clearPercent > 0, let percent = agent.contextPercent else { return false }
+        return percent >= clearPercent
+    }
+
+    /// Called by the header's button that shows or hides the detail.
+    @ObservationIgnored var onToggleDetail: () -> Void = {}
 
     /// Called with an agent's pane id when its row is clicked.
     @ObservationIgnored var onSelect: (String) -> Void = { _ in }
@@ -49,6 +70,9 @@ struct AgentsPanelView: View {
                     .foregroundStyle(Color(white: 0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "plus", help: "New Agent", action: model.onNew)
+                PanelHeaderButton(
+                    symbol: "sidebar.right", help: model.showsDetail ? "Hide Detail" : "Show Detail",
+                    action: model.onToggleDetail)
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
@@ -68,8 +92,12 @@ struct AgentsPanelView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(agents) { agent in
                                 AgentRow(
-                                    agent: agent, now: timeline.date, isCurrent: agent.paneID == model.activePane,
-                                    select: { model.onSelect(agent.paneID) })
+                                    agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
+                                    isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
+                                    select: {
+                                        model.selectedPane = agent.paneID
+                                        model.onSelect(agent.paneID)
+                                    })
                             }
                         }
                         .font(font)
@@ -113,11 +141,50 @@ enum AgentTime {
     }
 }
 
+/// A branch and what has changed on it: `main  3 files +12 -4`.
+struct AgentGitLine: View {
+    let git: AgentGit
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.branch")
+                .imageScale(.small)
+            Text(git.branch)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if git.added > 0 {
+                Text("+\(git.added)").foregroundStyle(Color(red: 0.45, green: 0.78, blue: 0.5)).fixedSize()
+            }
+            if git.deleted > 0 {
+                Text("-\(git.deleted)").foregroundStyle(Color(red: 0.93, green: 0.45, blue: 0.43)).fixedSize()
+            }
+        }
+        .monospacedDigit()
+        .foregroundStyle(Color(white: 0.5))
+    }
+}
+
+/// The mark on an agent whose context is full enough to start over.
+struct ClearBadge: View {
+    var body: some View {
+        Text("/clear")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Agent.State.done.color))
+            .fixedSize()
+            .help("The context is nearly full: a /clear is due")
+    }
+}
+
 private struct AgentRow: View {
     let agent: Agent
+    let git: AgentGit?
     let now: Date
     /// Whether it runs in the pane that has the keyboard.
     let isCurrent: Bool
+    let isDueClear: Bool
     let select: () -> Void
     @State private var isHovered = false
 
@@ -140,11 +207,12 @@ private struct AgentRow: View {
                     .truncationMode(.middle)
                     .foregroundStyle(Color(white: 0.92))
                 Spacer(minLength: 4)
+                if isDueClear { ClearBadge() }
                 if let percent = agent.contextPercent {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
-                        .foregroundStyle(percent >= 80 ? Agent.State.done.color : Color(white: 0.5))
+                        .foregroundStyle(isDueClear ? Agent.State.done.color : Color(white: 0.5))
                         .help("Context used")
                 }
                 // Says which agent it is, and dances while it works.
@@ -164,10 +232,14 @@ private struct AgentRow: View {
             }
             .lineLimit(1)
             .padding(.leading, 14)
+            if let git {
+                AgentGitLine(git: git)
+                    .padding(.leading, 14)
+            }
             if let detail, !detail.isEmpty {
                 Text(detail)
                     .lineLimit(agent.state == .done ? 3 : 1)
-                    .truncationMode(.tail)
+                    .truncationMode(agent.state == .done ? .tail : .middle)
                     .foregroundStyle(Color(white: 0.6))
                     .padding(.leading, 14)
             }

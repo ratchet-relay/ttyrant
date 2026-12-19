@@ -43,6 +43,7 @@ public struct ShellIntegration: Sendable {
     static let agentEvents = [
         "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
         "PermissionRequest", "PermissionDenied", "Notification", "Stop", "StopFailure", "Interrupt",
+        "SubagentStart", "SubagentStop",
     ]
     /// What the session hooks, each quit and each launch did, a line each:
     /// the place to look when a session did not come back.

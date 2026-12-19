@@ -6,6 +6,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case keybindings
     case appAppearance
     case shellAppearance
+    case agents
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: "Keyboard Shortcuts"
         case .appAppearance: "App Appearance"
         case .shellAppearance: "Shell Appearance"
+        case .agents: "Agents"
         }
     }
 
@@ -25,6 +27,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "Set the font of the app's own text: tab titles and the status bar. Changes apply to open windows as you make them."
         case .shellAppearance:
             "Set the font, cursor and colors of every terminal. Changes apply to open terminals as you make them."
+        case .agents:
+            "Choose what the Agents panel tells you about the Claude sessions in your panes."
         }
     }
 
@@ -33,6 +37,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: "keyboard.fill"
         case .appAppearance: "macwindow"
         case .shellAppearance: "apple.terminal.fill"
+        case .agents: "sparkles"
         }
     }
 
@@ -41,6 +46,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: .gray
         case .appAppearance: .purple
         case .shellAppearance: .blue
+        case .agents: .orange
         }
     }
 }
@@ -226,6 +232,7 @@ struct SettingsView: View {
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 case .appAppearance: AppAppearancePane(store: appearance, openFile: openFile)
                 case .shellAppearance: AppearancePane(store: appearance, openFile: openFile)
+                case .agents: AgentsPane(store: appearance)
                 }
             }
             .frame(width: Self.detailWidth)

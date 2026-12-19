@@ -25,6 +25,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let workspacesPanel = "workspaces"
     static let gitPanel = "git"
     static let agentsPanel = "agents"
+    static let agentDetailPanel = "agentDetail"
+
+    /// The right dock with the one panel it has, keeping only whether a
+    /// saved one was open and how wide.
+    private static func withDetailPanel(_ saved: Dock?) -> Dock {
+        var dock = saved ?? Dock()
+        if saved == nil { dock.length = 320 }
+        dock.panels = [agentDetailPanel]
+        dock.selectedPanel = agentDetailPanel
+        return dock
+    }
 
     /// A dock with the panels this window has, whatever it was handed or
     /// saved with: it says only what is open and how wide.
@@ -59,7 +70,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 DockPanel(
                     id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
                     view: AgentsPanelView.hosted(agentsModel)),
-            ])
+            ],
+            rightPanel: AgentDetailView.hosted(agentsModel))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -95,6 +107,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             // the dock as it was when the window opened.
             area.show(self.leftDock)
         }
+        area.onResizeRight = { [weak self] width in
+            guard let self else { return }
+            layout.docks[.right]?.length = width
+            area.showRight(rightDock)
+        }
         content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
@@ -112,6 +129,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let dock = Self.withOurPanels(leftDock)
         layout.docks[.left] = dock
         area.show(dock)
+        layout.docks[.right] = Self.withDetailPanel(nil)
 
         workspacesModel.onSelect = { [weak self] in self?.selectWorkspace($0) }
         workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
@@ -123,6 +141,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
+        agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -179,6 +198,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
         agentsModel.font = appearance.appFont
+        agentsModel.clearPercent = appearance.agentClearPercent
         area.islandColor = appearance.backgroundColor
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
@@ -340,7 +360,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         var restored = saved.layout
         let dock = Self.withOurPanels(restored.docks[.left] ?? leftDock)
         restored.docks[.left] = dock
+        restored.docks[.right] = Self.withDetailPanel(restored.docks[.right])
         layout = restored
+        area.showRight(rightDock)
+        agentsModel.showsDetail = rightDock.isVisible
 
         for id in layout.panes {
             let was = saved.pane(id)
@@ -422,6 +445,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func toggleLeftDock(panel: String) {
         layout.docks[.left]?.toggle(panel)
         area.show(leftDock)
+        focusActivePane()
+    }
+
+    private var rightDock: Dock { layout.docks[.right] ?? Dock() }
+
+    /// Shows or hides the agent's detail, the right dock's panel.
+    func toggleAgentDetail() {
+        layout.docks[.right]?.toggle(Self.agentDetailPanel)
+        area.showRight(rightDock)
+        agentsModel.showsDetail = rightDock.isVisible
         focusActivePane()
     }
 

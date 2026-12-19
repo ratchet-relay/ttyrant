@@ -31,6 +31,7 @@ final class DockAreaView: NSView {
     var islandColor = NSColor.black {
         didSet {
             holder.layer?.backgroundColor = islandColor.cgColor
+            rightHolder.layer?.backgroundColor = islandColor.cgColor
             center.layer?.backgroundColor = islandColor.cgColor
         }
     }
@@ -49,14 +50,23 @@ final class DockAreaView: NSView {
     private var buttons: [String: DockStripButton] = [:]
     private var dock = Dock()
 
-    init(frame: NSRect, panels: [DockPanel]) {
+    /// Called with the width the user dragged the right dock to.
+    var onResizeRight: ((Double) -> Void)?
+    /// The right dock's one panel. It has no strip: an action shows it.
+    private let rightPanel: NSView
+    private let rightHolder = NSView()
+    private let rightDivider = DockDividerView()
+    private var rightDock = Dock()
+
+    init(frame: NSRect, panels: [DockPanel], rightPanel: NSView) {
         self.panels = panels
+        self.rightPanel = rightPanel
         super.init(frame: frame)
         wantsLayer = true
         // The frame around the islands is the selected tab's color: the tab,
         // the strip under the bar and the window's borders are one piece.
         layer?.backgroundColor = TabBarView.tabColor.cgColor
-        for island in [holder, center] {
+        for island in [holder, center, rightHolder] {
             island.wantsLayer = true
             island.layer?.cornerRadius = Self.islandRadius
             island.layer?.cornerCurve = .continuous
@@ -66,6 +76,19 @@ final class DockAreaView: NSView {
         addSubview(strip)
         addSubview(holder)
         addSubview(divider)
+        addSubview(rightHolder)
+        addSubview(rightDivider)
+        rightPanel.frame = rightHolder.bounds
+        rightPanel.autoresizingMask = [.width, .height]
+        rightHolder.addSubview(rightPanel)
+        rightHolder.isHidden = true
+        rightDivider.isHidden = true
+        rightDivider.onDrag = { [weak self] x in
+            guard let self else { return }
+            // `x` is where the gap's left edge should be; the dock is what
+            // lies right of the gap, up to the gap at the window's edge.
+            onResizeRight?(Double(clampedRight(bounds.width - x - 2 * Self.gap)))
+        }
 
         for panel in panels {
             let button = DockStripButton(symbol: panel.symbol, title: panel.title)
@@ -104,6 +127,22 @@ final class DockAreaView: NSView {
         holder.isHidden = shown == nil
         divider.isHidden = shown == nil
         arrange()
+    }
+
+    /// Draws the right dock as the model has it.
+    func showRight(_ dock: Dock) {
+        rightDock = dock
+        rightHolder.isHidden = !dock.isVisible
+        rightDivider.isHidden = !dock.isVisible
+        arrange()
+    }
+
+    private var rightWidth: CGFloat { rightHolder.isHidden ? 0 : clampedRight(CGFloat(rightDock.length)) }
+
+    private func clampedRight(_ width: CGFloat) -> CGFloat {
+        let left = holder.isHidden ? 0 : dockWidth + Self.gap
+        let room = bounds.width - Self.stripWidth - left - Self.minimumCenterWidth - 3 * Self.gap
+        return max(Self.minimumDockWidth, min(width, room)).rounded()
     }
 
     /// The dock's width on screen: what the model asks for, as far as the
@@ -147,7 +186,16 @@ final class DockAreaView: NSView {
                 x: x - DockDividerView.overlap, y: 0, width: Self.gap + 2 * DockDividerView.overlap, height: height)
             x += Self.gap
         }
-        center.frame = NSRect(x: x, y: 0, width: max(0, bounds.width - x - Self.gap), height: height)
+        var right = bounds.width - Self.gap
+        if !rightHolder.isHidden {
+            let width = rightWidth
+            right -= width
+            rightHolder.frame = NSRect(x: right, y: 0, width: width, height: height)
+            right -= Self.gap
+            rightDivider.frame = NSRect(
+                x: right - DockDividerView.overlap, y: 0, width: Self.gap + 2 * DockDividerView.overlap, height: height)
+        }
+        center.frame = NSRect(x: x, y: 0, width: max(0, right - x), height: height)
     }
 }
 
@@ -210,7 +258,8 @@ private final class DockStripButton: NSView {
         super.layout()
         icon.frame = bounds
         let width = max(14, badgeLabel.intrinsicContentSize.width + 6)
-        badgeLabel.frame = NSRect(x: bounds.maxX - width + 4, y: bounds.maxY - 12, width: width, height: 14)
+        // Inside the button: what reaches past its bounds is not drawn.
+        badgeLabel.frame = NSRect(x: bounds.maxX - width, y: bounds.maxY - 14, width: width, height: 14)
     }
 
     override func updateTrackingAreas() {

@@ -107,6 +107,37 @@ import Testing
         #expect(roster.agents.map(\.paneID) == ["pane-2"])
     }
 
+    @Test func keepsThePromptTheToolsAndTheSubagents() throws {
+        var roster = AgentRoster()
+        let start = Date(timeIntervalSince1970: 1000)
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"fix the build"}"#), at: start)
+        roster.apply(
+            try event(#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"make"}}"#), at: start + 1)
+        roster.apply(try event(#"{"hook_event_name":"PostToolUseFailure","tool_name":"Bash"}"#), at: start + 2)
+        roster.apply(
+            try event(#"{"hook_event_name":"SubagentStart","agent_id":"sub","agent_type":"Explore"}"#), at: start + 3)
+        roster.apply(
+            try event(#"{"hook_event_name":"PreToolUse","agent_id":"sub","tool_name":"Grep","tool_input":{"pattern":"x"}}"#),
+            at: start + 4)
+        var agent = try #require(roster["pane-1"])
+        #expect(agent.prompt == "fix the build")
+        #expect(agent.recentTools.map(\.line) == ["Bash: make", "Grep: x"])
+        #expect(agent.recentTools.map(\.failed) == [true, false])
+        #expect(agent.recentTools.map(\.isSubagent) == [false, true])
+        #expect(agent.subagents.map(\.type) == ["Explore"])
+
+        roster.apply(try event(#"{"hook_event_name":"SubagentStop","agent_id":"sub"}"#), at: start + 5)
+        #expect(roster["pane-1"]?.subagents.isEmpty == true)
+
+        // Only the latest calls are kept.
+        for _ in 0..<60 {
+            roster.apply(try event(#"{"hook_event_name":"PreToolUse","tool_name":"Read"}"#), at: start + 6)
+        }
+        agent = try #require(roster["pane-1"])
+        #expect(agent.recentTools.count == Agent.toolHistory)
+        #expect(Set(agent.recentTools.map(\.id)).count == Agent.toolHistory)
+    }
+
     /// The whole path: Claude's settings name the hook script, the script
     /// sends its input to the socket, the listener hands over an event.
     @Test func theHookScriptReportsToTheListener() async throws {

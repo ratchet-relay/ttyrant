@@ -15,6 +15,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleWorkspacesPanel = "panel.workspaces"
     case toggleGitPanel = "panel.git"
     case toggleAgentsPanel = "panel.agents"
+    case toggleAgentDetail = "panel.agentDetail"
     case newAgent = "agent.new"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
@@ -47,6 +48,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "Workspaces"
         case .toggleGitPanel: "Git"
         case .toggleAgentsPanel: "Agents"
+        case .toggleAgentDetail: "Agent Detail"
         case .newAgent: "New Agent…"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
@@ -81,6 +83,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "cmd+1"
         case .toggleGitPanel: "cmd+2"
         case .toggleAgentsPanel: "cmd+3"
+        case .toggleAgentDetail: "cmd+4"
         case .newAgent: "cmd+shift+a"
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
@@ -109,7 +112,7 @@ extension ActionID {
         ("Shell", [.newWindow, .newTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
         ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
-        ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel]),
+        ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab]),
     ]
 }

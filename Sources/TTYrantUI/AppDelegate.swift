@@ -298,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
         case .toggleAgentsPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.agentsPanel)
+        case .toggleAgentDetail: activeController?.toggleAgentDetail()
         case .newAgent: activeController?.newAgent()
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
@@ -394,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
-        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel]))
+        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",
             [
