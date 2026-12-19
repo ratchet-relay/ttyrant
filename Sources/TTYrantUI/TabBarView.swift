@@ -23,7 +23,7 @@ protocol TabBarDelegate: AnyObject {
 /// to drop on another window's bar or anywhere else for a window of its own.
 @MainActor
 final class TabBarView: NSView {
-    static let height: CGFloat = 38
+    static let height: CGFloat = 42
     /// Room for the window's close, minimize and zoom buttons.
     private static let leadingInset: CGFloat = 78
     private static let maximumTabWidth: CGFloat = 240
@@ -452,9 +452,9 @@ private final class TabItemView: NSView {
     var showsSeparator = false { didSet { needsDisplay = true } }
 
     /// How far a tab's feet flare out at the bottom.
-    private static let flare: CGFloat = 8
+    private static let flare: CGFloat = 6
     /// How round the top corners of the selected tab are.
-    private static let cornerRadius: CGFloat = 12
+    private static let cornerRadius: CGFloat = 10
     private static let topInset = TabBarView.topGap
 
     private func refresh() {
