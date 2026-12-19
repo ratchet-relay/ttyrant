@@ -8,7 +8,7 @@ import TTYrantKit
 final class StatusBarView: NSView {
     static let height: CGFloat = 30
     private static let inset: CGFloat = 10
-    private static let textColor = NSColor(calibratedWhite: 0.62, alpha: 1)
+    private static let textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
 
     var onOpenDirectory: (() -> Void)?
     var font = NSFont.systemFont(ofSize: 13) {
@@ -70,7 +70,8 @@ final class StatusBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        TabBarView.barColor.setFill()
+        // Part of the window's frame, which is the selected tab's color.
+        TabBarView.tabColor.setFill()
         bounds.fill()
     }
 }

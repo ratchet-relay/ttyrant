@@ -53,7 +53,9 @@ final class DockAreaView: NSView {
         self.panels = panels
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = TabBarView.barColor.cgColor
+        // The frame around the islands is the selected tab's color: the tab,
+        // the strip under the bar and the window's borders are one piece.
+        layer?.backgroundColor = TabBarView.tabColor.cgColor
         for island in [holder, center] {
             island.wantsLayer = true
             island.layer?.cornerRadius = Self.islandRadius
@@ -117,8 +119,9 @@ final class DockAreaView: NSView {
     /// at once when the dock changes, not left to the next layout pass: the
     /// panes must follow a dragged edge as it moves.
     private func arrange() {
-        // The islands stand clear of the tab bar's strip above them.
-        let height = bounds.height - Self.gap
+        // The tab bar's strip is frame too, so the islands leave only what
+        // makes the frame above them as thick as it is at their sides.
+        let height = bounds.height - (Self.gap - TabBarView.stripHeight)
         var y = height
         strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         for panel in panels {
@@ -174,7 +177,8 @@ private final class DockStripButton: NSView {
 
     private func refresh() {
         // Lit in the accent color while its panel is open, as IntelliJ does.
-        layer?.backgroundColor = (isOn ? NSColor.controlAccentColor : isHovered ? TabBarView.tabColor : .clear).cgColor
+        let hover = NSColor(calibratedWhite: 1, alpha: 0.09)
+        layer?.backgroundColor = (isOn ? NSColor.controlAccentColor : isHovered ? hover : .clear).cgColor
         icon.contentTintColor = isOn ? .white : NSColor(calibratedWhite: 0.72, alpha: 1)
     }
 
