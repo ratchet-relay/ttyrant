@@ -16,8 +16,14 @@ public struct ShellIntegration: Sendable {
     }
 
     /// Where the running app keeps them. No spaces in the path: it goes on `PATH`.
+    ///
+    /// The installed app and a development build (`swift run`, a test run)
+    /// get a directory each. The saved windows and the panes' Claude session
+    /// files live here too, and two apps sharing them would open each
+    /// other's windows and wipe each other's sessions.
     public static let standard = ShellIntegration(
-        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/ttyrant"))
+        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            Bundle.main.bundleIdentifier == "com.ttyrant.TTYrant" ? ".local/share/ttyrant" : ".local/share/ttyrant-dev"))
 
     /// Holds the `claude` stand-in; first on each pane's `PATH`.
     public var shimDirectory: URL { root.appendingPathComponent("bin") }
