@@ -18,6 +18,9 @@ upstream has no public API for.
   `Terminal.defaultCursorStyle`. Upstream fixes it at creation.
 - Bold text can be drawn in the regular font: `TerminalView.usesBoldFont`.
   Upstream has no such switch on the Mac.
+- The view says whether the program has kitty keyboard reporting on:
+  `TerminalView.kittyKeyboardActive`. Upstream keeps the terminal's flags
+  internal to the view.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.

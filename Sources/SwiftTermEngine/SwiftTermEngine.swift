@@ -68,7 +68,17 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.feed(text: "\u{1b}[H\u{1b}[2J\u{1b}[3J")
     }
 
-    public func copySelection() { terminalView.copy(self) }
+    public func copySelection() {
+        if terminalView.selectionActive {
+            terminalView.copy(self)
+        } else if terminalView.kittyKeyboardActive {
+            // A program that tracks the mouse draws its own selection (Claude
+            // does) and we have none. Copying ours would empty the pasteboard,
+            // over what the program put there on mouse up; hand it the key
+            // instead, as super+c in the kitty encoding, so it can copy.
+            delegate?.terminalEngine(self, send: ArraySlice("\u{1b}[99;9u".utf8))
+        }
+    }
     public func paste() { terminalView.paste(self) }
     public func selectAll() { terminalView.selectAll() }
 

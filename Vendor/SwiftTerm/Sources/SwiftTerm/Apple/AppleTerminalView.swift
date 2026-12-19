@@ -6167,6 +6167,13 @@ extension TerminalView {
         set { withTerminal { $0.semanticPromptClickBehavior = newValue } }
     }
 
+    // TTYrant: the next property.
+    /// True while the program has asked for kitty keyboard reporting, which
+    /// is when it can be sent keys that have no legacy encoding.
+    public var kittyKeyboardActive: Bool {
+        withTerminal { !$0.keyboardEnhancementFlags.isEmpty }
+    }
+
     /// Set to true if the selection is active, false otherwise
     public var selectionActive: Bool {
         get {
