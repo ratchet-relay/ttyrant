@@ -1,7 +1,8 @@
 import Foundation
 
-/// The layout of one window, as data: a center area of tabs, each a tree of
-/// split panes, and docks around it. Views are drawn from this; nothing here
+/// The layout of one window, as data: a list of workspaces, each a titled
+/// group of tabs, each tab a tree of split panes, and docks around the
+/// center, which shows the selected workspace. Views are drawn from this; nothing here
 /// knows about AppKit, and a pane is only an id.
 
 public struct PaneID: Hashable, Codable, Sendable {
@@ -10,6 +11,11 @@ public struct PaneID: Hashable, Codable, Sendable {
 }
 
 public struct TabID: Hashable, Codable, Sendable {
+    public let rawValue: UUID
+    public init() { rawValue = UUID() }
+}
+
+public struct WorkspaceID: Hashable, Codable, Sendable {
     public let rawValue: UUID
     public init() { rawValue = UUID() }
 }
@@ -140,32 +146,41 @@ public struct Dock: Equatable, Codable, Sendable {
     public var length: Double = 260
 
     public init() {}
+
+    /// Shows `panel`, or hides the dock when that panel is the one on show.
+    public mutating func toggle(_ panel: String) {
+        guard panels.contains(panel) else { return }
+        if isVisible && selectedPanel == panel {
+            isVisible = false
+        } else {
+            selectedPanel = panel
+            isVisible = true
+        }
+    }
 }
 
-public struct WindowLayout: Equatable, Codable, Sendable {
-    public private(set) var tabs: [Tab] = []
-    public private(set) var selectedTab: TabID?
-    public var docks: [DockEdge: Dock] = [:]
+/// A titled group of tabs. The tab bar shows one workspace at a time.
+public struct Workspace: Equatable, Codable, Sendable, Identifiable {
+    public let id: WorkspaceID
+    public var title: String
+    public fileprivate(set) var tabs: [Tab] = []
+    public fileprivate(set) var selectedTab: TabID?
 
-    public init() {}
+    public init(title: String) {
+        id = WorkspaceID()
+        self.title = title
+    }
 
-    public var selected: Tab? { tabs.first { $0.id == selectedTab } }
-    public var selectedIndex: Int? { tabs.firstIndex { $0.id == selectedTab } }
     public var panes: [PaneID] { tabs.flatMap(\.panes) }
+    var selectedIndex: Int? { tabs.firstIndex { $0.id == selectedTab } }
 
-    public func tab(_ id: TabID) -> Tab? { tabs.first { $0.id == id } }
-    public func tab(containing pane: PaneID) -> Tab? { tabs.first { $0.root.contains(pane) } }
-
-    /// Adds a tab at `index`, or after the selected tab, and selects it.
-    public mutating func insert(_ tab: Tab, at index: Int? = nil) {
+    fileprivate mutating func insert(_ tab: Tab, at index: Int?) {
         let position = index ?? selectedIndex.map { $0 + 1 } ?? tabs.count
         tabs.insert(tab, at: min(max(position, 0), tabs.count))
         selectedTab = tab.id
     }
 
-    /// Removes a tab and returns it. A neighbor becomes selected.
-    @discardableResult
-    public mutating func remove(_ id: TabID) -> Tab? {
+    fileprivate mutating func remove(_ id: TabID) -> Tab? {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let tab = tabs.remove(at: index)
         if selectedTab == id {
@@ -173,27 +188,135 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         }
         return tab
     }
+}
 
+public struct WindowLayout: Equatable, Codable, Sendable {
+    /// Never empty.
+    public private(set) var workspaces: [Workspace]
+    public private(set) var selectedWorkspace: WorkspaceID
+    public var docks: [DockEdge: Dock] = [:]
+
+    public init() {
+        let first = Workspace(title: "Workspace 1")
+        workspaces = [first]
+        selectedWorkspace = first.id
+    }
+
+    private var current: Int { workspaces.firstIndex { $0.id == selectedWorkspace } ?? 0 }
+    private func index(of id: WorkspaceID) -> Int? { workspaces.firstIndex { $0.id == id } }
+    private func index(holding tab: TabID) -> Int? {
+        workspaces.firstIndex { $0.tabs.contains { $0.id == tab } }
+    }
+
+    // MARK: Tabs
+
+    /// The tabs of the selected workspace, the ones the tab bar shows.
+    public var tabs: [Tab] { workspaces[current].tabs }
+    public var selectedTab: TabID? { workspaces[current].selectedTab }
+    public var selected: Tab? { tabs.first { $0.id == selectedTab } }
+    public var selectedIndex: Int? { workspaces[current].selectedIndex }
+    /// The tabs of every workspace.
+    public var allTabs: [Tab] { workspaces.flatMap(\.tabs) }
+    /// The panes of every workspace.
+    public var panes: [PaneID] { workspaces.flatMap(\.panes) }
+
+    public func tab(_ id: TabID) -> Tab? { allTabs.first { $0.id == id } }
+    public func tab(containing pane: PaneID) -> Tab? { allTabs.first { $0.root.contains(pane) } }
+
+    /// Adds a tab to the selected workspace at `index`, or after its selected
+    /// tab, and selects it.
+    public mutating func insert(_ tab: Tab, at index: Int? = nil) {
+        workspaces[current].insert(tab, at: index)
+    }
+
+    /// Removes a tab from whichever workspace has it and returns it. A
+    /// neighbor becomes selected. A workspace goes with its last tab, unless
+    /// it is the only workspace.
+    @discardableResult
+    public mutating func remove(_ id: TabID) -> Tab? {
+        guard let holder = index(holding: id), let tab = workspaces[holder].remove(id) else { return nil }
+        if workspaces[holder].tabs.isEmpty { removeWorkspace(workspaces[holder].id) }
+        return tab
+    }
+
+    /// Selects a tab, and the workspace it is in.
     public mutating func select(_ id: TabID) {
-        if tabs.contains(where: { $0.id == id }) { selectedTab = id }
+        guard let holder = index(holding: id) else { return }
+        workspaces[holder].selectedTab = id
+        selectedWorkspace = workspaces[holder].id
     }
 
     /// Selects the tab `offset` places from the selected one, wrapping.
     public mutating func selectNeighbor(offset: Int) {
         guard let index = selectedIndex else { return }
-        selectedTab = tabs[((index + offset) % tabs.count + tabs.count) % tabs.count].id
+        let count = tabs.count
+        workspaces[current].selectedTab = tabs[((index + offset) % count + count) % count].id
     }
 
-    /// Moves a tab so that it ends up at `index`.
+    /// Moves a tab inside its workspace so that it ends up at `index`.
     public mutating func move(_ id: TabID, to index: Int) {
-        guard let from = tabs.firstIndex(where: { $0.id == id }) else { return }
-        let tab = tabs.remove(at: from)
-        tabs.insert(tab, at: min(max(index, 0), tabs.count))
+        guard let holder = self.index(holding: id),
+            let from = workspaces[holder].tabs.firstIndex(where: { $0.id == id })
+        else { return }
+        let tab = workspaces[holder].tabs.remove(at: from)
+        workspaces[holder].tabs.insert(tab, at: min(max(index, 0), workspaces[holder].tabs.count))
     }
 
     /// Changes one tab in place. Does nothing when there is no such tab.
     public mutating func update(_ id: TabID, _ change: (inout Tab) -> Void) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        change(&tabs[index])
+        guard let holder = index(holding: id),
+            let index = workspaces[holder].tabs.firstIndex(where: { $0.id == id })
+        else { return }
+        change(&workspaces[holder].tabs[index])
+    }
+
+    // MARK: Workspaces
+
+    public func workspace(_ id: WorkspaceID) -> Workspace? { workspaces.first { $0.id == id } }
+
+    /// Adds an empty workspace after the selected one and selects it. With no
+    /// title it gets the first free "Workspace N".
+    @discardableResult
+    public mutating func addWorkspace(title: String? = nil) -> WorkspaceID {
+        let workspace = Workspace(title: title ?? unusedWorkspaceTitle)
+        workspaces.insert(workspace, at: current + 1)
+        selectedWorkspace = workspace.id
+        return workspace.id
+    }
+
+    private var unusedWorkspaceTitle: String {
+        let taken = Set(workspaces.map(\.title))
+        var number = workspaces.count + 1
+        while taken.contains("Workspace \(number)") { number += 1 }
+        return "Workspace \(number)"
+    }
+
+    public mutating func selectWorkspace(_ id: WorkspaceID) {
+        if index(of: id) != nil { selectedWorkspace = id }
+    }
+
+    /// Selects the workspace `offset` places from the selected one, wrapping.
+    public mutating func selectWorkspaceNeighbor(offset: Int) {
+        let count = workspaces.count
+        selectedWorkspace = workspaces[((current + offset) % count + count) % count].id
+    }
+
+    /// Gives a workspace a new title. A blank title changes nothing.
+    public mutating func renameWorkspace(_ id: WorkspaceID, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = index(of: id), !trimmed.isEmpty else { return }
+        workspaces[index].title = trimmed
+    }
+
+    /// Removes a workspace with its tabs and returns it. A neighbor becomes
+    /// selected. Returns nil, changing nothing, when it is the only one.
+    @discardableResult
+    public mutating func removeWorkspace(_ id: WorkspaceID) -> Workspace? {
+        guard workspaces.count > 1, let index = index(of: id) else { return nil }
+        let workspace = workspaces.remove(at: index)
+        if selectedWorkspace == id {
+            selectedWorkspace = workspaces[min(index, workspaces.count - 1)].id
+        }
+        return workspace
     }
 }

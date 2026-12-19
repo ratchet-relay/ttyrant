@@ -7,6 +7,12 @@ public enum ActionID: String, CaseIterable, Sendable {
     case newTab = "tab.new"
     case nextTab = "tab.next"
     case previousTab = "tab.previous"
+    case newWorkspace = "workspace.new"
+    case nextWorkspace = "workspace.next"
+    case previousWorkspace = "workspace.previous"
+    case renameWorkspace = "workspace.rename"
+    case closeWorkspace = "workspace.close"
+    case toggleWorkspacesPanel = "panel.workspaces"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
     case closePane = "pane.close"
@@ -27,6 +33,12 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .newTab: "New Tab"
         case .nextTab: "Show Next Tab"
         case .previousTab: "Show Previous Tab"
+        case .newWorkspace: "New Workspace"
+        case .nextWorkspace: "Show Next Workspace"
+        case .previousWorkspace: "Show Previous Workspace"
+        case .renameWorkspace: "Rename Workspace"
+        case .closeWorkspace: "Close Workspace"
+        case .toggleWorkspacesPanel: "Workspaces"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
         case .closePane: "Close Pane"
@@ -49,6 +61,12 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .newTab: "cmd+t"
         case .nextTab: "cmd+shift+]"
         case .previousTab: "cmd+shift+["
+        case .newWorkspace: "cmd+shift+n"
+        case .nextWorkspace: "cmd+opt+]"
+        case .previousWorkspace: "cmd+opt+["
+        case .renameWorkspace: nil
+        case .closeWorkspace: nil
+        case .toggleWorkspacesPanel: "cmd+1"
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
         case .closePane: "cmd+w"
@@ -72,6 +90,8 @@ extension ActionID {
         ("App", [.openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .splitRight, .splitDown, .closePane, .openInFinder]),
         ("Edit", [.copy, .paste, .selectAll, .clear]),
+        ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
+        ("View", [.toggleWorkspacesPanel]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab]),
     ]
 }

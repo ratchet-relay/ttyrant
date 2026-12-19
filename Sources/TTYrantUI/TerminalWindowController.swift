@@ -1,22 +1,44 @@
 import AppKit
 import TTYrantKit
 
-/// One window: a tab bar over the selected tab's panes, and a status bar under them. The layout model
-/// says what is where; the panes themselves are kept by id, so moving a tab
-/// around, or to another window, never touches a running terminal.
+/// One window: a tab bar over the selected workspace's selected tab, the left
+/// dock beside it, and a status bar under them. The layout model says what is
+/// where; the panes themselves are kept by id, so moving a tab around, or to
+/// another window, or showing another workspace never touches a running
+/// terminal.
 @MainActor
 final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabBarDelegate {
     private(set) var layout = WindowLayout()
     private var panes: [PaneID: TerminalPane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
     let tabBar = TabBarView(frame: .zero)
-    private let center = NSView()
+    private let area: DockAreaView
+    private var center: NSView { area.center }
+    private let workspacesModel = WorkspacesPanelModel()
     let statusBar = StatusBarView(frame: .zero)
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
 
-    init(app: AppDelegate) {
+    static let workspacesPanel = "workspaces"
+
+    /// The left dock a first window opens with.
+    static var defaultLeftDock: Dock {
+        var dock = Dock()
+        dock.selectedPanel = workspacesPanel
+        dock.isVisible = true
+        dock.length = 200
+        return dock
+    }
+
+    init(app: AppDelegate, leftDock: Dock = TerminalWindowController.defaultLeftDock) {
         self.app = app
+        let workspaces = WorkspacesPanelView.hosted(workspacesModel)
+        area = DockAreaView(
+            frame: NSRect(
+                x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
+            panels: [
+                DockPanel(id: Self.workspacesPanel, title: "Workspaces", symbol: "square.stack", view: workspaces)
+            ])
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -43,13 +65,31 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.frame = NSRect(x: 0, y: 0, width: 900, height: StatusBarView.height)
         statusBar.autoresizingMask = [.width, .maxYMargin]
         statusBar.onOpenDirectory = { [weak self] in self?.openActiveDirectoryInFinder() }
-        center.frame = NSRect(
-            x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height)
-        center.autoresizingMask = [.width, .height]
-        content.addSubview(center)
+        area.autoresizingMask = [.width, .height]
+        area.onToggle = { [weak self] in self?.toggleLeftDock(panel: $0) }
+        area.onResize = { [weak self] width in
+            guard let self else { return }
+            layout.docks[.left]?.length = width
+            area.show(leftDock)
+        }
+        content.addSubview(area)
         content.addSubview(statusBar)
         content.addSubview(tabBar)
         window.contentView = content
+
+        // The panels are ours to name; a dock handed over says only what is
+        // open and how wide.
+        var dock = leftDock
+        dock.panels = [Self.workspacesPanel]
+        if dock.selectedPanel == nil { dock.selectedPanel = Self.workspacesPanel }
+        layout.docks[.left] = dock
+        area.show(dock)
+
+        workspacesModel.onSelect = { [weak self] in self?.selectWorkspace($0) }
+        workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
+        workspacesModel.onClose = { [weak self] in self?.closeWorkspace($0) }
+        workspacesModel.onNew = { [weak self] in self?.app?.perform(.newWorkspace) }
+        workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
 
         centerWindowButtons()
         apply(app.appearance)
@@ -68,10 +108,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.selected.flatMap { panes[$0.activePane] }
     }
 
+    /// The active pane, when the keyboard is in it and not in a panel.
+    var paneWithKeyboard: TerminalPane? {
+        guard let pane = activePane, let responder = window?.firstResponder as? NSView,
+            responder.isDescendant(of: pane.view)
+        else { return nil }
+        return pane
+    }
+
     func pane(_ id: PaneID) -> TerminalPane? { panes[id] }
 
     func apply(_ appearance: Appearance) {
         tabBar.font = appearance.appFont
+        workspacesModel.font = appearance.appFont
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
     }
@@ -185,12 +234,82 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard let tab = layout.remove(id) else { return }
         tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
-        if layout.tabs.isEmpty {
+        if layout.allTabs.isEmpty {
             window?.close()
         } else {
             refresh()
         }
     }
+
+    // MARK: Workspaces
+
+    /// Adds a workspace with one tab and shows it.
+    func newWorkspace(directory: String?) {
+        layout.addWorkspace()
+        newTab(directory: directory)
+    }
+
+    func selectWorkspace(_ id: WorkspaceID) {
+        layout.selectWorkspace(id)
+        refresh()
+    }
+
+    func selectWorkspace(offset: Int) {
+        layout.selectWorkspaceNeighbor(offset: offset)
+        refresh()
+    }
+
+    func renameWorkspace(_ id: WorkspaceID, to title: String) {
+        layout.renameWorkspace(id, to: title)
+        updateWorkspaces()
+    }
+
+    /// Opens the Workspaces panel with the selected workspace's title ready
+    /// to type over.
+    func beginRenamingWorkspace() {
+        if !(leftDock.isVisible && leftDock.selectedPanel == Self.workspacesPanel) {
+            toggleLeftDock(panel: Self.workspacesPanel)
+        }
+        workspacesModel.editing = layout.selectedWorkspace
+    }
+
+    func closeSelectedWorkspace() { closeWorkspace(layout.selectedWorkspace) }
+
+    /// Closes a workspace and every tab in it. The only workspace is the
+    /// window: closing it closes the window.
+    func closeWorkspace(_ id: WorkspaceID) {
+        guard let workspace = layout.workspace(id) else { return }
+        guard layout.workspaces.count > 1 else {
+            window?.performClose(nil)
+            return
+        }
+        let busy = busyCount(in: workspace.panes)
+        if busy > 0 {
+            let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
+            guard Confirm.ask("Close \(workspace.title)?", detail: detail, button: "Close") else { return }
+        }
+        layout.removeWorkspace(id)
+        for tab in workspace.tabs {
+            tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
+            treeViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+        }
+        refresh()
+    }
+
+    // MARK: Docks
+
+    private var leftDock: Dock { layout.docks[.left] ?? Dock() }
+
+    /// Shows a panel in the left dock, or hides the dock when that panel is
+    /// the one on show.
+    func toggleLeftDock(panel: String) {
+        layout.docks[.left]?.toggle(panel)
+        area.show(leftDock)
+        focusActivePane()
+    }
+
+    /// The left dock as it is now, for a new window to start with.
+    var leftDockState: Dock { leftDock }
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
@@ -206,7 +325,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             moved[paneID] = pane
         }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
-        if layout.tabs.isEmpty {
+        if layout.allTabs.isEmpty {
             window?.close()
         } else {
             refresh()
@@ -255,6 +374,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.update(items: items, selected: layout.selectedTab)
         window?.title = activePane?.title ?? "TTYrant"
         updateStatusBar()
+        updateWorkspaces()
+    }
+
+    private func updateWorkspaces() {
+        let items = layout.workspaces.map {
+            WorkspacesPanelModel.Item(id: $0.id, title: $0.title, tabCount: $0.tabs.count)
+        }
+        if workspacesModel.items != items { workspacesModel.items = items }
+        if workspacesModel.selected != layout.selectedWorkspace { workspacesModel.selected = layout.selectedWorkspace }
     }
 
     private func updateStatusBar() {
@@ -279,7 +407,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint) {
         // A window's only tab is the window: move it.
-        guard layout.tabs.count > 1 else {
+        guard layout.allTabs.count > 1 else {
             window?.setFrameTopLeftPoint(Self.topLeft(forTabDroppedAt: screenPoint))
             updateTitles()
             return

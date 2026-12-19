@@ -39,8 +39,9 @@ import TTYrantKit
 @Suite struct TerminalWindowControllerTests {
     private let app = AppDelegate()
 
-    private func makeWindow() -> TerminalWindowController {
-        let controller = TerminalWindowController(app: app)
+    /// A window with the left dock closed, unless one is handed over.
+    private func makeWindow(leftDock: Dock = Dock()) -> TerminalWindowController {
+        let controller = TerminalWindowController(app: app, leftDock: leftDock)
         controller.newTab(directory: nil)
         return controller
     }
@@ -76,7 +77,7 @@ import TTYrantKit
 
         controller.closeActivePane()
         #expect(controller.activePane === first)
-        #expect(first.view.frame.width == 900, "survivor \(first.view.frame)")
+        #expect(first.view.frame.width == 900 - DockAreaView.stripWidth, "survivor \(first.view.frame)")
         close(controller)
     }
 
@@ -97,6 +98,73 @@ import TTYrantKit
         #expect(moving.count == 2)
         for pane in moving { #expect(pane.view.window === target.window) }
         close(source, target)
+    }
+
+    @Test func aWorkspaceShowsItsOwnTabsAndLeavesTheOthersRunning() throws {
+        let controller = makeWindow()
+        controller.newTab(directory: nil)
+        let first = try #require(controller.activePane)
+        let home = controller.layout.selectedWorkspace
+
+        controller.newWorkspace(directory: nil)
+        let second = try #require(controller.activePane)
+        #expect(controller.layout.workspaces.count == 2)
+        #expect(controller.layout.tabs.count == 1)
+        #expect(second.view.window === controller.window)
+        #expect(first.view.window == nil)
+        #expect(controller.busyPaneCount == 0)
+
+        controller.selectWorkspace(home)
+        #expect(controller.activePane === first)
+        #expect(controller.layout.tabs.count == 2)
+        #expect(first.view.window === controller.window)
+        #expect(second.view.window == nil)
+        #expect(controller.layout.panes.count == 3)
+        close(controller)
+    }
+
+    @Test func closingAWorkspaceEndsItsPanesAndShowsANeighbor() throws {
+        let controller = makeWindow()
+        let first = try #require(controller.activePane)
+        controller.newWorkspace(directory: nil)
+        let second = try #require(controller.layout.selected?.activePane)
+
+        controller.closeSelectedWorkspace()
+        #expect(controller.layout.workspaces.count == 1)
+        #expect(controller.activePane === first)
+        #expect(controller.pane(second) == nil)
+        #expect(first.view.window === controller.window)
+        close(controller)
+    }
+
+    @Test func aWorkspaceGoesWithItsLastTab() throws {
+        let controller = makeWindow()
+        let first = try #require(controller.activePane)
+        controller.newWorkspace(directory: nil)
+        let second = try #require(controller.layout.selected?.activePane)
+
+        controller.remove(second)
+        #expect(controller.layout.workspaces.count == 1)
+        #expect(controller.activePane === first)
+        close(controller)
+    }
+
+    @Test func theLeftDockTakesItsWidthFromTheCenter() throws {
+        var dock = TerminalWindowController.defaultLeftDock
+        dock.length = 240
+        let controller = makeWindow(leftDock: dock)
+        let pane = try #require(controller.activePane)
+        let open = 900 - DockAreaView.stripWidth - 240 - 1
+        #expect(pane.view.frame.width == open, "pane beside the dock \(pane.view.frame)")
+
+        controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
+        #expect(controller.layout.docks[.left]?.isVisible == false)
+        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth, "pane alone \(pane.view.frame)")
+
+        controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
+        #expect(pane.view.frame.width == open)
+        #expect(controller.layout.docks[.left]?.length == 240)
+        close(controller)
     }
 
     @Test func aPressInTheTitleBarStripReachesTheTab() throws {

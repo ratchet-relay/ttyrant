@@ -128,12 +128,87 @@ import Testing
         #expect(layout.selectedTab == second.id)
     }
 
+    @Test func aNewWorkspaceIsSelectedAndKeepsItsOwnTabs() {
+        let first = Tab(pane: PaneID()), second = Tab(pane: PaneID())
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        layout.insert(first)
+
+        let other = layout.addWorkspace()
+        #expect(layout.selectedWorkspace == other)
+        #expect(layout.workspaces.map(\.title) == ["Workspace 1", "Workspace 2"])
+        #expect(layout.tabs.isEmpty)
+        layout.insert(second)
+        #expect(layout.tabs.map(\.id) == [second.id])
+        #expect(layout.allTabs.map(\.id) == [first.id, second.id])
+        #expect(layout.panes.count == 2)
+
+        layout.selectWorkspaceNeighbor(offset: 1)
+        #expect(layout.selectedWorkspace == home)
+        #expect(layout.selectedTab == first.id)
+        // A tab is found, changed and selected wherever it is.
+        #expect(layout.tab(second.id) != nil)
+        layout.select(second.id)
+        #expect(layout.selectedWorkspace == other)
+    }
+
+    @Test func aWorkspaceGoesWithItsLastTabUnlessItIsTheOnlyOne() {
+        let first = Tab(pane: PaneID()), second = Tab(pane: PaneID())
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        layout.insert(first)
+        layout.addWorkspace()
+        layout.insert(second)
+
+        layout.remove(second.id)
+        #expect(layout.workspaces.map(\.id) == [home])
+        #expect(layout.selectedWorkspace == home)
+        #expect(layout.selectedTab == first.id)
+
+        layout.remove(first.id)
+        #expect(layout.workspaces.count == 1)
+        #expect(layout.allTabs.isEmpty)
+    }
+
+    @Test func workspacesAreRenamedAndRemoved() {
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        #expect(layout.removeWorkspace(home) == nil)
+
+        layout.renameWorkspace(home, to: "  api  ")
+        layout.renameWorkspace(home, to: "   ")
+        #expect(layout.workspace(home)?.title == "api")
+
+        let second = layout.addWorkspace(title: "Workspace 3")
+        let third = layout.addWorkspace()
+        #expect(layout.workspace(third)?.title == "Workspace 4")
+        #expect(layout.workspaces.map(\.id) == [home, second, third])
+
+        #expect(layout.removeWorkspace(third)?.id == third)
+        #expect(layout.selectedWorkspace == second)
+    }
+
+    @Test func aDockTogglesItsPanel() {
+        var dock = Dock()
+        dock.panels = ["workspaces", "agents"]
+        dock.toggle("workspaces")
+        #expect(dock.isVisible && dock.selectedPanel == "workspaces")
+        dock.toggle("agents")
+        #expect(dock.isVisible && dock.selectedPanel == "agents")
+        dock.toggle("agents")
+        #expect(!dock.isVisible && dock.selectedPanel == "agents")
+        dock.toggle("nothing")
+        #expect(!dock.isVisible)
+    }
+
     @Test func aLayoutSurvivesEncoding() throws {
         let a = PaneID(), b = PaneID()
         var tab = Tab(pane: a)
         tab.splitActivePane(along: .vertical, adding: b)
         var layout = WindowLayout()
         layout.insert(tab)
+        layout.addWorkspace(title: "api")
+        layout.insert(Tab(pane: PaneID()))
         layout.docks[.left] = Dock()
 
         let decoded = try JSONDecoder().decode(WindowLayout.self, from: JSONEncoder().encode(layout))

@@ -77,9 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controllers.first { $0.window === NSApp.keyWindow } ?? controllers.first { $0.window === NSApp.mainWindow }
     }
 
-    /// The pane with the keyboard, when a terminal window is the key window.
+    /// The pane with the keyboard, when a terminal has it: not while a panel
+    /// or another window does.
     private var activePane: TerminalPane? {
-        controllers.first { $0.window === NSApp.keyWindow }?.activePane
+        controllers.first { $0.window === NSApp.keyWindow }?.paneWithKeyboard
     }
 
     @discardableResult
@@ -92,7 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A window with no tabs yet, on screen.
     private func makeWindow(topLeft: NSPoint?) -> TerminalWindowController {
-        let controller = TerminalWindowController(app: self)
+        // A new window opens with the dock as the last one had it.
+        let controller = TerminalWindowController(
+            app: self, leftDock: activeController?.leftDockState ?? TerminalWindowController.defaultLeftDock)
         controllers.append(controller)
         guard let window = controller.window else { return controller }
         if let topLeft {
@@ -146,6 +149,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .nextTab: activeController?.selectTab(offset: 1)
         case .previousTab: activeController?.selectTab(offset: -1)
+        case .newWorkspace:
+            if let controller = activeController {
+                controller.newWorkspace(directory: controller.activePane?.currentDirectory)
+            } else {
+                openWindow()
+            }
+        case .nextWorkspace: activeController?.selectWorkspace(offset: 1)
+        case .previousWorkspace: activeController?.selectWorkspace(offset: -1)
+        case .renameWorkspace: activeController?.beginRenamingWorkspace()
+        case .closeWorkspace: activeController?.closeSelectedWorkspace()
+        case .toggleWorkspacesPanel:
+            activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
         case .openInFinder: activeController?.openActiveDirectoryInFinder()
@@ -230,9 +245,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newTab, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .clear]))
-        let window = menu("Window", [.focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab])
+        main.addItem(menu("View", [.toggleWorkspacesPanel]))
+        let window = menu(
+            "Window",
+            [
+                .focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab, nil,
+                .nextWorkspace, .previousWorkspace, nil, .renameWorkspace, .closeWorkspace,
+            ])
         main.addItem(window)
         NSApp.mainMenu = main
         NSApp.windowsMenu = window.submenu
