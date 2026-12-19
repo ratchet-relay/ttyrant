@@ -214,9 +214,10 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 
     struct FontSet {
         public let normal: NSFont
-        let bold: NSFont
+        // TTYrant: `bold` and `boldItalic` were `let`.
+        var bold: NSFont
         let italic: NSFont
-        let boldItalic: NSFont
+        var boldItalic: NSFont
         let baseNormal: NSFont
         let unCascadedPrimaryFaces: [CTFont]
         let cascadeSignature: UInt64
@@ -238,6 +239,13 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             self.boldItalic = resolved.boldItalic
             self.unCascadedPrimaryFaces = resolved.unCascadedPrimaryFaces
             self.cascadeSignature = resolved.cascadeSignature
+        }
+
+        // TTYrant: the next method.
+        /// Makes bold text use the regular faces.
+        mutating func dropBold () {
+            bold = normal
+            boldItalic = italic
         }
 
         // Expected by the shared rendering code
@@ -528,7 +536,20 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     /// https://gist.github.com/lukaskubanek/9a61ac71dc0db8bb04db2028f2635779
     /// https://developer.apple.com/forums/thread/663256?answerId=646653022#646653022
     public var disableFullRedrawOnAnyChanges = false
-    var fontSet: FontSet
+    // TTYrant: the observer, and the property after it.
+    var fontSet: FontSet {
+        didSet {
+            if !usesBoldFont { fontSet.dropBold() }
+        }
+    }
+
+    /// If false, text a program marks as bold is drawn in the regular font.
+    public var usesBoldFont: Bool = true {
+        didSet {
+            guard usesBoldFont != oldValue else { return }
+            applyFallbackFontsChange()
+        }
+    }
 
     /// Options used to create the `Terminal` that backs this view; set by `init(frame:font:options:)`,
     /// consumed by `setupOptions` when the view creates its terminal

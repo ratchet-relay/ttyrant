@@ -2156,6 +2156,13 @@ extension TerminalView {
         frameSignal.markDirty()
     }
 
+    // TTYrant: the next method.
+    /// Changes the cursor style a program gets back when it resets the
+    /// cursor, without changing the cursor that is showing.
+    public func setDefaultCursorStyle(_ style: CursorStyle) {
+        renderOwner.setDefaultCursorStyle(style)
+    }
+
     /// Strategy used to derive palette entries 16 through 255.
     public var ansi256PaletteStrategy: Ansi256PaletteStrategy {
         get { renderOwner.ansi256PaletteStrategy() }

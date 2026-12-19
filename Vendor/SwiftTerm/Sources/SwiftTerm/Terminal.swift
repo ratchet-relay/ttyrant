@@ -444,7 +444,10 @@ open class Terminal {
         set { _options = newValue }
     }
     private var _options: TerminalOptions
-    private let defaultCursorStyle: CursorStyle
+    // TTYrant: was `private let`, so it could not follow a changed setting.
+    /// The cursor style a program gets back when it resets the cursor
+    /// (DECSCUSR with 0 or no parameter). Starts as the style in the options.
+    public var defaultCursorStyle: CursorStyle
 
     /// Accept OSC 8 hyperlinks. Changes take effect without a terminal reset.
     /// Implicit URL and path detection remain available when this is false.

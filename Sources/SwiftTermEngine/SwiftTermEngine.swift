@@ -10,22 +10,19 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     public weak var delegate: (any TerminalEngineDelegate)?
     private let terminalView: TerminalView
     private let defaultCursorColor: NSColor
-    /// SwiftTerm has no way to draw bold text in the regular font, so when
-    /// that is asked for, bold is taken out of the program's output instead.
-    private var boldFilter: BoldFilter? = BoldFilter()
     private var cursor: TerminalCursor
     private var shellEvents: TerminalOscObservation?
 
     public var view: NSView { terminalView }
 
-    /// The cursor is asked for here, not only through `setCursor`, because SwiftTerm fixes at creation what a program
-    /// gets back when it resets the cursor.
     public init(cursor: TerminalCursor = TerminalCursor()) {
         self.cursor = cursor
         var options = TerminalOptions.default
         options.cursorStyle = Self.style(cursor)
         terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
         terminalView.caretDrawsHollowBlock = cursor.shape == .box
+        // Bold is drawn in the regular font until `setDrawsBoldText` says otherwise.
+        terminalView.usesBoldFont = false
         defaultCursorColor = terminalView.caretColor
         super.init()
         terminalView.terminalDelegate = self
@@ -45,7 +42,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
 
     public func feed(_ bytes: ArraySlice<UInt8>) {
-        terminalView.feed(byteArray: boldFilter?.filter(bytes) ?? bytes)
+        terminalView.feed(byteArray: bytes)
     }
 
     public func viewDidAttach() {
@@ -97,6 +94,8 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         guard cursor != self.cursor else { return }
         self.cursor = cursor
         terminalView.setCursorStyle(Self.style(cursor))
+        // Also what a program gets back when it resets the cursor.
+        terminalView.setDefaultCursorStyle(Self.style(cursor))
         terminalView.caretDrawsHollowBlock = cursor.shape == .box
     }
 
@@ -110,8 +109,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
 
     public func setDrawsBoldText(_ drawsBold: Bool) {
-        guard drawsBold != (boldFilter == nil) else { return }
-        boldFilter = drawsBold ? nil : BoldFilter()
+        terminalView.usesBoldFont = drawsBold
     }
 }
 

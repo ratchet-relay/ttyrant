@@ -87,7 +87,7 @@ struct AppearancePane: View {
             Section {
                 Toggle("Draw bold text in a bold font", isOn: bold)
             } footer: {
-                Text("When off, text that programs mark as bold looks like the rest. This applies to new output.")
+                Text("When off, text that programs mark as bold looks like the rest.")
             }
 
             Section("Colors") {
@@ -111,7 +111,7 @@ struct AppearancePane: View {
             } header: {
                 Text("Cursor")
             } footer: {
-                Text("A program can still set its own cursor. A terminal that is already open keeps the old one for programs that reset it.")
+                Text("A program can still set its own cursor.")
             }
 
             Section {

@@ -13,6 +13,11 @@ upstream has no public API for.
 - A block cursor can be drawn as an outline while the terminal has focus:
   `TerminalView.caretDrawsHollowBlock`. Upstream draws the outline only for a
   terminal without focus.
+- The cursor style a program gets back on a cursor reset can be changed after
+  the terminal is created: `TerminalView.setDefaultCursorStyle(_:)`, backed by
+  `Terminal.defaultCursorStyle`. Upstream fixes it at creation.
+- Bold text can be drawn in the regular font: `TerminalView.usesBoldFont`.
+  Upstream has no such switch on the Mac.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.

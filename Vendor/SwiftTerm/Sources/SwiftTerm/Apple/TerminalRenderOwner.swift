@@ -399,6 +399,14 @@ final class TerminalRenderOwner: Sendable {
         }
     }
 
+    // TTYrant: the next method.
+    func setDefaultCursorStyle(_ style: CursorStyle) {
+        guard let terminal = currentSession()?.terminal else { return }
+        terminal.terminalLock.withLock {
+            terminal.defaultCursorStyle = style
+        }
+    }
+
     func updateColorScheme(_ colorScheme: TerminalColorScheme, notify: Bool) {
         guard let terminal = currentSession()?.terminal else { return }
         terminal.terminalLock.withLock {
