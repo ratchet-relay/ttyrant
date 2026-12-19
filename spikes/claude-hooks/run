@@ -1,0 +1,5 @@
+#!/bin/bash
+# Launches the render spike with the claude shim first on PATH.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+export SPIKE_SHIM_DIR="$DIR/bin"
+cd "$DIR/../swiftterm-render" && exec swift run

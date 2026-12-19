@@ -1,0 +1,22 @@
+#!/bin/bash
+# Throwaway spike shim: finds the real claude further down PATH and runs it
+# with the spike's hooks. Set MAGIC_SHELL_NO_SHIM=1 to step aside.
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+real=""
+IFS=':' read -ra entries <<<"$PATH"
+for dir in "${entries[@]}"; do
+    [ -z "$dir" ] && continue
+    [ "$(cd "$dir" 2>/dev/null && pwd)" = "$SELF_DIR" ] && continue
+    if [ -x "$dir/claude" ]; then
+        real="$dir/claude"
+        break
+    fi
+done
+if [ -z "$real" ]; then
+    echo "claude shim: no real claude found on PATH" >&2
+    exit 127
+fi
+if [ -n "$MAGIC_SHELL_NO_SHIM" ]; then
+    exec "$real" "$@"
+fi
+exec "$real" --settings "$SELF_DIR/../settings.json" "$@"

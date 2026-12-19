@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 60, "statusMessage": "magic-shell: waiting for approval" } ] }
+    ],
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "PreToolUse": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "Notification": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "TaskCreated": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "TaskCompleted": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "/Users/wfitch/projects/ttyrant/spikes/claude-hooks/hook.sh", "timeout": 10 } ] }
+    ]
+  }
+}

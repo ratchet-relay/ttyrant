@@ -1,0 +1,20 @@
+#!/bin/bash
+# Stand-in for the one-click button: ./decide allow | deny | show
+STATE="$(cd "$(dirname "$0")" && pwd)/state"
+case "$1" in
+    allow | deny)
+        if [ ! -f "$STATE/pending" ]; then
+            echo "nothing pending" >&2
+            exit 1
+        fi
+        cat "$STATE/pending"
+        echo "$1" >"$STATE/decision"
+        ;;
+    show)
+        cat "$STATE/pending" 2>/dev/null || echo "nothing pending"
+        ;;
+    *)
+        echo "usage: decide allow|deny|show" >&2
+        exit 2
+        ;;
+esac
