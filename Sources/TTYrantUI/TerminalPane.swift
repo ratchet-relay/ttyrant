@@ -1,6 +1,7 @@
 import AppKit
 import SwiftTermEngine
 import TerminalEngine
+import TTYrantKit
 
 /// One terminal: an engine drawing the screen and the shell behind it.
 @MainActor
@@ -14,13 +15,16 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     var onExit: ((TerminalPane) -> Void)?
     var onNotification: ((_ title: String, _ body: String) -> Void)?
 
-    var view: NSView { engine.view }
+    /// The engine's view with a margin around it, in the terminal's background color.
+    let view = PaddedView()
 
-    init(directory: String?) {
+    init(directory: String?, appearance: Appearance) {
         // The one line that picks the emulator.
         engine = SwiftTermEngine()
         super.init()
         engine.delegate = self
+        view.content = engine.view
+        apply(appearance)
         start(directory: directory)
     }
 
@@ -61,6 +65,18 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     /// True while a command is running in the shell.
     var hasForegroundJob: Bool { process?.hasForegroundJob ?? false }
+
+    func apply(_ appearance: Appearance) {
+        engine.setFont(appearance.font)
+        func color(_ hex: String) -> NSColor { NSColor(hex: hex) ?? .gray }
+        engine.setColors(
+            foreground: color(appearance.foreground ?? Appearance.defaultForeground),
+            background: color(appearance.background ?? Appearance.defaultBackground),
+            cursor: appearance.cursor.flatMap(NSColor.init(hex:)),
+            palette: (appearance.palette ?? Appearance.defaultPalette).map(color))
+        engine.setDrawsBoldText(appearance.boldFont)
+        view.layer?.backgroundColor = color(appearance.background ?? Appearance.defaultBackground).cgColor
+    }
 
     func send(text: String) {
         process?.write(Array(text.utf8)[...])
@@ -105,5 +121,30 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {
         NSSound.beep()
+    }
+}
+
+/// Keeps the text off the pane's edges.
+final class PaddedView: NSView {
+    static let padding: CGFloat = 8
+
+    var content: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let content { addSubview(content) }
+            needsLayout = true
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        content?.frame = bounds.insetBy(dx: min(Self.padding, bounds.width / 2), dy: min(Self.padding, bounds.height / 2))
     }
 }

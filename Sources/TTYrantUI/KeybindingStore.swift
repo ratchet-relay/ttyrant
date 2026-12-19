@@ -1,62 +1,80 @@
-import AppKit
+import Foundation
+import Observation
 import TTYrantKit
 
-/// Loads the keybindings file and applies edits to it as they are saved.
+/// The keybindings, kept in step with their file in both directions.
 @MainActor
+@Observable
 final class KeybindingStore {
     static let fileURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/ttyrant/keybindings.json")
 
     private(set) var keybindings = Keybindings()
-    var onChange: (() -> Void)?
-
-    private var directorySource: DispatchSourceFileSystemObject?
-    private var fileSource: DispatchSourceFileSystemObject?
-    private var reloadPending = false
+    @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored private var file: WatchedFile?
 
     func start() {
-        let directory = Self.fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Editors that save by replacing the file change the directory, not the file.
-        directorySource = watch(directory.path, events: [.write])
-        reload()
+        let file = WatchedFile(url: Self.fileURL) { [weak self] data in
+            self?.set(Keybindings(userJSON: data))
+        }
+        self.file = file
+        file.start()
     }
 
-    /// Creates an empty file when there is none, so there is something to open.
     func ensureFileExists() {
-        guard !FileManager.default.fileExists(atPath: Self.fileURL.path) else { return }
-        try? Data("{\n}\n".utf8).write(to: Self.fileURL)
+        file?.ensureExists(initial: Data("{\n}\n".utf8))
     }
 
-    private func reload() {
-        reloadPending = false
-        // The file may be a new one after a save, so watch it again each time.
-        fileSource?.cancel()
-        fileSource = watch(Self.fileURL.path, events: [.write, .extend, .delete, .rename])
+    /// Changes the bindings and saves them.
+    func edit(_ change: (inout Keybindings) -> Void) {
+        var updated = keybindings
+        change(&updated)
+        guard updated != keybindings else { return }
+        file?.write(updated.encoded())
+        set(updated)
+    }
 
-        let updated = Keybindings(userJSON: try? Data(contentsOf: Self.fileURL))
+    private func set(_ updated: Keybindings) {
         guard updated != keybindings else { return }
         keybindings = updated
         onChange?()
     }
+}
 
-    private func scheduleReload() {
-        guard !reloadPending else { return }
-        reloadPending = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            MainActor.assumeIsolated { self?.reload() }
+/// The terminals' look, kept in step with the config file in both directions.
+@MainActor
+@Observable
+final class AppearanceStore {
+    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/ttyrant/config.json")
+
+    private(set) var appearance = Appearance()
+    @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored private var file: WatchedFile?
+
+    func start() {
+        let file = WatchedFile(url: Self.fileURL) { [weak self] data in
+            self?.set(Appearance(json: data))
         }
+        self.file = file
+        file.start()
     }
 
-    private func watch(_ path: String, events: DispatchSource.FileSystemEvent) -> DispatchSourceFileSystemObject? {
-        let descriptor = open(path, O_EVTONLY)
-        guard descriptor >= 0 else { return nil }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: events, queue: .main)
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.scheduleReload() }
-        }
-        source.setCancelHandler { close(descriptor) }
-        source.resume()
-        return source
+    func ensureFileExists() {
+        file?.ensureExists(initial: appearance.encoded())
+    }
+
+    func edit(_ change: (inout Appearance) -> Void) {
+        var updated = appearance
+        change(&updated)
+        guard updated != appearance else { return }
+        file?.write(updated.encoded())
+        set(updated)
+    }
+
+    private func set(_ updated: Appearance) {
+        guard updated != appearance else { return }
+        appearance = updated
+        onChange?()
     }
 }

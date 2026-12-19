@@ -34,9 +34,9 @@ import Testing
     private func chord(_ text: String) -> KeyChord { KeyChord(text)! }
 
     @Test func everyDefaultChordParsesAndIsUnique() {
-        let chords = ActionID.allCases.map { KeyChord($0.defaultChord) }
+        let chords = ActionID.allCases.compactMap(\.defaultChord).map { KeyChord($0) }
         #expect(!chords.contains(nil))
-        #expect(Set(chords).count == ActionID.allCases.count)
+        #expect(Set(chords).count == chords.count)
     }
 
     @Test func commandKClearsByDefault() {

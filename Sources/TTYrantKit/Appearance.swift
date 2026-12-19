@@ -1,0 +1,158 @@
+import Foundation
+
+/// How terminals look. A nil font family is the system monospaced font,
+/// and a nil color is the default one below.
+///
+/// The file is JSON:
+/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// and every key is optional.
+public struct Appearance: Equatable, Sendable {
+    public static let defaultFontSize = 13.0
+    public static let fontSizeRange = 6.0...72.0
+    public static let defaultForeground = "#d2d4da"
+    public static let defaultBackground = "#17191d"
+    /// The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan
+    /// and white, then the bright eight. Soft, to sit on the background above.
+    public static let defaultPalette = [
+        "#33373f", "#cf9a9a", "#9bc59d", "#cfc692", "#94aacf", "#bd9fcc", "#8cbdc3", "#d2d4da",
+        "#555b66", "#deb0b0", "#b0d6b2", "#ddd5a8", "#abbede", "#ceb5da", "#a5d0d5", "#eceef2",
+    ]
+
+    public var fontFamily: String?
+    public var fontSize = Appearance.defaultFontSize
+    /// Whether text a program marks as bold is drawn in a heavier font.
+    public var boldFont = false
+    /// Colors as `#rrggbb`.
+    public var foreground: String?
+    public var background: String?
+    public var cursor: String?
+    /// The 16 ANSI colors, when the file gives its own.
+    public var palette: [String]?
+    /// Entries of the file that were skipped, in plain words.
+    public private(set) var problems: [String] = []
+
+    public init(json: Data? = nil) {
+        guard let json, !json.isEmpty else { return }
+        guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
+            problems.append("The config file is not a JSON object; using the defaults.")
+            return
+        }
+        if let font = object["font"] as? [String: Any] {
+            if let family = font["family"] as? String, !family.isEmpty { fontFamily = family }
+            if let size = font["size"] as? Double {
+                if Self.fontSizeRange.contains(size) {
+                    fontSize = size
+                } else {
+                    problems.append("font.size must be between 6 and 72.")
+                }
+            }
+            if let bold = font["bold"] as? Bool { boldFont = bold }
+        }
+        if let colors = object["colors"] as? [String: Any] {
+            foreground = color("foreground", in: colors)
+            background = color("background", in: colors)
+            cursor = color("cursor", in: colors)
+            if let ansi = colors["ansi"] {
+                let parsed = (ansi as? [String])?.compactMap { RGB(hex: $0)?.hex }
+                if let parsed, parsed.count == 16 {
+                    palette = parsed
+                } else {
+                    problems.append("colors.ansi must be a list of 16 colors such as \"#17191d\".")
+                }
+            }
+        }
+    }
+
+    private mutating func color(_ name: String, in colors: [String: Any]) -> String? {
+        guard let value = colors[name] else { return nil }
+        guard let text = value as? String, let rgb = RGB(hex: text) else {
+            problems.append("colors.\(name) must be a color such as \"#1e1e1e\".")
+            return nil
+        }
+        return rgb.hex
+    }
+
+    public func encoded() -> Data {
+        var font: [String: Any] = ["size": fontSize]
+        font["family"] = fontFamily
+        if boldFont { font["bold"] = true }
+        var colors: [String: Any] = [:]
+        colors["foreground"] = foreground
+        colors["background"] = background
+        colors["cursor"] = cursor
+        colors["ansi"] = palette
+        var object: [String: Any] = ["font": font]
+        if !colors.isEmpty { object["colors"] = colors }
+        let data = try? JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return (data ?? Data("{}".utf8)) + Data("\n".utf8)
+    }
+}
+
+/// A color as three bytes, written `#rrggbb`.
+public struct RGB: Equatable, Sendable {
+    public var red: UInt8
+    public var green: UInt8
+    public var blue: UInt8
+
+    public init(red: UInt8, green: UInt8, blue: UInt8) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public init?(hex: String) {
+        let text = hex.trimmingCharacters(in: .whitespaces)
+        let digits = text.dropFirst()
+        // UInt32 would also take a sign.
+        guard text.hasPrefix("#"), digits.count == 6, digits.allSatisfy(\.isHexDigit),
+            let value = UInt32(digits, radix: 16)
+        else { return nil }
+        self.init(red: UInt8(value >> 16), green: UInt8(value >> 8 & 0xff), blue: UInt8(value & 0xff))
+    }
+
+    public var hex: String {
+        "#" + [red, green, blue].map { byte in
+            let digits = String(byte, radix: 16)
+            return digits.count == 1 ? "0" + digits : digits
+        }.joined()
+    }
+}
+
+/// Text a binding types, as the settings window shows it: one line, with
+/// `\n`, `\t`, `\e` and `\\` standing for newline, tab, escape and a backslash.
+public enum SendText {
+    public static func escaped(_ text: String) -> String {
+        var result = ""
+        for character in text {
+            switch character {
+            case "\n": result += "\\n"
+            case "\t": result += "\\t"
+            case "\u{1b}": result += "\\e"
+            case "\\": result += "\\\\"
+            default: result.append(character)
+            }
+        }
+        return result
+    }
+
+    public static func unescaped(_ text: String) -> String {
+        var result = ""
+        var characters = text.makeIterator()
+        while let character = characters.next() {
+            guard character == "\\" else {
+                result.append(character)
+                continue
+            }
+            switch characters.next() {
+            case "n": result += "\n"
+            case "t": result += "\t"
+            case "e": result += "\u{1b}"
+            case "\\": result += "\\"
+            case let other?: result += "\\" + String(other)
+            case nil: result += "\\"
+            }
+        }
+        return result
+    }
+}

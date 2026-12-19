@@ -18,12 +18,21 @@ public enum TTYrantApp {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [TerminalWindowController] = []
     private let store = KeybindingStore()
+    private let appearanceStore = AppearanceStore()
+    private lazy var settings = SettingsWindowController(
+        keybindings: store, appearance: appearanceStore,
+        openFile: { [weak self] url in self?.openInTextEditor(url) })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
+        appearanceStore.onChange = { [weak self] in
+            guard let self else { return }
+            for controller in controllers { controller.apply(appearance) }
+        }
+        appearanceStore.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
         openWindow()
@@ -32,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // further chord for an action, have none, so they are matched here.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let chord = KeyChord(event: event) else { return event }
+            if MainActor.assumeIsolated({ ChordRecorder.shared.take(chord) }) { return nil }
             let handled = MainActor.assumeIsolated { self?.handleBindingWithoutMenuItem(chord) ?? false }
             return handled ? nil : event
         }
@@ -54,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: Windows
+
+    var appearance: Appearance { appearanceStore.appearance }
 
     private var activeController: TerminalWindowController? {
         controllers.first { $0.window === NSApp.keyWindow } ?? controllers.first { $0.window === NSApp.mainWindow }
@@ -142,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
         case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
         case .selectAll: editAction({ $0.engine.selectAll() }, otherwise: #selector(NSText.selectAll(_:)))
+        case .openSettings: settings.show()
         case .openKeybindings:
             store.ensureFileExists()
             openInTextEditor(KeybindingStore.fileURL)
@@ -209,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func rebuildMenu() {
         let main = NSMenu()
-        main.addItem(menu("TTYrant", [.openKeybindings, nil, .quit]))
+        main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newTab, nil, .splitRight, .splitDown, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .clear]))
         let window = menu("Window", [.focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab])

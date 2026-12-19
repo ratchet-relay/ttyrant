@@ -1,0 +1,43 @@
+import AppKit
+import TTYrantKit
+
+extension Appearance {
+    /// The font these settings ask for, or the system monospaced one when
+    /// the family is not installed.
+    var font: NSFont {
+        let size = CGFloat(fontSize)
+        if let fontFamily, let font = NSFont(descriptor: NSFontDescriptor().withFamily(fontFamily), size: size),
+            font.familyName == fontFamily
+        {
+            return font
+        }
+        return .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    /// The installed families a terminal can use, by name.
+    static let monospacedFamilies: [String] = {
+        let names = NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? []
+        let families = Set(names.compactMap { NSFont(name: $0, size: 12)?.familyName })
+        return families.filter { !$0.hasPrefix(".") }.sorted()
+    }()
+}
+
+extension NSColor {
+    convenience init?(hex: String) {
+        guard let rgb = RGB(hex: hex) else { return nil }
+        self.init(
+            srgbRed: CGFloat(rgb.red) / 255, green: CGFloat(rgb.green) / 255, blue: CGFloat(rgb.blue) / 255, alpha: 1)
+    }
+
+    /// `#rrggbb` in sRGB, resolved for the look the app has now.
+    @MainActor
+    var hex: String? {
+        var resolved: NSColor?
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = usingColorSpace(.sRGB)
+        }
+        guard let resolved else { return nil }
+        func byte(_ component: CGFloat) -> UInt8 { UInt8((min(max(component, 0), 1) * 255).rounded()) }
+        return RGB(red: byte(resolved.redComponent), green: byte(resolved.greenComponent), blue: byte(resolved.blueComponent)).hex
+    }
+}

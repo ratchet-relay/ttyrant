@@ -17,6 +17,11 @@ public protocol TerminalEngine: AnyObject {
     func copySelection()
     func paste()
     func selectAll()
+    func setFont(_ font: NSFont)
+    /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.
+    func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor])
+    /// Whether text a program marks as bold is drawn in a heavier font.
+    func setDrawsBoldText(_ drawsBold: Bool)
 }
 
 @MainActor

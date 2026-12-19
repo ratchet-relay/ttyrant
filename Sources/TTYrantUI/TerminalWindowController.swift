@@ -63,6 +63,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func pane(_ id: PaneID) -> TerminalPane? { panes[id] }
 
+    func apply(_ appearance: Appearance) {
+        for pane in panes.values { pane.apply(appearance) }
+    }
+
     /// Panes that are running a command right now.
     var busyPaneCount: Int { busyCount(in: layout.panes) }
 
@@ -72,7 +76,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func makePane(directory: String?) -> PaneID {
         let id = PaneID()
-        let pane = TerminalPane(directory: directory)
+        let pane = TerminalPane(directory: directory, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
         return id
@@ -121,7 +125,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func focusActivePane() {
         guard let pane = activePane else { return }
-        window?.makeFirstResponder(pane.view)
+        window?.makeFirstResponder(pane.engine.view)
     }
 
     /// Follows the keyboard: the pane that takes it becomes its tab's active pane.

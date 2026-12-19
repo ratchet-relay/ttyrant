@@ -83,4 +83,24 @@ public struct KeyChord: Hashable, Sendable, CustomStringConvertible {
         parts.append(key)
         return parts.joined(separator: "+")
     }
+
+    private static let keySymbols = [
+        "enter": "↩", "tab": "⇥", "space": "Space", "escape": "⎋", "delete": "⌫",
+        "up": "↑", "down": "↓", "left": "←", "right": "→",
+    ]
+
+    /// The chord as the menus draw it, such as `⇧⌘D`.
+    public var displayString: String {
+        var text = ""
+        if modifiers.contains(.control) { text += "⌃" }
+        if modifiers.contains(.option) { text += "⌥" }
+        if modifiers.contains(.shift) { text += "⇧" }
+        if modifiers.contains(.command) { text += "⌘" }
+        return text + (Self.keySymbols[key] ?? key.uppercased())
+    }
+
+    /// False for a chord that would swallow ordinary typing if it were bound.
+    public var isSafeToBind: Bool {
+        !modifiers.isDisjoint(with: [.command, .control, .option]) || Self.functionKeyNumber(key) != nil
+    }
 }

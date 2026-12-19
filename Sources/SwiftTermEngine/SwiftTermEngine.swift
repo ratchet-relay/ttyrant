@@ -9,17 +9,24 @@ import TerminalEngine
 public final class SwiftTermEngine: NSObject, TerminalEngine {
     public weak var delegate: (any TerminalEngineDelegate)?
     private let terminalView: TerminalView
+    private let defaultCursorColor: NSColor
+    /// SwiftTerm has no way to draw bold text in the regular font, so when
+    /// that is asked for, bold is taken out of the program's output instead.
+    private var boldFilter: BoldFilter? = BoldFilter()
 
     public var view: NSView { terminalView }
 
     public override init() {
         terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil)
+        defaultCursorColor = terminalView.caretColor
         super.init()
         terminalView.terminalDelegate = self
+        // Bold changes the weight, when it is drawn at all, never the color.
+        terminalView.useBrightColors = false
     }
 
     public func feed(_ bytes: ArraySlice<UInt8>) {
-        terminalView.feed(byteArray: bytes)
+        terminalView.feed(byteArray: boldFilter?.filter(bytes) ?? bytes)
     }
 
     public func viewDidAttach() {
@@ -48,6 +55,28 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     public func copySelection() { terminalView.copy(self) }
     public func paste() { terminalView.paste(self) }
     public func selectAll() { terminalView.selectAll() }
+
+    public func setFont(_ font: NSFont) {
+        guard font != terminalView.font else { return }
+        terminalView.font = font
+    }
+
+    public func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor]) {
+        terminalView.nativeForegroundColor = foreground
+        terminalView.nativeBackgroundColor = background
+        terminalView.caretColor = cursor ?? defaultCursorColor
+        let colors = palette.compactMap { $0.usingColorSpace(.sRGB) }.map { color in
+            SwiftTerm.Color(
+                red8: UInt16(color.redComponent * 255 + 0.5), green8: UInt16(color.greenComponent * 255 + 0.5),
+                blue8: UInt16(color.blueComponent * 255 + 0.5))
+        }
+        if colors.count == 16 { terminalView.installColors(colors) }
+    }
+
+    public func setDrawsBoldText(_ drawsBold: Bool) {
+        guard drawsBold != (boldFilter == nil) else { return }
+        boldFilter = drawsBold ? nil : BoldFilter()
+    }
 }
 
 extension SwiftTermEngine: TerminalViewDelegate {

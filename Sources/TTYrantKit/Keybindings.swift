@@ -16,6 +16,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case copy = "terminal.copy"
     case paste = "terminal.paste"
     case selectAll = "terminal.selectAll"
+    case openSettings = "app.openSettings"
     case openKeybindings = "app.openKeybindings"
     case quit = "app.quit"
 
@@ -34,12 +35,13 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .copy: "Copy"
         case .paste: "Paste"
         case .selectAll: "Select All"
+        case .openSettings: "Settings…"
         case .openKeybindings: "Open Keybindings File"
         case .quit: "Quit TTYrant"
         }
     }
 
-    public var defaultChord: String {
+    public var defaultChord: String? {
         switch self {
         case .newWindow: "cmd+n"
         case .newTab: "cmd+t"
@@ -54,15 +56,32 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .copy: "cmd+c"
         case .paste: "cmd+v"
         case .selectAll: "cmd+a"
-        case .openKeybindings: "cmd+,"
+        case .openSettings: "cmd+,"
+        case .openKeybindings: nil
         case .quit: "cmd+q"
         }
     }
 }
 
+extension ActionID {
+    /// The actions in the order and groups the settings window lists them.
+    public static let groups: [(title: String, actions: [ActionID])] = [
+        ("App", [.openSettings, .openKeybindings, .quit]),
+        ("Shell", [.newWindow, .newTab, .splitRight, .splitDown, .closePane]),
+        ("Edit", [.copy, .paste, .selectAll, .clear]),
+        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab]),
+    ]
+}
+
 public enum BindingTarget: Equatable, Sendable {
     case action(ActionID)
     case sendText(String)
+}
+
+/// One entry of the user's file: a chord bound to something, or taken away.
+public enum UserBinding: Equatable, Sendable {
+    case bind(BindingTarget)
+    case unbind
 }
 
 /// The defaults with the user's file applied on top.
@@ -71,16 +90,23 @@ public enum BindingTarget: Equatable, Sendable {
 /// `"cmd+k": "terminal.clear"` runs an action, `"cmd+shift+l": {"send": "ls -la\n"}`
 /// types text into the focused pane, and `"cmd+w": null` removes a binding.
 public struct Keybindings: Equatable, Sendable {
+    public static let defaults: [KeyChord: ActionID] = {
+        var defaults: [KeyChord: ActionID] = [:]
+        for action in ActionID.allCases {
+            if let chord = action.defaultChord.flatMap(KeyChord.init) { defaults[chord] = action }
+        }
+        return defaults
+    }()
+
+    /// What the user's file says, entry by entry.
+    public private(set) var userEntries: [KeyChord: UserBinding] = [:]
+    /// The defaults with `userEntries` applied.
     public private(set) var bindings: [KeyChord: BindingTarget] = [:]
     /// Entries of the user's file that were skipped, in plain words.
     public private(set) var problems: [String] = []
 
     public init(userJSON: Data? = nil) {
-        for action in ActionID.allCases {
-            if let chord = KeyChord(action.defaultChord) {
-                bindings[chord] = .action(action)
-            }
-        }
+        defer { rebuild() }
         guard let userJSON, !userJSON.isEmpty else { return }
 
         guard let object = try? JSONSerialization.jsonObject(with: userJSON) as? [String: Any] else {
@@ -93,26 +119,113 @@ public struct Keybindings: Equatable, Sendable {
                 continue
             }
             if value is NSNull {
-                bindings[chord] = nil
+                userEntries[chord] = .unbind
             } else if let name = value as? String {
                 if let action = ActionID(rawValue: name) {
-                    bindings[chord] = .action(action)
+                    userEntries[chord] = .bind(.action(action))
                 } else {
                     problems.append("\"\(text)\": there is no action named \"\(name)\".")
                 }
             } else if let dictionary = value as? [String: Any], let send = dictionary["send"] as? String {
-                bindings[chord] = .sendText(send)
+                userEntries[chord] = .bind(.sendText(send))
             } else {
                 problems.append("\"\(text)\": expected an action name, {\"send\": \"text\"} or null.")
             }
         }
     }
 
+    private mutating func rebuild() {
+        bindings = Self.defaults.mapValues { .action($0) }
+        for (chord, entry) in userEntries {
+            switch entry {
+            case .bind(let target): bindings[chord] = target
+            case .unbind: bindings[chord] = nil
+            }
+        }
+    }
+
     /// The chord shown beside an action in the menus. With several, the shortest wins.
     public func chord(for action: ActionID) -> KeyChord? {
+        chords(for: action).first
+    }
+
+    /// Every chord that runs an action, the shortest first.
+    public func chords(for action: ActionID) -> [KeyChord] {
         bindings
             .filter { $0.value == .action(action) }
             .map(\.key)
-            .min { ($0.description.count, $0.description) < ($1.description.count, $1.description) }
+            .sorted { ($0.description.count, $0.description) < ($1.description.count, $1.description) }
+    }
+
+    /// The chords that type text, in a stable order.
+    public var sendBindings: [(chord: KeyChord, text: String)] {
+        bindings
+            .compactMap { chord, target in
+                if case .sendText(let text) = target { (chord, text) } else { nil }
+            }
+            .sorted { $0.chord.description < $1.chord.description }
+    }
+
+    public func isDefault(_ action: ActionID) -> Bool {
+        chords(for: action) == [action.defaultChord.flatMap(KeyChord.init)].compactMap { $0 }
+    }
+
+    // MARK: Editing
+
+    /// Makes `chord` the one chord of an action, taking it from whatever had
+    /// it. Nil leaves the action with no chord.
+    public mutating func setChord(_ chord: KeyChord?, for action: ActionID) {
+        for existing in chords(for: action) { clear(existing) }
+        if let chord { put(.action(action), at: chord) }
+        rebuild()
+    }
+
+    /// Gives an action its default chord back, taking it from whatever has it now.
+    public mutating func reset(_ action: ActionID) {
+        for existing in chords(for: action) { clear(existing) }
+        if let chord = action.defaultChord.flatMap(KeyChord.init) { userEntries[chord] = nil }
+        rebuild()
+    }
+
+    public mutating func setSendText(_ text: String, for chord: KeyChord) {
+        put(.sendText(text), at: chord)
+        rebuild()
+    }
+
+    public mutating func removeBinding(_ chord: KeyChord) {
+        clear(chord)
+        rebuild()
+    }
+
+    public mutating func resetAll() {
+        userEntries = [:]
+        rebuild()
+    }
+
+    private mutating func clear(_ chord: KeyChord) {
+        userEntries[chord] = Self.defaults[chord] == nil ? nil : .unbind
+    }
+
+    private mutating func put(_ target: BindingTarget, at chord: KeyChord) {
+        if case .action(let action) = target, Self.defaults[chord] == action {
+            userEntries[chord] = nil
+        } else {
+            userEntries[chord] = .bind(target)
+        }
+    }
+
+    /// The user's file for these bindings: only what differs from the defaults.
+    public func encoded() -> Data {
+        var object: [String: Any] = [:]
+        for (chord, entry) in userEntries {
+            switch entry {
+            case .unbind: object[chord.description] = NSNull()
+            case .bind(.action(let action)): object[chord.description] = action.rawValue
+            case .bind(.sendText(let text)): object[chord.description] = ["send": text]
+            }
+        }
+        let data = try? JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return (data ?? Data("{}".utf8)) + Data("\n".utf8)
     }
 }
