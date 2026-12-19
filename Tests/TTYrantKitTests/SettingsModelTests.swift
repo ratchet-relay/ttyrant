@@ -162,6 +162,17 @@ import Testing
         #expect(short.problems.count == 1)
     }
 
+    @Test func theCursorBlinksUnlessTheFileSaysOtherwise() {
+        var appearance = Appearance()
+        #expect(appearance.cursorBlinks)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("blink"))
+
+        appearance.cursorBlinks = false
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        #expect(!Appearance(json: Data(#"{"cursor": {"blink": false}}"#.utf8)).cursorBlinks)
+        #expect(Appearance(json: Data(#"{"cursor": {"blink": "no"}}"#.utf8)).cursorBlinks)
+    }
+
     @Test func hexColors() {
         #expect(RGB(hex: "#0a10ff") == RGB(red: 10, green: 16, blue: 255))
         #expect(RGB(red: 10, green: 16, blue: 255).hex == "#0a10ff")

@@ -4,7 +4,7 @@ import Foundation
 /// and a nil color is the default one below.
 ///
 /// The file is JSON:
-/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -22,6 +22,9 @@ public struct Appearance: Equatable, Sendable {
     public var fontSize = Appearance.defaultFontSize
     /// Whether text a program marks as bold is drawn in a heavier font.
     public var boldFont = false
+    /// Whether the cursor blinks or stays solid. A program can still ask
+    /// for its own cursor; this is what it gets otherwise.
+    public var cursorBlinks = true
     /// Colors as `#rrggbb`.
     public var foreground: String?
     public var background: String?
@@ -47,6 +50,9 @@ public struct Appearance: Equatable, Sendable {
                 }
             }
             if let bold = font["bold"] as? Bool { boldFont = bold }
+        }
+        if let cursor = object["cursor"] as? [String: Any], let blink = cursor["blink"] as? Bool {
+            cursorBlinks = blink
         }
         if let colors = object["colors"] as? [String: Any] {
             foreground = color("foreground", in: colors)
@@ -82,6 +88,7 @@ public struct Appearance: Equatable, Sendable {
         colors["cursor"] = cursor
         colors["ansi"] = palette
         var object: [String: Any] = ["font": font]
+        if !cursorBlinks { object["cursor"] = ["blink": false] }
         if !colors.isEmpty { object["colors"] = colors }
         let data = try? JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])

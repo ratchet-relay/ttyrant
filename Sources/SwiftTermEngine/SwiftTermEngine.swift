@@ -13,12 +13,19 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     /// SwiftTerm has no way to draw bold text in the regular font, so when
     /// that is asked for, bold is taken out of the program's output instead.
     private var boldFilter: BoldFilter? = BoldFilter()
+    private var cursorBlinks: Bool
     private var shellEvents: TerminalOscObservation?
 
     public var view: NSView { terminalView }
 
-    public override init() {
-        terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil)
+    /// The cursor's kind is asked for here, not only through
+    /// `setCursorBlinks`, because SwiftTerm fixes at creation what a program
+    /// gets back when it resets the cursor.
+    public init(cursorBlinks: Bool = true) {
+        self.cursorBlinks = cursorBlinks
+        var options = TerminalOptions.default
+        options.cursorStyle = cursorBlinks ? .blinkBlock : .steadyBlock
+        terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
         defaultCursorColor = terminalView.caretColor
         super.init()
         terminalView.terminalDelegate = self
@@ -83,6 +90,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
                 blue8: UInt16(color.blueComponent * 255 + 0.5))
         }
         if colors.count == 16 { terminalView.installColors(colors) }
+    }
+
+    public func setCursorBlinks(_ blinks: Bool) {
+        // Only on a change, so a cursor a program picked is left alone.
+        guard blinks != cursorBlinks else { return }
+        cursorBlinks = blinks
+        terminalView.setCursorStyle(blinks ? .blinkBlock : .steadyBlock)
     }
 
     public func setDrawsBoldText(_ drawsBold: Bool) {

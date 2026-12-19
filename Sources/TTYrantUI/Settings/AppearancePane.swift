@@ -14,6 +14,10 @@ struct AppearancePane: View {
         Binding(get: { appearance.boldFont }, set: { bold in store.edit { $0.boldFont = bold } })
     }
 
+    private var blinks: Binding<Bool> {
+        Binding(get: { appearance.cursorBlinks }, set: { blinks in store.edit { $0.cursorBlinks = blinks } })
+    }
+
     private var family: Binding<String?> {
         Binding(get: { appearance.fontFamily }, set: { family in store.edit { $0.fontFamily = family } })
     }
@@ -85,7 +89,17 @@ struct AppearancePane: View {
             Section("Colors") {
                 ColorPicker("Text", selection: color(\.foreground, Self.defaultForeground), supportsOpacity: false)
                 ColorPicker("Background", selection: color(\.background, Self.defaultBackground), supportsOpacity: false)
-                ColorPicker("Cursor", selection: color(\.cursor, .selectedControlColor), supportsOpacity: false)
+            }
+
+            Section {
+                Picker("Cursor", selection: blinks) {
+                    Text("Blinking").tag(true)
+                    Text("Solid").tag(false)
+                }
+                .pickerStyle(.segmented)
+                ColorPicker("Color", selection: color(\.cursor, .selectedControlColor), supportsOpacity: false)
+            } footer: {
+                Text("A program can still set its own cursor. A terminal that is already open keeps the old kind for programs that reset it.")
             }
 
             Section {
