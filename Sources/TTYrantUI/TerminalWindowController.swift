@@ -115,6 +115,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
+        gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         git.onChange = { [weak self] in self?.showGitStatus() }
 
@@ -472,11 +473,58 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.show(directory: directory)
         // Git is asked in the background about wherever the active pane is.
         git.track(directory: directory)
+        countWorktreePanes()
     }
 
     private func showGitStatus() {
         gitModel.status = git.status
         statusBar.show(branch: git.status?.headName)
+        countWorktreePanes()
+    }
+
+    // MARK: Worktrees
+
+    /// The window's panes that are in a working tree of the repository on
+    /// show, in the order the workspaces and tabs have them.
+    private func panes(inWorktree path: String) -> [PaneID] {
+        let paths = git.status?.worktrees.map(\.path) ?? [path]
+        return layout.panes.filter { id in
+            guard let directory = panes[id]?.currentDirectory else { return false }
+            return GitWorktree.path(holding: directory, among: paths) == path
+        }
+    }
+
+    private func countWorktreePanes() {
+        var counts: [String: Int] = [:]
+        for worktree in git.status?.worktrees ?? [] {
+            let count = panes(inWorktree: worktree.path).count
+            if count > 0 { counts[worktree.path] = count }
+        }
+        if gitModel.paneCounts != counts { gitModel.paneCounts = counts }
+    }
+
+    /// Goes to a working tree: to a pane that is already in it, or else to
+    /// a new workspace there, named after its branch.
+    func openWorktree(_ path: String) {
+        let there = panes(inWorktree: path)
+        if let active = layout.selected?.activePane, there.contains(active) {
+            focusActivePane()
+            return
+        }
+        if let id = there.first, let tab = layout.tab(containing: id) {
+            layout.select(tab.id)
+            layout.update(tab.id) { $0.activate(id) }
+            refresh()
+            return
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            NSSound.beep()
+            return
+        }
+        let title = git.status?.worktrees.first { $0.path == path }?.name
+        layout.addWorkspace(title: title)
+        newTab(directory: path)
     }
 
     // MARK: TabBarDelegate

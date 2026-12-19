@@ -42,6 +42,60 @@ public struct GitFile: Equatable, Sendable {
     public var isUntracked: Bool { unstaged == .untracked }
 }
 
+/// One working tree of a repository: the main one, or one added with
+/// `git worktree add`.
+public struct GitWorktree: Equatable, Sendable {
+    public var path: String
+    /// The branch checked out there, or nil with a detached HEAD.
+    public var branch: String?
+    public var commit: String?
+    public var isBare = false
+    public var isLocked = false
+    /// True when its directory is gone and git would prune it.
+    public var isPrunable = false
+
+    public init(path: String) { self.path = path }
+
+    /// What to call it: the branch, a short commit id, or its directory.
+    public var name: String {
+        if let branch { return branch }
+        if let commit { return String(commit.prefix(7)) }
+        return (path as NSString).lastPathComponent
+    }
+
+    /// Reads the output of `git worktree list --porcelain -z`.
+    public static func list(_ data: Data) -> [GitWorktree] {
+        var result: [GitWorktree] = []
+        for field in data.split(separator: 0).map({ String(decoding: $0, as: UTF8.self) }) {
+            let parts = field.split(separator: " ", maxSplits: 1)
+            guard let label = parts.first else { continue }
+            let value = parts.count > 1 ? String(parts[1]) : ""
+            if label == "worktree" {
+                result.append(GitWorktree(path: value))
+                continue
+            }
+            guard !result.isEmpty else { continue }
+            switch label {
+            case "HEAD": result[result.count - 1].commit = value
+            case "branch":
+                let prefix = "refs/heads/"
+                result[result.count - 1].branch = value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : value
+            case "bare": result[result.count - 1].isBare = true
+            case "locked": result[result.count - 1].isLocked = true
+            case "prunable": result[result.count - 1].isPrunable = true
+            default: break
+            }
+        }
+        return result
+    }
+
+    /// The path of the working tree a directory is in: the deepest one, as
+    /// a working tree may lie inside another.
+    public static func path(holding directory: String, among paths: [String]) -> String? {
+        paths.filter { (directory + "/").hasPrefix($0 + "/") }.max { $0.count < $1.count }
+    }
+}
+
 /// A repository as `git status` sees it: where HEAD is and what has changed.
 public struct GitStatus: Equatable, Sendable {
     /// The top of the working tree.
@@ -58,6 +112,8 @@ public struct GitStatus: Equatable, Sendable {
     public var behind = 0
     public var stashes = 0
     public var files: [GitFile] = []
+    /// Every working tree of the repository that has files, the main one first.
+    public var worktrees: [GitWorktree] = []
 
     public var conflicts: [GitFile] { files.filter(\.isConflicted) }
     public var stagedFiles: [GitFile] { files.filter { $0.staged != nil } }
@@ -196,6 +252,9 @@ extension GitStatus {
             stagedNumstat: Git.run(["diff", "--cached", "--numstat", "-z"], in: root) ?? Data())
         for path in paths.dropFirst() where !(path + "/").hasPrefix(root + "/") && !status.gitDirectories.contains(path) {
             status.gitDirectories.append(path)
+        }
+        if let listed = Git.run(["worktree", "list", "--porcelain", "-z"], in: root) {
+            status.worktrees = GitWorktree.list(listed).filter { !$0.isBare }
         }
         return status
     }

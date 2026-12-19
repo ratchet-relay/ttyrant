@@ -9,9 +9,13 @@ import TTYrantKit
 @Observable
 final class GitPanelModel {
     var status: GitStatus?
+    /// How many of the window's panes are in each working tree, by its path.
+    var paneCounts: [String: Int] = [:]
     var font = NSFont.systemFont(ofSize: 13)
 
     @ObservationIgnored var onRefresh: () -> Void = {}
+    /// Called with a working tree's path when its row is clicked.
+    @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
     /// Called by the header's button that puts the panel away.
     @ObservationIgnored var onHide: () -> Void = {}
 }
@@ -48,11 +52,20 @@ struct GitPanelView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         GitHeadRow(status: status)
-                            .padding(.bottom, 6)
+                        if status.worktrees.count > 1 {
+                            heading("Worktrees", status.worktrees.count)
+                            ForEach(status.worktrees, id: \.path) { worktree in
+                                GitWorktreeRow(
+                                    worktree: worktree, isCurrent: worktree.path == status.root,
+                                    paneCount: model.paneCounts[worktree.path] ?? 0,
+                                    open: { model.onOpenWorktree(worktree.path) })
+                            }
+                        }
                         if status.files.isEmpty {
                             Text("Nothing to commit")
                                 .foregroundStyle(Color(white: 0.5))
                                 .padding(.horizontal, 8)
+                                .padding(.top, 6)
                         }
                         section("Conflicts", status.conflicts, staged: false, root: status.root)
                         section("Staged", status.stagedFiles, staged: true, root: status.root)
@@ -78,21 +91,89 @@ struct GitPanelView: View {
     @ViewBuilder
     private func section(_ title: String, _ files: [GitFile], staged: Bool, root: String) -> some View {
         if !files.isEmpty {
-            HStack(spacing: 6) {
-                Text(title)
-                Text("\(files.count)").monospacedDigit()
-            }
-            .font(font.weight(.semibold))
-            .foregroundStyle(Color(white: 0.5))
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-            .frame(height: 30, alignment: .bottomLeading)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            heading(title, files.count)
             ForEach(files, id: \.path) { file in
                 GitFileRow(file: file, staged: staged, root: root)
             }
         }
+    }
+}
+
+extension GitPanelView {
+    private func heading(_ title: String, _ count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Text("\(count)").monospacedDigit()
+        }
+        .font(font.weight(.semibold))
+        .foregroundStyle(Color(white: 0.5))
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .frame(height: 30, alignment: .bottomLeading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// One working tree of the repository. A click goes to a pane that is in
+/// it, or opens a workspace there.
+private struct GitWorktreeRow: View {
+    let worktree: GitWorktree
+    /// Whether the active pane is in this one.
+    let isCurrent: Bool
+    let paneCount: Int
+    let open: () -> Void
+    @State private var isHovered = false
+
+    private var folder: String { (worktree.path as NSString).lastPathComponent }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(worktree.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(1)
+            Text(worktree.isPrunable ? "missing" : folder)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .foregroundStyle(Color(white: 0.5))
+            Spacer(minLength: 4)
+            if paneCount > 0 {
+                Text("\(paneCount)")
+                    .monospacedDigit()
+                    .fixedSize()
+                    .foregroundStyle(Color(white: 0.5))
+                    .help(paneCount == 1 ? "1 pane here" : "\(paneCount) panes here")
+            }
+        }
+        .foregroundStyle(Color(white: worktree.isPrunable ? 0.5 : isCurrent ? 0.95 : 0.82))
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(
+                    isCurrent
+                        ? Color.accentColor.opacity(0.35)
+                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(perform: open)
+        .help(worktree.path)
+        .contextMenu {
+            Button(paneCount > 0 ? "Show" : "Open in New Workspace", action: open)
+                .disabled(worktree.isPrunable)
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: worktree.path)])
+            }
+            .disabled(worktree.isPrunable)
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(worktree.path, forType: .string)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
     }
 }
 

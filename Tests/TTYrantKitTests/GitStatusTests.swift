@@ -87,6 +87,55 @@ import Testing
         #expect(status.files[2].stagedLines == GitLines(added: 2, deleted: 3))
     }
 
+    @Test func listsWorktreesWithTheirBranches() {
+        let listed = GitWorktree.list(
+            Data(
+                [
+                    "worktree /work/ttyrant", "HEAD 449bce3d1f0a4b2c8e7f6a5d4c3b2a1908f7e6d5", "branch refs/heads/main", "",
+                    "worktree /work/ttyrant-git panel", "HEAD 1111111d1f0a4b2c8e7f6a5d4c3b2a1908f7e6d5",
+                    "branch refs/heads/feature/git-panel", "locked needed", "",
+                    "worktree /work/ttyrant-old", "HEAD 2222222d1f0a4b2c8e7f6a5d4c3b2a1908f7e6d5", "detached",
+                    "prunable gitdir file points to non-existent location", "",
+                ].map { $0 + "\0" }.joined().utf8))
+        #expect(listed.map(\.path) == ["/work/ttyrant", "/work/ttyrant-git panel", "/work/ttyrant-old"])
+        #expect(listed.map(\.name) == ["main", "feature/git-panel", "2222222"])
+        #expect(listed.map(\.isLocked) == [false, true, false])
+        #expect(listed.map(\.isPrunable) == [false, false, true])
+    }
+
+    @Test func aDirectoryBelongsToTheDeepestWorktreeHoldingIt() {
+        let paths = ["/work/ttyrant", "/work/ttyrant-b12", "/work/ttyrant/.worktrees/inner"]
+        #expect(GitWorktree.path(holding: "/work/ttyrant/Sources", among: paths) == "/work/ttyrant")
+        #expect(GitWorktree.path(holding: "/work/ttyrant-b12", among: paths) == "/work/ttyrant-b12")
+        #expect(
+            GitWorktree.path(holding: "/work/ttyrant/.worktrees/inner/x", among: paths)
+                == "/work/ttyrant/.worktrees/inner")
+        #expect(GitWorktree.path(holding: "/elsewhere", among: paths) == nil)
+    }
+
+    @Test func aLinkedWorktreeKnowsItsSiblingsAndItsGitDirectories() throws {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-worktree-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: made) }
+        // Git names real paths; the temporary directory is behind a link.
+        let base = try #require(realpath(made.path, nil).map { String(cString: $0) })
+        let repo = base + "/repo", linked = base + "/repo-side"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        try #require(Git.run(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        try #require(Git.run(identity + ["commit", "--quiet", "--allow-empty", "-m", "first"], in: repo) != nil)
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "side", linked], in: repo) != nil)
+
+        let status = try #require(GitStatus.load(directory: linked))
+        #expect(status.root == linked)
+        #expect(status.branch == "side")
+        #expect(status.worktrees.map(\.path) == [repo, linked])
+        #expect(status.worktrees.map(\.name) == ["trunk", "side"])
+        // Its commits land in the main repository's git directory.
+        #expect(status.gitDirectories.contains(repo + "/.git"))
+        #expect(GitStatus.load(directory: repo)?.worktrees.count == 2)
+    }
+
     @Test func loadsARealRepositoryAndNothingOutsideOne() throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-git-\(UUID().uuidString)").resolvingSymlinksInPath()
