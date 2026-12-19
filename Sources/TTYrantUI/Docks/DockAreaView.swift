@@ -22,7 +22,7 @@ struct DockPanel {
 final class DockAreaView: NSView {
     static let stripWidth: CGFloat = 40
     /// The frame left showing between two islands and at the window's edges.
-    static let gap: CGFloat = 3
+    static let gap: CGFloat = 5
     static let islandRadius: CGFloat = 10
     static let minimumDockWidth: CGFloat = 140
     static let minimumCenterWidth: CGFloat = 200

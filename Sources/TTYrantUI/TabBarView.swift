@@ -23,7 +23,7 @@ protocol TabBarDelegate: AnyObject {
 /// to drop on another window's bar or anywhere else for a window of its own.
 @MainActor
 final class TabBarView: NSView {
-    static let height: CGFloat = 42
+    static let height: CGFloat = 44
     /// Room for the window's close, minimize and zoom buttons.
     private static let leadingInset: CGFloat = 78
     private static let maximumTabWidth: CGFloat = 240
@@ -32,7 +32,7 @@ final class TabBarView: NSView {
     /// into a strip of its own color along the bottom of the bar.
     static let barColor = NSColor(srgbRed: 0.118, green: 0.122, blue: 0.133, alpha: 1)
     static let tabColor = NSColor(srgbRed: 0.208, green: 0.212, blue: 0.227, alpha: 1)
-    static let stripHeight: CGFloat = 3
+    static let stripHeight: CGFloat = 5
     /// The gap between the top of the window and the top of a tab.
     static let topGap: CGFloat = 5
     /// How far below the top of the window the middle of a tab is.
