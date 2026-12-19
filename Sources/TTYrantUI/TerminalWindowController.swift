@@ -144,6 +144,25 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.selected.flatMap { panes[$0.activePane] }
     }
 
+    /// The active pane's id, as the hooks and the agents name it.
+    var activePaneName: String? { layout.selected?.activePane.rawValue.uuidString }
+
+    /// The user is looking at the active pane, if this window is in front:
+    /// its agent need not call for them.
+    func markActivePaneSeen() {
+        guard NSApp.isActive, window?.isKeyWindow == true, let name = activePaneName,
+            app?.agents.roster[name]?.needsAttention == true
+        else { return }
+        AgentNotifier.shared.clear(pane: name)
+        app?.agents.seen(pane: name)
+    }
+
+    /// The agents that call for the user changed: the tabs, the workspaces
+    /// and the strip say which.
+    func agentsChanged() {
+        updateTitles()
+    }
+
     /// The active pane, when the keyboard is in it and not in a panel.
     var paneWithKeyboard: TerminalPane? {
         guard let pane = activePane, let responder = window?.firstResponder as? NSView,
@@ -469,16 +488,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func updateTitles() {
-        let items = layout.tabs.map { TabBarItem(id: $0.id, title: panes[$0.activePane]?.title ?? "Shell") }
+        let calling = app?.agents.roster.needingAttention ?? []
+        func calls(_ tab: Tab) -> Bool { tab.panes.contains { calling.contains($0.rawValue.uuidString) } }
+        let items = layout.tabs.map {
+            TabBarItem(id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", needsAttention: calls($0))
+        }
         tabBar.update(items: items, selected: layout.selectedTab)
+        area.setBadge(calling.count, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
         updateStatusBar()
         updateWorkspaces()
     }
 
     private func updateWorkspaces() {
+        let calling = app?.agents.roster.needingAttention ?? []
         let items = layout.workspaces.map {
-            WorkspacesPanelModel.Item(id: $0.id, title: $0.title, tabCount: $0.tabs.count)
+            WorkspacesPanelModel.Item(
+                id: $0.id, title: $0.title, tabCount: $0.tabs.count,
+                needsAttention: $0.tabs.contains { $0.panes.contains { calling.contains($0.rawValue.uuidString) } })
         }
         if workspacesModel.items != items { workspacesModel.items = items }
         if workspacesModel.selected != layout.selectedWorkspace { workspacesModel.selected = layout.selectedWorkspace }
@@ -487,7 +514,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func updateStatusBar() {
         let directory = activePane?.currentDirectory
         statusBar.show(directory: directory)
-        agentsModel.activePane = layout.selected?.activePane.rawValue.uuidString
+        agentsModel.activePane = activePaneName
+        markActivePaneSeen()
         // Git is asked in the background about wherever the active pane is.
         git.track(directory: directory)
         countWorktreePanes()
@@ -604,6 +632,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func windowDidResize(_ notification: Notification) { centerWindowButtons() }
+    func windowDidBecomeKey(_ notification: Notification) { markActivePaneSeen() }
     func windowDidExitFullScreen(_ notification: Notification) { centerWindowButtons() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

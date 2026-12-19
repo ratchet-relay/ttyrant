@@ -83,6 +83,11 @@ final class DockAreaView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Puts a count on a panel's button in the strip; zero takes it off.
+    func setBadge(_ count: Int, panel: String) {
+        buttons[panel]?.badge = count
+    }
+
     /// Draws the left dock as the model has it.
     func show(_ dock: Dock) {
         self.dock = dock
@@ -156,7 +161,17 @@ private final class DockStripButton: NSView {
     private var isHovered = false {
         didSet { if isHovered != oldValue { refresh() } }
     }
+    /// A count shown at the button's top right corner; none at zero.
+    var badge = 0 {
+        didSet {
+            guard badge != oldValue else { return }
+            badgeLabel.stringValue = badge > 9 ? "9+" : "\(badge)"
+            badgeLabel.isHidden = badge == 0
+            needsLayout = true
+        }
+    }
     private let icon = NSImageView()
+    private let badgeLabel = NSTextField(labelWithString: "")
 
     init(symbol: String, title: String) {
         super.init(frame: .zero)
@@ -166,6 +181,14 @@ private final class DockStripButton: NSView {
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         addSubview(icon)
+        badgeLabel.font = .systemFont(ofSize: 9, weight: .bold)
+        badgeLabel.textColor = .black
+        badgeLabel.alignment = .center
+        badgeLabel.wantsLayer = true
+        badgeLabel.layer?.backgroundColor = TabBarView.attentionColor.cgColor
+        badgeLabel.layer?.cornerRadius = 7
+        badgeLabel.isHidden = true
+        addSubview(badgeLabel)
         toolTip = title
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -186,6 +209,8 @@ private final class DockStripButton: NSView {
     override func layout() {
         super.layout()
         icon.frame = bounds
+        let width = max(14, badgeLabel.intrinsicContentSize.width + 6)
+        badgeLabel.frame = NSRect(x: bounds.maxX - width + 4, y: bounds.maxY - 12, width: width, height: 14)
     }
 
     override func updateTrackingAreas() {

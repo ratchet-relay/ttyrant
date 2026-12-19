@@ -109,6 +109,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var contextPercent: Double?
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
+    /// Set when it comes to need the user (done, or blocked) and cleared when
+    /// the user has looked at its pane or it is working again.
+    public var needsAttention = false
 
     public init(paneID: String, since: Date) {
         self.paneID = paneID
@@ -137,8 +140,14 @@ public struct AgentRoster: Equatable, Sendable {
 
     public subscript(paneID: String) -> Agent? { agents.first { $0.paneID == paneID } }
 
-    /// The ones waiting on the user: done, or asking for a permission.
-    public var needingAttention: Int { agents.count { $0.state == .done || $0.state == .blocked } }
+    /// The panes whose agent needs the user and has not been looked at.
+    public var needingAttention: Set<String> { Set(agents.filter(\.needsAttention).map(\.paneID)) }
+
+    /// The user has looked at a pane: its agent no longer calls for them.
+    public mutating func markSeen(paneID: String) {
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[index].needsAttention = false
+    }
 
     /// Drops a pane's agent: the pane closed, or its shell is back at a prompt.
     public mutating func remove(paneID: String) {
@@ -171,6 +180,7 @@ public struct AgentRoster: Equatable, Sendable {
             if agent.state != state {
                 agent.state = state
                 agent.since = date
+                agent.needsAttention = state == .done || state == .blocked
             }
         }
 

@@ -12,6 +12,8 @@ final class WorkspacesPanelModel {
         let id: WorkspaceID
         var title: String
         var tabCount: Int
+        /// An agent in one of its panes calls for the user.
+        var needsAttention = false
     }
 
     var items: [Item] = []
@@ -109,6 +111,12 @@ private struct WorkspaceRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
+                if item.needsAttention {
+                    Circle()
+                        .fill(Color(nsColor: TabBarView.attentionColor))
+                        .frame(width: 7, height: 7)
+                        .help("An agent here is waiting on you")
+                }
                 Text("\(item.tabCount)")
                     .monospacedDigit()
                     .foregroundStyle(Color(white: 0.5))

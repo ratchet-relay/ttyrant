@@ -60,7 +60,11 @@ import Testing
         #expect(roster["pane-1"]?.state == .done)
         #expect(roster["pane-1"]?.since == start + 20)
         #expect(roster["pane-1"]?.lastMessage == "All done.")
-        #expect(roster.needingAttention == 1)
+        #expect(roster.needingAttention == ["pane-1"])
+        // Looked at: still done, no longer calling.
+        roster.markSeen(paneID: "pane-1")
+        #expect(roster.needingAttention.isEmpty)
+        #expect(roster["pane-1"]?.state == .done)
 
         // Sixty idle seconds later Claude says so; nothing new in that.
         roster.apply(try event(#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#), at: start + 80)

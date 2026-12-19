@@ -4,6 +4,8 @@ import TTYrantKit
 struct TabBarItem: Equatable {
     let id: TabID
     var title: String
+    /// An agent in one of the tab's panes calls for the user.
+    var needsAttention = false
 }
 
 @MainActor
@@ -32,6 +34,8 @@ final class TabBarView: NSView {
     /// into a strip of its own color along the bottom of the bar.
     static let barColor = NSColor(srgbRed: 0.118, green: 0.122, blue: 0.133, alpha: 1)
     static let tabColor = NSColor(srgbRed: 0.208, green: 0.212, blue: 0.227, alpha: 1)
+    /// The color of whatever says an agent calls for the user.
+    static let attentionColor = NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.26, alpha: 1)
     static let stripHeight: CGFloat = 5
     /// The gap between the top of the window and the top of a tab.
     static let topGap: CGFloat = 5
@@ -133,6 +137,7 @@ final class TabBarView: NSView {
         for item in items {
             let view = views[item.id] ?? makeItemView(item.id)
             view.title = item.title
+            view.needsAttention = item.needsAttention
             view.isSelected = item.id == selected
         }
         updateSeparators()
@@ -407,6 +412,14 @@ private final class TabItemView: NSView {
     }
 
     var isSelected = false { didSet { refresh() } }
+    /// Shows a dot before the title.
+    var needsAttention = false {
+        didSet {
+            guard needsAttention != oldValue else { return }
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
 
     var font: NSFont {
         get { label.font ?? .systemFont(ofSize: 13) }
@@ -473,13 +486,20 @@ private final class TabItemView: NSView {
         let middle = (bounds.height - Self.topInset) / 2
         closeButton.frame = NSRect(x: body.maxX - 24, y: middle - 7, width: 14, height: 14)
         let height = label.intrinsicContentSize.height
+        let dot: CGFloat = needsAttention ? 12 : 0
         label.frame = NSRect(
-            x: body.minX + 12, y: middle - height / 2, width: max(body.width - 44, 0), height: height)
+            x: body.minX + 12 + dot, y: middle - height / 2, width: max(body.width - 44 - dot, 0), height: height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let flare = Self.flare
         let top = bounds.height - Self.topInset
+        defer {
+            if needsAttention {
+                TabBarView.attentionColor.setFill()
+                NSBezierPath(ovalIn: NSRect(x: flare + 11, y: top / 2 - 3.5, width: 7, height: 7)).fill()
+            }
+        }
         if isSelected {
             // Rounded at the top, flaring out at the bottom into the strip.
             let radius = Self.cornerRadius

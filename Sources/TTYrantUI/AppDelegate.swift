@@ -46,6 +46,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Panes still work; they only lose the shell integration.
             NSLog("Could not install the shell integration: \(error)")
         }
+        agents.isWatched = { [weak self] pane in
+            guard NSApp.isActive, let self else { return false }
+            return controllers.first { $0.window?.isKeyWindow == true }?.activePaneName == pane
+        }
+        agents.onAttentionChange = { [weak self] in
+            guard let self else { return }
+            for controller in controllers { controller.agentsChanged() }
+            let count = agents.roster.needingAttention.count
+            NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
+        }
+        agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
         agents.start(socket: ShellIntegration.standard.agentSocket)
         // Open as the app was when it quit. The session files name the panes
         // of that run; the panes about to start will write their own.
@@ -149,6 +160,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     var appearance: Appearance { appearanceStore.appearance }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        controllers.first { $0.window?.isKeyWindow == true }?.markActivePaneSeen()
+    }
+
+    /// An agent has come to need the user while they look elsewhere. The
+    /// tab, the strip and the Dock icon already say so; with the app in the
+    /// background the Dock icon also hops once and a notification goes up.
+    private func announce(_ agent: Agent) {
+        guard !NSApp.isActive else { return }
+        NSApp.requestUserAttention(.informationalRequest)
+        AgentNotifier.shared.post(agent) { [weak self] pane in
+            NSApp.activate(ignoringOtherApps: true)
+            self?.reveal(pane: pane)
+        }
+    }
 
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
     func reveal(pane id: String) {
