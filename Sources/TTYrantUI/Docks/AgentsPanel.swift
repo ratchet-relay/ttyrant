@@ -148,7 +148,7 @@ private struct AgentRow: View {
                 switch agent.kind {
                 case .claude:
                     ClaudeMark(isDancing: agent.state == .working)
-                        .frame(width: 16, height: 16)
+                        .frame(width: 22, height: 14)
                         .help(agent.state == .working ? "Claude, thinking" : "Claude")
                 }
             }
@@ -192,9 +192,9 @@ private struct AgentRow: View {
     }
 }
 
-/// Claude's spark, drawn by hand: a burst of uneven rays in its orange.
-/// While the agent works it dances, a hop with a sway and a spin; otherwise
-/// it stands still and dim.
+/// Claude Code's little figure, drawn by hand from the one it prints at
+/// startup. While the agent works it dances, hopping from foot to foot with
+/// a sway; otherwise it stands still and dim.
 struct ClaudeMark: View {
     let isDancing: Bool
 
@@ -203,34 +203,50 @@ struct ClaudeMark: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isDancing)) { timeline in
             let time = isDancing ? timeline.date.timeIntervalSinceReferenceDate : 0
-            // Two hops a second; the sway takes two hops, the spin eight.
+            // Two hops a second, a step with each, and a sway every two.
             let beat = time * 2 * .pi * 2
             let hop = abs(sin(beat / 2))
-            ClaudeSpark()
-                .stroke(Self.color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                .rotationEffect(.radians(isDancing ? sin(beat / 2) * 0.45 + time * .pi / 2 : 0))
-                .scaleEffect(x: 1 + 0.12 * (1 - hop), y: 1 - 0.14 * (1 - hop), anchor: .bottom)
+            ClaudeFigure(feetIn: isDancing && Int(time * 2) % 2 == 1)
+                .fill(Self.color)
+                .rotationEffect(.radians(isDancing ? sin(beat / 4) * 0.22 : 0), anchor: .bottom)
+                .scaleEffect(x: 1 + 0.08 * (1 - hop), y: 1 - 0.1 * (1 - hop), anchor: .bottom)
                 .offset(y: isDancing ? -2.5 * hop + 1 : 0)
-                .opacity(isDancing ? 1 : 0.55)
+                .opacity(isDancing ? 1 : 0.6)
         }
     }
 }
 
-/// The rays of the spark, from near the center out to uneven lengths.
-struct ClaudeSpark: Shape {
-    /// Each ray's length, as a part of the radius.
-    private static let rays: [CGFloat] = [1, 0.78, 0.94, 0.72, 1, 0.8, 0.92, 0.74, 0.98, 0.76, 0.9, 0.7]
+/// The figure as squares on a grid: a wide head with two eyes, an arm out
+/// each side, four feet. A square is twice as tall as it is wide, as the
+/// quarter of a terminal cell it is copied from.
+struct ClaudeFigure: Shape {
+    /// Whether the feet are a step closer together.
+    var feetIn = false
+
+    private static let body = [
+        "...############...",
+        "...##.######.##...",
+        ".################.",
+        "...############...",
+    ]
+    private static let feetApart = "....#.#....#.#...."
+    private static let feetTogether = ".....#.#..#.#....."
 
     func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2 - 1
+        let rows = Self.body + [feetIn ? Self.feetTogether : Self.feetApart]
+        let columns = CGFloat(rows[0].count)
+        let unit = min(rect.width / columns, rect.height / (CGFloat(rows.count) * 2))
+        let origin = CGPoint(
+            x: rect.midX - columns * unit / 2, y: rect.midY - CGFloat(rows.count) * unit)
         var path = Path()
-        for (index, length) in Self.rays.enumerated() {
-            let angle = CGFloat(index) / CGFloat(Self.rays.count) * 2 * .pi - .pi / 2
-            let direction = CGPoint(x: cos(angle), y: sin(angle))
-            path.move(to: CGPoint(x: center.x + direction.x * radius * 0.22, y: center.y + direction.y * radius * 0.22))
-            path.addLine(
-                to: CGPoint(x: center.x + direction.x * radius * length, y: center.y + direction.y * radius * length))
+        for (row, line) in rows.enumerated() {
+            for (column, mark) in line.enumerated() where mark == "#" {
+                path.addRect(
+                    CGRect(
+                        x: origin.x + CGFloat(column) * unit, y: origin.y + CGFloat(row) * unit * 2,
+                        // A hair over, so neighbors leave no seam between them.
+                        width: unit + 0.3, height: unit * 2 + 0.3))
+            }
         }
         return path
     }
