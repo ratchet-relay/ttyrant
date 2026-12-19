@@ -28,14 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastLeftDock: Dock?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // A build started with `swift run` has no bundle to take an icon
-        // from, so it sets one. The installed app leaves its icon to the
-        // system, which draws it at the size and shape of every other.
-        if Bundle.main.bundleIdentifier == nil,
-            let icon = Bundle.module.url(forResource: "AppIcon", withExtension: "png").flatMap(NSImage.init(contentsOf:))
-        {
-            NSApp.applicationIconImage = icon
-        }
+        setDockIcon()
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
         appearanceStore.onChange = { [weak self] in
@@ -69,6 +62,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bringToFront()
         reportProblems()
+    }
+
+    /// Puts the icon in the Dock. The Dock should find the installed app's
+    /// by itself, but after the bundle is replaced it shows a blank one it
+    /// has cached; the icon the system draws for the bundle is right, shape
+    /// and size, so the app hands the Dock that. A build started with
+    /// `swift run` has no bundle and uses the drawing it carries.
+    private func setDockIcon() {
+        if Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" {
+            NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        } else if let url = Bundle.module.url(forResource: "AppIcon", withExtension: "png") {
+            NSApp.applicationIconImage = NSImage(contentsOf: url)
+        }
     }
 
     /// Makes the app the active one, in front of whatever started it. The
