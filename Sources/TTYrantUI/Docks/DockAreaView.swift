@@ -14,14 +14,26 @@ struct DockPanel {
 
 /// Everything between the tab bar and the status bar: the strip of panel
 /// buttons on the left edge, the left dock beside it when it is open, and
-/// the center, which takes the rest. The right and bottom docks are not
-/// drawn yet.
+/// the center, which takes the rest. The dock and the center are islands:
+/// rounded boxes in the terminal's color, apart from each other on the
+/// window's frame, as in IntelliJ. The right and bottom docks are not drawn
+/// yet.
 @MainActor
 final class DockAreaView: NSView {
-    static let stripWidth: CGFloat = 36
+    static let stripWidth: CGFloat = 40
+    /// The frame left showing between two islands and at the window's edges.
+    static let gap: CGFloat = 6
+    static let islandRadius: CGFloat = 10
     static let minimumDockWidth: CGFloat = 140
     static let minimumCenterWidth: CGFloat = 200
-    static let lineColor = NSColor(srgbRed: 0.075, green: 0.078, blue: 0.086, alpha: 1)
+
+    /// What the islands are filled with: the terminal's background.
+    var islandColor = NSColor.black {
+        didSet {
+            holder.layer?.backgroundColor = islandColor.cgColor
+            center.layer?.backgroundColor = islandColor.cgColor
+        }
+    }
 
     /// Where the selected tab's panes go.
     let center = NSView()
@@ -42,7 +54,12 @@ final class DockAreaView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = TabBarView.barColor.cgColor
-        holder.clipsToBounds = true
+        for island in [holder, center] {
+            island.wantsLayer = true
+            island.layer?.cornerRadius = Self.islandRadius
+            island.layer?.cornerCurve = .continuous
+            island.layer?.masksToBounds = true
+        }
         addSubview(center)
         addSubview(strip)
         addSubview(holder)
@@ -51,7 +68,7 @@ final class DockAreaView: NSView {
         for panel in panels {
             let button = DockStripButton(symbol: panel.symbol, title: panel.title)
             button.onClick = { [weak self] in self?.onToggle?(panel.id) }
-            button.frame = NSRect(x: 4, y: 0, width: Self.stripWidth - 8, height: Self.stripWidth - 8)
+            button.frame = NSRect(x: 0, y: 0, width: 30, height: 30)
             buttons[panel.id] = button
             strip.addSubview(button)
         }
@@ -88,7 +105,7 @@ final class DockAreaView: NSView {
     var dockWidth: CGFloat { holder.isHidden ? 0 : clamped(CGFloat(dock.length)) }
 
     private func clamped(_ width: CGFloat) -> CGFloat {
-        let room = bounds.width - Self.stripWidth - Self.minimumCenterWidth - 1
+        let room = bounds.width - Self.stripWidth - Self.minimumCenterWidth - 2 * Self.gap
         return max(Self.minimumDockWidth, min(width, room)).rounded()
     }
 
@@ -96,12 +113,12 @@ final class DockAreaView: NSView {
         super.layout()
         let height = bounds.height
         strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
-        var y = height - 6
+        var y = height
         for panel in panels {
             guard let button = buttons[panel.id] else { continue }
             y -= button.frame.height
-            button.setFrameOrigin(NSPoint(x: 4, y: y))
-            y -= 4
+            button.setFrameOrigin(NSPoint(x: ((Self.stripWidth - button.frame.width) / 2).rounded(), y: y))
+            y -= 6
         }
 
         var x = Self.stripWidth
@@ -109,12 +126,11 @@ final class DockAreaView: NSView {
             let width = dockWidth
             holder.frame = NSRect(x: x, y: 0, width: width, height: height)
             x += width
-            // The line is the divider's last point; the rest of it lies over
-            // the dock's edge, to give the pointer something to hold.
-            divider.frame = NSRect(x: x - 4, y: 0, width: 5, height: height)
-            x += 1
+            // The frame between the two islands is what the pointer drags.
+            divider.frame = NSRect(x: x, y: 0, width: Self.gap, height: height)
+            x += Self.gap
         }
-        center.frame = NSRect(x: x, y: 0, width: max(0, bounds.width - x), height: height)
+        center.frame = NSRect(x: x, y: 0, width: max(0, bounds.width - x - Self.gap), height: height)
     }
 }
 
@@ -133,9 +149,10 @@ private final class DockStripButton: NSView {
     init(symbol: String, title: String) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         addSubview(icon)
         toolTip = title
         setAccessibilityElement(true)
@@ -148,8 +165,9 @@ private final class DockStripButton: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func refresh() {
-        layer?.backgroundColor = (isOn ? TabBarView.tabColor : isHovered ? TabBarView.hoverColor : .clear).cgColor
-        icon.contentTintColor = NSColor(calibratedWhite: isOn ? 0.92 : 0.62, alpha: 1)
+        // Lit in the accent color while its panel is open, as IntelliJ does.
+        layer?.backgroundColor = (isOn ? NSColor.controlAccentColor : isHovered ? TabBarView.tabColor : .clear).cgColor
+        icon.contentTintColor = isOn ? .white : NSColor(calibratedWhite: 0.72, alpha: 1)
     }
 
     override func layout() {
@@ -178,16 +196,11 @@ private final class DockStripButton: NSView {
     }
 }
 
-/// The dock's inner edge: a line to look at and a few points to drag.
+/// The gap between the dock and the center: nothing to look at, a few points to drag.
 @MainActor
 private final class DockDividerView: NSView {
     /// Called during a drag with the pointer's x in the superview.
     var onDrag: ((CGFloat) -> Void)?
-
-    override func draw(_ dirtyRect: NSRect) {
-        DockAreaView.lineColor.setFill()
-        NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
-    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)

@@ -24,6 +24,8 @@ final class WorkspacesPanelModel {
     @ObservationIgnored var onRename: (WorkspaceID, String) -> Void = { _, _ in }
     @ObservationIgnored var onClose: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onNew: () -> Void = {}
+    /// Called by the header's button that puts the panel away.
+    @ObservationIgnored var onHide: () -> Void = {}
     /// Called when a title field lets go of the keyboard.
     @ObservationIgnored var onEndEditing: () -> Void = {}
 
@@ -52,21 +54,15 @@ struct WorkspacesPanelView: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Workspaces")
-                    .font(Font(model.font as CTFont).weight(.medium))
-                    .foregroundStyle(Color(white: 0.62))
+                    .font(Font(model.font as CTFont).weight(.semibold))
+                    .foregroundStyle(Color(white: 0.88))
                 Spacer()
-                Button(action: model.onNew) {
-                    Image(systemName: "plus")
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color(white: 0.62))
-                .help("New Workspace")
+                headerButton("plus", "New Workspace", model.onNew)
+                headerButton("minus", "Hide", model.onHide)
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 6)
-            .frame(height: 34)
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
+            .frame(height: 40)
 
             ScrollView {
                 VStack(spacing: 2) {
@@ -74,12 +70,26 @@ struct WorkspacesPanelView: View {
                         WorkspaceRow(model: model, item: item)
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
+    }
+}
+
+extension WorkspacesPanelView {
+    private func headerButton(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(white: 0.72))
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -120,12 +130,15 @@ private struct WorkspaceRow: View {
             }
         }
         .font(Font(model.font as CTFont))
-        .foregroundStyle(Color(white: isSelected ? 0.92 : 0.72))
+        .foregroundStyle(Color(white: isSelected ? 0.95 : 0.78))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .fill(Color(nsColor: isSelected ? TabBarView.tabColor : isHovered ? TabBarView.hoverColor : .clear))
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.35)
+                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

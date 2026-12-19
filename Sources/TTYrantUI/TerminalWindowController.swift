@@ -90,6 +90,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onClose = { [weak self] in self?.closeWorkspace($0) }
         workspacesModel.onNew = { [weak self] in self?.app?.perform(.newWorkspace) }
         workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
+        workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
 
         centerWindowButtons()
         apply(app.appearance)
@@ -121,6 +122,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func apply(_ appearance: Appearance) {
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
+        area.islandColor = appearance.backgroundColor
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
     }

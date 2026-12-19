@@ -78,8 +78,9 @@ final class TabBarView: NSView {
         wantsLayer = true
         layer?.backgroundColor = Self.barColor.cgColor
 
-        strip.wantsLayer = true
-        strip.layer?.backgroundColor = Self.tabColor.cgColor
+        // The strip joined the selected tab to a pane that filled the window.
+        // The panes are an island of their own now, so the bar stays bare.
+        strip.isHidden = true
         addSubview(strip)
 
         addButton.isBordered = false

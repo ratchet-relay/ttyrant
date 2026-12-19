@@ -77,7 +77,7 @@ import TTYrantKit
 
         controller.closeActivePane()
         #expect(controller.activePane === first)
-        #expect(first.view.frame.width == 900 - DockAreaView.stripWidth, "survivor \(first.view.frame)")
+        #expect(first.view.frame.width == 900 - DockAreaView.stripWidth - DockAreaView.gap, "survivor \(first.view.frame)")
         close(controller)
     }
 
@@ -154,12 +154,12 @@ import TTYrantKit
         dock.length = 240
         let controller = makeWindow(leftDock: dock)
         let pane = try #require(controller.activePane)
-        let open = 900 - DockAreaView.stripWidth - 240 - 1
+        let open = 900 - DockAreaView.stripWidth - 240 - 2 * DockAreaView.gap
         #expect(pane.view.frame.width == open, "pane beside the dock \(pane.view.frame)")
 
         controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         #expect(controller.layout.docks[.left]?.isVisible == false)
-        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth, "pane alone \(pane.view.frame)")
+        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth - DockAreaView.gap, "pane alone \(pane.view.frame)")
 
         controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         #expect(pane.view.frame.width == open)
