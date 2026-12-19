@@ -35,6 +35,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceStore.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
+        do {
+            try ShellIntegration.standard.install()
+        } catch {
+            // Panes still work; they only lose the shell integration.
+            NSLog("Could not install the shell integration: \(error)")
+        }
         openWindow()
 
         // A menu item carries one shortcut. Bindings that type text, and any

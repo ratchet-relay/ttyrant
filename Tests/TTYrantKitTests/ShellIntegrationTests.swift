@@ -1,0 +1,155 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct ShellIntegrationTests {
+    /// A scratch directory with the scripts installed in it.
+    private func installed() throws -> (ShellIntegration, URL) {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-tests-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let integration = ShellIntegration(root: scratch.appendingPathComponent("share"))
+        try integration.install()
+        return (integration, scratch)
+    }
+
+    private func run(_ executable: String, _ arguments: [String], environment: [String: String]) throws -> String {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.environment = environment
+        process.standardOutput = output
+        process.standardError = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    // MARK: Environment
+
+    @Test func environmentPutsTheShimsFirstAndPointsZshAtOurStartupFile() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let shims = integration.shimDirectory.path
+        let environment = integration.environment(
+            ["PATH": "/usr/bin:\(shims):/bin", "ZDOTDIR": "/their/zsh"], shell: "/bin/zsh", paneID: "pane-1")
+        #expect(environment["PATH"] == "\(shims):/usr/bin:/bin")
+        #expect(environment["ZDOTDIR"] == integration.zshDirectory.path)
+        #expect(environment["TTYRANT_ORIG_ZDOTDIR"] == "/their/zsh")
+        #expect(environment["TTYRANT_SHELL_DIR"] == integration.root.path)
+        #expect(environment["TTYRANT_PANE_ID"] == "pane-1")
+    }
+
+    @Test func otherShellsKeepTheirStartupFiles() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let environment = integration.environment(["PATH": "/bin"], shell: "/opt/homebrew/bin/fish", paneID: "p")
+        #expect(environment["ZDOTDIR"] == nil)
+        #expect(environment["PATH"] == "\(integration.shimDirectory.path):/bin")
+    }
+
+    @Test func withoutTheScriptsOnDiskOnlyThePaneIdIsAdded() {
+        let integration = ShellIntegration(root: URL(fileURLWithPath: "/nonexistent/ttyrant"))
+        let environment = integration.environment(
+            ["PATH": "/bin", "TTYRANT_SHELL_DIR": "/stale"], shell: "/bin/zsh", paneID: "p")
+        #expect(environment == ["PATH": "/bin", "TTYRANT_PANE_ID": "p"])
+    }
+
+    @Test func installKeepsSettingsThatAreAlreadyThere() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try #"{"hooks":{}}"#.write(to: integration.claudeSettings, atomically: true, encoding: .utf8)
+        try integration.install()
+        #expect(try String(contentsOf: integration.claudeSettings, encoding: .utf8) == #"{"hooks":{}}"#)
+    }
+
+    // MARK: The claude stand-in
+
+    /// Runs the stand-in in front of a fake `claude` that prints its
+    /// arguments one to a line, and returns those lines.
+    private func claude(_ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#)
+        throws -> [String]
+    {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try ours.write(to: integration.claudeSettings, atomically: true, encoding: .utf8)
+        let real = scratch.appendingPathComponent("real bin")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let fake = real.appendingPathComponent("claude")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\"\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        try #"{"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
+            .write(to: scratch.appendingPathComponent("theirs.json"), atomically: true, encoding: .utf8)
+
+        let arguments = arguments.map { $0.replacingOccurrences(of: "@scratch", with: scratch.path) }
+        let output = try run(
+            integration.shimDirectory.appendingPathComponent("claude").path, arguments,
+            environment: ["PATH": "\(integration.shimDirectory.path):\(real.path):/usr/bin:/bin"])
+        return output.split(separator: "\n").map {
+            $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
+                .replacingOccurrences(of: scratch.path, with: "@scratch")
+        }
+    }
+
+    private let merged = #"{"hooks":{"Stop":[{"id":"ours"},{"id":"theirs"}]},"model":"theirs"}"#
+
+    @Test func shimAddsOurSettings() throws {
+        let arguments = try claude(["--resume", "abc"])
+        #expect(arguments.count == 4)
+        #expect(arguments.first == "--settings")
+        #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
+        #expect(Array(arguments[2...]) == ["--resume", "abc"])
+    }
+
+    @Test func shimMergesASettingsFileIntoOurs() throws {
+        #expect(try claude(["-p", "--settings", "@scratch/theirs.json", "hi"]) == ["--settings", merged, "-p", "hi"])
+    }
+
+    @Test func shimMergesInlineSettingsIntoOurs() throws {
+        let theirs = #" {"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
+        #expect(try claude(["--settings=\(theirs)", "hi"]) == ["--settings", merged, "hi"])
+    }
+
+    @Test func shimPassesSettingsItCannotReadAlone() throws {
+        #expect(try claude(["--settings", "@scratch/missing.json"]) == ["--settings", "@scratch/missing.json"])
+        #expect(try claude(["--settings", "{broken"]) == ["--settings", "{broken"])
+    }
+
+    @Test func shimLeavesArgumentsAfterADoubleDashAlone() throws {
+        let arguments = try claude(["--", "--settings", "x y"])
+        #expect(Array(arguments[2...]) == ["--", "--settings", "x y"])
+    }
+
+    // MARK: zsh
+
+    @Test func zshRunsTheUsersStartupFilesThenReportsToTheTerminal() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let home = scratch.appendingPathComponent("home dir é")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try "export FROM_ZSHENV=1\n".write(to: home.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+        // A startup file that pushes the shims off the front of PATH, as path_helper does.
+        try "export FROM_ZSHRC=1\nPATH=/usr/bin:$PATH\n"
+            .write(to: home.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+
+        var environment = integration.environment(
+            ["PATH": "/usr/bin:/bin", "HOME": home.path], shell: "/bin/zsh", paneID: "p")
+        environment["HOST"] = "testhost"
+        let script = """
+            cd "$HOME"; _ttyrant_preexec; (exit 3); _ttyrant_precmd; _ttyrant_precmd
+            print -r -- "|$FROM_ZSHENV|$FROM_ZSHRC|${ZDOTDIR-unset}|$path[1]|"
+            """
+        let output = try run("/bin/zsh", ["-i", "-c", script], environment: environment)
+
+        // The file system decides how the accent is stored, so encode the path as it came back.
+        let encodedHome = try #require(home.path.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet(charactersIn: "/._~-").union(.init(charactersIn: "a"..."z"))
+                .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))))
+        #expect(encodedHome.contains("home%20dir%20e%CC%81") || encodedHome.contains("home%20dir%20%C3%A9"))
+        let prompt = "\u{1b}]7;file://testhost\(encodedHome)\u{07}\u{1b}]133;A\u{07}"
+        #expect(output.hasPrefix("\u{1b}]133;C\u{07}\u{1b}]133;D;3\u{07}\(prompt)\(prompt)|"), "output was: \(output.debugDescription)")
+        #expect(output.hasSuffix("|1|1|unset|\(integration.shimDirectory.path)|\n"), "output was: \(output.debugDescription)")
+    }
+}

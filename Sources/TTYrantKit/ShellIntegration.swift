@@ -1,0 +1,231 @@
+import Foundation
+
+/// The scripts TTYrant puts around the shell in each pane, and the
+/// environment that makes the shell load them.
+///
+/// Two things come out of it. The shell reports its directory (OSC 7) and
+/// when a command starts and ends (OSC 133). And a `claude` typed by hand
+/// runs our stand-in first, which adds TTYrant's settings to the real one.
+public struct ShellIntegration: Sendable {
+    /// The directory the scripts are written to.
+    public let root: URL
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    /// Where the running app keeps them. No spaces in the path: it goes on `PATH`.
+    public static let standard = ShellIntegration(
+        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/ttyrant"))
+
+    /// Holds the `claude` stand-in; first on each pane's `PATH`.
+    public var shimDirectory: URL { root.appendingPathComponent("bin") }
+    /// What zsh is given as `ZDOTDIR` so that it reads our `.zshenv` first.
+    public var zshDirectory: URL { root.appendingPathComponent("zsh") }
+    /// The settings the stand-in adds to every `claude` it starts.
+    public var claudeSettings: URL { root.appendingPathComponent("claude-settings.json") }
+
+    private var files: [(url: URL, contents: String, executable: Bool)] {
+        [
+            (shimDirectory.appendingPathComponent("claude"), Self.claudeShim, true),
+            (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
+            (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
+        ]
+    }
+
+    /// Writes the scripts, replacing any that differ from this build's.
+    public func install() throws {
+        let manager = FileManager.default
+        for file in files {
+            try manager.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? String(contentsOf: file.url, encoding: .utf8)) != file.contents {
+                try file.contents.write(to: file.url, atomically: true, encoding: .utf8)
+            }
+            try manager.setAttributes([.posixPermissions: file.executable ? 0o755 : 0o644], ofItemAtPath: file.url.path)
+        }
+        // The settings are not this type's to fill in; make sure there is a file.
+        if !manager.fileExists(atPath: claudeSettings.path) {
+            try "{}\n".write(to: claudeSettings, atomically: true, encoding: .utf8)
+        }
+    }
+
+    public var isInstalled: Bool {
+        files.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }
+    }
+
+    /// `base` with what a pane's shell needs added. Without the scripts on
+    /// disk only the pane id is added: pointing zsh at a directory that is
+    /// not there would cost the user their own startup files.
+    public func environment(_ base: [String: String], shell: String, paneID: String) -> [String: String] {
+        var environment = base
+        environment["TTYRANT_PANE_ID"] = paneID
+        // Left over when the app itself was started from one of its panes.
+        environment["TTYRANT_SHELL_DIR"] = nil
+        guard isInstalled else { return environment }
+
+        environment["TTYRANT_SHELL_DIR"] = root.path
+        let shims = shimDirectory.path
+        let rest = (base["PATH"] ?? "/usr/bin:/bin").split(separator: ":").filter { $0 != shims }
+        environment["PATH"] = ([shims] + rest.map(String.init)).joined(separator: ":")
+
+        if URL(fileURLWithPath: shell).lastPathComponent == "zsh" {
+            environment["TTYRANT_ORIG_ZDOTDIR"] = base["ZDOTDIR"]
+            environment["ZDOTDIR"] = zshDirectory.path
+        }
+        return environment
+    }
+
+    // MARK: The scripts
+
+    static let claudeShim = #"""
+        #!/bin/sh
+        # TTYrant's stand-in for `claude`. It runs the real one, the next on PATH,
+        # with TTYrant's settings added. Claude takes one --settings value, so a
+        # value given by the user is merged into ours and the flag is passed once.
+
+        self_dir=$(cd "$(dirname "$0")" && pwd -P)
+
+        real=
+        old_ifs=$IFS
+        IFS=:
+        set -f
+        for dir in $PATH; do
+            [ -n "$dir" ] || continue
+            [ -x "$dir/claude" ] && [ ! -d "$dir/claude" ] || continue
+            [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$self_dir" ] && continue
+            real=$dir/claude
+            break
+        done
+        set +f
+        IFS=$old_ifs
+
+        if [ -z "$real" ]; then
+            echo "ttyrant: there is no claude on PATH" >&2
+            exit 127
+        fi
+
+        ours=$self_dir/../claude-settings.json
+        [ -r "$ours" ] || exec "$real" "$@"
+
+        # Take the user's --settings out of the arguments.
+        theirs=
+        found=
+        take=
+        literal=
+        for arg do
+            shift
+            if [ -n "$take" ]; then
+                theirs=$arg
+                found=1
+                take=
+                continue
+            fi
+            if [ -z "$literal" ]; then
+                case $arg in
+                    --) literal=1 ;;
+                    --settings) take=1; continue ;;
+                    --settings=*) theirs=${arg#--settings=}; found=1; continue ;;
+                esac
+            fi
+            set -- "$@" "$arg"
+        done
+        # A --settings with nothing after it: Claude's error to report, not ours.
+        [ -z "$take" ] || exec "$real" "$@" --settings
+
+        [ -n "$found" ] || exec "$real" --settings "$ours" "$@"
+
+        # Objects merge key by key, lists are joined (so both sets of hooks run),
+        # and for anything else the user's value wins.
+        merge='
+        def merge($a; $b):
+            if ($a | type) == "object" and ($b | type) == "object" then
+                reduce ($b | keys_unsorted[]) as $k ($a;
+                    .[$k] = (if has($k) then merge(.[$k]; $b[$k]) else $b[$k] end))
+            elif ($a | type) == "array" and ($b | type) == "array" then $a + $b
+            else $b end;
+        if length == 2 and all(.[]; type == "object") then merge(.[0]; .[1])
+        else error("settings must be two objects") end'
+
+        # The value is JSON itself or the path of a file that holds it.
+        trimmed=${theirs#"${theirs%%[![:space:]]*}"}
+        if [ "${trimmed#\{}" != "$trimmed" ]; then
+            merged=$(printf '%s' "$theirs" | jq -c -s "$merge" "$ours" - 2>/dev/null) || merged=
+        else
+            merged=$(jq -c -s "$merge" "$ours" "$theirs" 2>/dev/null) || merged=
+        fi
+
+        # No jq, or a value that did not parse: pass theirs alone and let Claude
+        # say what is wrong with it.
+        [ -n "$merged" ] || exec "$real" --settings "$theirs" "$@"
+
+        exec "$real" --settings "$merged" "$@"
+
+        """#
+
+    static let zshenv = #"""
+        # TTYrant starts zsh with ZDOTDIR set to this directory, so this file
+        # runs first. It gives ZDOTDIR back, runs the user's own .zshenv, and
+        # loads the integration. zsh then finds every later startup file in the
+        # user's directory as usual.
+
+        if [[ -n ${TTYRANT_ORIG_ZDOTDIR+set} ]]; then
+            export ZDOTDIR=$TTYRANT_ORIG_ZDOTDIR
+            unset TTYRANT_ORIG_ZDOTDIR
+        else
+            unset ZDOTDIR
+        fi
+
+        [[ ! -r ${ZDOTDIR:-$HOME}/.zshenv ]] || builtin source "${ZDOTDIR:-$HOME}/.zshenv"
+
+        if [[ -o interactive && -r $TTYRANT_SHELL_DIR/zsh/integration.zsh ]]; then
+            builtin source "$TTYRANT_SHELL_DIR/zsh/integration.zsh"
+        fi
+
+        """#
+
+    static let zshIntegration = #"""
+        # TTYrant shell integration for zsh, loaded in interactive shells.
+
+        [[ -n $TTYRANT_SHELL_DIR ]] || return 0
+        (( ! ${+functions[_ttyrant_precmd]} )) || return 0
+
+        builtin autoload -Uz add-zsh-hook
+        builtin typeset -g _ttyrant_command_running=
+
+        # Before each prompt.
+        _ttyrant_precmd() {
+            builtin local ret=$?
+            builtin emulate -L zsh
+            builtin setopt extended_glob no_multibyte
+
+            # Startup files, and path_helper on a Mac, reorder PATH. Put the
+            # stand-ins back in front.
+            if [[ $path[1] != $TTYRANT_SHELL_DIR/bin ]]; then
+                path=($TTYRANT_SHELL_DIR/bin ${path:#$TTYRANT_SHELL_DIR/bin})
+            fi
+
+            # OSC 133 D: the command ended, with its exit status.
+            if [[ -n $_ttyrant_command_running ]]; then
+                builtin printf '\e]133;D;%d\a' $ret
+                _ttyrant_command_running=
+            fi
+
+            # OSC 7: the directory, as a file URL.
+            builtin printf '\e]7;file://%s%s\a' "$HOST" \
+                "${PWD//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}"
+
+            # OSC 133 A: a prompt starts.
+            builtin printf '\e]133;A\a'
+        }
+
+        # After a command line is accepted, before it runs. OSC 133 C.
+        _ttyrant_preexec() {
+            _ttyrant_command_running=1
+            builtin printf '\e]133;C\a'
+        }
+
+        add-zsh-hook precmd _ttyrant_precmd
+        add-zsh-hook preexec _ttyrant_preexec
+
+        """#
+}

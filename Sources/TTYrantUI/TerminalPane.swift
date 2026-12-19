@@ -9,6 +9,9 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     let engine: any TerminalEngine
     private var process: PTYProcess?
     private var reportedDirectory: String?
+    /// The last thing the shell said about its prompt, or nil when it has no
+    /// shell integration and so says nothing.
+    private(set) var lastShellEvent: ShellEvent?
 
     private(set) var title = "Shell"
     var onTitleChange: (() -> Void)?
@@ -18,17 +21,17 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     /// The engine's view with a margin around it, in the terminal's background color.
     let view = PaddedView()
 
-    init(directory: String?, appearance: Appearance) {
+    init(id: PaneID, directory: String?, appearance: Appearance) {
         // The one line that picks the emulator.
         engine = SwiftTermEngine()
         super.init()
         engine.delegate = self
         view.content = engine.view
         apply(appearance)
-        start(directory: directory)
+        start(id: id, directory: directory)
     }
 
-    private func start(directory: String?) {
+    private func start(id: PaneID, directory: String?) {
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"
@@ -36,6 +39,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
 
         let shell = environment["SHELL"] ?? "/bin/zsh"
+        environment = ShellIntegration.standard.environment(environment, shell: shell, paneID: id.rawValue.uuidString)
         let launch = PTYProcess.Launch(
             executable: shell,
             arguments: ["-l"],  // a login shell
@@ -117,6 +121,10 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String) {
         onNotification?(title, body)
+    }
+
+    func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {
+        lastShellEvent = event
     }
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {

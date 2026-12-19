@@ -34,5 +34,7 @@ public protocol TerminalEngineDelegate: AnyObject {
     func terminalEngine(_ engine: any TerminalEngine, didChangeDirectory directory: String?)
     /// A notification the program posted with OSC 9 or OSC 777.
     func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String)
+    /// The shell reported a prompt or a command with OSC 133.
+    func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent)
     func terminalEngineDidRingBell(_ engine: any TerminalEngine)
 }

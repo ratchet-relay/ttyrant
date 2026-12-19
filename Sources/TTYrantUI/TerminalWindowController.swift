@@ -76,7 +76,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func makePane(directory: String?) -> PaneID {
         let id = PaneID()
-        let pane = TerminalPane(directory: directory, appearance: app?.appearance ?? Appearance())
+        let pane = TerminalPane(id: id, directory: directory, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
         return id

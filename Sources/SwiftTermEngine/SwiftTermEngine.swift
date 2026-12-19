@@ -13,6 +13,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     /// SwiftTerm has no way to draw bold text in the regular font, so when
     /// that is asked for, bold is taken out of the program's output instead.
     private var boldFilter: BoldFilter? = BoldFilter()
+    private var shellEvents: TerminalOscObservation?
 
     public var view: NSView { terminalView }
 
@@ -23,6 +24,17 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.terminalDelegate = self
         // Bold changes the weight, when it is drawn at all, never the color.
         terminalView.useBrightColors = false
+        // SwiftTerm keeps OSC 133 marks for itself; this is a copy for the app.
+        // It arrives on SwiftTerm's own queue, in the order it was parsed.
+        shellEvents = terminalView.observeOscEvents(codes: [133]) { [weak self] osc in
+            guard let event = ShellEvent(osc133: osc.payload) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.delegate?.terminalEngine(self, didReceive: event)
+                }
+            }
+        }
     }
 
     public func feed(_ bytes: ArraySlice<UInt8>) {
