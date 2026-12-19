@@ -30,14 +30,17 @@ public struct SavedState: Equatable, Codable, Sendable {
             claudeTranscript = claudeSession?.transcript
         }
 
-        /// What to type at the pane's prompt to pick its Claude session up
-        /// again. Nil when there was none, or Claude no longer has the
-        /// conversation on disk, or the id is not the UUID it should be: it
-        /// ends up on a command line.
+        /// What to type at the pane's prompt to get Claude back, or nil when
+        /// it was not running there. The session is resumed when Claude
+        /// still has its conversation on disk. A session nothing was said in
+        /// has none, and one may be gone: then Claude is started afresh. The
+        /// same when the id is not the UUID it should be, as it ends up on a
+        /// command line.
         public var resumeCommand: String? {
-            guard let claudeSession, UUID(uuidString: claudeSession) != nil, let claudeTranscript,
+            guard let claudeSession else { return nil }
+            guard UUID(uuidString: claudeSession) != nil, let claudeTranscript,
                 FileManager.default.fileExists(atPath: claudeTranscript)
-            else { return nil }
+            else { return "claude" }
             return "claude --resume \(claudeSession)"
         }
     }

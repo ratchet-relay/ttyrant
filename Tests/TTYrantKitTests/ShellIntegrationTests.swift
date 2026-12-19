@@ -98,7 +98,9 @@ import Testing
         // has the conversation.
         let saved = SavedState.Pane(id: PaneID(), directory: "/elsewhere", claudeSession: session)
         #expect(saved.directory == "/tmp/project")
-        #expect(saved.resumeCommand == nil)
+        // Nothing was said yet, so there is no conversation: a new Claude.
+        #expect(saved.resumeCommand == "claude")
+        #expect(SavedState.Pane(id: PaneID(), directory: "/elsewhere").resumeCommand == nil)
         try "".write(toFile: transcript, atomically: true, encoding: .utf8)
         #expect(saved.resumeCommand == "claude --resume \(id)")
         #expect(try FileManager.default.contentsOfDirectory(atPath: integration.sessionsDirectory.path) == ["pane-1.json"])
@@ -113,7 +115,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: transcript) }
         let payload = #"{"session_id":"x; rm -rf ~","transcript_path":"\#(transcript)"}"#
         let session = try #require(ClaudeSession(hookPayload: Data(payload.utf8)))
-        #expect(SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session).resumeCommand == nil)
+        #expect(SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session).resumeCommand == "claude")
         #expect(ClaudeSession(hookPayload: Data("nonsense".utf8)) == nil)
     }
 
