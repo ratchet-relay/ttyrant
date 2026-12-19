@@ -1,11 +1,12 @@
 import AppKit
+import UniformTypeIdentifiers
 import TTYrantKit
 
 /// The strip along the bottom of a window. It shows the directory of the
 /// pane that has the keyboard; a click opens that directory in Finder.
 @MainActor
 final class StatusBarView: NSView {
-    static let height: CGFloat = 24
+    static let height: CGFloat = 30
     private static let inset: CGFloat = 10
     private static let textColor = NSColor(calibratedWhite: 0.62, alpha: 1)
 
@@ -15,11 +16,12 @@ final class StatusBarView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         pathButton.isBordered = false
-        pathButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        // The system's own folder icon, the blue one Finder shows.
+        let folder = NSWorkspace.shared.icon(for: .folder)
+        folder.size = NSSize(width: 16, height: 16)
+        pathButton.image = folder
         pathButton.imagePosition = .imageLeading
         pathButton.imageHugsTitle = true
-        pathButton.contentTintColor = Self.textColor
         // A long path keeps its end, the part that says where you are.
         pathButton.cell?.lineBreakMode = .byTruncatingHead
         pathButton.toolTip = "Open in Finder"
@@ -40,7 +42,7 @@ final class StatusBarView: NSView {
         guard text != pathButton.title else { return }
         pathButton.attributedTitle = NSAttributedString(
             string: text,
-            attributes: [.foregroundColor: Self.textColor, .font: NSFont.systemFont(ofSize: 11)])
+            attributes: [.foregroundColor: Self.textColor, .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
         pathButton.setAccessibilityLabel("Directory: \(text)")
         needsLayout = true
     }
