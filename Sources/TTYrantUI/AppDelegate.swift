@@ -316,8 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.send(text: text)
             return true
         case .action(let action):
-            // The chord shown in the menu is left to the menu.
-            guard store.keybindings.chord(for: action) != chord else { return false }
+            // The chord shown in the menu is left to the menu, when the menu
+            // gets to see it.
+            guard store.keybindings.chord(for: action) != chord || !chord.reachesMenus else { return false }
             perform(action)
             return true
         case nil:

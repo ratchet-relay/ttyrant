@@ -99,6 +99,11 @@ public struct KeyChord: Hashable, Sendable, CustomStringConvertible {
         return text + (Self.keySymbols[key] ?? key.uppercased())
     }
 
+    /// True for a chord a menu item can answer to. The menus are only asked
+    /// about presses with Command held; anything else, such as `opt+shift+[`,
+    /// goes straight to whatever has the keyboard as typing.
+    public var reachesMenus: Bool { modifiers.contains(.command) }
+
     /// False for a chord that would swallow ordinary typing if it were bound.
     public var isSafeToBind: Bool {
         !modifiers.isDisjoint(with: [.command, .control, .option]) || Self.functionKeyNumber(key) != nil

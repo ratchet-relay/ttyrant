@@ -3,6 +3,12 @@ import Testing
 @testable import TTYrantKit
 
 @Suite struct KeyChordTests {
+    @Test func onlyChordsWithCommandAreLeftToTheMenus() {
+        #expect(KeyChord("cmd+opt+]")?.reachesMenus == true)
+        #expect(KeyChord("opt+shift+]")?.reachesMenus == false)
+        #expect(KeyChord("ctrl+tab")?.reachesMenus == false)
+    }
+
     @Test func parsesModifiersAndKey() throws {
         let chord = try #require(KeyChord("Cmd+Shift+D"))
         #expect(chord.modifiers == [.command, .shift])
