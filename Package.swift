@@ -23,8 +23,8 @@ let package = Package(
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
     ],
     dependencies: [
-        // Pinned on purpose: the 2.0 API is still moving. Only SwiftTermEngine may import it.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.6"),
+        // Our patched copy of 1.99.6; see Vendor/SwiftTerm/VENDORED.md. Only SwiftTermEngine may import it.
+        .package(path: "Vendor/SwiftTerm"),
     ],
     targets: [
         .target(name: "TTYrantKit"),

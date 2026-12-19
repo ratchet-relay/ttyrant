@@ -1,0 +1,24 @@
+# SwiftTerm, vendored
+
+This is `Sources/SwiftTerm` from https://github.com/migueldeicaza/SwiftTerm at
+tag `v1.99.6` (commit `2ac12e98beadedc67cd56e622285a38f369075b8`), under its MIT
+license (`LICENSE`). It is copied here because TTYrant needs changes that
+upstream has no public API for.
+
+## What differs from upstream
+
+- `Package.swift` is our own: the library target only, for macOS, with no
+  dependencies. Upstream's build tool plugin is gone; the two files it
+  generates are checked in under `Sources/SwiftTerm/Generated`.
+- A block cursor can be drawn as an outline while the terminal has focus:
+  `TerminalView.caretDrawsHollowBlock`. Upstream draws the outline only for a
+  terminal without focus.
+
+Every changed line in the sources is marked with a `TTYrant:` comment, so
+`grep -rn "TTYrant:" Sources` lists the whole patch.
+
+## Updating
+
+Copy the new `Sources/SwiftTerm` over this one, regenerate the two files in
+`Generated` (build upstream once and take them from its plugin output), and
+apply the marked changes again.
