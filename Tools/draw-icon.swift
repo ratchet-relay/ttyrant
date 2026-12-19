@@ -5,6 +5,10 @@ import AppKit
 // Tools/make-icon.sh runs it and fills App/Assets.xcassets from the result.
 let size = 1024
 let out = CommandLine.arguments[1]
+// With --full-bleed the artwork fills the whole square, with no rounded
+// body, margin or shadow: the system cuts an app's icon to its own shape,
+// and shrinks one that arrives with a shape already cut onto a plate.
+let fullBleed = CommandLine.arguments.contains("--full-bleed")
 let rep = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -19,13 +23,21 @@ func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
 
 // The body: the Mac icon's rounded square, 824 points inside the 1024 canvas.
 let body = NSRect(x: 100, y: 100, width: 824, height: 824)
-let shape = NSBezierPath(roundedRect: body, xRadius: 186, yRadius: 186)
+let shape = fullBleed ? NSBezierPath(rect: body) : NSBezierPath(roundedRect: body, xRadius: 186, yRadius: 186)
 
-context.saveGState()
-context.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: NSColor.black.withAlphaComponent(0.45).cgColor)
-color(0x17191d).setFill()
-shape.fill()
-context.restoreGState()
+if fullBleed {
+    // Everything below is drawn for the 824 point body; blow it up to the canvas.
+    context.translateBy(x: 512, y: 512)
+    context.scaleBy(x: 1024.0 / 824, y: 1024.0 / 824)
+    context.translateBy(x: -512, y: -512)
+} else {
+    context.saveGState()
+    context.setShadow(
+        offset: CGSize(width: 0, height: -12), blur: 28, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+    color(0x17191d).setFill()
+    shape.fill()
+    context.restoreGState()
+}
 
 NSGradient(colors: [color(0x2b2e36), color(0x17191d), color(0x101114)], atLocations: [0, 0.55, 1], colorSpace: .sRGB)!
     .draw(in: shape, angle: -90)
@@ -40,10 +52,12 @@ glow.draw(
 context.restoreGState()
 
 // A hairline of light along the edge.
-let edge = NSBezierPath(roundedRect: body.insetBy(dx: 3, dy: 3), xRadius: 183, yRadius: 183)
-edge.lineWidth = 6
-color(0xffffff, 0.08).setStroke()
-edge.stroke()
+if !fullBleed {
+    let edge = NSBezierPath(roundedRect: body.insetBy(dx: 3, dy: 3), xRadius: 183, yRadius: 183)
+    edge.lineWidth = 6
+    color(0xffffff, 0.08).setStroke()
+    edge.stroke()
+}
 
 // The prompt.
 let chevron = NSBezierPath()
