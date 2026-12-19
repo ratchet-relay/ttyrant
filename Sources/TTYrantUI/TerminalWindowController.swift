@@ -504,7 +504,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Goes to a working tree: to a pane that is already in it, or else to
-    /// a new workspace there, named after its branch.
+    /// a new tab there.
     func openWorktree(_ path: String) {
         let there = panes(inWorktree: path)
         if let active = layout.selected?.activePane, there.contains(active) {
@@ -522,8 +522,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             NSSound.beep()
             return
         }
-        let title = git.status?.worktrees.first { $0.path == path }?.name
-        layout.addWorkspace(title: title)
         newTab(directory: path)
     }
 

@@ -116,7 +116,7 @@ extension GitPanelView {
 }
 
 /// One working tree of the repository. A click goes to a pane that is in
-/// it, or opens a workspace there.
+/// it, or opens a tab there.
 private struct GitWorktreeRow: View {
     let worktree: GitWorktree
     /// Whether the active pane is in this one.
@@ -161,7 +161,7 @@ private struct GitWorktreeRow: View {
         .onTapGesture(perform: open)
         .help(worktree.path)
         .contextMenu {
-            Button(paneCount > 0 ? "Show" : "Open in New Workspace", action: open)
+            Button(paneCount > 0 ? "Show" : "Open in New Tab", action: open)
                 .disabled(worktree.isPrunable)
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: worktree.path)])
