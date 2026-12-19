@@ -40,6 +40,8 @@ let package = Package(
         // The same entry point the Xcode app target compiles, runnable with `swift run`.
         .executableTarget(
             name: "TTYrantDev", dependencies: ["TTYrantUI"], path: "App",
+            // The app icon, which only the Xcode app target can use.
+            exclude: ["Assets.xcassets"],
             // SwiftPM stamps the binary as built with the deployment target's
             // SDK, and AppKit then gives it the look of that system, not the
             // one it runs on. Say which SDK it really is, as Xcode does.
