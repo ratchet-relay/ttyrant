@@ -144,13 +144,13 @@ private struct AgentRow: View {
                         .foregroundStyle(percent >= 80 ? Agent.State.done.color : Color(white: 0.5))
                         .help("Context used")
                 }
-                // The slot stays when it is not thinking, so the numbers line up.
-                Image(systemName: "ellipsis")
-                    .symbolEffect(.variableColor.iterative.dimInactiveLayers, isActive: agent.state == .working)
-                    .foregroundStyle(Agent.State.working.color)
-                    .frame(width: 16)
-                    .opacity(agent.state == .working ? 1 : 0)
-                    .help("Thinking")
+                // Says which agent it is, and dances while it works.
+                switch agent.kind {
+                case .claude:
+                    ClaudeMark(isDancing: agent.state == .working)
+                        .frame(width: 16, height: 16)
+                        .help(agent.state == .working ? "Claude, thinking" : "Claude")
+                }
             }
             HStack(spacing: 4) {
                 Text(agent.state.label)
@@ -189,5 +189,49 @@ private struct AgentRow: View {
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+/// Claude's spark, drawn by hand: a burst of uneven rays in its orange.
+/// While the agent works it dances, a hop with a sway and a spin; otherwise
+/// it stands still and dim.
+struct ClaudeMark: View {
+    let isDancing: Bool
+
+    static let color = Color(red: 0.85, green: 0.47, blue: 0.34)
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isDancing)) { timeline in
+            let time = isDancing ? timeline.date.timeIntervalSinceReferenceDate : 0
+            // Two hops a second; the sway takes two hops, the spin eight.
+            let beat = time * 2 * .pi * 2
+            let hop = abs(sin(beat / 2))
+            ClaudeSpark()
+                .stroke(Self.color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .rotationEffect(.radians(isDancing ? sin(beat / 2) * 0.45 + time * .pi / 2 : 0))
+                .scaleEffect(x: 1 + 0.12 * (1 - hop), y: 1 - 0.14 * (1 - hop), anchor: .bottom)
+                .offset(y: isDancing ? -2.5 * hop + 1 : 0)
+                .opacity(isDancing ? 1 : 0.55)
+        }
+    }
+}
+
+/// The rays of the spark, from near the center out to uneven lengths.
+struct ClaudeSpark: Shape {
+    /// Each ray's length, as a part of the radius.
+    private static let rays: [CGFloat] = [1, 0.78, 0.94, 0.72, 1, 0.8, 0.92, 0.74, 0.98, 0.76, 0.9, 0.7]
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2 - 1
+        var path = Path()
+        for (index, length) in Self.rays.enumerated() {
+            let angle = CGFloat(index) / CGFloat(Self.rays.count) * 2 * .pi - .pi / 2
+            let direction = CGPoint(x: cos(angle), y: sin(angle))
+            path.move(to: CGPoint(x: center.x + direction.x * radius * 0.22, y: center.y + direction.y * radius * 0.22))
+            path.addLine(
+                to: CGPoint(x: center.x + direction.x * radius * length, y: center.y + direction.y * radius * length))
+        }
+        return path
     }
 }

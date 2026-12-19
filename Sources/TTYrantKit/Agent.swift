@@ -85,8 +85,15 @@ public struct Agent: Equatable, Identifiable, Sendable {
         case done
     }
 
+    /// Which program the agent is. Claude Code is the only one so far.
+    public enum Kind: String, Equatable, Sendable {
+        case claude
+    }
+
     public var id: String { paneID }
     public let paneID: String
+    /// Every event comes from Claude's hooks, so every agent is Claude.
+    public var kind: Kind = .claude
     public var sessionID: String?
     public var state: State = .idle
     /// When it came into `state`.
