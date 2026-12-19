@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 app=/Applications/TTYrant.app
 built=.build/xcode/Build/Products/Release/TTYrant.app
 
-if pgrep -x TTYrant >/dev/null; then
+# ps, not pgrep: pgrep leaves out its own ancestors, so it misses the app
+# when this runs in one of its panes.
+if ps -axo comm | grep -qx "$app/Contents/MacOS/TTYrant"; then
     echo "TTYrant is running. Quit it (cmd+Q) and run this again." >&2
     exit 1
 fi
