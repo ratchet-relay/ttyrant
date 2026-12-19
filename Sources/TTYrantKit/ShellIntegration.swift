@@ -29,6 +29,25 @@ public struct ShellIntegration: Sendable {
     /// the pane, holding what Claude's `SessionStart` hook was given.
     public var sessionsDirectory: URL { root.appendingPathComponent("sessions") }
     private var sessionHook: URL { shimDirectory.appendingPathComponent("ttyrant-session") }
+    /// What the session hooks, each quit and each launch did, a line each:
+    /// the place to look when a session did not come back.
+    public var restoreLog: URL { root.appendingPathComponent("restore.log") }
+
+    /// Adds a line to the restore log.
+    public func log(_ line: String) {
+        // Test runs open and close windows of their own; keep them out of it.
+        let process = ProcessInfo.processInfo.processName.lowercased()
+        guard !process.contains("xctest"), !process.contains("testing") else { return }
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.colon))
+        let data = Data("\(stamp) app \(line)\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: restoreLog) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: restoreLog)
+        }
+    }
 
     /// The settings every `claude` in a pane gets: hooks that keep the
     /// pane's session file.
@@ -195,8 +214,10 @@ public struct ShellIntegration: Sendable {
         # running there, so TTYrant can resume it after a restart. It prints
         # nothing: what a SessionStart hook prints goes into Claude's context.
 
+        root=$(cd "$(dirname "$0")/.." && pwd -P)
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) hook $1 pane=${TTYRANT_PANE_ID:-none}" >>"$root/restore.log"
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
-        dir=$(cd "$(dirname "$0")/.." && pwd -P)/sessions
+        dir=$root/sessions
         file=$dir/$TTYRANT_PANE_ID.json
 
         case $1 in

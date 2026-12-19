@@ -265,8 +265,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let pane = panes[id]
             // A session file is only believed while something runs in the
             // pane: a Claude that was killed leaves its file behind.
-            let session =
-                pane?.hasForegroundJob == true ? integration.claudeSession(inPane: id.rawValue.uuidString) : nil
+            let running = pane?.hasForegroundJob == true
+            let found = integration.claudeSession(inPane: id.rawValue.uuidString)
+            let session = running ? found : nil
+            integration.log(
+                "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
+                    + "directory=\(pane?.currentDirectory ?? "none")")
             return SavedState.Pane(id: id, directory: pane?.currentDirectory, claudeSession: session)
         }
         let frame = window.frame
@@ -291,6 +295,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
         for id in layout.panes {
             let was = saved.pane(id)
+            ShellIntegration.standard.log(
+                "launch pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
+                    + "transcript=\(was?.claudeTranscript ?? "none") typing=\(was?.resumeCommand ?? "nothing")")
             let pane = TerminalPane(
                 id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
                 startupCommand: was?.resumeCommand)
