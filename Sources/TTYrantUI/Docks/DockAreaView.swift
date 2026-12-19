@@ -117,9 +117,10 @@ final class DockAreaView: NSView {
     /// at once when the dock changes, not left to the next layout pass: the
     /// panes must follow a dragged edge as it moves.
     private func arrange() {
-        let height = bounds.height
-        strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
+        // The islands stand clear of the tab bar's strip above them.
+        let height = bounds.height - Self.gap
         var y = height
+        strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         for panel in panels {
             guard let button = buttons[panel.id] else { continue }
             y -= button.frame.height

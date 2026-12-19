@@ -32,7 +32,6 @@ final class TabBarView: NSView {
     /// into a strip of its own color along the bottom of the bar.
     static let barColor = NSColor(srgbRed: 0.118, green: 0.122, blue: 0.133, alpha: 1)
     static let tabColor = NSColor(srgbRed: 0.208, green: 0.212, blue: 0.227, alpha: 1)
-    static let hoverColor = NSColor(srgbRed: 0.165, green: 0.169, blue: 0.180, alpha: 1)
     private static let stripHeight: CGFloat = 4
     /// The gap between the top of the window and the top of a tab.
     static let topGap: CGFloat = 5
@@ -78,9 +77,10 @@ final class TabBarView: NSView {
         wantsLayer = true
         layer?.backgroundColor = Self.barColor.cgColor
 
-        // The strip joined the selected tab to a pane that filled the window.
-        // The panes are an island of their own now, so the bar stays bare.
-        strip.isHidden = true
+        // The selected tab flares into this strip, which runs to both edges
+        // of the window: the tab is joined to the window, as in Chrome.
+        strip.wantsLayer = true
+        strip.layer?.backgroundColor = Self.tabColor.cgColor
         addSubview(strip)
 
         addButton.isBordered = false
@@ -459,9 +459,11 @@ private final class TabItemView: NSView {
     private static let topInset = TabBarView.topGap
 
     private func refresh() {
-        label.textColor = isSelected ? NSColor(calibratedWhite: 0.93, alpha: 1) : NSColor(calibratedWhite: 0.62, alpha: 1)
-        closeButton.contentTintColor = NSColor(calibratedWhite: 0.7, alpha: 1)
-        closeButton.isHidden = !(isHovered || isSelected)
+        // A tab that is not selected has no shape of its own: it is part of
+        // the bar, and the pointer only brightens its text.
+        let white: CGFloat = isSelected ? 0.93 : isHovered ? 0.82 : 0.62
+        label.textColor = NSColor(calibratedWhite: white, alpha: 1)
+        closeButton.contentTintColor = NSColor(calibratedWhite: isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
         needsDisplay = true
     }
 
@@ -493,10 +495,6 @@ private final class TabItemView: NSView {
             path.close()
             TabBarView.tabColor.setFill()
             path.fill()
-        } else if isHovered {
-            TabBarView.hoverColor.setFill()
-            let pill = NSRect(x: flare, y: 3, width: bounds.width - flare * 2, height: top - 3)
-            NSBezierPath(roundedRect: pill, xRadius: 10, yRadius: 10).fill()
         } else if showsSeparator {
             NSColor(calibratedWhite: 0.3, alpha: 1).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
