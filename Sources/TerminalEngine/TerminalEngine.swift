@@ -1,0 +1,33 @@
+import AppKit
+
+/// The terminal emulator as the rest of the app sees it: a view that draws
+/// what a program writes and reports what the user types. The app never
+/// imports a concrete emulator; it talks to this protocol.
+@MainActor
+public protocol TerminalEngine: AnyObject {
+    var view: NSView { get }
+    var delegate: (any TerminalEngineDelegate)? { get set }
+
+    /// Bytes the program wrote to the terminal.
+    func feed(_ bytes: ArraySlice<UInt8>)
+    /// Call each time `view` has been put into a window.
+    func viewDidAttach()
+    /// Erase the screen and the scrollback.
+    func clear()
+    func copySelection()
+    func paste()
+    func selectAll()
+}
+
+@MainActor
+public protocol TerminalEngineDelegate: AnyObject {
+    /// Bytes to send to the program: keystrokes, pastes and terminal replies.
+    func terminalEngine(_ engine: any TerminalEngine, send bytes: ArraySlice<UInt8>)
+    func terminalEngine(_ engine: any TerminalEngine, didResizeTo columns: Int, rows: Int)
+    func terminalEngine(_ engine: any TerminalEngine, didChangeTitle title: String)
+    /// The directory the shell reported with OSC 7, or nil when it was cleared.
+    func terminalEngine(_ engine: any TerminalEngine, didChangeDirectory directory: String?)
+    /// A notification the program posted with OSC 9 or OSC 777.
+    func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String)
+    func terminalEngineDidRingBell(_ engine: any TerminalEngine)
+}

@@ -1,0 +1,249 @@
+import Darwin
+import Foundation
+
+/// A program running on a pseudo-terminal that the app owns.
+///
+/// The child is started with `posix_spawn` in a new session. A terminal only
+/// becomes the controlling terminal of a session leader that opens it itself,
+/// and the opens `posix_spawn` does for the child do not count. So the child
+/// starts as a short `/bin/sh` step that opens the terminal and then execs
+/// the program. Without a controlling terminal nothing gets SIGWINCH, Ctrl-C
+/// or job control.
+public final class PTYProcess: @unchecked Sendable {
+    public struct Launch: Sendable {
+        public var executable: String
+        /// The arguments after the program's name.
+        public var arguments: [String]
+        public var environment: [String: String]
+        public var directory: String?
+        public var columns: Int
+        public var rows: Int
+
+        public init(
+            executable: String, arguments: [String], environment: [String: String],
+            directory: String? = nil, columns: Int = 80, rows: Int = 24
+        ) {
+            self.executable = executable
+            self.arguments = arguments
+            self.environment = environment
+            self.directory = directory
+            self.columns = columns
+            self.rows = rows
+        }
+    }
+
+    public struct LaunchError: Error, CustomStringConvertible {
+        public let step: String
+        public let code: Int32
+        public var description: String { "\(step) failed: \(String(cString: strerror(code)))" }
+    }
+
+    public let pid: pid_t
+
+    private let master: Int32
+    private let lock = NSLock()
+    private var closed = false
+    private var exited = false
+    private var pending: [UInt8] = []
+    private var drainScheduled = false
+    private let callbackQueue: DispatchQueue
+    private let writeQueue = DispatchQueue(label: "ttyrant.pty.write")
+    private let onOutput: @Sendable (ArraySlice<UInt8>) -> Void
+    private var exitSource: DispatchSourceProcess?
+
+    /// Starts the program. `onOutput` and `onExit` are called on `callbackQueue`.
+    public init(
+        _ launch: Launch,
+        callbackQueue: DispatchQueue = .main,
+        onOutput: @escaping @Sendable (ArraySlice<UInt8>) -> Void,
+        onExit: @escaping @Sendable (Int32) -> Void
+    ) throws {
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        guard master >= 0 else { throw LaunchError(step: "posix_openpt", code: errno) }
+        guard grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
+            let code = errno
+            close(master)
+            throw LaunchError(step: "pty setup", code: code)
+        }
+        let slavePath = String(cString: name)
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+
+        // The first open of the slave resets the terminal, so the size and
+        // modes are set after it, and it stays open until the child has its own.
+        let slave = open(slavePath, O_RDWR | O_NOCTTY)
+        if slave >= 0 {
+            var size = winsize(
+                ws_row: UInt16(clamping: launch.rows), ws_col: UInt16(clamping: launch.columns),
+                ws_xpixel: 0, ws_ypixel: 0)
+            _ = ioctl(slave, TIOCSWINSZ, &size)
+            // Mark the line as UTF-8 so the kernel erases whole characters.
+            var attributes = termios()
+            if tcgetattr(slave, &attributes) == 0 {
+                attributes.c_iflag |= tcflag_t(IUTF8)
+                _ = tcsetattr(slave, TCSANOW, &attributes)
+            }
+        }
+        defer { if slave >= 0 { close(slave) } }
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, slavePath, O_RDWR | O_NOCTTY, 0)
+        posix_spawn_file_actions_adddup2(&actions, 0, 1)
+        posix_spawn_file_actions_adddup2(&actions, 0, 2)
+        if let directory = launch.directory {
+            posix_spawn_file_actions_addchdir_np(&actions, directory)
+        }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+        let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+        posix_spawnattr_setflags(&attributes, Int16(flags))
+
+        // posix_spawn reports a missing shell step, not a missing program.
+        guard access(launch.executable, X_OK) == 0 else {
+            let code = errno
+            close(master)
+            throw LaunchError(step: "starting \(launch.executable)", code: code)
+        }
+        // $0 is the terminal, the rest is the program and its arguments.
+        let openTerminalThenExec = #"exec 0<>"$0" 1>&0 2>&0 || exit 126; exec "$@""#
+        let arguments = ["sh", "-c", openTerminalThenExec, slavePath, launch.executable] + launch.arguments
+        var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = launch.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+
+        var pid: pid_t = 0
+        let result = posix_spawn(&pid, "/bin/sh", &actions, &attributes, &argv, &envp)
+        guard result == 0 else {
+            close(master)
+            throw LaunchError(step: "starting \(launch.executable)", code: result)
+        }
+
+        self.pid = pid
+        self.master = master
+        self.callbackQueue = callbackQueue
+        self.onOutput = onOutput
+
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        source.setEventHandler { [weak self] in
+            var status: Int32 = 0
+            waitpid(pid, &status, 0)
+            let code = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+            guard let self else { return }
+            self.lock.withLock { self.exited = true }
+            self.exitSource?.cancel()
+            // Let output that is still in the pipe reach the screen first.
+            self.callbackQueue.asyncAfter(deadline: .now() + 0.05) { onExit(code) }
+        }
+        exitSource = source
+        source.resume()
+
+        Thread.detachNewThread { [self] in readLoop() }
+    }
+
+    private func readLoop() {
+        let capacity = 64 * 1024
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { buffer.deallocate() }
+        while true {
+            let count = read(master, buffer, capacity)
+            if count < 0 && errno == EINTR { continue }
+            if count <= 0 { break }
+
+            // Hold back while the screen is behind, so a flood cannot eat memory.
+            while lock.withLock({ pending.count }) > 4 * 1024 * 1024 { usleep(1000) }
+
+            let schedule = lock.withLock {
+                pending.append(contentsOf: UnsafeBufferPointer(start: buffer, count: count))
+                if drainScheduled { return false }
+                drainScheduled = true
+                return true
+            }
+            if schedule {
+                callbackQueue.async { [weak self] in self?.drain() }
+            }
+        }
+        // Only the reader closes the descriptor, so its number is never reused under a blocked read.
+        closeMaster()
+    }
+
+    private func drain() {
+        let bytes: [UInt8] = lock.withLock {
+            drainScheduled = false
+            let taken = pending
+            pending.removeAll(keepingCapacity: true)
+            return taken
+        }
+        if !bytes.isEmpty { onOutput(bytes[...]) }
+    }
+
+    public var isRunning: Bool { lock.withLock { !exited } }
+
+    /// True while something other than the program itself holds the terminal,
+    /// for example a command the shell started.
+    public var hasForegroundJob: Bool {
+        guard isRunning, !lock.withLock({ closed }) else { return false }
+        let group = tcgetpgrp(master)
+        return group > 0 && group != pid
+    }
+
+    /// The program's current working directory, asked from the kernel.
+    public var currentDirectory: String? {
+        guard isRunning else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafePointer(to: &info.pvi_cdir.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    public func write(_ bytes: ArraySlice<UInt8>) {
+        let data = Array(bytes)
+        writeQueue.async { [weak self] in
+            guard let self, !self.lock.withLock({ self.closed }) else { return }
+            var offset = 0
+            while offset < data.count {
+                let written = data[offset...].withUnsafeBytes { Darwin.write(self.master, $0.baseAddress, $0.count) }
+                if written < 0 {
+                    if errno == EINTR || errno == EAGAIN { continue }
+                    return
+                }
+                offset += written
+            }
+        }
+    }
+
+    public func resize(columns: Int, rows: Int) {
+        guard !lock.withLock({ closed }) else { return }
+        var size = winsize(
+            ws_row: UInt16(clamping: rows), ws_col: UInt16(clamping: columns), ws_xpixel: 0, ws_ypixel: 0)
+        _ = ioctl(master, TIOCSWINSZ, &size)
+    }
+
+    /// Hangs up the terminal, as closing a window does.
+    public func terminate() {
+        if isRunning { kill(pid, SIGHUP) }
+    }
+
+    private func closeMaster() {
+        let shouldClose = lock.withLock {
+            if closed { return false }
+            closed = true
+            return true
+        }
+        if shouldClose { close(master) }
+    }
+}
