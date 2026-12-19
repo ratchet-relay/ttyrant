@@ -96,8 +96,7 @@ final class DockAreaView: NSView {
         }
         holder.isHidden = shown == nil
         divider.isHidden = shown == nil
-        needsLayout = true
-        layoutSubtreeIfNeeded()
+        arrange()
     }
 
     /// The dock's width on screen: what the model asks for, as far as the
@@ -111,6 +110,13 @@ final class DockAreaView: NSView {
 
     override func layout() {
         super.layout()
+        arrange()
+    }
+
+    /// Puts the strip, the dock and the center where the model has them. Done
+    /// at once when the dock changes, not left to the next layout pass: the
+    /// panes must follow a dragged edge as it moves.
+    private func arrange() {
         let height = bounds.height
         strip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         var y = height
@@ -127,7 +133,8 @@ final class DockAreaView: NSView {
             holder.frame = NSRect(x: x, y: 0, width: width, height: height)
             x += width
             // The frame between the two islands is what the pointer drags.
-            divider.frame = NSRect(x: x, y: 0, width: Self.gap, height: height)
+            divider.frame = NSRect(
+                x: x - DockDividerView.overlap, y: 0, width: Self.gap + 2 * DockDividerView.overlap, height: height)
             x += Self.gap
         }
         center.frame = NSRect(x: x, y: 0, width: max(0, bounds.width - x - Self.gap), height: height)
@@ -196,21 +203,61 @@ private final class DockStripButton: NSView {
     }
 }
 
-/// The gap between the dock and the center: nothing to look at, a few points to drag.
+/// The gap between the dock and the center, which the pointer drags to
+/// resize the dock. It reaches a little way over both islands, so it is not
+/// a six point target, and shows a line while the pointer is on it.
 @MainActor
 private final class DockDividerView: NSView {
-    /// Called during a drag with the pointer's x in the superview.
+    /// How far the view reaches over the island on each side of the gap.
+    static let overlap: CGFloat = 3
+
+    /// Called during a drag with the x, in the superview, the dock's edge
+    /// should move to.
     var onDrag: ((CGFloat) -> Void)?
+
+    /// Where in the view the press landed, so the edge does not jump to the pointer.
+    private var grab: CGFloat?
+    private var isHovered = false {
+        didSet { if isHovered != oldValue { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isHovered || grab != nil else { return }
+        NSColor.controlAccentColor.setFill()
+        let line = NSRect(x: bounds.midX - 1, y: DockAreaView.islandRadius, width: 2, height: bounds.height - 2 * DockAreaView.islandRadius)
+        NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp], owner: self))
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
+    override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseDown(with event: NSEvent) {
+        grab = convert(event.locationInWindow, from: nil).x - Self.overlap
+        needsDisplay = true
+    }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let superview else { return }
-        onDrag?(superview.convert(event.locationInWindow, from: nil).x)
+        guard let superview, let grab else { return }
+        NSCursor.resizeLeftRight.set()
+        onDrag?(superview.convert(event.locationInWindow, from: nil).x - grab)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        grab = nil
+        needsDisplay = true
     }
 }

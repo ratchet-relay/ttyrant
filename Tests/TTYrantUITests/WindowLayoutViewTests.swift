@@ -167,6 +167,33 @@ import TTYrantKit
         close(controller)
     }
 
+    @Test func draggingTheGapBesideTheDockResizesIt() throws {
+        var dock = TerminalWindowController.defaultLeftDock
+        dock.length = 240
+        let controller = makeWindow(leftDock: dock)
+        let window = try #require(controller.window)
+        let pane = try #require(controller.activePane)
+        window.layoutIfNeeded()
+
+        // In the gap between the dock and the panes, off its middle: the
+        // edge moves as far as the pointer does, wherever it was grabbed.
+        let start = NSPoint(x: DockAreaView.stripWidth + 240 + DockAreaView.gap - 1, y: 300)
+        let hit = try #require(window.contentView?.hitTest(start))
+        func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: 300), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        hit.mouseDown(with: try event(.leftMouseDown, x: start.x))
+        hit.mouseDragged(with: try event(.leftMouseDragged, x: start.x + 60))
+        hit.mouseUp(with: try event(.leftMouseUp, x: start.x + 60))
+
+        #expect(controller.layout.docks[.left]?.length == 300, "hit \(hit)")
+        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth - 300 - 2 * DockAreaView.gap, "pane \(pane.view.frame)")
+        close(controller)
+    }
+
     @Test func aPressInTheTitleBarStripReachesTheTab() throws {
         let controller = makeWindow()
         controller.newTab(directory: nil)

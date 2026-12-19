@@ -70,7 +70,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         area.onResize = { [weak self] width in
             guard let self else { return }
             layout.docks[.left]?.length = width
-            area.show(leftDock)
+            // `self.`: a bare `leftDock` here is the initializer's argument,
+            // the dock as it was when the window opened.
+            area.show(self.leftDock)
         }
         content.addSubview(area)
         content.addSubview(statusBar)
