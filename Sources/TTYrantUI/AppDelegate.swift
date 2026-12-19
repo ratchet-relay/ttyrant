@@ -59,8 +59,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let handled = MainActor.assumeIsolated { self?.handleBindingWithoutMenuItem(chord) ?? false }
             return handled ? nil : event
         }
-        NSApp.activate()
+        bringToFront()
         reportProblems()
+    }
+
+    /// Makes the app the active one, in front of whatever started it. The
+    /// plain `activate()` only asks, and the system says no to an app
+    /// started from a terminal: it stayed behind, last in the app switcher.
+    private func bringToFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        // Once more when the launch has settled; the first can come too early.
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            (NSApp.keyWindow ?? NSApp.orderedWindows.first)?.makeKeyAndOrderFront(nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
