@@ -71,7 +71,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `swift run` has no bundle and uses the drawing it carries.
     private func setDockIcon() {
         if Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" {
-            NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+            // Drawn out at full size first. Handed over as it comes, the
+            // Dock takes the image's small representation and blows it up.
+            let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+            let pixels = 1024
+            guard
+                let bitmap = NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
+                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                    bitsPerPixel: 0),
+                let context = NSGraphicsContext(bitmapImageRep: bitmap)
+            else { return }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            icon.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+            NSGraphicsContext.restoreGraphicsState()
+            let sharp = NSImage(size: NSSize(width: 512, height: 512))
+            sharp.addRepresentation(bitmap)
+            NSApp.applicationIconImage = sharp
         } else if let url = Bundle.module.url(forResource: "AppIcon", withExtension: "png") {
             NSApp.applicationIconImage = NSImage(contentsOf: url)
         }
