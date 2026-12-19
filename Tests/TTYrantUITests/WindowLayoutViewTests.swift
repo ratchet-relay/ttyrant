@@ -269,6 +269,26 @@ import TTYrantKit
         #expect(bar.shownPath == nil)
     }
 
+    @Test func thePathStartsLevelWithTheDockPanelAndTheBranchFollowsIt() {
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 600, height: StatusBarView.height))
+        bar.show(directory: NSHomeDirectory() + "/projects")
+        #expect(bar.shownBranch == nil)
+        bar.show(branch: "main")
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.pathFrame.minX == DockAreaView.stripWidth)
+        #expect(bar.shownBranch == "main")
+        let branch = bar.subviews.compactMap { $0 as? NSButton }.last
+        #expect((branch?.frame.minX ?? 0) > bar.pathFrame.maxX)
+
+        var shown = 0
+        bar.onShowGit = { shown += 1 }
+        branch?.performClick(nil)
+        #expect(shown == 1)
+
+        bar.show(branch: nil)
+        #expect(bar.shownBranch == nil)
+    }
+
     @Test func aLongPathStaysInsideANarrowBar() {
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 120, height: StatusBarView.height))
         bar.show(directory: "/a/very/long/path/that/does/not/fit/in/a/narrow/window")

@@ -57,8 +57,8 @@ struct WorkspacesPanelView: View {
                     .font(Font(model.font as CTFont).weight(.semibold))
                     .foregroundStyle(Color(white: 0.88))
                 Spacer()
-                headerButton("plus", "New Workspace", model.onNew)
-                headerButton("minus", "Hide", model.onHide)
+                PanelHeaderButton(symbol: "plus", help: "New Workspace", action: model.onNew)
+                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -76,20 +76,6 @@ struct WorkspacesPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
-    }
-}
-
-extension WorkspacesPanelView {
-    private func headerButton(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color(white: 0.72))
-        .help(help)
-        .accessibilityLabel(help)
     }
 }
 

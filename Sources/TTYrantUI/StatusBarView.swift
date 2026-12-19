@@ -3,38 +3,56 @@ import UniformTypeIdentifiers
 import TTYrantKit
 
 /// The strip along the bottom of a window. It shows the directory of the
-/// pane that has the keyboard; a click opens that directory in Finder.
+/// pane that has the keyboard, and the git branch there; a click on the
+/// directory opens it in Finder, one on the branch shows the Git panel.
 @MainActor
 final class StatusBarView: NSView {
     static let height: CGFloat = 30
-    private static let inset: CGFloat = 10
+    /// Where the text starts: level with the left side of the dock's panel,
+    /// past the strip of panel buttons.
+    static let leadingInset = DockAreaView.stripWidth
+    private static let trailingInset: CGFloat = 10
+    private static let spacing: CGFloat = 16
     private static let textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
 
     var onOpenDirectory: (() -> Void)?
+    var onShowGit: (() -> Void)?
     var font = NSFont.systemFont(ofSize: 13) {
         didSet {
             guard font != oldValue else { return }
-            setTitle(pathButton.title)
+            setTitle(pathButton.title, of: pathButton)
+            setTitle(branchButton.title, of: branchButton)
         }
     }
     private let pathButton = NSButton(title: "", target: nil, action: nil)
+    private let branchButton = NSButton(title: "", target: nil, action: nil)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        pathButton.isBordered = false
         // The system's own folder icon, the blue one Finder shows.
         let folder = NSWorkspace.shared.icon(for: .folder)
         folder.size = NSSize(width: 16, height: 16)
         pathButton.image = folder
-        pathButton.imagePosition = .imageLeading
-        pathButton.imageHugsTitle = true
         // A long path keeps its end, the part that says where you are.
         pathButton.cell?.lineBreakMode = .byTruncatingHead
         pathButton.toolTip = "Open in Finder"
-        pathButton.target = self
         pathButton.action = #selector(openDirectory)
-        pathButton.isHidden = true
-        addSubview(pathButton)
+
+        branchButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+        branchButton.contentTintColor = Self.textColor
+        branchButton.cell?.lineBreakMode = .byTruncatingMiddle
+        branchButton.toolTip = "Show Git"
+        branchButton.action = #selector(showGit)
+
+        for button in [pathButton, branchButton] {
+            button.isBordered = false
+            button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
+            button.target = self
+            button.isHidden = true
+            addSubview(button)
+        }
     }
 
     @available(*, unavailable)
@@ -42,31 +60,64 @@ final class StatusBarView: NSView {
 
     /// Shows a directory, or nothing when there is none to show.
     func show(directory: String?) {
-        pathButton.isHidden = directory == nil
+        if pathButton.isHidden != (directory == nil) {
+            pathButton.isHidden = directory == nil
+            needsLayout = true
+        }
         guard let directory else { return }
         let text = PathDisplay.abbreviated(directory, home: NSHomeDirectory())
         guard text != pathButton.title else { return }
-        setTitle(text)
+        setTitle(text, of: pathButton)
         pathButton.setAccessibilityLabel("Directory: \(text)")
     }
 
-    private func setTitle(_ text: String) {
-        pathButton.attributedTitle = NSAttributedString(
+    /// Shows the git branch, or nothing outside a repository.
+    func show(branch: String?) {
+        if branchButton.isHidden != (branch == nil) {
+            branchButton.isHidden = branch == nil
+            needsLayout = true
+        }
+        guard let branch, branch != branchButton.title else { return }
+        setTitle(branch, of: branchButton)
+        branchButton.setAccessibilityLabel("Branch: \(branch)")
+    }
+
+    private func setTitle(_ text: String, of button: NSButton) {
+        button.attributedTitle = NSAttributedString(
             string: text, attributes: [.foregroundColor: Self.textColor, .font: font])
         needsLayout = true
     }
 
     /// The path on show, as the user reads it.
     var shownPath: String? { pathButton.isHidden ? nil : pathButton.title }
+    /// The branch on show.
+    var shownBranch: String? { branchButton.isHidden ? nil : branchButton.title }
+    /// Where the path starts, for the tests.
+    var pathFrame: NSRect { pathButton.frame }
 
     @objc private func openDirectory() { onOpenDirectory?() }
+    @objc private func showGit() { onShowGit?() }
 
     override func layout() {
         super.layout()
-        let fitting = pathButton.fittingSize
-        let width = min(fitting.width, max(0, bounds.width - 2 * Self.inset))
-        pathButton.frame = NSRect(
-            x: Self.inset, y: ((bounds.height - fitting.height) / 2).rounded(), width: width, height: fitting.height)
+        var x = Self.leadingInset
+        let end = bounds.width - Self.trailingInset
+        // The branch is short and keeps its room; the path gets the rest.
+        let branchSize = branchButton.isHidden ? .zero : branchButton.fittingSize
+        let branchWidth = min(branchSize.width, max(0, (end - x) / 2))
+        if !pathButton.isHidden {
+            let fitting = pathButton.fittingSize
+            let room = end - x - (branchButton.isHidden ? 0 : branchWidth + Self.spacing)
+            let width = min(fitting.width, max(0, room))
+            pathButton.frame = NSRect(
+                x: x, y: ((bounds.height - fitting.height) / 2).rounded(), width: width, height: fitting.height)
+            x += width + Self.spacing
+        }
+        if !branchButton.isHidden {
+            branchButton.frame = NSRect(
+                x: x, y: ((bounds.height - branchSize.height) / 2).rounded(), width: branchWidth,
+                height: branchSize.height)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

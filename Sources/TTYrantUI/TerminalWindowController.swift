@@ -15,11 +15,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let area: DockAreaView
     private var center: NSView { area.center }
     private let workspacesModel = WorkspacesPanelModel()
+    private let gitModel = GitPanelModel()
+    private let git = GitMonitor()
     let statusBar = StatusBarView(frame: .zero)
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
 
     static let workspacesPanel = "workspaces"
+    static let gitPanel = "git"
+
+    /// A dock with the panels this window has, whatever it was handed or
+    /// saved with: it says only what is open and how wide.
+    private static func withOurPanels(_ dock: Dock) -> Dock {
+        var dock = dock
+        dock.panels = [workspacesPanel, gitPanel]
+        if !dock.panels.contains(dock.selectedPanel ?? "") { dock.selectedPanel = workspacesPanel }
+        return dock
+    }
 
     /// The left dock a first window opens with.
     static var defaultLeftDock: Dock {
@@ -37,7 +49,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             frame: NSRect(
                 x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
             panels: [
-                DockPanel(id: Self.workspacesPanel, title: "Workspaces", symbol: "square.stack", view: workspaces)
+                DockPanel(id: Self.workspacesPanel, title: "Workspaces", symbol: "square.stack", view: workspaces),
+                DockPanel(
+                    id: Self.gitPanel, title: "Git", symbol: "arrow.triangle.branch",
+                    view: GitPanelView.hosted(gitModel)),
             ])
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
@@ -88,11 +103,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         window.contentView = content
 
-        // The panels are ours to name; a dock handed over says only what is
-        // open and how wide.
-        var dock = leftDock
-        dock.panels = [Self.workspacesPanel]
-        if dock.selectedPanel == nil { dock.selectedPanel = Self.workspacesPanel }
+        let dock = Self.withOurPanels(leftDock)
         layout.docks[.left] = dock
         area.show(dock)
 
@@ -102,6 +113,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onNew = { [weak self] in self?.app?.perform(.newWorkspace) }
         workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
         workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
+        gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
+        gitModel.onRefresh = { [weak self] in self?.git.refresh() }
+        statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
+        git.onChange = { [weak self] in self?.showGitStatus() }
 
         centerWindowButtons()
         apply(app.appearance)
@@ -133,6 +148,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func apply(_ appearance: Appearance) {
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
+        gitModel.font = appearance.appFont
         area.islandColor = appearance.backgroundColor
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
@@ -287,9 +303,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func restore(_ saved: SavedState.Window) -> Bool {
         guard panes.isEmpty, !saved.layout.allTabs.isEmpty else { return false }
         var restored = saved.layout
-        var dock = restored.docks[.left] ?? leftDock
-        dock.panels = [Self.workspacesPanel]
-        if dock.selectedPanel != Self.workspacesPanel { dock.selectedPanel = Self.workspacesPanel }
+        let dock = Self.withOurPanels(restored.docks[.left] ?? leftDock)
         restored.docks[.left] = dock
         layout = restored
 
@@ -454,7 +468,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func updateStatusBar() {
-        statusBar.show(directory: activePane?.currentDirectory)
+        let directory = activePane?.currentDirectory
+        statusBar.show(directory: directory)
+        // Git is asked in the background about wherever the active pane is.
+        git.track(directory: directory)
+    }
+
+    private func showGitStatus() {
+        gitModel.status = git.status
+        statusBar.show(branch: git.status?.headName)
     }
 
     // MARK: TabBarDelegate
@@ -518,6 +540,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func windowWillClose(_ notification: Notification) {
         responderObservation = nil
+        git.stop()
         panes.values.forEach { $0.terminate() }
         panes = [:]
         app?.windowClosed(self)
