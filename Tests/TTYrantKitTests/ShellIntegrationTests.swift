@@ -57,12 +57,64 @@ import Testing
         #expect(environment == ["PATH": "/bin", "TTYRANT_PANE_ID": "p"])
     }
 
-    @Test func installKeepsSettingsThatAreAlreadyThere() throws {
+    @Test func theSessionHooksKeepOneFilePerPane() throws {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
-        try #"{"hooks":{}}"#.write(to: integration.claudeSettings, atomically: true, encoding: .utf8)
-        try integration.install()
-        #expect(try String(contentsOf: integration.claudeSettings, encoding: .utf8) == #"{"hooks":{}}"#)
+
+        // The settings name the hook script for both events.
+        let settings = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: integration.claudeSettings)) as? [String: Any])
+        let hooks = try #require(settings["hooks"] as? [String: [[String: [[String: Any]]]]])
+        let start = try #require(hooks["SessionStart"]?.first?["hooks"]?.first?["command"] as? String)
+        let end = try #require(hooks["SessionEnd"]?.first?["hooks"]?.first?["command"] as? String)
+
+        func run(_ command: String, pane: String?, input: String) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            var environment = ["PATH": "/usr/bin:/bin"]
+            environment["TTYRANT_PANE_ID"] = pane
+            process.environment = environment
+            let pipe = Pipe()
+            process.standardInput = pipe
+            try process.run()
+            pipe.fileHandleForWriting.write(Data(input.utf8))
+            try pipe.fileHandleForWriting.close()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+
+        let id = "62e76a14-49d1-43e7-9de3-8e026ba9a8ef"
+        let transcript = scratch.appendingPathComponent("transcript.jsonl").path
+        let payload = #"{"session_id":"\#(id)","transcript_path":"\#(transcript)","cwd":"/tmp/project","source":"startup"}"#
+        try run(start, pane: "pane-1", input: payload)
+        try run(start, pane: nil, input: payload)
+
+        let session = try #require(integration.claudeSession(inPane: "pane-1"))
+        #expect(session.id == id)
+        #expect(session.directory == "/tmp/project")
+
+        // The session is resumed from its own directory, while Claude still
+        // has the conversation.
+        let saved = SavedState.Pane(id: PaneID(), directory: "/elsewhere", claudeSession: session)
+        #expect(saved.directory == "/tmp/project")
+        #expect(saved.resumeCommand == nil)
+        try "".write(toFile: transcript, atomically: true, encoding: .utf8)
+        #expect(saved.resumeCommand == "claude --resume \(id)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: integration.sessionsDirectory.path) == ["pane-1.json"])
+
+        try run(end, pane: "pane-1", input: "{}")
+        #expect(integration.claudeSession(inPane: "pane-1") == nil)
+    }
+
+    @Test func aSessionIdThatIsNotAUUIDIsNeverTyped() throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        try "".write(toFile: transcript, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: transcript) }
+        let payload = #"{"session_id":"x; rm -rf ~","transcript_path":"\#(transcript)"}"#
+        let session = try #require(ClaudeSession(hookPayload: Data(payload.utf8)))
+        #expect(SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session).resumeCommand == nil)
+        #expect(ClaudeSession(hookPayload: Data("nonsense".utf8)) == nil)
     }
 
     // MARK: The claude stand-in

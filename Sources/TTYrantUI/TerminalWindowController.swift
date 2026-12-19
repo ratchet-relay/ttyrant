@@ -245,6 +245,54 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
+    // MARK: Saving and restoring
+
+    /// The window as it is now, to open the same way after a restart. Nil
+    /// for a window with nothing in it.
+    func snapshot() -> SavedState.Window? {
+        guard let window, !layout.allTabs.isEmpty else { return nil }
+        let integration = ShellIntegration.standard
+        let saved = layout.panes.map { id in
+            let pane = panes[id]
+            // A session file is only believed while something runs in the
+            // pane: a Claude that was killed leaves its file behind.
+            let session =
+                pane?.hasForegroundJob == true ? integration.claudeSession(inPane: id.rawValue.uuidString) : nil
+            return SavedState.Pane(id: id, directory: pane?.currentDirectory, claudeSession: session)
+        }
+        let frame = window.frame
+        return SavedState.Window(
+            frame: .init(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
+            layout: layout, panes: saved)
+    }
+
+    /// Fills a new window from a saved one: its workspaces, tabs and splits,
+    /// each pane in the directory it was in, and Claude resumed where a
+    /// session was running. Returns false, doing nothing, when there is
+    /// nothing to restore.
+    @discardableResult
+    func restore(_ saved: SavedState.Window) -> Bool {
+        guard panes.isEmpty, !saved.layout.allTabs.isEmpty else { return false }
+        var restored = saved.layout
+        var dock = restored.docks[.left] ?? leftDock
+        dock.panels = [Self.workspacesPanel]
+        if dock.selectedPanel != Self.workspacesPanel { dock.selectedPanel = Self.workspacesPanel }
+        restored.docks[.left] = dock
+        layout = restored
+
+        for id in layout.panes {
+            let was = saved.pane(id)
+            let pane = TerminalPane(
+                id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
+                startupCommand: was?.resumeCommand)
+            panes[id] = pane
+            wire(pane, id)
+        }
+        area.show(dock)
+        refresh()
+        return true
+    }
+
     // MARK: Workspaces
 
     /// Adds a workspace with one tab and shows it.

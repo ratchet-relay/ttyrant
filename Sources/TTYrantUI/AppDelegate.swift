@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
+    /// The left dock of the window closed last, for the next window when none is open.
+    private var lastLeftDock: Dock?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.onChange = { [weak self] in self?.keybindingsChanged() }
@@ -41,7 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Panes still work; they only lose the shell integration.
             NSLog("Could not install the shell integration: \(error)")
         }
-        openWindow()
+        // Open as the app was when it quit. The session files name the panes
+        // of that run; the panes about to start will write their own.
+        let state = SavedState.load()
+        ShellIntegration.standard.forgetClaudeSessions()
+        lastLeftDock = state?.leftDock
+        let restored = (state?.windows ?? []).filter { restoreWindow($0) }
+        if restored.isEmpty { openWindow() }
 
         // A menu item carries one shortcut. Bindings that type text, and any
         // further chord for an action, have none, so they are matched here.
@@ -63,10 +71,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Asked every time, running commands or not.
         let busy = controllers.reduce(0) { $0 + $1.busyPaneCount }
-        guard busy > 0 else { return .terminateNow }
-        let detail = busy == 1 ? "A command is still running in one pane." : "Commands are still running in \(busy) panes."
+        let running =
+            switch busy {
+            case 0: ""
+            case 1: "A command is still running in one pane. "
+            default: "Commands are still running in \(busy) panes. "
+            }
+        let detail = running + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Back to front, so the windows stack up again the way they were.
+        let ordered = NSApp.orderedWindows.reversed().compactMap { window in
+            controllers.first { $0.window === window }
+        }
+        let rest = controllers.filter { controller in !ordered.contains { $0 === controller } }
+        let state = SavedState(
+            windows: (rest + ordered).compactMap { $0.snapshot() },
+            leftDock: activeController?.leftDockState ?? lastLeftDock)
+        do {
+            try state.save()
+        } catch {
+            NSLog("Could not save the windows: \(error)")
+        }
     }
 
     // MARK: Windows
@@ -91,11 +121,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return controller
     }
 
+    /// Opens a window as it was saved. Returns false when there was nothing in it.
+    private func restoreWindow(_ saved: SavedState.Window) -> Bool {
+        let controller = TerminalWindowController(app: self)
+        guard let window = controller.window else { return false }
+        let frame = NSRect(x: saved.frame.x, y: saved.frame.y, width: saved.frame.width, height: saved.frame.height)
+        // A screen that is gone takes its windows' places with it.
+        let onScreen = NSScreen.screens.contains { screen in
+            let shared = screen.visibleFrame.intersection(frame)
+            return shared.width >= 100 && shared.height >= 50
+        }
+        if onScreen, frame.width >= window.minSize.width, frame.height >= window.minSize.height {
+            window.setFrame(frame, display: false)
+        } else {
+            window.center()
+        }
+        guard controller.restore(saved) else {
+            window.close()
+            return false
+        }
+        controllers.append(controller)
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     /// A window with no tabs yet, on screen.
     private func makeWindow(topLeft: NSPoint?) -> TerminalWindowController {
         // A new window opens with the dock as the last one had it.
         let controller = TerminalWindowController(
-            app: self, leftDock: activeController?.leftDockState ?? TerminalWindowController.defaultLeftDock)
+            app: self,
+            leftDock: activeController?.leftDockState ?? lastLeftDock ?? TerminalWindowController.defaultLeftDock)
         controllers.append(controller)
         guard let window = controller.window else { return controller }
         if let topLeft {
@@ -133,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func windowClosed(_ controller: TerminalWindowController) {
+        lastLeftDock = controller.leftDockState
         controllers.removeAll { $0 === controller }
     }
 

@@ -3,9 +3,10 @@ import Foundation
 /// The scripts TTYrant puts around the shell in each pane, and the
 /// environment that makes the shell load them.
 ///
-/// Two things come out of it. The shell reports its directory (OSC 7) and
-/// when a command starts and ends (OSC 133). And a `claude` typed by hand
-/// runs our stand-in first, which adds TTYrant's settings to the real one.
+/// Three things come out of it. The shell reports its directory (OSC 7) and
+/// when a command starts and ends (OSC 133). A `claude` typed by hand runs
+/// our stand-in first, which adds TTYrant's settings to the real one. And
+/// those settings have Claude note, per pane, which session is running.
 public struct ShellIntegration: Sendable {
     /// The directory the scripts are written to.
     public let root: URL
@@ -24,10 +25,39 @@ public struct ShellIntegration: Sendable {
     public var zshDirectory: URL { root.appendingPathComponent("zsh") }
     /// The settings the stand-in adds to every `claude` it starts.
     public var claudeSettings: URL { root.appendingPathComponent("claude-settings.json") }
+    /// One file per pane with a Claude session running in it, named after
+    /// the pane, holding what Claude's `SessionStart` hook was given.
+    public var sessionsDirectory: URL { root.appendingPathComponent("sessions") }
+    private var sessionHook: URL { shimDirectory.appendingPathComponent("ttyrant-session") }
+
+    /// The settings every `claude` in a pane gets: hooks that keep the
+    /// pane's session file.
+    var claudeSettingsContents: String {
+        func hook(_ argument: String) -> [[String: Any]] {
+            let command = "'\(sessionHook.path.replacingOccurrences(of: "'", with: "'\\''"))' \(argument)"
+            return [["hooks": [["type": "command", "command": command, "timeout": 10]]]]
+        }
+        let settings: [String: Any] = ["hooks": ["SessionStart": hook("start"), "SessionEnd": hook("end")]]
+        let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+        return String(decoding: data ?? Data("{}".utf8), as: UTF8.self) + "\n"
+    }
+
+    /// The Claude session running in a pane, if one is.
+    public func claudeSession(inPane paneID: String) -> ClaudeSession? {
+        let file = sessionsDirectory.appendingPathComponent("\(paneID).json")
+        return (try? Data(contentsOf: file)).flatMap(ClaudeSession.init(hookPayload:))
+    }
+
+    /// Drops every pane's session file: they name panes of an earlier run.
+    public func forgetClaudeSessions() {
+        try? FileManager.default.removeItem(at: sessionsDirectory)
+    }
 
     private var files: [(url: URL, contents: String, executable: Bool)] {
         [
             (shimDirectory.appendingPathComponent("claude"), Self.claudeShim, true),
+            (sessionHook, Self.sessionHookScript, true),
+            (claudeSettings, claudeSettingsContents, false),
             (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
             (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
         ]
@@ -42,10 +72,6 @@ public struct ShellIntegration: Sendable {
                 try file.contents.write(to: file.url, atomically: true, encoding: .utf8)
             }
             try manager.setAttributes([.posixPermissions: file.executable ? 0o755 : 0o644], ofItemAtPath: file.url.path)
-        }
-        // The settings are not this type's to fill in; make sure there is a file.
-        if !manager.fileExists(atPath: claudeSettings.path) {
-            try "{}\n".write(to: claudeSettings, atomically: true, encoding: .utf8)
         }
     }
 
@@ -159,6 +185,30 @@ public struct ShellIntegration: Sendable {
         [ -n "$merged" ] || exec "$real" --settings "$theirs" "$@"
 
         exec "$real" --settings "$merged" "$@"
+
+        """#
+
+    static let sessionHookScript = #"""
+        #!/bin/sh
+        # Run by Claude's SessionStart and SessionEnd hooks, with the hook's JSON
+        # on standard input. Keeps one file per pane that says which session is
+        # running there, so TTYrant can resume it after a restart. It prints
+        # nothing: what a SessionStart hook prints goes into Claude's context.
+
+        [ -n "$TTYRANT_PANE_ID" ] || exit 0
+        dir=$(cd "$(dirname "$0")/.." && pwd -P)/sessions
+        file=$dir/$TTYRANT_PANE_ID.json
+
+        case $1 in
+            start)
+                mkdir -p "$dir" && cat >"$file.$$" && mv -f "$file.$$" "$file"
+                ;;
+            end)
+                cat >/dev/null
+                rm -f "$file"
+                ;;
+        esac
+        exit 0
 
         """#
 

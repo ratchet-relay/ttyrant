@@ -201,6 +201,34 @@ import Testing
         #expect(!dock.isVisible)
     }
 
+    @Test func savedStateSurvivesAFile() throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let file = scratch.appendingPathComponent("state.json")
+        #expect(SavedState.load(from: file) == nil)
+
+        let pane = PaneID()
+        var layout = WindowLayout()
+        layout.insert(Tab(pane: pane))
+        var dock = Dock()
+        dock.length = 312
+        layout.docks[.left] = dock
+        let state = SavedState(
+            windows: [
+                SavedState.Window(
+                    frame: .init(x: 10, y: 20, width: 900, height: 600), layout: layout,
+                    panes: [.init(id: pane, directory: "/tmp")])
+            ],
+            leftDock: dock)
+        try state.save(to: file)
+        let loaded = try #require(SavedState.load(from: file))
+        #expect(loaded == state)
+        #expect(loaded.windows[0].pane(pane)?.directory == "/tmp")
+
+        try "not json".write(to: file, atomically: true, encoding: .utf8)
+        #expect(SavedState.load(from: file) == nil)
+    }
+
     @Test func aLayoutSurvivesEncoding() throws {
         let a = PaneID(), b = PaneID()
         var tab = Tab(pane: a)

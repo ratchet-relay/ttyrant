@@ -22,14 +22,29 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     /// The engine's view with a margin around it, in the terminal's background color.
     let view = PaddedView()
 
-    init(id: PaneID, directory: String?, appearance: Appearance) {
+    /// Typed at the shell's first prompt, then forgotten.
+    private var startupCommand: String?
+
+    init(id: PaneID, directory: String?, appearance: Appearance, startupCommand: String? = nil) {
         // The one line that picks the emulator.
         engine = SwiftTermEngine(cursor: appearance.terminalCursor)
+        self.startupCommand = startupCommand
         super.init()
         engine.delegate = self
         view.content = engine.view
         apply(appearance)
         start(id: id, directory: directory)
+        if startupCommand != nil {
+            // A shell without our integration announces no prompt. Give it
+            // time to start and type anyway.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runStartupCommand() }
+        }
+    }
+
+    private func runStartupCommand() {
+        guard let command = startupCommand else { return }
+        startupCommand = nil
+        send(text: command + "\r")
     }
 
     private func start(id: PaneID, directory: String?) {
@@ -45,7 +60,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
             executable: shell,
             arguments: ["-l"],  // a login shell
             environment: environment,
-            directory: directory ?? NSHomeDirectory())
+            directory: Self.existing(directory) ?? NSHomeDirectory())
         do {
             process = try PTYProcess(
                 launch,
@@ -61,6 +76,15 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         } catch {
             engine.feed(Array("Could not start \(shell): \(error)\r\n".utf8)[...])
         }
+    }
+
+    /// The directory, when it is still there: a saved one may be gone.
+    private static func existing(_ directory: String?) -> String? {
+        var isDirectory: ObjCBool = false
+        guard let directory, FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        else { return nil }
+        return directory
     }
 
     /// Where the shell is now: what it reported, or what the kernel says.
@@ -128,6 +152,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
 
     func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {
         lastShellEvent = event
+        if event == .promptStarted { runStartupCommand() }
     }
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {

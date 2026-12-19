@@ -194,6 +194,45 @@ import TTYrantKit
         close(controller)
     }
 
+    @Test func aSavedWindowComesBackWithItsLayoutAndDirectories() throws {
+        var dock = TerminalWindowController.defaultLeftDock
+        dock.length = 312
+        let source = makeWindow(leftDock: dock)
+        source.split(.horizontal)
+        source.newTab(directory: "/tmp")
+        source.newWorkspace(directory: "/usr")
+        source.renameWorkspace(source.layout.selectedWorkspace, to: "api")
+        source.selectWorkspace(offset: -1)
+        source.selectTab(offset: -1)
+        source.window?.setFrame(NSRect(x: 120, y: 140, width: 1000, height: 700), display: false)
+
+        let saved = try #require(source.snapshot())
+        #expect(saved.frame == .init(x: 120, y: 140, width: 1000, height: 700))
+        #expect(saved.panes.count == 4)
+        #expect(saved.panes.allSatisfy { $0.claudeSession == nil && $0.resumeCommand == nil })
+        // What a file would hold.
+        let reread = try JSONDecoder().decode(SavedState.Window.self, from: JSONEncoder().encode(saved))
+
+        let copy = TerminalWindowController(app: app)
+        #expect(copy.restore(reread))
+        #expect(copy.layout == source.layout)
+        #expect(copy.layout.docks[.left]?.length == 312)
+        #expect(copy.layout.workspaces.map(\.title) == ["Workspace 1", "api"])
+        #expect(copy.layout.tabs.count == 2)
+        let active = try #require(copy.activePane)
+        #expect(active.view.window === copy.window)
+        #expect(active !== source.activePane)
+        // The panes start where the old ones were.
+        let directories = Set(copy.layout.panes.compactMap { copy.pane($0)?.currentDirectory })
+        #expect(directories.contains { $0.hasSuffix("/tmp") })
+        #expect(directories.contains("/usr"))
+
+        // An empty window has nothing to save, and nothing is restored twice.
+        #expect(!copy.restore(reread))
+        #expect(TerminalWindowController(app: app).snapshot() == nil)
+        close(source, copy)
+    }
+
     @Test func aPressInTheTitleBarStripReachesTheTab() throws {
         let controller = makeWindow()
         controller.newTab(directory: nil)

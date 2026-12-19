@@ -1,0 +1,104 @@
+import Foundation
+
+/// What the app writes down when it quits, to open the same way next time:
+/// each window's place on screen and layout, and for each pane the directory
+/// it was in and the Claude session running there.
+public struct SavedState: Equatable, Codable, Sendable {
+    public struct Frame: Equatable, Codable, Sendable {
+        public var x, y, width, height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public struct Pane: Equatable, Codable, Sendable {
+        public var id: PaneID
+        public var directory: String?
+        /// The id of the Claude session that was running in the pane.
+        public var claudeSession: String?
+        /// Where Claude keeps that session's conversation.
+        public var claudeTranscript: String?
+
+        public init(id: PaneID, directory: String?, claudeSession: ClaudeSession? = nil) {
+            self.id = id
+            self.directory = claudeSession?.directory ?? directory
+            self.claudeSession = claudeSession?.id
+            claudeTranscript = claudeSession?.transcript
+        }
+
+        /// What to type at the pane's prompt to pick its Claude session up
+        /// again. Nil when there was none, or Claude no longer has the
+        /// conversation on disk, or the id is not the UUID it should be: it
+        /// ends up on a command line.
+        public var resumeCommand: String? {
+            guard let claudeSession, UUID(uuidString: claudeSession) != nil, let claudeTranscript,
+                FileManager.default.fileExists(atPath: claudeTranscript)
+            else { return nil }
+            return "claude --resume \(claudeSession)"
+        }
+    }
+
+    public struct Window: Equatable, Codable, Sendable {
+        public var frame: Frame
+        /// Workspaces, tabs, splits, what is selected, and the docks with their widths.
+        public var layout: WindowLayout
+        public var panes: [Pane]
+
+        public init(frame: Frame, layout: WindowLayout, panes: [Pane]) {
+            self.frame = frame
+            self.layout = layout
+            self.panes = panes
+        }
+
+        public func pane(_ id: PaneID) -> Pane? { panes.first { $0.id == id } }
+    }
+
+    /// Back to front, so the last one ends up on top.
+    public var windows: [Window]
+    /// The left dock of the window used last, for when no window was open.
+    public var leftDock: Dock?
+
+    public init(windows: [Window] = [], leftDock: Dock? = nil) {
+        self.windows = windows
+        self.leftDock = leftDock
+    }
+
+    public static let standardURL = ShellIntegration.standard.root.appendingPathComponent("state.json")
+
+    /// The state in a file, or nil when there is none or it cannot be read:
+    /// a state from a build that wrote it differently is not worth an error.
+    public static func load(from url: URL = standardURL) -> SavedState? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(SavedState.self, from: data)
+    }
+
+    public func save(to url: URL = Self.standardURL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+}
+
+/// A Claude session running in a pane, as Claude's `SessionStart` hook
+/// reported it.
+public struct ClaudeSession: Equatable, Sendable {
+    public var id: String
+    /// The directory Claude was started in; a session is resumed from there.
+    public var directory: String?
+    public var transcript: String?
+
+    /// Reads the hook's JSON. Nil unless it names a session.
+    public init?(hookPayload data: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let id = object["session_id"] as? String, !id.isEmpty
+        else { return nil }
+        self.id = id
+        directory = object["cwd"] as? String
+        transcript = object["transcript_path"] as? String
+    }
+}
