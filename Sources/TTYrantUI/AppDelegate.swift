@@ -277,6 +277,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
         case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
         case .selectAll: editAction({ $0.engine.selectAll() }, otherwise: #selector(NSText.selectAll(_:)))
+        // What a shell's line editor, and Claude's, take for these: ctrl+A,
+        // ctrl+E and ctrl+U.
+        case .lineStart:
+            editAction({ $0.send(text: "\u{01}") }, otherwise: #selector(NSResponder.moveToBeginningOfLine(_:)))
+        case .lineEnd:
+            editAction({ $0.send(text: "\u{05}") }, otherwise: #selector(NSResponder.moveToEndOfLine(_:)))
+        case .deleteLine:
+            editAction({ $0.send(text: "\u{15}") }, otherwise: #selector(NSResponder.deleteToBeginningOfLine(_:)))
         case .openSettings: settings.show()
         case .openKeybindings:
             store.ensureFileExists()
@@ -348,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
-        main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .clear]))
+        main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel]))
         let window = menu(
             "Window",

@@ -24,6 +24,9 @@ public enum ActionID: String, CaseIterable, Sendable {
     case copy = "terminal.copy"
     case paste = "terminal.paste"
     case selectAll = "terminal.selectAll"
+    case lineStart = "terminal.lineStart"
+    case lineEnd = "terminal.lineEnd"
+    case deleteLine = "terminal.deleteLine"
     case openSettings = "app.openSettings"
     case openKeybindings = "app.openKeybindings"
     case quit = "app.quit"
@@ -51,6 +54,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .copy: "Copy"
         case .paste: "Paste"
         case .selectAll: "Select All"
+        case .lineStart: "Move to Beginning of Line"
+        case .lineEnd: "Move to End of Line"
+        case .deleteLine: "Delete Line"
         case .openSettings: "Settings…"
         case .openKeybindings: "Open Keybindings File"
         case .quit: "Quit TTYrant"
@@ -80,6 +86,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .copy: "cmd+c"
         case .paste: "cmd+v"
         case .selectAll: "cmd+a"
+        case .lineStart: "cmd+left"
+        case .lineEnd: "cmd+right"
+        case .deleteLine: "cmd+delete"
         case .openSettings: "cmd+,"
         case .openKeybindings: nil
         case .quit: "cmd+q"
@@ -92,7 +101,7 @@ extension ActionID {
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .splitRight, .splitDown, .closePane, .openInFinder]),
-        ("Edit", [.copy, .paste, .selectAll, .clear]),
+        ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab]),
