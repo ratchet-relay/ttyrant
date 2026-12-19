@@ -35,6 +35,15 @@ public struct ShellIntegration: Sendable {
     /// the pane, holding what Claude's `SessionStart` hook was given.
     public var sessionsDirectory: URL { root.appendingPathComponent("sessions") }
     private var sessionHook: URL { shimDirectory.appendingPathComponent("ttyrant-session") }
+    /// The script that passes every hook call on to the app.
+    private var agentHook: URL { shimDirectory.appendingPathComponent("ttyrant-hook") }
+    /// The socket the app listens on for those calls (see `AgentListener`).
+    public var agentSocket: URL { root.appendingPathComponent("agent.sock") }
+    /// The hooks that tell the app what a session is doing.
+    static let agentEvents = [
+        "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "PermissionDenied", "Notification", "Stop", "StopFailure", "Interrupt",
+    ]
     /// What the session hooks, each quit and each launch did, a line each:
     /// the place to look when a session did not come back.
     public var restoreLog: URL { root.appendingPathComponent("restore.log") }
@@ -56,13 +65,19 @@ public struct ShellIntegration: Sendable {
     }
 
     /// The settings every `claude` in a pane gets: hooks that keep the
-    /// pane's session file.
+    /// pane's session file, and hooks that report to the app.
     var claudeSettingsContents: String {
-        func hook(_ argument: String) -> [[String: Any]] {
-            let command = "'\(sessionHook.path.replacingOccurrences(of: "'", with: "'\\''"))' \(argument)"
-            return [["hooks": [["type": "command", "command": command, "timeout": 10]]]]
+        func hook(_ script: URL, _ argument: String = "") -> [String: Any] {
+            let command = "'\(script.path.replacingOccurrences(of: "'", with: "'\\''"))' \(argument)"
+            return ["type": "command", "command": command.trimmingCharacters(in: .whitespaces), "timeout": 10]
         }
-        let settings: [String: Any] = ["hooks": ["SessionStart": hook("start"), "SessionEnd": hook("end")]]
+        var hooks: [String: [[String: Any]]] = [:]
+        for event in Self.agentEvents {
+            hooks[event] = [["hooks": [hook(agentHook)]]]
+        }
+        hooks["SessionStart"]?.insert(["hooks": [hook(sessionHook, "start")]], at: 0)
+        hooks["SessionEnd"]?.insert(["hooks": [hook(sessionHook, "end")]], at: 0)
+        let settings: [String: Any] = ["hooks": hooks]
         let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
         return String(decoding: data ?? Data("{}".utf8), as: UTF8.self) + "\n"
     }
@@ -82,6 +97,7 @@ public struct ShellIntegration: Sendable {
         [
             (shimDirectory.appendingPathComponent("claude"), Self.claudeShim, true),
             (sessionHook, Self.sessionHookScript, true),
+            (agentHook, Self.agentHookScript, true),
             (claudeSettings, claudeSettingsContents, false),
             (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
             (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
@@ -213,6 +229,21 @@ public struct ShellIntegration: Sendable {
         [ -n "$merged" ] || exec "$real" --settings "$theirs" "$@"
 
         exec "$real" --settings "$merged" "$@"
+
+        """#
+
+    static let agentHookScript = #"""
+        #!/bin/sh
+        # Run by Claude's hooks, with the hook's JSON on standard input. Sends the
+        # pane's id and that JSON to the TTYrant that owns the pane, and prints
+        # nothing: what some hooks print goes into Claude's context. With no app
+        # listening it does nothing, and it never holds Claude up for long.
+
+        [ -n "$TTYRANT_PANE_ID" ] || exit 0
+        socket=$(cd "$(dirname "$0")/.." && pwd -P)/agent.sock
+        [ -S "$socket" ] || exit 0
+        { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
+        exit 0
 
         """#
 

@@ -1,0 +1,220 @@
+import Foundation
+
+/// What one Claude hook call said, as the pane's hook script sent it: the
+/// pane's id and the JSON Claude gave the hook.
+public struct AgentEvent: Equatable, Sendable {
+    public var paneID: String
+    /// Claude's name for the hook, such as `PreToolUse` or `Stop`.
+    public var name: String
+    public var sessionID: String?
+    public var directory: String?
+    public var permissionMode: String?
+    public var toolName: String?
+    /// The part of the tool's input worth a line: a command, a path, a pattern.
+    public var toolDetail: String?
+    public var lastMessage: String?
+    /// `Notification`'s kind, such as `permission_prompt` or `idle_prompt`.
+    public var notificationType: String?
+    /// `SessionStart`'s source or `SessionEnd`'s reason.
+    public var reason: String?
+    public var model: String?
+    public var contextPercent: Double?
+    /// Set when a subagent made the call, not the session itself.
+    public var subagentID: String?
+
+    public init(paneID: String, name: String) {
+        self.paneID = paneID
+        self.name = name
+    }
+
+    /// Reads a message from the hook script: the pane id on the first line,
+    /// the hook's JSON after it. Nil until the JSON is whole.
+    public init?(message: Data) {
+        guard let newline = message.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
+        let pane = String(decoding: message[message.startIndex..<newline], as: UTF8.self)
+            .trimmingCharacters(in: .whitespaces)
+        guard !pane.isEmpty else { return nil }
+        self.init(paneID: pane, payload: Data(message[message.index(after: newline)...]))
+    }
+
+    public init?(paneID: String, payload: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+            let name = json["hook_event_name"] as? String
+        else { return nil }
+        self.init(paneID: paneID, name: name)
+        sessionID = json["session_id"] as? String
+        directory = json["cwd"] as? String
+        permissionMode = json["permission_mode"] as? String
+        toolName = json["tool_name"] as? String
+        toolDetail = (json["tool_input"] as? [String: Any]).flatMap(Self.detail)
+        lastMessage = json["last_assistant_message"] as? String
+        notificationType = json["notification_type"] as? String
+        reason = (json["reason"] as? String) ?? (json["source"] as? String)
+        subagentID = json["agent_id"] as? String
+        if let model = json["model"] as? String {
+            self.model = model
+        } else if let model = json["model"] as? [String: Any] {
+            self.model = (model["display_name"] as? String) ?? (model["id"] as? String)
+        }
+        if let window = json["context_window"] as? [String: Any] {
+            contextPercent = (window["used_percentage"] as? NSNumber)?.doubleValue
+        }
+    }
+
+    /// One line out of a tool's input.
+    private static func detail(_ input: [String: Any]) -> String? {
+        for key in ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"] {
+            if let value = input[key] as? String, !value.isEmpty {
+                let line = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first
+                return line.map { String($0.prefix(200)) }
+            }
+        }
+        return nil
+    }
+}
+
+/// A Claude session running in a pane, as its hooks have described it.
+public struct Agent: Equatable, Identifiable, Sendable {
+    public enum State: String, Equatable, Sendable {
+        /// Started, and nothing asked of it yet.
+        case idle
+        case working
+        /// Asking for a permission.
+        case blocked
+        /// Finished its turn: waiting on the user.
+        case done
+    }
+
+    public var id: String { paneID }
+    public let paneID: String
+    public var sessionID: String?
+    public var state: State = .idle
+    /// When it came into `state`.
+    public var since: Date
+    public var directory: String?
+    public var permissionMode: String?
+    /// The tool it is running, or asking to run.
+    public var toolName: String?
+    public var toolDetail: String?
+    /// What it said at the end of its last turn.
+    public var lastMessage: String?
+    public var model: String?
+    public var contextPercent: Double?
+    /// The last tool call that auto mode refused, until the next prompt.
+    public var denied: String?
+
+    public init(paneID: String, since: Date) {
+        self.paneID = paneID
+        self.since = since
+    }
+
+    /// The directory's name, for a title.
+    public var title: String {
+        guard let directory, !directory.isEmpty else { return "Claude" }
+        return (directory as NSString).lastPathComponent
+    }
+
+    /// The tool and its detail on one line.
+    public var toolLine: String? {
+        guard let toolName else { return nil }
+        guard let toolDetail else { return toolName }
+        return "\(toolName): \(toolDetail)"
+    }
+}
+
+/// Every pane's agent, kept up to date by the hook events.
+public struct AgentRoster: Equatable, Sendable {
+    public private(set) var agents: [Agent] = []
+
+    public init() {}
+
+    public subscript(paneID: String) -> Agent? { agents.first { $0.paneID == paneID } }
+
+    /// The ones waiting on the user: done, or asking for a permission.
+    public var needingAttention: Int { agents.count { $0.state == .done || $0.state == .blocked } }
+
+    /// Drops a pane's agent: the pane closed, or its shell is back at a prompt.
+    public mutating func remove(paneID: String) {
+        agents.removeAll { $0.paneID == paneID }
+    }
+
+    public mutating func apply(_ event: AgentEvent, at date: Date = Date()) {
+        if event.name == "SessionEnd" {
+            // `/clear` ends one session and starts the next; the agent stays.
+            if event.reason != "clear" { remove(paneID: event.paneID) }
+            return
+        }
+        let index: Int
+        if let known = agents.firstIndex(where: { $0.paneID == event.paneID }) {
+            index = known
+        } else {
+            agents.append(Agent(paneID: event.paneID, since: date))
+            index = agents.count - 1
+        }
+        var agent = agents[index]
+        defer { agents[index] = agent }
+
+        agent.sessionID = event.sessionID ?? agent.sessionID
+        agent.directory = event.directory ?? agent.directory
+        agent.permissionMode = event.permissionMode ?? agent.permissionMode
+        agent.model = event.model ?? agent.model
+        agent.contextPercent = event.contextPercent ?? agent.contextPercent
+
+        func enter(_ state: Agent.State) {
+            if agent.state != state {
+                agent.state = state
+                agent.since = date
+            }
+        }
+
+        switch event.name {
+        case "SessionStart":
+            if event.reason == "clear" || event.reason == "startup" {
+                agent.lastMessage = nil
+                agent.contextPercent = event.contextPercent
+            }
+            agent.toolName = nil
+            agent.toolDetail = nil
+            enter(.idle)
+        case "UserPromptSubmit":
+            agent.denied = nil
+            agent.toolName = nil
+            agent.toolDetail = nil
+            enter(.working)
+        case "PreToolUse":
+            // A subagent's tools do not replace what the session is doing.
+            if event.subagentID == nil {
+                agent.toolName = event.toolName
+                agent.toolDetail = event.toolDetail
+            }
+            enter(.working)
+        case "PostToolUse", "PostToolUseFailure":
+            if event.subagentID == nil {
+                agent.toolName = nil
+                agent.toolDetail = nil
+            }
+            enter(.working)
+        case "PermissionRequest":
+            agent.toolName = event.toolName
+            agent.toolDetail = event.toolDetail
+            enter(.blocked)
+        case "PermissionDenied":
+            agent.denied = [event.toolName, event.toolDetail].compactMap { $0 }.joined(separator: ": ")
+        case "Notification":
+            switch event.notificationType {
+            case "permission_prompt": enter(.blocked)
+            case "idle_prompt": if agent.state != .blocked { enter(.done) }
+            default: break
+            }
+        case "Stop", "StopFailure", "Interrupt":
+            // A subagent stopping is not the session stopping.
+            guard event.subagentID == nil else { break }
+            agent.toolName = nil
+            agent.toolDetail = nil
+            agent.lastMessage = event.lastMessage ?? agent.lastMessage
+            enter(.done)
+        default:
+            break
+        }
+    }
+}

@@ -1,0 +1,157 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct AgentTests {
+    private func event(_ json: String, pane: String = "pane-1") throws -> AgentEvent {
+        try #require(AgentEvent(message: Data("\(pane)\n\(json)".utf8)))
+    }
+
+    @Test func readsWhatAHookWasGiven() throws {
+        let event = try event(
+            #"""
+            {"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/work/app","permission_mode":"auto",
+             "tool_name":"Bash","tool_input":{"command":"swift test\nsecond line"},
+             "model":{"id":"claude-x","display_name":"X"},"context_window":{"used_percentage":41.5}}
+            """#)
+        #expect(event.paneID == "pane-1")
+        #expect(event.name == "PreToolUse")
+        #expect(event.sessionID == "s1")
+        #expect(event.directory == "/work/app")
+        #expect(event.toolName == "Bash")
+        #expect(event.toolDetail == "swift test")
+        #expect(event.model == "X")
+        #expect(event.contextPercent == 41.5)
+    }
+
+    @Test func aMessageIsNothingUntilItsJSONIsWhole() {
+        #expect(AgentEvent(message: Data("pane-1".utf8)) == nil)
+        #expect(AgentEvent(message: Data("pane-1\n{\"hook_event_name\":\"St".utf8)) == nil)
+        #expect(AgentEvent(message: Data("\n{\"hook_event_name\":\"Stop\"}".utf8)) == nil)
+    }
+
+    @Test func followsASessionThroughATurn() throws {
+        var roster = AgentRoster()
+        let start = Date(timeIntervalSince1970: 1000)
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/work/app"}"#), at: start)
+        #expect(roster["pane-1"]?.state == .idle)
+        #expect(roster["pane-1"]?.title == "app")
+
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit"}"#), at: start + 10)
+        roster.apply(
+            try event(#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/a.swift"}}"#),
+            at: start + 11)
+        #expect(roster["pane-1"]?.state == .working)
+        #expect(roster["pane-1"]?.since == start + 10)
+        #expect(roster["pane-1"]?.toolLine == "Read: /a.swift")
+
+        // A subagent's tools and its stop are not the session's.
+        roster.apply(
+            try event(#"{"hook_event_name":"PreToolUse","agent_id":"sub","tool_name":"Grep","tool_input":{"pattern":"x"}}"#),
+            at: start + 12)
+        roster.apply(try event(#"{"hook_event_name":"Stop","agent_id":"sub"}"#), at: start + 13)
+        #expect(roster["pane-1"]?.state == .working)
+        #expect(roster["pane-1"]?.toolLine == "Read: /a.swift")
+
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"Read"}"#), at: start + 14)
+        #expect(roster["pane-1"]?.toolLine == nil)
+
+        roster.apply(try event(#"{"hook_event_name":"Stop","last_assistant_message":"All done."}"#), at: start + 20)
+        #expect(roster["pane-1"]?.state == .done)
+        #expect(roster["pane-1"]?.since == start + 20)
+        #expect(roster["pane-1"]?.lastMessage == "All done.")
+        #expect(roster.needingAttention == 1)
+
+        // Sixty idle seconds later Claude says so; nothing new in that.
+        roster.apply(try event(#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#), at: start + 80)
+        #expect(roster["pane-1"]?.since == start + 20)
+    }
+
+    @Test func aPermissionRequestBlocksUntilTheSessionMovesOn() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit"}"#))
+        roster.apply(
+            try event(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf x"}}"#))
+        #expect(roster["pane-1"]?.state == .blocked)
+        #expect(roster["pane-1"]?.toolLine == "Bash: rm -rf x")
+        roster.apply(try event(#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#))
+        #expect(roster["pane-1"]?.state == .blocked)
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#))
+        #expect(roster["pane-1"]?.state == .working)
+    }
+
+    @Test func aDenialIsKeptUntilTheNextPrompt() throws {
+        var roster = AgentRoster()
+        roster.apply(
+            try event(#"{"hook_event_name":"PermissionDenied","tool_name":"Bash","tool_input":{"command":"sudo x"}}"#))
+        #expect(roster["pane-1"]?.denied == "Bash: sudo x")
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit"}"#))
+        #expect(roster["pane-1"]?.denied == nil)
+    }
+
+    @Test func aSessionEndsButAClearKeepsTheAgent() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"Stop","last_assistant_message":"Done."}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"clear"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s2"}"#))
+        #expect(roster["pane-1"]?.sessionID == "s2")
+        #expect(roster["pane-1"]?.lastMessage == nil)
+        #expect(roster["pane-1"]?.state == .idle)
+
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#, pane: "pane-2"))
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#))
+        #expect(roster.agents.map(\.paneID) == ["pane-2"])
+    }
+
+    /// The whole path: Claude's settings name the hook script, the script
+    /// sends its input to the socket, the listener hands over an event.
+    @Test func theHookScriptReportsToTheListener() async throws {
+        // A socket's path is short; the temporary directory's is not.
+        let root = URL(fileURLWithPath: "/tmp/ttyrant-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let integration = ShellIntegration(root: root)
+        try integration.install()
+
+        let settings = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: integration.claudeSettings)) as? [String: Any])
+        let hooks = try #require(settings["hooks"] as? [String: [[String: [[String: Any]]]]])
+        #expect(Set(hooks.keys) == Set(ShellIntegration.agentEvents))
+        let command = try #require(hooks["Stop"]?.first?["hooks"]?.first?["command"] as? String)
+
+        func run(pane: String?, input: String) throws -> String {
+            let process = Process()
+            let output = Pipe()
+            let stdin = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            process.environment = pane.map { ["TTYRANT_PANE_ID": $0, "PATH": "/usr/bin:/bin"] } ?? ["PATH": "/usr/bin:/bin"]
+            process.standardInput = stdin
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            stdin.fileHandleForWriting.write(Data(input.utf8))
+            try stdin.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+            return String(decoding: data, as: UTF8.self)
+        }
+        let json = #"{"hook_event_name":"Stop","last_assistant_message":"Hi.","session_id":"s1"}"#
+
+        // Nobody listening: nothing happens, and quickly.
+        #expect(try run(pane: "pane-1", input: json) == "")
+
+        let (events, continuation) = AsyncStream.makeStream(of: AgentEvent.self)
+        let listener = try AgentListener(path: integration.agentSocket.path) { continuation.yield($0) }
+        defer { listener.stop() }
+
+        // Not a pane of ours: nothing is sent.
+        #expect(try run(pane: nil, input: json) == "")
+        #expect(try run(pane: "pane-1", input: json) == "")
+        var iterator = events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+        #expect(event.paneID == "pane-1")
+        #expect(event.name == "Stop")
+        #expect(event.lastMessage == "Hi.")
+    }
+}
