@@ -25,6 +25,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         var options = TerminalOptions.default
         options.cursorStyle = Self.style(cursor)
         terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
+        terminalView.caretDrawsHollowBlock = cursor.shape == .box
         defaultCursorColor = terminalView.caretColor
         super.init()
         terminalView.terminalDelegate = self
@@ -96,11 +97,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         guard cursor != self.cursor else { return }
         self.cursor = cursor
         terminalView.setCursorStyle(Self.style(cursor))
+        terminalView.caretDrawsHollowBlock = cursor.shape == .box
     }
 
     private static func style(_ cursor: TerminalCursor) -> CursorStyle {
         switch cursor.shape {
-        case .block: cursor.blinks ? .blinkBlock : .steadyBlock
+        // A box is a block to SwiftTerm, drawn as an outline.
+        case .block, .box: cursor.blinks ? .blinkBlock : .steadyBlock
         case .bar: cursor.blinks ? .blinkBar : .steadyBar
         case .underline: cursor.blinks ? .blinkUnderline : .steadyUnderline
         }

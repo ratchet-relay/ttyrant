@@ -111,6 +111,8 @@ public struct Appearance: Equatable, Sendable {
 /// The cursor's shape, named as the config file names it.
 public enum CursorShape: String, CaseIterable, Sendable {
     case block
+    /// The outline of a block.
+    case box
     case bar
     case underline
 }

@@ -29,6 +29,8 @@ public protocol TerminalEngine: AnyObject {
 public struct TerminalCursor: Equatable, Sendable {
     public enum Shape: Sendable {
         case block
+        /// The outline of a block.
+        case box
         case bar
         case underline
     }

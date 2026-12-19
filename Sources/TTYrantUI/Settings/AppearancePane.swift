@@ -98,6 +98,7 @@ struct AppearancePane: View {
             Section {
                 Picker("Shape", selection: shape) {
                     Text("Block").tag(CursorShape.block)
+                    Text("Bordered Box").tag(CursorShape.box)
                     Text("Bar").tag(CursorShape.bar)
                     Text("Underline").tag(CursorShape.underline)
                 }

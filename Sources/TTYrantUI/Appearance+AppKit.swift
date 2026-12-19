@@ -19,6 +19,7 @@ extension Appearance {
         let shape: TerminalCursor.Shape =
             switch cursorShape {
             case .block: .block
+            case .box: .box
             case .bar: .bar
             case .underline: .underline
             }
