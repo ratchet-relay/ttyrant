@@ -223,6 +223,9 @@ public struct SQLDialect: Equatable, Sendable {
     public var identifierQuotes: [QuotePair]
     /// True when a backslash escapes the next character inside a plain string.
     public var stringsUseBackslashEscapes: Bool
+    /// Letters that, written right before a string's quote, make backslashes
+    /// escape inside it, as `E'it\'s'` does in PostgreSQL.
+    public var escapeStringPrefixes: Set<Character>
     /// True for strings written `$tag$ ... $tag$`.
     public var hasDollarQuotedStrings: Bool
     /// True when `/* */` comments can hold others.
@@ -242,12 +245,13 @@ public struct SQLDialect: Equatable, Sendable {
 
     public init(
         keywords: Set<String>, identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")],
-        stringsUseBackslashEscapes: Bool = false, hasDollarQuotedStrings: Bool = false,
-        blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
+        stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
+        hasDollarQuotedStrings: Bool = false, blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
     ) {
         self.keywords = keywords
         self.identifierQuotes = identifierQuotes
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
+        self.escapeStringPrefixes = escapeStringPrefixes
         self.hasDollarQuotedStrings = hasDollarQuotedStrings
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts

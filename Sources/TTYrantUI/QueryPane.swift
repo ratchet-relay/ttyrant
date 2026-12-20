@@ -103,6 +103,7 @@ final class QueryPane: NSObject, Pane {
             connectionField.stringValue = settings["url"] ?? ""
         }
         editor.string = settings["text"] ?? ""
+        editor.dialect = driver?.dialect
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
@@ -127,6 +128,7 @@ final class QueryPane: NSObject, Pane {
         padded.edgeColor = background
         editor.font = appearance.font
         editor.textColor = text
+        editor.colors = SQLColors(appearance)
         editor.backgroundColor = background
         editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         editorScroll.backgroundColor = background
@@ -291,10 +293,10 @@ final class QueryPane: NSObject, Pane {
             sayStatus("Not connected")
             Task { await lost.close() }
         }
+        // Marked, not selected: a selection would move the cursor, and the
+        // next Command-Return would run only what was selected.
         if let position = error.position, let range = QueryText.errorRange(position: position, in: sql, offset: offset) {
-            editor.setSelectedRange(range)
-            editor.scrollRangeToVisible(range)
-            editor.showFindIndicator(for: range)
+            editor.markError(QueryText.errorMark(range, in: editor.string))
         }
     }
 
@@ -538,6 +540,45 @@ final class RowView: NSView {
 final class QueryTextView: NSTextView {
     var onRun: (() -> Void)?
     var onCancel: (() -> Void)?
+    /// How the text is colored; nil leaves it plain.
+    var dialect: SQLDialect? {
+        didSet { highlight() }
+    }
+    var colors: SQLColors? {
+        didSet { highlight() }
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        highlight()
+    }
+
+    /// Underlines where an error points, in red, until the text changes.
+    /// The cursor and the selection stay where they are.
+    func markError(_ range: NSRange) {
+        guard let storage = textStorage, NSMaxRange(range) <= storage.length, range.length > 0 else { return }
+        storage.addAttributes(
+            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], range: range)
+        scrollRangeToVisible(range)
+    }
+
+    /// Colors all of it again, and drops an error's mark. Attributes are set
+    /// on the storage directly, so they are no step to undo.
+    func highlight() {
+        guard let storage = textStorage, let colors else { return }
+        let whole = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        storage.removeAttribute(.underlineStyle, range: whole)
+        storage.removeAttribute(.underlineColor, range: whole)
+        storage.addAttribute(.foregroundColor, value: colors.text, range: whole)
+        if let dialect {
+            for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect) {
+                storage.addAttribute(.foregroundColor, value: colors.color(token.kind), range: token.range)
+            }
+        }
+        storage.endEditing()
+        typingAttributes[.foregroundColor] = colors.text
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)

@@ -437,6 +437,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .focusNextPane: activeController?.focusNeighbor(offset: 1)
         case .focusPreviousPane: activeController?.focusNeighbor(offset: -1)
         case .clear: activePane?.clear()
+        // Text views keep their own history; a terminal has none.
+        case .undo: editAction({ _ in }, otherwise: Selector(("undo:")))
+        case .redo: editAction({ _ in }, otherwise: Selector(("redo:")))
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
         case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
         case .selectAll: editAction({ $0.engine.selectAll() }, otherwise: #selector(NSText.selectAll(_:)))
@@ -519,7 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
-        main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
+        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",

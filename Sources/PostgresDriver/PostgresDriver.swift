@@ -418,6 +418,7 @@ extension SQLDialect {
             to transaction trigger true truncate union unique update using vacuum values view when where
             window with
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        escapeStringPrefixes: ["e", "E"],
         hasDollarQuotedStrings: true,
         blockCommentsNest: true)
 }

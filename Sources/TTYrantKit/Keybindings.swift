@@ -29,6 +29,8 @@ public enum ActionID: String, CaseIterable, Sendable {
     case focusNextPane = "pane.focusNext"
     case focusPreviousPane = "pane.focusPrevious"
     case clear = "terminal.clear"
+    case undo = "edit.undo"
+    case redo = "edit.redo"
     case copy = "terminal.copy"
     case paste = "terminal.paste"
     case selectAll = "terminal.selectAll"
@@ -68,6 +70,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .focusNextPane: "Select Next Pane"
         case .focusPreviousPane: "Select Previous Pane"
         case .clear: "Clear"
+        case .undo: "Undo"
+        case .redo: "Redo"
         case .copy: "Copy"
         case .paste: "Paste"
         case .selectAll: "Select All"
@@ -108,6 +112,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .focusNextPane: "cmd+]"
         case .focusPreviousPane: "cmd+["
         case .clear: "cmd+k"
+        case .undo: "cmd+z"
+        case .redo: "cmd+shift+z"
         case .copy: "cmd+c"
         case .paste: "cmd+v"
         case .selectAll: "cmd+a"
@@ -126,7 +132,7 @@ extension ActionID {
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
-        ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
+        ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
