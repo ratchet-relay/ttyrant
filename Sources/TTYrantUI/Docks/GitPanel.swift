@@ -29,6 +29,7 @@ final class GitPanelModel {
     /// panel turns to another repository.
     var message = ""
     var isCommitting = false
+    var isPushing = false
 
     /// The rows picked out, to stage or unstage together. Rows that have
     /// since gone from the list may linger in it and count for nothing.
@@ -79,6 +80,7 @@ final class GitPanelModel {
     @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
+    @ObservationIgnored var onPush: () -> Void = {}
     /// Called to commit what is staged, with the message as written.
     @ObservationIgnored var onCommit: (String) -> Void = { _ in }
     /// Called with a working tree's path when its row is clicked.
@@ -120,7 +122,7 @@ struct GitPanelView: View {
             if let status = model.status {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
-                        GitHeadRow(status: status)
+                        GitHeadRow(status: status, isPushing: model.isPushing, push: model.onPush)
                         if status.worktrees.count > 1 {
                             heading("Worktrees", status.worktrees.count)
                             ForEach(status.worktrees, id: \.path) { worktree in
@@ -372,9 +374,12 @@ struct PanelHeaderButton: View {
     }
 }
 
-/// Where HEAD is, and how far it is from its upstream.
+/// Where HEAD is, how far it is from its upstream, and the button that
+/// pushes it there, or publishes it when it has none.
 private struct GitHeadRow: View {
     let status: GitStatus
+    let isPushing: Bool
+    let push: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -385,13 +390,48 @@ private struct GitHeadRow: View {
                 .truncationMode(.middle)
                 .foregroundStyle(Color(white: 0.95))
             Spacer(minLength: 4)
-            if status.ahead > 0 { count("arrow.up", status.ahead, "ahead of \(status.upstream ?? "upstream")") }
+            if isPushing {
+                ProgressView().controlSize(.mini).help("Pushing…")
+            } else if status.branch != nil {
+                pushButton
+            }
             if status.behind > 0 { count("arrow.down", status.behind, "behind \(status.upstream ?? "upstream")") }
             if status.stashes > 0 { count("tray.full", status.stashes, status.stashes == 1 ? "stash" : "stashes") }
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .help(status.root)
+    }
+
+    /// Always there on a branch, so the row does not shift as the count comes
+    /// and goes; dim and inert with nothing to push.
+    @ViewBuilder private var pushButton: some View {
+        if let upstream = status.upstream {
+            let ahead = status.ahead
+            Button(action: push) {
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.up").imageScale(.small)
+                    if ahead > 0 { Text("\(ahead)").monospacedDigit() }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(white: ahead > 0 ? 0.85 : 0.4))
+            .disabled(ahead == 0)
+            .help(ahead > 0 ? "Push \(ahead) to \(upstream)" : "Nothing to push to \(upstream)")
+            .accessibilityLabel(ahead > 0 ? "Push \(ahead) to \(upstream)" : "Nothing to push")
+        } else {
+            Button(action: push) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.up").imageScale(.small)
+                    Text("Publish")
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(white: 0.85))
+            .help("Push this branch and track it")
+        }
     }
 
     private func count(_ symbol: String, _ number: Int, _ meaning: String) -> some View {

@@ -145,14 +145,10 @@ extension Git {
         guard run(["diff", "--cached", "--quiet"], in: root, accepting: [1]) != nil else {
             return "Nothing is staged."
         }
-        var path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        for tools in ["/opt/homebrew/bin", "/usr/local/bin"] where !path.split(separator: ":").contains(Substring(tools)) {
-            path += ":" + tools
-        }
         // No editor is ever opened: the message is here.
         let result = change(
             ["commit", "--quiet", "-m", message], in: root, limit: 300,
-            environment: ["PATH": path, "GIT_EDITOR": "true"])
+            environment: ["PATH": toolPath, "GIT_EDITOR": "true"])
         guard result.status != 0 else { return nil }
         let said = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
         return said.isEmpty ? "git commit failed." : said
