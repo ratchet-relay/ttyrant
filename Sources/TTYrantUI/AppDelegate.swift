@@ -437,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .splitDown: activeController?.split(.vertical)
         case .openInFinder: activeController?.openActiveDirectoryInFinder()
         case .push: activeController?.push()
+        case .fetch: activeController?.fetch()
         case .closePane:
             if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }) {
                 controller.closeActivePane()
@@ -530,7 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(

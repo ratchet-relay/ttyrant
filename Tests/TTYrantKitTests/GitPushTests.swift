@@ -58,6 +58,33 @@ import Testing
         #expect(Git.push(in: path) == "The remote has commits this branch does not. Pull them first.")
     }
 
+    @Test func fetchingBringsInTheBehindCountAndDropsDeletedBranches() throws {
+        let (base, remote, path) = try clone()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let other = base.appendingPathComponent("other").path
+        try git(["clone", "--quiet", remote, other], in: base.path)
+        try commit("theirs", in: other)
+        try git(["push", "--quiet"], in: other)
+        try git(["push", "--quiet", "origin", "HEAD:gone"], in: other)
+        #expect(Git.fetch(in: path) == nil)
+        #expect(try status(path).behind == 1)
+        #expect(Git.run(["rev-parse", "--verify", "-q", "origin/gone"], in: path) != nil)
+
+        try git(["push", "--quiet", "origin", "--delete", "gone"], in: other)
+        #expect(Git.fetch(in: path) == nil)
+        #expect(Git.run(["rev-parse", "--verify", "-q", "origin/gone"], in: path) == nil)
+    }
+
+    @Test func fetchingWithNoRemoteIsNothingAndABadOneSaysSo() throws {
+        let (base, _, path) = try clone()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try git(["remote", "set-url", "origin", base.appendingPathComponent("missing.git").path], in: path)
+        let problem = try #require(Git.fetch(in: path))
+        #expect(!problem.contains("hint:"))
+        try git(["remote", "remove", "origin"], in: path)
+        #expect(Git.fetch(in: path) == nil)
+    }
+
     @Test func gitsHintsAreLeftOut() {
         let said = "fatal: The current branch x has no upstream branch.\nhint: one\nhint: two\n"
         #expect(Git.pushProblem(said, status: 128) == "fatal: The current branch x has no upstream branch.")

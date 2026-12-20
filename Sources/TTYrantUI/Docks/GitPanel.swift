@@ -30,6 +30,7 @@ final class GitPanelModel {
     var message = ""
     var isCommitting = false
     var isPushing = false
+    var isFetching = false
 
     /// The rows picked out, to stage or unstage together. Rows that have
     /// since gone from the list may linger in it and count for nothing.
@@ -112,7 +113,11 @@ struct GitPanelView: View {
                     .font(font.weight(.semibold))
                     .foregroundStyle(Color(white: 0.88))
                 Spacer()
-                PanelHeaderButton(symbol: "arrow.clockwise", help: "Refresh", action: model.onRefresh)
+                if model.isFetching {
+                    ProgressView().controlSize(.mini).frame(width: 24, height: 24).help("Fetching…")
+                } else {
+                    PanelHeaderButton(symbol: "arrow.clockwise", help: "Fetch and Refresh", action: model.onRefresh)
+                }
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
