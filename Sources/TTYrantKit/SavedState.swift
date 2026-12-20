@@ -95,16 +95,28 @@ public struct SavedState: Equatable, Codable, Sendable {
 
     /// The state in a file, or nil when there is none or it cannot be read:
     /// a state from a build that wrote it differently is not worth an error.
+    /// A file at an older version is saved at the current one, its original
+    /// kept beside it.
     public static func load(from url: URL = standardURL) -> SavedState? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(SavedState.self, from: data)
+        let read = (try? FileFormat.state.upgradeInPlace(at: url)) ?? FileFormat.state.read(try? Data(contentsOf: url))
+        guard let body = read.body else { return nil }
+        return try? JSONDecoder().decode(SavedState.self, from: body)
+    }
+
+    /// Thrown in place of saving over a state this build must not replace,
+    /// such as one a newer build wrote.
+    public struct NotSavedOver: Error, CustomStringConvertible {
+        public let status: FileFormat.Status
+        public var description: String { "the saved windows file is not one this build may replace (\(status))" }
     }
 
     public func save(to url: URL = Self.standardURL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existing = FileFormat.state.read(try? Data(contentsOf: url))
+        guard existing.status.allowsWriting else { throw NotSavedOver(status: existing.status) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self).write(to: url, options: .atomic)
+        try FileFormat.state.stamped(encoder.encode(self)).write(to: url, options: .atomic)
     }
 }
 

@@ -1,10 +1,12 @@
 import Foundation
+import TTYrantKit
 
 /// A config file that is read at start, read again whenever something else
 /// changes it, and written when the app changes it.
 @MainActor
 final class WatchedFile {
     let url: URL
+    let format: FileFormat
     /// Readable and writable by its owner only, as are the files saved over it.
     let isPrivate: Bool
     private let onChange: (Data?) -> Void
@@ -14,10 +16,15 @@ final class WatchedFile {
     private var reloadPending = false
     private var pendingWrite: Data?
     private var lastWritten: Data?
+    /// False while the file is one this build must not save over, such as
+    /// one a newer build wrote: changes then last until the app quits.
+    private var canWrite = true
 
-    /// `onChange` gets the file's contents, or nil when there is no file.
-    init(url: URL, isPrivate: Bool = false, onChange: @escaping (Data?) -> Void) {
+    /// `onChange` gets the file's contents at the current version and
+    /// without the version field, or nil when there is no file.
+    init(url: URL, format: FileFormat, isPrivate: Bool = false, onChange: @escaping (Data?) -> Void) {
         self.url = url
+        self.format = format
         self.isPrivate = isPrivate
         self.onChange = onChange
     }
@@ -36,7 +43,7 @@ final class WatchedFile {
     func ensureExists(initial: Data) {
         flush()
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        try? initial.write(to: url)
+        try? format.stamped(initial).write(to: url)
         restrict()
     }
 
@@ -53,8 +60,13 @@ final class WatchedFile {
     func flush() {
         guard let data = pendingWrite else { return }
         pendingWrite = nil
-        lastWritten = data
-        try? data.write(to: url, options: .atomic)
+        guard canWrite else { return }
+        save(format.stamped(data))
+    }
+
+    private func save(_ stamped: Data) {
+        lastWritten = stamped
+        try? stamped.write(to: url, options: .atomic)
         // An atomic write puts a new file in place, made with the default permissions.
         restrict()
     }
@@ -74,7 +86,31 @@ final class WatchedFile {
         // Our own save coming back, or an older state than what is about to be saved.
         guard pendingWrite == nil, data == nil || data != lastWritten else { return }
         lastWritten = nil
-        onChange(data)
+
+        let read = format.read(data)
+        canWrite = read.status.allowsWriting
+        switch read.status {
+        case .current, .notAnObject:
+            break
+        case .upgraded(let from):
+            // Saved at the current version once, with the original kept beside it.
+            if let data, let body = read.body {
+                do {
+                    try format.keepOriginal(data, of: url, version: from)
+                    save(format.stamped(body))
+                } catch {
+                    canWrite = false
+                    NSLog("Could not keep a copy of the \(format.name) file at version \(from), so it is not upgraded: \(error)")
+                }
+            }
+        case .newer(let version):
+            NSLog("The \(format.name) file is at version \(version), newer than this build's \(format.currentVersion): changes made here are not saved to it")
+        case .unknownVersion:
+            NSLog("The \(format.name) file's version is not a whole number from 1 up: changes made here are not saved to it")
+        case .failed(let from, let reason):
+            NSLog("The \(format.name) file could not be upgraded from version \(from): \(reason). Changes made here are not saved to it")
+        }
+        onChange(read.body)
     }
 
     private func scheduleReload() {
