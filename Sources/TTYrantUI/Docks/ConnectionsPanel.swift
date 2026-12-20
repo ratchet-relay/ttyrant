@@ -29,17 +29,12 @@ final class ConnectionsPanelModel {
         self.store = store
     }
 
-    /// Connections whose current database has been opened for the user
-    /// once, so that closing it sticks.
-    @ObservationIgnored var openedCurrent: Set<String> = []
-
     /// Turns a connection on. One that is on shows its databases; there is
     /// nothing to fold.
     func connect(_ id: String) {
         selected = id
         switch store.state(id) {
         case .disconnected, .failed:
-            openedCurrent.remove(id)
             store.connect(id)
         case .connecting, .connected:
             break
@@ -48,7 +43,6 @@ final class ConnectionsPanelModel {
 
     func disconnect(_ id: String) {
         store.disconnect(id)
-        openedCurrent.remove(id)
         collapse(under: id)
     }
 
@@ -73,7 +67,6 @@ final class ConnectionsPanelModel {
         guard store.saved.connection(id) != nil else { return }
         switch store.state(id) {
         case .disconnected, .failed:
-            openedCurrent.remove(id)
             store.connect(id)
         case .connecting, .connected:
             break
@@ -331,11 +324,11 @@ private struct ConnectionContents: View {
             }
             .padding(.leading, indent(1))
             .padding(.vertical, 4)
-        case .connected(_, let databases, let current):
+        case .connected(_, let databases, _):
             if let databases {
                 ForEach(Keyed.under(connection.id, databases, name: { $0 })) { keyed in
                     let database = keyed.value
-                    DatabaseRow(model: model, connection: connection.id, database: database, isCurrent: database == current)
+                    DatabaseRow(model: model, connection: connection.id, database: database)
                 }
             } else {
                 CatalogContents(model: model, connection: connection.id, database: nil, depth: 1)
@@ -350,7 +343,6 @@ private struct DatabaseRow: View {
     let connection: String
     let database: String
     /// The one the connection is on, opened to start with.
-    let isCurrent: Bool
     @State private var isHovered = false
 
     private var path: String { "\(connection)/\(database)" }
@@ -405,12 +397,6 @@ private struct DatabaseRow: View {
             Button("Copy Name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(database, forType: .string)
-            }
-        }
-        .onAppear {
-            if isCurrent, !model.openedCurrent.contains(connection) {
-                model.openedCurrent.insert(connection)
-                model.expanded.insert(path)
             }
         }
 
@@ -585,18 +571,38 @@ enum Lamp: Equatable {
 
 /// A filled icon lit by a lamp. It stands where a chevron would, so the
 /// row opens and closes by its click.
-private struct LampIcon: View {
+struct LampIcon: View {
     let symbol: String
     let lamp: Lamp
     /// Lit in its own color, for a row that should not read as connected.
     var onColor: NSColor = Lamp.on.color
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        // A busy lamp breathes, unless motion is to be kept down: then it is steady.
+        if lamp == .busy, !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                icon.opacity(Self.pulse(at: context.date))
+            }
+        } else {
+            icon
+        }
+    }
+
+    private var icon: some View {
         Image(systemName: symbol)
             .font(.system(size: 12, weight: .medium))
             .frame(width: 18)
             .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
             .animation(.easeOut(duration: 0.2), value: lamp)
+    }
+
+    /// From full to a third and back, every 1.2 seconds.
+    static func pulse(at date: Date) -> Double {
+        let period = 1.2
+        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+        return 2.0 / 3 + cos(phase * 2 * .pi) / 3
     }
 }
 

@@ -189,16 +189,19 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.state("a") == .disconnected)
     }
 
-    /// A server of databases: they are listed, the one connected to is read
-    /// at once, another on its own connection when asked.
+    /// A server of databases: they are listed, and none is read until asked,
+    /// not even the one connected to; each is read on its own connection.
     @Test func eachDatabaseHasItsOwnCatalog() async {
         let (store, _) = store(FakeDriver(hasDatabases: true))
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         store.connect("s")
         await settle(store, "s", database: "app")
         #expect(store.state("s") == .connected(summary: "h with no password", databases: ["app", "postgres", "scratch"], current: "app"))
-        #expect(tables(store, "s", "app") == ["t_app"])
+        #expect(store.catalog("s", database: "app") == nil)
         #expect(store.catalog("s", database: "scratch") == nil)
+        store.loadCatalog("s", database: "app")
+        await settle(store, "s", database: "app")
+        #expect(tables(store, "s", "app") == ["t_app"])
         store.loadCatalog("s", database: "scratch")
         await settle(store, "s", database: "scratch")
         #expect(tables(store, "s", "scratch") == ["t_scratch"])
@@ -390,6 +393,16 @@ private struct FakeDriver: DatabaseDriver {
 }
 
 @Suite struct CatalogIconTests {
+    /// A busy lamp breathes between full and a third, never out.
+    @Test func aBusyLampPulsesBetweenFullAndAThird() {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let samples = stride(from: 0.0, to: 1.2, by: 0.01).map { LampIcon.pulse(at: start + $0) }
+        #expect(abs(samples[0] - 1) < 0.001)
+        #expect(abs(LampIcon.pulse(at: start + 0.6) - 1.0 / 3) < 0.001)
+        #expect(samples.allSatisfy { $0 >= 1.0 / 3 - 0.001 && $0 <= 1.001 })
+        #expect(abs(LampIcon.pulse(at: start + 1.2) - LampIcon.pulse(at: start)) < 0.001)
+    }
+
     @Test func aColumnsIconFollowsWhatItHolds() {
         let kinds: [(String, CatalogIcon.ValueKind)] = [
             ("bigint", .number), ("int4", .number), ("integer", .number), ("numeric(10,2)", .number),
