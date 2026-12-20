@@ -651,7 +651,10 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var textColor = NSColor.textColor
+    private var stripeColor = NSColor.clear
+    private var borderColor = NSColor.separatorColor
     private static let cellID = NSUserInterfaceItemIdentifier("cell")
+    private static let rowID = NSUserInterfaceItemIdentifier("row")
 
     override init() {
         super.init()
@@ -660,7 +663,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.gridStyleMask = [.solidVerticalGridLineMask]
+        table.gridStyleMask = []
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.style = .plain
         table.rows = { [weak self] indexes in
@@ -678,9 +681,10 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         self.font = font
         textColor = text
         table.backgroundColor = background
-        table.gridColor = text.withAlphaComponent(0.12)
+        borderColor = text.withAlphaComponent(0.12)
+        stripeColor = background.blended(withFraction: 0.04, of: text) ?? background
         scrollView.backgroundColor = background
-        table.rowHeight = (font.ascender - font.descender + font.leading).rounded(.up) + 4
+        table.rowHeight = GridCell.rowHeight(for: font)
         show(result)
     }
 
@@ -709,24 +713,82 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         guard let tableColumn, let column = Int(tableColumn.identifier.rawValue), let rows = result?.rows,
             rows.indices.contains(row), rows[row].indices.contains(column)
         else { return nil }
-        let field: NSTextField
-        if let reused = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? NSTextField {
-            field = reused
-        } else {
-            field = NSTextField(labelWithString: "")
-            field.identifier = Self.cellID
-            field.lineBreakMode = .byTruncatingTail
-            field.cell?.truncatesLastVisibleLine = true
-        }
-        field.font = font
+        let cell = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? GridCell ?? GridCell()
+        cell.identifier = Self.cellID
         if let value = rows[row][column] {
-            field.stringValue = QueryText.cell(value)
-            field.textColor = textColor
+            cell.show(QueryText.cell(value), font: font, color: textColor)
         } else {
-            field.stringValue = "NULL"
-            field.textColor = textColor.withAlphaComponent(0.4)
+            cell.show("NULL", font: font, color: textColor.withAlphaComponent(0.4))
         }
-        return field
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? GridRowView ?? GridRowView()
+        view.identifier = Self.rowID
+        view.fill = row % 2 == 1 ? stripeColor : .clear
+        view.border = borderColor
+        view.needsDisplay = true
+        return view
+    }
+}
+
+/// One cell of the result grid: a single line of text, inset evenly on every side.
+final class GridCell: NSView {
+    static let padding = NSSize(width: 6, height: 2)
+    private var text = NSAttributedString()
+    private var lineHeight: CGFloat = 0
+
+    /// A line of the font, the padding above and below it, and the border under the row.
+    static func rowHeight(for font: NSFont) -> CGFloat {
+        lineHeight(for: font) + padding.height * 2 + 1
+    }
+
+    private static var lineHeights: [NSFont: CGFloat] = [:]
+
+    static func lineHeight(for font: NSFont) -> CGFloat {
+        if let known = lineHeights[font] { return known }
+        let height = NSLayoutManager().defaultLineHeight(for: font).rounded(.up)
+        lineHeights[font] = height
+        return height
+    }
+
+    override var isFlipped: Bool { true }
+
+    func show(_ string: String, font: NSFont, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        text = NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+        lineHeight = Self.lineHeight(for: font)
+        setAccessibilityLabel(string)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = NSRect(x: Self.padding.width, y: Self.padding.height,
+                          width: max(bounds.width - Self.padding.width * 2, 0), height: lineHeight)
+        text.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+}
+
+/// A row of the result grid: its stripe, and a border under it and after each column.
+final class GridRowView: NSTableRowView {
+    var fill = NSColor.clear
+    var border = NSColor.separatorColor
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        fill.setFill()
+        bounds.fill()
+        border.setFill()
+        NSRect(x: 0, y: isFlipped ? bounds.maxY - 1 : 0, width: bounds.width, height: 1).fill()
+        guard let table = superview as? NSTableView else { return }
+        for index in table.tableColumns.indices {
+            let edge = table.rect(ofColumn: index).maxX
+            NSRect(x: edge - 1, y: 0, width: 1, height: bounds.height).fill()
+        }
     }
 }
 
