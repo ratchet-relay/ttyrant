@@ -471,23 +471,24 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export Results")
-        exportButton.isBordered = false
+        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export Results")?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        exportButton.bezelStyle = .toolbar
+        exportButton.imagePosition = .imageOnly
         exportButton.toolTip = "Export Results…"
         exportButton.target = grid
         exportButton.action = #selector(ResultGrid.exportResults)
-        exportButton.isHidden = true
+        exportButton.isEnabled = false
         exportButton.setContentHuggingPriority(.required, for: .horizontal)
         grid.onExport = { [weak self] in self?.showExportWizard() }
-        grid.onResultChange = { [weak self] shown in
-            guard let self, exportButton.isHidden == shown else { return }
-            exportButton.isHidden = !shown
-            relayoutBottom()
-        }
+        grid.onResultChange = { [weak self] shown in self?.exportButton.isEnabled = shown }
 
-        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel, exportButton], spacing: 10)
+        // Above the grid: what can be done with the results shown.
+        let toolbar = RowView(leading: [exportButton], flexible: NSView(), trailing: [], spacing: 6)
+        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
 
-        let results = StackedView(top: grid.scrollView, bottom: bottom, gap: 6)
+        let table = StackedView(top: toolbar, bottom: nil, gap: 4, rest: grid.scrollView)
+        let results = StackedView(top: table, bottom: bottom, gap: 6)
         bottomRow = bottom
         resultsStack = results
         split.isVertical = false
