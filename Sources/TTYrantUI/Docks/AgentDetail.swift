@@ -269,23 +269,30 @@ private struct PullRequestLink: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
-            Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
-            if let checks {
-                Image(systemName: checks.symbol)
-                    .imageScale(.small)
-                    .foregroundStyle(checks.color)
-                    .help(checks.meaning)
-                    .accessibilityLabel(checks.meaning)
+        // A button, not a tap on text: the detail view's text is
+        // selectable, and selectable text takes the click for itself.
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
+                Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
+                if let checks {
+                    Image(systemName: checks.symbol)
+                        .imageScale(.small)
+                        .foregroundStyle(checks.color)
+                        .help(checks.meaning)
+                        .accessibilityLabel(checks.meaning)
+                }
             }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
         .onHover { isHovered = $0 }
-        .onTapGesture {
-            if let url = URL(string: pull.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
-        }
         .help(pull.title.isEmpty ? pull.url : pull.title)
         .accessibilityAddTraits(.isLink)
+    }
+
+    private func open() {
+        if let url = URL(string: pull.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
     }
 }
