@@ -634,6 +634,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Shows a panel in the left dock, or hides the dock when that panel is
     /// the one on show.
     func toggleLeftDock(panel: String) {
+        if panel == Self.gitPanel, let dock = layout.docks[.left] {
+            switch dock.shortcutStep(for: panel, panelHasKeyboard: gitModel.hasKeyboard()) {
+            case .showWithKeyboard:
+                layout.docks[.left]?.toggle(panel)
+                area.show(leftDock)
+                gitModel.onTakeKeyboard()
+                return
+            case .takeKeyboard:
+                gitModel.onTakeKeyboard()
+                return
+            case .hide:
+                break
+            }
+        }
         layout.docks[.left]?.toggle(panel)
         area.show(leftDock)
         focusActivePane()

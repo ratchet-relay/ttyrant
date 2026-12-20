@@ -151,6 +151,8 @@ final class GitPanelModel {
     @ObservationIgnored var onDiscard: ([GitFile]) -> Void = { _ in }
     /// Called when a row is clicked, to give the file list the keyboard.
     @ObservationIgnored var onTakeKeyboard: () -> Void = {}
+    /// Whether the panel holds the keyboard: its file list or its commit box.
+    @ObservationIgnored var hasKeyboard: () -> Bool = { false }
     /// Called on Escape in the file list or the commit box, to give the
     /// keyboard back to the active pane.
     @ObservationIgnored var onReturnKeyboard: () -> Void = {}
@@ -181,6 +183,10 @@ struct GitPanelView: View {
         model.onTakeKeyboard = { [weak view] in
             guard let view, view.window?.firstResponder !== view else { return }
             view.window?.makeFirstResponder(view)
+        }
+        model.hasKeyboard = { [weak view] in
+            guard let view, let responder = view.window?.firstResponder as? NSView else { return false }
+            return responder.isDescendant(of: view)
         }
         return view
     }

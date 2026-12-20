@@ -188,6 +188,18 @@ import Testing
         #expect(layout.selectedWorkspace == second)
     }
 
+    @Test func aPanelShortcutShowsThenTakesTheKeyboardThenHides() {
+        var dock = Dock()
+        dock.panels = ["workspaces", "git"]
+        #expect(dock.shortcutStep(for: "git", panelHasKeyboard: false) == .showWithKeyboard)
+        dock.toggle("workspaces")
+        // Another panel on show: the shortcut switches to this one.
+        #expect(dock.shortcutStep(for: "git", panelHasKeyboard: false) == .showWithKeyboard)
+        dock.toggle("git")
+        #expect(dock.shortcutStep(for: "git", panelHasKeyboard: false) == .takeKeyboard)
+        #expect(dock.shortcutStep(for: "git", panelHasKeyboard: true) == .hide)
+    }
+
     @Test func aDockTogglesItsPanel() {
         var dock = Dock()
         dock.panels = ["workspaces", "agents"]
