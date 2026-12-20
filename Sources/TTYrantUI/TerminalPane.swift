@@ -104,15 +104,19 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     func apply(_ appearance: Appearance) {
         engine.setFont(appearance.font)
         func color(_ hex: String) -> NSColor { NSColor(hex: hex) ?? .gray }
+        // The terminal paints its own default background, see-through when
+        // asked; its text, and cells a program colors, stay solid.
+        let background = color(appearance.background ?? Appearance.defaultBackground)
+            .withAlphaComponent(appearance.backgroundOpacity)
         engine.setColors(
             foreground: color(appearance.foreground ?? Appearance.defaultForeground),
-            background: color(appearance.background ?? Appearance.defaultBackground),
+            background: background,
             cursor: appearance.cursor.flatMap(NSColor.init(hex:)),
             palette: (appearance.palette ?? Appearance.defaultPalette).map(color))
         engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
         engine.setCopiesOnSelect(appearance.copyOnSelect)
-        view.layer?.backgroundColor = color(appearance.background ?? Appearance.defaultBackground).cgColor
+        view.edgeColor = background
     }
 
     func send(text: String) {
@@ -187,9 +191,21 @@ final class PaddedView: NSView {
         }
     }
 
+    /// The terminal's background, which the padding continues. A solid one
+    /// fills the whole view, behind the terminal too. A see-through one
+    /// goes around the terminal only: under it, it would show twice over.
+    var edgeColor = NSColor.black {
+        didSet { paintEdge() }
+    }
+
+    private let edge = CAShapeLayer()
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        edge.fillRule = .evenOdd
+        edge.actions = ["path": NSNull(), "fillColor": NSNull()]
+        layer?.addSublayer(edge)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -197,5 +213,19 @@ final class PaddedView: NSView {
     override func layout() {
         super.layout()
         content?.frame = bounds.insetBy(dx: min(Self.padding, bounds.width / 2), dy: min(Self.padding, bounds.height / 2))
+        paintEdge()
+    }
+
+    private func paintEdge() {
+        let solid = edgeColor.alphaComponent >= 1
+        layer?.backgroundColor = solid ? edgeColor.cgColor : NSColor.clear.cgColor
+        edge.isHidden = solid
+        guard !solid else { return }
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        if let content { path.addRect(content.frame) }
+        edge.frame = bounds
+        edge.path = path
+        edge.fillColor = edgeColor.cgColor
     }
 }

@@ -134,6 +134,20 @@ import Testing
         #expect(appearance.foreground == "#ffffff")
         #expect(appearance.problems.count == 2)
         #expect(Appearance(json: Data("[]".utf8)).problems.count == 1)
+
+        // A see-through background: kept through the file, solid unless asked.
+        #expect(!Appearance().isTranslucent)
+        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("backgroundOpacity"))
+        var glass = Appearance(json: Data(#"{"colors":{"backgroundOpacity":0.8,"backgroundBlur":true}}"#.utf8))
+        #expect(glass.backgroundOpacity == 0.8)
+        #expect(glass.backgroundBlur)
+        #expect(glass.isTranslucent)
+        #expect(glass.problems.isEmpty)
+        glass.backgroundOpacity = 0.654
+        #expect(Appearance(json: glass.encoded()).backgroundOpacity == 0.65)
+        let faint = Appearance(json: Data(#"{"colors":{"backgroundOpacity":0.1}}"#.utf8))
+        #expect(faint.backgroundOpacity == 1)
+        #expect(faint.problems == ["colors.backgroundOpacity must be between 0.3 and 1."])
     }
 
     @Test func whatIsSavedIsWhatIsLoaded() {

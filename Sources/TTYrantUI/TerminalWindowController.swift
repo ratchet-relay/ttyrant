@@ -213,6 +213,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.font = appearance.appFont
         agentsModel.clearPercent = appearance.agentClearPercent
         area.islandColor = appearance.backgroundColor
+        // A window lets what is behind it through only when it says it is
+        // not solid; one that is solid is cheaper to draw, so it stays so
+        // unless asked.
+        area.isTranslucent = appearance.isTranslucent
+        area.blursBehind = appearance.backgroundBlur
+        if let window, window.isOpaque == appearance.isTranslucent {
+            window.isOpaque = !appearance.isTranslucent
+            window.backgroundColor = appearance.isTranslucent ? .clear : .windowBackgroundColor
+            window.invalidateShadow()
+        }
         statusBar.font = appearance.appFont
         for pane in panes.values { pane.apply(appearance) }
     }

@@ -47,6 +47,14 @@ public struct Appearance: Equatable, Sendable {
     public var foreground: String?
     public var background: String?
     public var cursor: String?
+    /// How solid the terminals' background is, from 1, solid, down: what is
+    /// behind the window shows through it. Text stays as it is.
+    public var backgroundOpacity = 1.0
+    public static let backgroundOpacityRange = 0.3...1.0
+    /// Whether what shows through the background is blurred.
+    public var backgroundBlur = false
+    /// True when the window has to let something show through.
+    public var isTranslucent: Bool { backgroundOpacity < 1 }
     /// The 16 ANSI colors, when the file gives its own.
     public var palette: [String]?
     /// Entries of the file that were skipped, in plain words.
@@ -104,6 +112,14 @@ public struct Appearance: Equatable, Sendable {
             foreground = color("foreground", in: colors)
             background = color("background", in: colors)
             cursor = color("cursor", in: colors)
+            if let opacity = colors["backgroundOpacity"] as? Double {
+                if Self.backgroundOpacityRange.contains(opacity) {
+                    backgroundOpacity = opacity
+                } else {
+                    problems.append("colors.backgroundOpacity must be between 0.3 and 1.")
+                }
+            }
+            if let blur = colors["backgroundBlur"] as? Bool { backgroundBlur = blur }
             if let ansi = colors["ansi"] {
                 let parsed = (ansi as? [String])?.compactMap { RGB(hex: $0)?.hex }
                 if let parsed, parsed.count == 16 {
@@ -150,6 +166,8 @@ public struct Appearance: Equatable, Sendable {
         colors["foreground"] = foreground
         colors["background"] = background
         colors["cursor"] = cursor
+        if backgroundOpacity != 1 { colors["backgroundOpacity"] = (backgroundOpacity * 100).rounded() / 100 }
+        if backgroundBlur { colors["backgroundBlur"] = true }
         colors["ansi"] = palette
         var object: [String: Any] = ["font": font]
         var appFont: [String: Any] = [:]

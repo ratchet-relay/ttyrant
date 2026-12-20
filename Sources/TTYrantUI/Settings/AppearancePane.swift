@@ -153,6 +153,16 @@ struct AppearancePane: View {
         Binding(get: { appearance.fontSize }, set: { size in store.edit { $0.fontSize = size } })
     }
 
+    private var opacity: Binding<Double> {
+        Binding(
+            get: { appearance.backgroundOpacity },
+            set: { opacity in store.edit { $0.backgroundOpacity = (opacity * 100).rounded() / 100 } })
+    }
+
+    private var blurs: Binding<Bool> {
+        Binding(get: { appearance.backgroundBlur }, set: { blurs in store.edit { $0.backgroundBlur = blurs } })
+    }
+
     private func nsColor(_ path: KeyPath<Appearance, String?>, _ fallback: NSColor) -> NSColor {
         appearance[keyPath: path].flatMap(NSColor.init(hex:)) ?? fallback
     }
@@ -215,6 +225,23 @@ struct AppearancePane: View {
             Section("Colors") {
                 ColorPicker("Text", selection: color(\.foreground, Self.defaultForeground), supportsOpacity: false)
                 ColorPicker("Background", selection: color(\.background, Self.defaultBackground), supportsOpacity: false)
+            }
+
+            Section {
+                LabeledContent("Opacity") {
+                    HStack {
+                        Slider(value: opacity, in: Appearance.backgroundOpacityRange)
+                        Text("\(Int((appearance.backgroundOpacity * 100).rounded()))%")
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                }
+                Toggle("Blur what shows through", isOn: blurs)
+                    .disabled(!appearance.isTranslucent)
+            } header: {
+                Text("Background")
+            } footer: {
+                Text("Below 100% the desktop and the windows behind show through the terminals. Text, and colors a program paints behind text, stay solid.")
             }
 
             Section {

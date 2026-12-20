@@ -29,11 +29,48 @@ final class DockAreaView: NSView {
 
     /// What the islands are filled with: the terminal's background.
     var islandColor = NSColor.black {
-        didSet {
-            holder.layer?.backgroundColor = islandColor.cgColor
-            rightHolder.layer?.backgroundColor = islandColor.cgColor
-            center.layer?.backgroundColor = islandColor.cgColor
+        didSet { paint() }
+    }
+
+    /// True when the terminals' background lets through what is behind the
+    /// window. The center island is then left empty for the panes to paint,
+    /// and the frame is drawn around it and not under it. The docks' own
+    /// islands stay solid.
+    var isTranslucent = false {
+        didSet { if isTranslucent != oldValue { paint() } }
+    }
+
+    /// Whether what shows through the center is blurred.
+    var blursBehind = false {
+        didSet { if blursBehind != oldValue { paint() } }
+    }
+
+    /// The frame around the islands, with a hole where the center is while
+    /// that is see-through.
+    private let frameLayer = CAShapeLayer()
+    private let blur = NSVisualEffectView()
+
+    private func paint() {
+        holder.layer?.backgroundColor = islandColor.cgColor
+        rightHolder.layer?.backgroundColor = islandColor.cgColor
+        center.layer?.backgroundColor = isTranslucent ? NSColor.clear.cgColor : islandColor.cgColor
+        blur.isHidden = !(isTranslucent && blursBehind)
+        paintFrame()
+    }
+
+    private func paintFrame() {
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        if isTranslucent, center.frame.width > 1, center.frame.height > 1 {
+            // A hair inside the island's edge, so that nothing shows
+            // between the two at the corners.
+            let hole = center.frame.insetBy(dx: 0.5, dy: 0.5)
+            let radius = min(Self.islandRadius, hole.width / 2, hole.height / 2)
+            path.addRoundedRect(in: hole, cornerWidth: radius, cornerHeight: radius)
         }
+        frameLayer.frame = bounds
+        frameLayer.path = path
+        blur.frame = center.frame
     }
 
     /// Where the selected tab's panes go.
@@ -65,7 +102,19 @@ final class DockAreaView: NSView {
         wantsLayer = true
         // The frame around the islands is the selected tab's color: the tab,
         // the strip under the bar and the window's borders are one piece.
-        layer?.backgroundColor = TabBarView.tabColor.cgColor
+        frameLayer.fillRule = .evenOdd
+        frameLayer.fillColor = TabBarView.tabColor.cgColor
+        frameLayer.actions = ["path": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer?.addSublayer(frameLayer)
+        blur.material = .hudWindow
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.wantsLayer = true
+        blur.layer?.cornerRadius = Self.islandRadius
+        blur.layer?.cornerCurve = .continuous
+        blur.layer?.masksToBounds = true
+        blur.isHidden = true
+        addSubview(blur)
         for island in [holder, center, rightHolder] {
             island.wantsLayer = true
             island.layer?.cornerRadius = Self.islandRadius
@@ -200,6 +249,7 @@ final class DockAreaView: NSView {
                 x: right - DockDividerView.overlap, y: 0, width: Self.gap + 2 * DockDividerView.overlap, height: height)
         }
         center.frame = NSRect(x: x, y: 0, width: max(0, right - x), height: height)
+        paintFrame()
     }
 }
 
