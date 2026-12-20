@@ -26,6 +26,25 @@ enum QueryText {
         return NSRange(location: offset + start, length: length)
     }
 
+    /// What to mark for an error at `range`: the whole name it falls in,
+    /// such as `shop.ordrs` or `"Order"`, or the one character when it is
+    /// not in a name.
+    static func errorMark(_ range: NSRange, in text: String) -> NSRange {
+        let units = Array(text.utf16)
+        func isNameUnit(_ unit: UInt16) -> Bool {
+            switch unit {
+            case 48...57, 65...90, 97...122, 95, 36, 46, 34: true  // digits, letters, _ $ . "
+            default: unit > 127
+            }
+        }
+        guard range.location < units.count, isNameUnit(units[range.location]) else { return range }
+        var start = range.location
+        var end = range.location
+        while start > 0, isNameUnit(units[start - 1]) { start -= 1 }
+        while end < units.count, isNameUnit(units[end]) { end += 1 }
+        return NSRange(location: start, length: end - start)
+    }
+
     /// The line under the grid for one result.
     static func footer(_ result: QueryResult, rowLimit: Int, elapsed: Duration) -> String {
         var parts: [String] = []

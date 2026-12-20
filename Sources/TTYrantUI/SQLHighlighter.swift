@@ -1,0 +1,268 @@
+import AppKit
+import DatabaseDriver
+import TTYrantKit
+
+/// One stretch of SQL worth coloring. Plain names, operators and
+/// punctuation are not tokens: they keep the text color.
+struct SQLToken: Equatable {
+    enum Kind: Equatable {
+        case keyword
+        case string
+        case number
+        case comment
+        /// A name in identifier quotes, such as `"Order"`.
+        case quotedIdentifier
+        /// A positional parameter, such as `$1`.
+        case parameter
+    }
+
+    let kind: Kind
+    /// In UTF-16 units, as the editor counts.
+    let range: NSRange
+}
+
+/// Splits SQL into tokens by the rules a dialect gives. It names no
+/// database: what differs between them is in the `SQLDialect`. Text that
+/// is not finished, such as a string still being typed, runs to the end.
+enum SQLTokenizer {
+    static func tokens(in text: String, dialect: SQLDialect) -> [SQLToken] {
+        var scanner = Scanner(units: Array(text.utf16), dialect: dialect)
+        return scanner.run()
+    }
+
+    private struct Scanner {
+        let units: [UInt16]
+        let dialect: SQLDialect
+        var index = 0
+        var tokens: [SQLToken] = []
+
+        private let lineComments: [[UInt16]]
+        private let quotes: [(open: UInt16, close: UInt16)]
+        private let escapePrefixes: Set<UInt16>
+
+        init(units: [UInt16], dialect: SQLDialect) {
+            self.units = units
+            self.dialect = dialect
+            lineComments = dialect.lineCommentStarts.map { Array($0.utf16) }.filter { !$0.isEmpty }
+            quotes = dialect.identifierQuotes.compactMap { pair in
+                guard let open = String(pair.open).utf16.first, let close = String(pair.close).utf16.first else {
+                    return nil
+                }
+                return (open, close)
+            }
+            escapePrefixes = Set(dialect.escapeStringPrefixes.compactMap { String($0).utf16.first })
+        }
+
+        mutating func run() -> [SQLToken] {
+            while index < units.count {
+                let start = index
+                let unit = units[index]
+                if let comment = lineComments.first(where: { matches($0, at: index) }) {
+                    index += comment.count
+                    while index < units.count, units[index] != newline { index += 1 }
+                    add(.comment, from: start)
+                } else if unit == slash, at(index + 1) == star {
+                    blockComment()
+                    add(.comment, from: start)
+                } else if unit == apostrophe {
+                    index += 1
+                    string(backslashes: dialect.stringsUseBackslashEscapes)
+                    add(.string, from: start)
+                } else if escapePrefixes.contains(unit), at(index + 1) == apostrophe, !isWordUnit(at(index - 1)) {
+                    index += 2
+                    string(backslashes: true)
+                    add(.string, from: start)
+                } else if let quote = quotes.first(where: { $0.open == unit }) {
+                    index += 1
+                    quoted(until: quote.close)
+                    add(.quotedIdentifier, from: start)
+                } else if unit == dollar, dialect.hasDollarQuotedStrings || isDigit(at(index + 1)) {
+                    dollarToken(from: start)
+                } else if isDigit(unit) || (unit == dot && isDigit(at(index + 1))), !isWordUnit(at(index - 1)) {
+                    number()
+                    add(.number, from: start)
+                } else if isWordStart(unit) {
+                    while index < units.count, isWordUnit(units[index]) { index += 1 }
+                    let word = String(decoding: units[start..<index], as: UTF16.self).lowercased()
+                    if dialect.keywords.contains(word) { add(.keyword, from: start) }
+                } else {
+                    index += 1
+                }
+            }
+            return tokens
+        }
+
+        // MARK: Pieces
+
+        /// `/* ... */`, nested when the dialect says so.
+        private mutating func blockComment() {
+            index += 2
+            var depth = 1
+            while index < units.count {
+                if units[index] == star, at(index + 1) == slash {
+                    index += 2
+                    depth -= 1
+                    if depth == 0 { return }
+                } else if dialect.blockCommentsNest, units[index] == slash, at(index + 1) == star {
+                    index += 2
+                    depth += 1
+                } else {
+                    index += 1
+                }
+            }
+        }
+
+        /// After the opening quote: to the closing one. A doubled quote is
+        /// one quote inside.
+        private mutating func string(backslashes: Bool) {
+            while index < units.count {
+                let unit = units[index]
+                if backslashes, unit == backslash {
+                    index = min(index + 2, units.count)
+                } else if unit == apostrophe {
+                    index += 1
+                    guard at(index) == apostrophe else { return }
+                    index += 1
+                } else {
+                    index += 1
+                }
+            }
+        }
+
+        private mutating func quoted(until close: UInt16) {
+            while index < units.count {
+                if units[index] == close {
+                    index += 1
+                    guard at(index) == close else { return }
+                }
+                index += 1
+            }
+        }
+
+        /// `$1`, or a dollar-quoted string `$tag$ ... $tag$`.
+        private mutating func dollarToken(from start: Int) {
+            index += 1
+            if isDigit(at(index)) {
+                while isDigit(at(index)) { index += 1 }
+                add(.parameter, from: start)
+                return
+            }
+            // The tag: a name that does not start with a digit, or nothing.
+            var end = index
+            while end < units.count, isWordUnit(units[end]), units[end] != dollar { end += 1 }
+            guard at(end) == dollar else { return }
+            let delimiter = Array(units[start...end])
+            index = end + 1
+            while index < units.count, !matches(delimiter, at: index) { index += 1 }
+            index = min(index + delimiter.count, units.count)
+            add(.string, from: start)
+        }
+
+        /// Digits with a point and an exponent, or a hex, octal or binary
+        /// literal; underscores may group digits.
+        private mutating func number() {
+            if units[index] == zero, let base = at(index + 1), [x, X, o, O, b, B].contains(base) {
+                index += 2
+                while isWordUnit(at(index)) { index += 1 }
+                return
+            }
+            while isDigit(at(index)) || at(index) == underscore || at(index) == dot { index += 1 }
+            if let e = at(index), e == lowerE || e == upperE {
+                var next = index + 1
+                if at(next) == plus || at(next) == minus { next += 1 }
+                if isDigit(at(next)) {
+                    index = next
+                    while isDigit(at(index)) { index += 1 }
+                }
+            }
+        }
+
+        // MARK: Helpers
+
+        private mutating func add(_ kind: SQLToken.Kind, from start: Int) {
+            tokens.append(SQLToken(kind: kind, range: NSRange(location: start, length: index - start)))
+        }
+
+        private func at(_ position: Int) -> UInt16? {
+            position >= 0 && position < units.count ? units[position] : nil
+        }
+
+        private func matches(_ pattern: [UInt16], at position: Int) -> Bool {
+            guard position + pattern.count <= units.count else { return false }
+            return units[position..<position + pattern.count].elementsEqual(pattern)
+        }
+
+        private func isDigit(_ unit: UInt16?) -> Bool {
+            guard let unit else { return false }
+            return unit >= 48 && unit <= 57
+        }
+
+        /// Letters, `_`, and anything past ASCII, which names may hold.
+        private func isWordStart(_ unit: UInt16?) -> Bool {
+            guard let unit else { return false }
+            return (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122) || unit == underscore || unit > 127
+        }
+
+        private func isWordUnit(_ unit: UInt16?) -> Bool {
+            isWordStart(unit) || isDigit(unit) || unit == dollar
+        }
+
+        private let newline: UInt16 = 10
+        private let slash: UInt16 = 47
+        private let star: UInt16 = 42
+        private let apostrophe: UInt16 = 39
+        private let backslash: UInt16 = 92
+        private let dollar: UInt16 = 36
+        private let dot: UInt16 = 46
+        private let underscore: UInt16 = 95
+        private let plus: UInt16 = 43
+        private let minus: UInt16 = 45
+        private let zero: UInt16 = 48
+        private let lowerE: UInt16 = 101
+        private let upperE: UInt16 = 69
+        private let x: UInt16 = 120
+        private let X: UInt16 = 88
+        private let o: UInt16 = 111
+        private let O: UInt16 = 79
+        private let b: UInt16 = 98
+        private let B: UInt16 = 66
+    }
+}
+
+/// The colors tokens are drawn in, from the theme's sixteen colors, so SQL
+/// follows the theme as the terminal does.
+struct SQLColors: Equatable {
+    var text: NSColor
+    var keyword: NSColor
+    var string: NSColor
+    var number: NSColor
+    var comment: NSColor
+    var quotedIdentifier: NSColor
+    var parameter: NSColor
+
+    init(_ appearance: Appearance) {
+        let text = NSColor(hex: appearance.textHex) ?? .textColor
+        let palette = appearance.ansiHexes
+        func color(_ index: Int, _ fallback: NSColor) -> NSColor {
+            palette.indices.contains(index) ? NSColor(hex: palette[index]) ?? fallback : fallback
+        }
+        self.text = text
+        keyword = color(12, .systemBlue)
+        string = color(2, .systemGreen)
+        number = color(3, .systemYellow)
+        comment = color(8, text.withAlphaComponent(0.5))
+        quotedIdentifier = color(6, .systemTeal)
+        parameter = color(13, .systemPurple)
+    }
+
+    func color(_ kind: SQLToken.Kind) -> NSColor {
+        switch kind {
+        case .keyword: keyword
+        case .string: string
+        case .number: number
+        case .comment: comment
+        case .quotedIdentifier: quotedIdentifier
+        case .parameter: parameter
+        }
+    }
+}
