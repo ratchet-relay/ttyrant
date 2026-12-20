@@ -36,6 +36,9 @@ public struct Appearance: Equatable, Sendable {
     public var fontSize = Appearance.defaultFontSize
     /// Whether text a program marks as bold is drawn in a heavier font.
     public var boldFont = false
+    /// Whether text selected in the terminal goes to the clipboard as soon
+    /// as the selection is made.
+    public var copyOnSelect = false
     /// Whether the cursor blinks or stays solid. A program can still ask
     /// for its own cursor; this is what it gets otherwise.
     public var cursorBlinks = true
@@ -61,6 +64,9 @@ public struct Appearance: Equatable, Sendable {
             } else {
                 problems.append("agents.clearAt must be 0, or between 50 and 95.")
             }
+        }
+        if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
+            copyOnSelect = copy
         }
         if let app = object["app"] as? [String: Any], let font = app["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { appFontFamily = family }
@@ -151,6 +157,7 @@ public struct Appearance: Equatable, Sendable {
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
         if agentClearPercent != Self.defaultAgentClearPercent { object["agents"] = ["clearAt": agentClearPercent] }
+        if copyOnSelect { object["selection"] = ["copy": true] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }
         if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }

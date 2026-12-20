@@ -8,7 +8,7 @@ import TerminalEngine
 @MainActor
 public final class SwiftTermEngine: NSObject, TerminalEngine {
     public weak var delegate: (any TerminalEngineDelegate)?
-    private let terminalView: TerminalView
+    private let terminalView: SelectingTerminalView
     private let defaultCursorColor: NSColor
     private var cursor: TerminalCursor
     private var shellEvents: TerminalOscObservation?
@@ -19,7 +19,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         self.cursor = cursor
         var options = TerminalOptions.default
         options.cursorStyle = Self.style(cursor)
-        terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
+        terminalView = SelectingTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
         terminalView.caretDrawsHollowBlock = cursor.shape == .box
         // Bold is drawn in the regular font until `setDrawsBoldText` says otherwise.
         terminalView.usesBoldFont = false
@@ -123,6 +123,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         }
     }
 
+    public func setCopiesOnSelect(_ copies: Bool) {
+        terminalView.copiesOnSelect = copies
+    }
+
+    /// What the view does when the mouse lets go, for the tests.
+    func mouseSelectionEnded() { terminalView.copySelectionIfAsked() }
+
     public func setDrawsBoldText(_ drawsBold: Bool) {
         terminalView.usesBoldFont = drawsBold
     }
@@ -177,4 +184,22 @@ extension SwiftTermEngine: TerminalViewDelegate {
     public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     public func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     public func progressReport(source: TerminalView, report: Terminal.ProgressReport) {}
+}
+
+/// SwiftTerm's view, which can copy a selection the moment the mouse makes it.
+final class SelectingTerminalView: TerminalView {
+    var copiesOnSelect = false
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        copySelectionIfAsked()
+    }
+
+    /// Copies what is selected, when the setting is on. Nothing selected
+    /// leaves the clipboard alone: a plain click must not empty it, and a
+    /// program that tracks the mouse (Claude does) has no selection of ours.
+    func copySelectionIfAsked() {
+        guard copiesOnSelect, selectionActive else { return }
+        copy(self)
+    }
 }

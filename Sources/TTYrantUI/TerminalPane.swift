@@ -111,6 +111,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
             palette: (appearance.palette ?? Appearance.defaultPalette).map(color))
         engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
+        engine.setCopiesOnSelect(appearance.copyOnSelect)
         view.layer?.backgroundColor = color(appearance.background ?? Appearance.defaultBackground).cgColor
     }
 

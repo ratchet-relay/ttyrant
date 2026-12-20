@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import SwiftTerm
-import SwiftTermEngine
+@testable import SwiftTermEngine
 import TerminalEngine
 
 @MainActor
@@ -30,6 +30,37 @@ import TerminalEngine
         engine.copySelection()
         #expect(NSPasteboard.general.changeCount == before)
         #expect(sink.sent.isEmpty)
+    }
+
+    @Test func aFinishedSelectionIsCopiedOnlyWhenTheSettingIsOn() {
+        // The test writes the real clipboard; put back what was there.
+        let pasteboard = NSPasteboard.general
+        let kept = pasteboard.string(forType: .string)
+        defer {
+            if let kept {
+                pasteboard.clearContents()
+                pasteboard.setString(kept, forType: .string)
+            }
+        }
+        let engine = SwiftTermEngine()
+        engine.feed(ArraySlice("copy me".utf8))
+        engine.selectAll()
+
+        var before = pasteboard.changeCount
+        engine.mouseSelectionEnded()
+        #expect(pasteboard.changeCount == before)
+
+        engine.setCopiesOnSelect(true)
+        engine.mouseSelectionEnded()
+        #expect(pasteboard.changeCount != before)
+        #expect(pasteboard.string(forType: .string)?.contains("copy me") == true)
+
+        // A click with nothing selected leaves the clipboard alone.
+        let empty = SwiftTermEngine()
+        empty.setCopiesOnSelect(true)
+        before = pasteboard.changeCount
+        empty.mouseSelectionEnded()
+        #expect(pasteboard.changeCount == before)
     }
 
     @Test func copyWithNoSelectionGoesToAProgramThatReadsKittyKeys() {

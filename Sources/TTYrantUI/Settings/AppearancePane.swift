@@ -133,6 +133,10 @@ struct AppearancePane: View {
         Binding(get: { appearance.boldFont }, set: { bold in store.edit { $0.boldFont = bold } })
     }
 
+    private var copiesOnSelect: Binding<Bool> {
+        Binding(get: { appearance.copyOnSelect }, set: { copies in store.edit { $0.copyOnSelect = copies } })
+    }
+
     private var blinks: Binding<Bool> {
         Binding(get: { appearance.cursorBlinks }, set: { blinks in store.edit { $0.cursorBlinks = blinks } })
     }
@@ -200,6 +204,12 @@ struct AppearancePane: View {
                 Toggle("Draw bold text in a bold font", isOn: bold)
             } footer: {
                 Text("When off, text that programs mark as bold looks like the rest.")
+            }
+
+            Section {
+                Toggle("Copy text as soon as it is selected", isOn: copiesOnSelect)
+            } footer: {
+                Text("Selecting text in the terminal replaces what is on the clipboard.")
             }
 
             Section("Colors") {

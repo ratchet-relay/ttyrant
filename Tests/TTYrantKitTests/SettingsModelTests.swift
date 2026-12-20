@@ -162,6 +162,15 @@ import Testing
         #expect(short.problems.count == 1)
     }
 
+    @Test func copyingOnSelectIsOffUnlessTheFileSaysOtherwise() {
+        var appearance = Appearance()
+        #expect(!appearance.copyOnSelect)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("selection"))
+        appearance.copyOnSelect = true
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        #expect(Appearance(json: Data(#"{"selection": {"copy": true}}"#.utf8)).copyOnSelect)
+    }
+
     @Test func theCursorBlinksUnlessTheFileSaysOtherwise() {
         var appearance = Appearance()
         #expect(appearance.cursorBlinks)

@@ -24,6 +24,8 @@ public protocol TerminalEngine: AnyObject {
     func setCursor(_ cursor: TerminalCursor)
     /// Whether text a program marks as bold is drawn in a heavier font.
     func setDrawsBoldText(_ drawsBold: Bool)
+    /// Whether a selection made with the mouse is copied as soon as it is made.
+    func setCopiesOnSelect(_ copies: Bool)
 }
 
 public struct TerminalCursor: Equatable, Sendable {
