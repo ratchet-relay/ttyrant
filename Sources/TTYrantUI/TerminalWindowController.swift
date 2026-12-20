@@ -154,6 +154,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1) }
         gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
         gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
+        gitModel.onCommit = { [weak self] in self?.commit(message: $0) }
         diffModel.onHide = { [weak self] in self?.hideRightDock() }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         git.onChange = { [weak self] in self?.showGitStatus() }
@@ -578,6 +579,26 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func indexChanged(_ refusal: String?) {
         gitModel.problem = refusal
+        git.refresh()
+    }
+
+    /// Commits what is staged in the repository on show, off the main
+    /// thread: hooks may take their time. The message is kept when git
+    /// refuses, with what it said shown in the panel.
+    private func commit(message: String) {
+        guard let root = git.status?.root, !gitModel.isCommitting else { return }
+        gitModel.isCommitting = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let refusal = Git.commit(message: message, in: root)
+            await self?.committed(message, refusal)
+        }
+    }
+
+    private func committed(_ message: String, _ refusal: String?) {
+        gitModel.isCommitting = false
+        gitModel.problem = refusal
+        // What was typed while the hooks ran belongs to the next commit.
+        if refusal == nil, gitModel.message == message { gitModel.message = "" }
         git.refresh()
     }
 

@@ -132,6 +132,32 @@ extension Git {
         return text.isEmpty ? "git \(arguments.first ?? "") failed." : text
     }
 
+    /// Commits what is in the index. Returns what git or one of its hooks
+    /// said when it refused, and nil when the commit is made. Blocking, for
+    /// as long as the hooks take.
+    ///
+    /// Hooks and signing run as they would from a shell, with one
+    /// difference: an app started from the Dock has only the system's
+    /// `PATH`, so the usual places for installed tools are added to it.
+    public static func commit(message: String, in root: String) -> String? {
+        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return "Give the commit a message." }
+        guard run(["diff", "--cached", "--quiet"], in: root, accepting: [1]) != nil else {
+            return "Nothing is staged."
+        }
+        var path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        for tools in ["/opt/homebrew/bin", "/usr/local/bin"] where !path.split(separator: ":").contains(Substring(tools)) {
+            path += ":" + tools
+        }
+        // No editor is ever opened: the message is here.
+        let result = change(
+            ["commit", "--quiet", "-m", message], in: root, limit: 300,
+            environment: ["PATH": path, "GIT_EDITOR": "true"])
+        guard result.status != 0 else { return nil }
+        let said = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
+        return said.isEmpty ? "git commit failed." : said
+    }
+
     /// Puts files' changes in the index: additions, edits and deletions.
     public static func stage(_ files: [GitFile], in root: String) -> String? {
         guard !files.isEmpty else { return nil }

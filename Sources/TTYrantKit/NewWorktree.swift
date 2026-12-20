@@ -53,9 +53,9 @@ public enum NewWorktree {
 
 extension Git {
     /// Runs a git command that may write, and keeps what it complained of.
-    static func change(_ arguments: [String], in directory: String, limit: TimeInterval)
-        -> (status: Int32, errors: String)
-    {
+    static func change(
+        _ arguments: [String], in directory: String, limit: TimeInterval, environment extra: [String: String] = [:]
+    ) -> (status: Int32, errors: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Git.executable)
         process.arguments = ["-C", directory] + arguments
@@ -63,6 +63,7 @@ extension Git {
         environment["LC_ALL"] = "C"
         // Nobody is there to answer a question.
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment.merge(extra) { $1 }
         process.environment = environment
         let errors = Pipe()
         process.standardOutput = FileHandle.nullDevice

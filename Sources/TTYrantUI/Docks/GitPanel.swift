@@ -17,14 +17,20 @@ final class GitPanelModel {
 
     /// The file whose change the Diff panel shows, and which of its changes.
     var shown: (path: String, staged: Bool)?
-    /// What git said when it refused to stage or unstage.
+    /// What git said when it refused to stage, unstage or commit.
     var problem: String?
+    /// The commit message being written. One per window: it stays when the
+    /// panel turns to another repository.
+    var message = ""
+    var isCommitting = false
 
     /// Called with a file, and whether its staged change is meant, when its row is clicked.
     @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
     @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
+    /// Called to commit what is staged, with the message as written.
+    @ObservationIgnored var onCommit: (String) -> Void = { _ in }
     /// Called with a working tree's path when its row is clicked.
     @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
     /// Called with a working tree to remove, once its work is merged.
@@ -99,6 +105,9 @@ struct GitPanelView: View {
                     .font(font)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
+                }
+                if !status.stagedFiles.isEmpty || !model.message.isEmpty {
+                    GitCommitBox(model: model, staged: status.stagedFiles.count, font: font)
                 }
             } else {
                 Text("Not a git repository")
@@ -220,6 +229,65 @@ private struct GitWorktreeRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// Where a commit's message is written, under the files: the first line is
+/// its subject. Return starts a new line; Command-Return commits.
+private struct GitCommitBox: View {
+    let model: GitPanelModel
+    let staged: Int
+    let font: Font
+
+    private var canCommit: Bool {
+        staged > 0 && !model.isCommitting && !model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func commit() {
+        guard canCommit else { return }
+        model.onCommit(model.message)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            TextEditor(text: Binding(get: { model.message }, set: { model.message = $0 }))
+                .font(font)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 3)
+                .padding(.vertical, 5)
+                .frame(height: 72)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.11)))
+                .overlay(alignment: .topLeading) {
+                    if model.message.isEmpty {
+                        Text("Commit message")
+                            .font(font)
+                            .foregroundStyle(Color(white: 0.4))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .disabled(model.isCommitting)
+                .onKeyPress(keys: [.return]) { press in
+                    guard press.modifiers.contains(.command) else { return .ignored }
+                    commit()
+                    return .handled
+                }
+            Button(action: commit) {
+                Text(model.isCommitting ? "Committing…" : staged == 1 ? "Commit 1 File" : "Commit \(staged) Files")
+                    .font(font.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .foregroundStyle(Color(white: canCommit ? 0.95 : 0.5))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(canCommit ? Color.accentColor.opacity(0.6) : Color(white: 0.16)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canCommit)
+            .help("Commit what is staged (Command-Return)")
+        }
+        .padding(8)
     }
 }
 

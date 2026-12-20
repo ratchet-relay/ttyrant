@@ -46,6 +46,46 @@ import Testing
         #expect(diff.lines.last?.kind == .note)
     }
 
+    @Test func commitsWhatIsStagedAndSaysWhyNot() throws {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-commit-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        for setting in [["user.name", "T"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]] {
+            try #require(Git.run(["config"] + setting, in: repo.path) != nil)
+        }
+        try Data("one\n".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        try Data("two\n".utf8).write(to: repo.appendingPathComponent("b.txt"))
+        func status() throws -> GitStatus { try #require(GitStatus.load(directory: repo.path)) }
+        func log(_ format: String) -> String? {
+            Git.run(["log", "-1", "--format=\(format)"], in: repo.path).map {
+                String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        #expect(Git.commit(message: "first", in: repo.path) == "Nothing is staged.")
+        let a = try #require(try status().untrackedFiles.first { $0.path == "a.txt" })
+        #expect(Git.stage([a], in: repo.path) == nil)
+        #expect(Git.commit(message: " \n", in: repo.path) == "Give the commit a message.")
+        #expect(Git.commit(message: "Add a\n\nIt was missing.\n", in: repo.path) == nil)
+        #expect(log("%s") == "Add a")
+        #expect(log("%b") == "It was missing.")
+        // Only what was staged went in.
+        #expect(try status().stagedFiles.isEmpty)
+        #expect(try status().untrackedFiles.map(\.path) == ["b.txt"])
+
+        // A hook that says no is heard, and nothing is committed.
+        let hook = repo.appendingPathComponent(".git/hooks/pre-commit")
+        try Data("#!/bin/sh\necho 'the hook says no' >&2\nexit 1\n".utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let b = try #require(try status().untrackedFiles.first)
+        #expect(Git.stage([b], in: repo.path) == nil)
+        #expect(Git.commit(message: "Add b", in: repo.path) == "the hook says no")
+        #expect(log("%s") == "Add a")
+        #expect(try status().stagedFiles.map(\.path) == ["b.txt"])
+    }
+
     @Test func stagesUnstagesAndShowsChangesInARealRepository() throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-diff-\(UUID().uuidString)").resolvingSymlinksInPath()
