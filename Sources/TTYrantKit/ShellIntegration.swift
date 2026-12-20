@@ -155,6 +155,9 @@ public struct ShellIntegration: Sendable {
         # TTYrant's stand-in for `claude`. It runs the real one, the next on PATH,
         # with TTYrant's settings added. Claude takes one --settings value, so a
         # value given by the user is merged into ours and the flag is passed once.
+        # An app started from the Dock gets launchd's PATH, and startup files
+        # often leave out where Claude installs itself, so those folders are
+        # searched after PATH.
 
         self_dir=$(cd "$(dirname "$0")" && pwd -P)
 
@@ -162,7 +165,7 @@ public struct ShellIntegration: Sendable {
         old_ifs=$IFS
         IFS=:
         set -f
-        for dir in $PATH; do
+        for dir in $PATH:$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin; do
             [ -n "$dir" ] || continue
             [ -x "$dir/claude" ] && [ ! -d "$dir/claude" ] || continue
             [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$self_dir" ] && continue
