@@ -89,12 +89,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install PostgreSQL for the driver tests
+      - name: Install PostgreSQL, bash and fish for the tests
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install --quiet postgresql@18
+          brew install --quiet postgresql@18 bash fish
+          echo "TTYRANT_TEST_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_FISH=$(brew --prefix)/bin/fish" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_BIN=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_REQUIRED=1" >> "$GITHUB_ENV"
 

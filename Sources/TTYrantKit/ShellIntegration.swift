@@ -29,6 +29,11 @@ public struct ShellIntegration: Sendable {
     public var shimDirectory: URL { root.appendingPathComponent("bin") }
     /// What zsh is given as `ZDOTDIR` so that it reads our `.zshenv` first.
     public var zshDirectory: URL { root.appendingPathComponent("zsh") }
+    /// What bash runs in place of its own startup files (see `bashStartup`).
+    public var bashStartupFile: URL { root.appendingPathComponent("bash/startup.bash") }
+    /// Put first on fish's `XDG_DATA_DIRS`, so fish runs the file in its
+    /// `fish/vendor_conf.d` before the user's `config.fish`.
+    public var fishDataDirectory: URL { root.appendingPathComponent("fish-data") }
     /// The settings the stand-in adds to every `claude` it starts.
     public var claudeSettings: URL { root.appendingPathComponent("claude-settings.json") }
     /// One file per pane with a Claude session running in it, named after
@@ -107,6 +112,9 @@ public struct ShellIntegration: Sendable {
             (claudeSettings, claudeSettingsContents, false),
             (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
             (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
+            (bashStartupFile, Self.bashStartup, false),
+            (root.appendingPathComponent("bash/integration.bash"), Self.bashIntegration, false),
+            (fishDataDirectory.appendingPathComponent("fish/vendor_conf.d/ttyrant.fish"), Self.fishIntegration, false),
         ]
     }
 
@@ -141,11 +149,57 @@ public struct ShellIntegration: Sendable {
         let rest = (base["PATH"] ?? "/usr/bin:/bin").split(separator: ":").filter { $0 != shims }
         environment["PATH"] = ([shims] + rest.map(String.init)).joined(separator: ":")
 
-        if URL(fileURLWithPath: shell).lastPathComponent == "zsh" {
+        switch Self.kind(of: shell) {
+        case .zsh:
             environment["TTYRANT_ORIG_ZDOTDIR"] = base["ZDOTDIR"]
             environment["ZDOTDIR"] = zshDirectory.path
+        case .bash where Self.bashReadsENV(shell):
+            environment["TTYRANT_ORIG_ENV"] = base["ENV"]
+            environment["ENV"] = bashStartupFile.path
+        case .bash:
+            environment["TTYRANT_BASH_LOGIN"] = "1"
+        case .fish:
+            environment["TTYRANT_ORIG_XDG_DATA_DIRS"] = base["XDG_DATA_DIRS"]
+            // Unset means these two to fish; naming ours alone would lose them.
+            let rest = base["XDG_DATA_DIRS"] ?? "/usr/local/share:/usr/share"
+            environment["XDG_DATA_DIRS"] = fishDataDirectory.path + (rest.isEmpty ? "" : ":" + rest)
+        case .other:
+            break
         }
         return environment
+    }
+
+    /// The arguments a pane's shell starts with: a login shell, made to run
+    /// our startup file where the shell needs more than its environment for it.
+    public func arguments(shell: String) -> [String] {
+        guard isInstalled, Self.kind(of: shell) == .bash else { return ["-l"] }
+        // An interactive bash in POSIX mode runs the file ENV names, and
+        // --noprofile keeps it from running the profiles first: our file runs
+        // them, then loads the integration. bash 3.2, the one macOS ships,
+        // reads ENV only when started as `sh`, so it gets our file as its
+        // rcfile, which bash reads only when it is not a login shell; our
+        // file runs the login shell's startup files instead.
+        if Self.bashReadsENV(shell) { return ["--login", "--noprofile", "--posix"] }
+        return ["--rcfile", bashStartupFile.path]
+    }
+
+    enum ShellKind { case zsh, bash, fish, other }
+
+    static func kind(of shell: String) -> ShellKind {
+        switch URL(fileURLWithPath: shell).lastPathComponent {
+        case "zsh": .zsh
+        case "bash": .bash
+        case "fish": .fish
+        default: .other
+        }
+    }
+
+    private static let bashVersions = BashVersions()
+
+    /// Whether this bash is 4 or later, which reads ENV in POSIX mode. Asked
+    /// once per path: the answer costs a process.
+    static func bashReadsENV(_ shell: String) -> Bool {
+        bashVersions.major(of: shell) >= 4
     }
 
     // MARK: The scripts
@@ -356,4 +410,227 @@ public struct ShellIntegration: Sendable {
         add-zsh-hook preexec _ttyrant_preexec
 
         """#
+
+    static let bashStartup = #"""
+        # TTYrant starts bash so that this file runs in place of its startup
+        # files: bash 4 and later as a login shell in POSIX mode, with ENV
+        # naming this file and --noprofile; bash 3.2 with this file as its
+        # rcfile and TTYRANT_BASH_LOGIN set. It undoes that, runs the startup
+        # files bash would have run, and loads the integration.
+
+        if [ -n "${TTYRANT_BASH_LOGIN-}" ]; then
+            builtin unset TTYRANT_BASH_LOGIN
+            _ttyrant_login=1
+        else
+            builtin set +o posix
+            # POSIX mode names another history file.
+            [ "${HISTFILE-}" != "$HOME/.sh_history" ] || HISTFILE=$HOME/.bash_history
+            if [ -n "${TTYRANT_ORIG_ENV+set}" ]; then
+                builtin export ENV="$TTYRANT_ORIG_ENV"
+                builtin unset TTYRANT_ORIG_ENV
+            else
+                builtin unset ENV
+            fi
+            _ttyrant_login=
+            ! builtin shopt -q login_shell || _ttyrant_login=1
+        fi
+
+        if [ -n "$_ttyrant_login" ]; then
+            builtin unset _ttyrant_login
+            [ ! -r /etc/profile ] || builtin source /etc/profile
+            if [ -r "$HOME/.bash_profile" ]; then
+                builtin source "$HOME/.bash_profile"
+            elif [ -r "$HOME/.bash_login" ]; then
+                builtin source "$HOME/.bash_login"
+            elif [ -r "$HOME/.profile" ]; then
+                builtin source "$HOME/.profile"
+            fi
+        else
+            builtin unset _ttyrant_login
+            [ ! -r "$HOME/.bashrc" ] || builtin source "$HOME/.bashrc"
+        fi
+
+        if [[ $- == *i* && -r $TTYRANT_SHELL_DIR/bash/integration.bash ]]; then
+            builtin source "$TTYRANT_SHELL_DIR/bash/integration.bash"
+        fi
+
+        """#
+
+    static let bashIntegration = #"""
+        # TTYrant shell integration for bash, loaded in interactive shells.
+        # Written for bash 3.2 as well, the one macOS ships.
+
+        [[ -n $TTYRANT_SHELL_DIR ]] || return 0
+        ! builtin declare -F _ttyrant_precmd >/dev/null || return 0
+
+        _ttyrant_running=
+        _ttyrant_armed=
+        _ttyrant_url_dir=
+        _ttyrant_url_path=
+
+        # Before each prompt. Runs first, so it hands the command's status on.
+        _ttyrant_precmd() {
+            builtin local ret=$? shims rest
+            shims=$TTYRANT_SHELL_DIR/bin
+            _ttyrant_armed=
+
+            # Startup files, and path_helper on a Mac, reorder PATH. Put the
+            # stand-ins back in front.
+            if [[ $PATH != "$shims" && $PATH != "$shims":* ]]; then
+                rest=":$PATH:"
+                while [[ $rest == *":$shims:"* ]]; do rest=${rest//":$shims:"/:}; done
+                rest=${rest#:}
+                rest=${rest%:}
+                PATH=$shims${rest:+:$rest}
+            fi
+
+            # OSC 133 D: the command ended, with its exit status.
+            if [[ -n $_ttyrant_running ]]; then
+                builtin printf '\e]133;D;%d\a' "$ret"
+                _ttyrant_running=
+            fi
+
+            # OSC 7: the directory, as a file URL, encoded byte by byte.
+            if [[ $PWD != "$_ttyrant_url_dir" ]]; then
+                # bash 3.2 splits the words of a `local` assignment.
+                builtin local LC_ALL=C dir i c n hex url=
+                dir=$PWD
+                for (( i = 0; i < ${#dir}; i++ )); do
+                    c=${dir:i:1}
+                    case $c in
+                        [a-zA-Z0-9/._~-]) url+=$c ;;
+                        *)
+                            # bash 3.2 reads the byte as signed.
+                            builtin printf -v n '%d' "'$c"
+                            builtin printf -v hex '%%%02X' $(( n & 255 ))
+                            url+=$hex
+                            ;;
+                    esac
+                done
+                _ttyrant_url_dir=$PWD
+                _ttyrant_url_path=$url
+            fi
+            builtin printf '\e]7;file://%s%s\a' "$HOSTNAME" "$_ttyrant_url_path"
+
+            # OSC 133 A: a prompt starts.
+            builtin printf '\e]133;A\a'
+            return $ret
+        }
+
+        # Runs last before the prompt: from here the next command is the user's.
+        _ttyrant_arm() {
+            builtin local ret=$?
+            _ttyrant_armed=1
+            return $ret
+        }
+
+        # After a command line is accepted, before it runs. OSC 133 C.
+        _ttyrant_preexec() {
+            # An empty command line runs nothing: the next thing is our own hook.
+            [[ -n $_ttyrant_armed && -z ${COMP_LINE-} && $BASH_COMMAND != _ttyrant_precmd ]] || return 0
+            _ttyrant_armed=
+            _ttyrant_running=1
+            builtin printf '\e]133;C\a'
+        }
+
+        if [[ $(builtin declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+            PROMPT_COMMAND=(_ttyrant_precmd "${PROMPT_COMMAND[@]}" _ttyrant_arm)
+        else
+            PROMPT_COMMAND=_ttyrant_precmd${PROMPT_COMMAND:+$'\n'$PROMPT_COMMAND}$'\n'_ttyrant_arm
+        fi
+
+        # bash 4.4 prints PS0 when a command line is accepted. The substring
+        # expands to nothing and marks the command running. Older bash gets a
+        # DEBUG trap, unless something else holds it.
+        if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+            PS0=${PS0-}'${_ttyrant_running:0:$((_ttyrant_running=1,0))}\e]133;C\a'
+        elif [[ -z $(builtin trap -p DEBUG) ]]; then
+            builtin trap _ttyrant_preexec DEBUG
+        fi
+
+        """#
+
+    static let fishIntegration = #"""
+        # TTYrant shell integration for fish. TTYrant puts the directory above
+        # this one's parent first on XDG_DATA_DIRS, so fish runs this file
+        # before the user's config.fish. It gives XDG_DATA_DIRS back first.
+
+        if set -q TTYRANT_ORIG_XDG_DATA_DIRS
+            set -gx XDG_DATA_DIRS $TTYRANT_ORIG_XDG_DATA_DIRS
+            set -e TTYRANT_ORIG_XDG_DATA_DIRS
+        else
+            set -e XDG_DATA_DIRS
+        end
+
+        status is-interactive; or return 0
+        set -q TTYRANT_SHELL_DIR; or return 0
+        functions -q __ttyrant_prompt; and return 0
+
+        # Before each prompt. Startup files, and path_helper on a Mac, reorder
+        # PATH. Put the stand-ins back in front.
+        function __ttyrant_prompt --on-event fish_prompt
+            set -l shims $TTYRANT_SHELL_DIR/bin
+            if test "$PATH[1]" != "$shims"
+                set -gx PATH $shims (string match -v -- $shims $PATH)
+            end
+        end
+
+        # fish 4 sends OSC 7 and OSC 133 itself; ours would only double them.
+        test (string split -f1 . -- $version) -lt 4; or return 0
+
+        set -g __ttyrant_running
+
+        # OSC 7: the directory, as a file URL. OSC 133 A: a prompt starts.
+        function __ttyrant_report --on-event fish_prompt
+            printf '\e]7;file://%s%s\a' (prompt_hostname) (string escape --style=url -- $PWD)
+            printf '\e]133;A\a'
+        end
+
+        # After a command line is accepted, before it runs. OSC 133 C.
+        function __ttyrant_preexec --on-event fish_preexec
+            set -g __ttyrant_running 1
+            printf '\e]133;C\a'
+        end
+
+        # OSC 133 D: the command ended, with its exit status.
+        function __ttyrant_postexec --on-event fish_postexec
+            set -l ret $status
+            if test -n "$__ttyrant_running"
+                printf '\e]133;D;%d\a' $ret
+                set -g __ttyrant_running
+            end
+        end
+
+        """#
+}
+
+/// The major version of each bash asked about, asked once.
+private final class BashVersions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var majors: [String: Int] = [:]
+
+    func major(of shell: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        if let major = majors[shell] { return major }
+        let major = Self.ask(shell)
+        majors[shell] = major
+        return major
+    }
+
+    /// 0 when the shell would not say: the rcfile route works on every bash.
+    private static func ask(_ shell: String) -> Int {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = ["--norc", "--noprofile", "-c", "echo ${BASH_VERSINFO[0]}"]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return 0 }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
 }

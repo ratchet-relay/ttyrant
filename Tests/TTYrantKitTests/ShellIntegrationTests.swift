@@ -45,9 +45,40 @@ import Testing
     @Test func otherShellsKeepTheirStartupFiles() throws {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let environment = integration.environment(["PATH": "/bin"], shell: "/opt/homebrew/bin/fish", paneID: "p")
+        let environment = integration.environment(["PATH": "/bin"], shell: "/bin/ksh", paneID: "p")
         #expect(environment["ZDOTDIR"] == nil)
+        #expect(environment["ENV"] == nil)
+        #expect(environment["XDG_DATA_DIRS"] == nil)
         #expect(environment["PATH"] == "\(integration.shimDirectory.path):/bin")
+        #expect(integration.arguments(shell: "/bin/ksh") == ["-l"])
+    }
+
+    @Test func fishFindsOurFileFirstOnItsDataDirectories() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let ours = integration.fishDataDirectory.path
+        let unset = integration.environment(["PATH": "/bin"], shell: "/opt/homebrew/bin/fish", paneID: "p")
+        #expect(unset["XDG_DATA_DIRS"] == "\(ours):/usr/local/share:/usr/share")
+        #expect(unset["TTYRANT_ORIG_XDG_DATA_DIRS"] == nil)
+        let theirs = integration.environment(
+            ["PATH": "/bin", "XDG_DATA_DIRS": "/their/share"], shell: "/opt/homebrew/bin/fish", paneID: "p")
+        #expect(theirs["XDG_DATA_DIRS"] == "\(ours):/their/share")
+        #expect(theirs["TTYRANT_ORIG_XDG_DATA_DIRS"] == "/their/share")
+        #expect(integration.arguments(shell: "/opt/homebrew/bin/fish") == ["-l"])
+    }
+
+    @Test func theBashMacOSShipsGetsOurFileAsItsRcfile() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let environment = integration.environment(["PATH": "/bin", "ENV": "/their/env"], shell: "/bin/bash", paneID: "p")
+        #expect(integration.arguments(shell: "/bin/bash") == ["--rcfile", integration.bashStartupFile.path])
+        #expect(environment["TTYRANT_BASH_LOGIN"] == "1")
+        #expect(environment["ENV"] == "/their/env")
+    }
+
+    @Test func withoutTheScriptsOnDiskEveryShellStartsAsALoginShell() {
+        let integration = ShellIntegration(root: URL(fileURLWithPath: "/nonexistent/ttyrant"))
+        #expect(integration.arguments(shell: "/bin/bash") == ["-l"])
     }
 
     @Test func withoutTheScriptsOnDiskOnlyThePaneIdIsAdded() {
@@ -251,5 +282,103 @@ import Testing
         let prompt = "\u{1b}]7;file://testhost\(encodedHome)\u{07}\u{1b}]133;A\u{07}"
         #expect(output.hasPrefix("\u{1b}]133;C\u{07}\u{1b}]133;D;3\u{07}\(prompt)\(prompt)|"), "output was: \(output.debugDescription)")
         #expect(output.hasSuffix("|1|1|unset|\(integration.shimDirectory.path)|\n"), "output was: \(output.debugDescription)")
+    }
+
+    // MARK: bash
+
+    /// A bash 4 or later to test the POSIX-mode start with, if one is installed.
+    private static let modernBash: String? = {
+        let candidates = [ProcessInfo.processInfo.environment["TTYRANT_TEST_BASH"], "/opt/homebrew/bin/bash", "/usr/local/bin/bash"]
+        return candidates.compactMap { $0 }.first { ShellIntegration.bashReadsENV($0) }
+    }()
+
+    @Test func theBashMacOSShipsRunsTheProfileThenReportsToTheTerminal() throws {
+        try checkBash("/bin/bash")
+    }
+
+    // CI names its bash, so there a missing one fails rather than skips.
+    @Test(.enabled(if: modernBash != nil || ProcessInfo.processInfo.environment["TTYRANT_TEST_BASH"] != nil,
+                   "no bash 4 or later installed"))
+    func aNewerBashStartsAsALoginShellRunsTheProfileThenReportsToTheTerminal() throws {
+        let bash = try #require(Self.modernBash)
+        #expect(ShellIntegration(root: URL(fileURLWithPath: "/x")).arguments(shell: bash) == ["-l"])
+        let output = try checkBash(bash, extra: "shopt -q login_shell && echo -n login; echo -n \"[${HISTFILE#$HOME}]\"; ")
+        // A real login shell, keeping bash's own history file, not POSIX mode's.
+        #expect(output.contains("login[/.bash_history]|"), "output was: \(output.debugDescription)")
+    }
+
+    @discardableResult
+    private func checkBash(_ bash: String, extra: String = "") throws -> String {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let home = scratch.appendingPathComponent("home dir é")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // A profile that pushes the shims off the front of PATH, as path_helper
+        // does, and has a prompt command of its own; and a .bashrc a login shell
+        // must not run.
+        try "export FROM_PROFILE=1\nPATH=/usr/bin:$PATH\nPROMPT_COMMAND='echo -n theirs;'\n"
+            .write(to: home.appendingPathComponent(".bash_profile"), atomically: true, encoding: .utf8)
+        try "export FROM_BASHRC=1\n".write(to: home.appendingPathComponent(".bashrc"), atomically: true, encoding: .utf8)
+
+        var environment = integration.environment(
+            ["PATH": "/usr/bin:/bin", "HOME": home.path], shell: bash, paneID: "p")
+        environment["HOSTNAME"] = "testhost"
+        let script = """
+            cd "$HOME"; _ttyrant_arm; _ttyrant_preexec; (exit 3); _ttyrant_precmd; _ttyrant_precmd
+            \(extra)echo "|$FROM_PROFILE|${FROM_BASHRC-no}|${ENV-unset}|${TTYRANT_BASH_LOGIN-unset}|${PATH%%:*}|$PROMPT_COMMAND|"
+            """
+        let output = try run(bash, integration.arguments(shell: bash) + ["-i", "-c", script], environment: environment)
+
+        let encodedHome = try #require(home.path.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet(charactersIn: "/._~-").union(.init(charactersIn: "a"..."z"))
+                .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))))
+        let prompt = "\u{1b}]7;file://testhost\(encodedHome)\u{07}\u{1b}]133;A\u{07}"
+        #expect(output.hasPrefix("\u{1b}]133;C\u{07}\u{1b}]133;D;3\u{07}\(prompt)\(prompt)"), "output was: \(output.debugDescription)")
+        #expect(output.hasSuffix(
+            "|1|no|unset|unset|\(integration.shimDirectory.path)|_ttyrant_precmd\necho -n theirs;\n_ttyrant_arm|\n"),
+            "output was: \(output.debugDescription)")
+        return output
+    }
+
+    // MARK: fish
+
+    private static let fish: String? = [
+        ProcessInfo.processInfo.environment["TTYRANT_TEST_FISH"], "/opt/homebrew/bin/fish", "/usr/local/bin/fish",
+    ].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    @Test(.enabled(if: fish != nil || ProcessInfo.processInfo.environment["TTYRANT_TEST_FISH"] != nil,
+                   "fish is not installed"))
+    func fishRunsTheUsersConfigThenReportsToTheTerminal() throws {
+        let fish = try #require(Self.fish)
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let home = scratch.appendingPathComponent("home dir é")
+        let config = home.appendingPathComponent(".config/fish")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try "set -gx FROM_CONFIG 1\nset -gx PATH /usr/bin $PATH\n"
+            .write(to: config.appendingPathComponent("config.fish"), atomically: true, encoding: .utf8)
+
+        let environment = integration.environment(
+            ["PATH": "/usr/bin:/bin", "HOME": home.path, "XDG_DATA_DIRS": "/their/share"], shell: fish, paneID: "p")
+        let script = """
+            cd $HOME; __ttyrant_prompt
+            echo "|$FROM_CONFIG|$XDG_DATA_DIRS|$PATH[1]|"(functions -q __ttyrant_report; and echo ours; or echo own)
+            functions -q __ttyrant_report; and begin; __ttyrant_preexec; false; __ttyrant_postexec; __ttyrant_report; end
+            """
+        let output = try run(fish, integration.arguments(shell: fish) + ["-i", "-c", script], environment: environment)
+        #expect(output.contains("|1|/their/share|\(integration.shimDirectory.path)|"), "output was: \(output.debugDescription)")
+
+        // fish 4 reports to the terminal itself; earlier ones get ours.
+        let major = try run(fish, ["-c", "string split -f1 . -- $version"], environment: [:])
+        if (Int(major.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) >= 4 {
+            #expect(output.hasSuffix("|own\n"), "output was: \(output.debugDescription)")
+        } else {
+            let encodedHome = try #require(home.path.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet(charactersIn: "/._~-").union(.init(charactersIn: "a"..."z"))
+                    .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))))
+            #expect(output.contains("|ours\n\u{1b}]133;C\u{07}\u{1b}]133;D;1\u{07}\u{1b}]7;file://"),
+                    "output was: \(output.debugDescription)")
+            #expect(output.hasSuffix("\(encodedHome)\u{07}\u{1b}]133;A\u{07}"), "output was: \(output.debugDescription)")
+        }
     }
 }
