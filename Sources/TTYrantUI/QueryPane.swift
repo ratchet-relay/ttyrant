@@ -137,7 +137,7 @@ final class QueryPane: NSObject, Pane {
         editor.backgroundColor = background
         editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         editorScroll.backgroundColor = background
-        grid.apply(font: appearance.font, text: text, background: background)
+        grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -695,13 +695,14 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         self.result = result
         for column in table.tableColumns { table.removeTableColumn(column) }
         let sample = result?.rows.prefix(200) ?? []
-        let characterWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let width = { (text: String) in (text as NSString).size(withAttributes: attributes).width }
         for (index, column) in (result?.columns ?? []).enumerated() {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
             item.title = column.name
             item.headerToolTip = column.typeName
-            let longest = sample.reduce(column.name.count) { max($0, QueryText.cell($1[index] ?? "NULL").count) }
-            item.width = min(max(CGFloat(longest) * characterWidth + 14, 48), 360)
+            let widest = sample.reduce(width(column.name)) { max($0, width(QueryText.cell($1[index] ?? "NULL"))) }
+            item.width = min(max((widest + GridCell.padding.width * 2 + 2).rounded(.up), 48), 360)
             item.minWidth = 24
             table.addTableColumn(item)
         }
@@ -753,6 +754,15 @@ final class GridCell: NSView {
         let height = NSLayoutManager().defaultLineHeight(for: font).rounded(.up)
         lineHeights[font] = height
         return height
+    }
+
+    /// The font with digits of one width, so numbers line up down a column.
+    static func evenDigits(_ font: NSFont) -> NSFont {
+        let even = font.fontDescriptor.addingAttributes([
+            .featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                                NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]
+        ])
+        return NSFont(descriptor: even, size: font.pointSize) ?? font
     }
 
     override var isFlipped: Bool { true }
