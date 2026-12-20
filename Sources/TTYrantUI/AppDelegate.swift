@@ -273,7 +273,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Actions
 
+    /// What still works while a sheet is on the window: editing the sheet's
+    /// text, and what leaves the window alone.
+    private static let actionsUnderSheet: Set<ActionID> = [
+        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .newWindow, .openSettings, .openKeybindings,
+        .quit,
+    ]
+
     func perform(_ action: ActionID) {
+        if activeController?.isHeldBySheet == true, !Self.actionsUnderSheet.contains(action) {
+            NSSound.beep()
+            return
+        }
         switch action {
         case .newWindow: openWindow()
         case .newTab:

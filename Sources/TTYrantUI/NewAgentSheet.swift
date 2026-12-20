@@ -134,9 +134,9 @@ struct NewAgentSheet: View {
             HStack {
                 if model.isWorking { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel", action: model.onCancel)
+                Button("Cancel") { model.onCancel() }
                     .keyboardShortcut(.cancelAction)
-                Button("Start Claude", action: model.create)
+                Button("Start Claude") { model.create() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canCreate)
             }

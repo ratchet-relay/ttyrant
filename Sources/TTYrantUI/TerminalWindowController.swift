@@ -278,7 +278,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func focusActivePane() {
-        guard let pane = activePane else { return }
+        guard let pane = activePane, !isHeldBySheet else { return }
         window?.makeFirstResponder(pane.engine.view)
     }
 
@@ -586,6 +586,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Starts `claude` in a new tab. In a repository a sheet asks first
     /// whether it gets a working tree and a branch of its own; the app makes
     /// those only when asked, and never touches a checkout that exists.
+    private var agentSheet: NSWindow?
+
+    /// A sheet holds the window still: its tabs, panes and panels stay as
+    /// they are until it is answered.
+    var isHeldBySheet: Bool { window?.attachedSheet != nil }
+
     func newAgent() {
         guard let window, window.attachedSheet == nil else { return }
         let directory = activePane?.currentDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path
@@ -594,18 +600,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         let main = status.worktrees.first?.path ?? status.root
-        let model = NewAgentModel(mainWorktree: main, directory: directory, base: NewWorktree.base(in: main))
+        showAgentSheet(NewAgentModel(mainWorktree: main, directory: directory, base: NewWorktree.base(in: main)))
+    }
+
+    /// Puts the New Agent sheet on the window. The window keeps the sheet,
+    /// so closing it never depends on the sheet's own view being alive.
+    func showAgentSheet(_ model: NewAgentModel) {
+        guard let window, window.attachedSheet == nil else { return }
         let sheet = NewAgentSheet.window(model)
-        model.onCancel = { [weak self, weak sheet] in
-            guard let sheet else { return }
-            window.endSheet(sheet)
+        agentSheet = sheet
+        model.onCancel = { [weak self] in
+            self?.closeAgentSheet()
             self?.focusActivePane()
         }
-        model.onCreate = { [weak self, weak sheet] directory in
-            if let sheet { window.endSheet(sheet) }
+        model.onCreate = { [weak self] directory in
+            self?.closeAgentSheet()
             self?.newTab(directory: directory, startupCommand: "claude")
         }
         window.beginSheet(sheet)
+    }
+
+    private func closeAgentSheet() {
+        guard let sheet = agentSheet else { return }
+        agentSheet = nil
+        window?.endSheet(sheet)
+        // Should the window have lost track of it, it still goes.
+        if sheet.isVisible { sheet.orderOut(nil) }
     }
 
     /// Shows a pane and gives it the keyboard. False when it is not in this window.

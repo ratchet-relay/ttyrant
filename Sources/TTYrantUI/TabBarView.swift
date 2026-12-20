@@ -108,6 +108,12 @@ final class TabBarView: NSView {
     // so the empty part of the bar starts the move itself.
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// Under a sheet the tabs take no clicks: the window stays as it is
+    /// until the sheet is answered.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        window?.attachedSheet == nil ? super.hitTest(point) : nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             window?.performZoom(nil)
