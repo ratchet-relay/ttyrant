@@ -445,6 +445,13 @@ private struct GitCommitBox: View {
                     model.onReturnKeyboard()
                     return .handled
                 }
+                // Shift-Tab goes back up to the file list. AppKit may report it as
+                // Tab with Shift held or as the back-tab character.
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                    guard press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") else { return .ignored }
+                    model.onTakeKeyboard()
+                    return .handled
+                }
             Toggle("Amend last commit", isOn: Binding(get: { model.isAmending }, set: { model.onAmend($0) }))
                 .toggleStyle(.checkbox)
                 .font(font)
