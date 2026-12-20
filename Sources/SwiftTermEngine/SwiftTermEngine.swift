@@ -227,6 +227,28 @@ extension SwiftTermEngine: TerminalViewDelegate {
 final class SelectingTerminalView: TerminalView {
     var copiesOnSelect = false
 
+    /// A click takes the keyboard. The click lands on SwiftTerm's drawing layer,
+    /// which cannot hold the keyboard, so the window does not move it here by
+    /// itself, and SwiftTerm does not ask for it: without this, a terminal that
+    /// lost the keyboard to a panel or a text field never got it back.
+    override func mouseDown(with event: NSEvent) {
+        takeKeyboard()
+        super.mouseDown(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        takeKeyboard()
+        super.rightMouseDown(with: event)
+    }
+
+    /// Leaves the keyboard alone when it is already here, or in a view of the
+    /// terminal's own, such as its find bar.
+    private func takeKeyboard() {
+        guard let window else { return }
+        if let responder = window.firstResponder as? NSView, responder.isDescendant(of: self) { return }
+        window.makeFirstResponder(self)
+    }
+
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
         copySelectionIfAsked()
