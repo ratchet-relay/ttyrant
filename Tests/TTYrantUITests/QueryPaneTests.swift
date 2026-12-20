@@ -90,3 +90,23 @@ import TTYrantKit
         copy.window?.close()
     }
 }
+
+@Suite struct QueryTextIdentifierTests {
+    @Test func quotesOnlyWhatNeedsIt() {
+        let dialect = SQLDialect(keywords: ["select", "user"])
+        #expect(QueryText.identifier("orders", in: dialect) == "orders")
+        #expect(QueryText.identifier("order_items2", in: dialect) == "order_items2")
+        #expect(QueryText.identifier("user", in: dialect) == "\"user\"")
+        #expect(QueryText.identifier("Orders", in: dialect) == "\"Orders\"")
+        #expect(QueryText.identifier("2fa", in: dialect) == "\"2fa\"")
+        #expect(QueryText.identifier("a\"b", in: dialect) == "\"a\"\"b\"")
+        let backticks = SQLDialect(keywords: [], identifierQuotes: [.init("`", "`")])
+        #expect(QueryText.identifier("My Table", in: backticks) == "`My Table`")
+    }
+
+    @Test func aPreviewNamesTheTableInItsSchema() {
+        let dialect = SQLDialect(keywords: [])
+        #expect(QueryText.preview(schema: "public", table: "Users", in: dialect)
+            == "select * from public.\"Users\" limit 100;")
+    }
+}

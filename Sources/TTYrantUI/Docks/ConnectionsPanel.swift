@@ -1,0 +1,615 @@
+import AppKit
+import DatabaseDriver
+import Observation
+import SwiftUI
+import TTYrantKit
+
+/// What a window's Connections panel shows and asks for. The saved
+/// connections and what is open come from the app's store; the window
+/// controller does the rest.
+@MainActor
+@Observable
+final class ConnectionsPanelModel {
+    let store: ConnectionStore
+    var font = NSFont.systemFont(ofSize: 13)
+    var selected: String?
+    /// Open rows, by path: a connection's id, then names below it joined by `/`.
+    var expanded: Set<String> = []
+
+    @ObservationIgnored var onNew: () -> Void = {}
+    @ObservationIgnored var onEdit: (String) -> Void = { _ in }
+    @ObservationIgnored var onRemove: (String) -> Void = { _ in }
+    /// A connection's id, and the database when it is not the connection's own.
+    @ObservationIgnored var onOpenQuery: (String, String?) -> Void = { _, _ in }
+    /// A connection's id, its database, the schema if the table has one, and the table.
+    @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
+    @ObservationIgnored var onHide: () -> Void = {}
+
+    init(store: ConnectionStore) {
+        self.store = store
+    }
+
+    /// Connections whose current database has been opened for the user
+    /// once, so that closing it sticks.
+    @ObservationIgnored var openedCurrent: Set<String> = []
+
+    /// Turns a connection on. One that is on shows its databases; there is
+    /// nothing to fold.
+    func connect(_ id: String) {
+        selected = id
+        switch store.state(id) {
+        case .disconnected, .failed:
+            openedCurrent.remove(id)
+            store.connect(id)
+        case .connecting, .connected:
+            break
+        }
+    }
+
+    func disconnect(_ id: String) {
+        store.disconnect(id)
+        openedCurrent.remove(id)
+        collapse(under: id)
+    }
+
+    /// Turns a database on: reads its schemas and shows them.
+    func openDatabase(_ id: String, _ database: String) {
+        let path = "\(id)/\(database)"
+        selected = path
+        store.loadCatalog(id, database: database)
+        expanded.insert(path)
+    }
+
+    func closeDatabase(_ id: String, _ database: String) {
+        store.closeDatabase(id, database)
+        collapse(under: "\(id)/\(database)")
+    }
+
+    /// What a chevron does.
+    func toggle(path: String) {
+        if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }
+    }
+
+    private func collapse(under path: String) {
+        expanded = expanded.filter { $0 != path && !$0.hasPrefix(path + "/") }
+    }
+}
+
+/// The arrow that folds a row, and the only thing that does. A row
+/// without one keeps its room, so the icons line up.
+private struct Chevron: View {
+    let isOpen: Bool
+    var isShown = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 12, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(white: 0.55))
+        .opacity(isShown ? 1 : 0)
+        .disabled(!isShown)
+        .accessibilityLabel(isOpen ? "Collapse" : "Expand")
+    }
+}
+
+/// A row's fill: selected, under the pointer, or nothing.
+@MainActor private func rowFill(selected: Bool, hovered: Bool) -> Color {
+    selected ? Color.accentColor.opacity(0.35) : Color(nsColor: hovered ? ChromeColors.shared.tab : .clear)
+}
+
+struct ConnectionsPanelView: View {
+    let model: ConnectionsPanelModel
+
+    @MainActor
+    static func hosted(_ model: ConnectionsPanelModel) -> NSView {
+        let view = NSHostingView(rootView: ConnectionsPanelView(model: model))
+        view.sizingOptions = []
+        return view
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Connections")
+                    .font(Font(model.font as CTFont).weight(.semibold))
+                    .foregroundStyle(Color(white: 0.88))
+                Spacer()
+                PanelHeaderButton(symbol: "plus", help: "New Connection", action: model.onNew)
+                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
+            .frame(height: 40)
+
+            if model.store.saved.connections.isEmpty {
+                VStack(spacing: 10) {
+                    Text("No saved connections")
+                        .foregroundStyle(Color(white: 0.55))
+                    Button("New Connection…", action: model.onNew)
+                }
+                .font(Font(model.font as CTFont))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(model.store.saved.connections) { connection in
+                            ConnectionRow(model: model, connection: connection)
+                            if model.store.state(connection.id) != .disconnected {
+                                ConnectionContents(model: model, connection: connection)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+        .font(Font(model.font as CTFont))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+    }
+}
+
+/// A row of the tree under the path to it. The tree is one lazy list, so
+/// two schemas named `public` in two databases need ids that differ.
+private struct Keyed<Value>: Identifiable {
+    let id: String
+    let value: Value
+
+    static func under(_ path: String, _ values: [Value], name: (Value) -> String) -> [Keyed] {
+        values.map { Keyed(id: "\(path)/\(name($0))", value: $0) }
+    }
+}
+
+/// The indent of one level of the tree.
+private let indentStep: CGFloat = 14
+
+private struct ConnectionRow: View {
+    let model: ConnectionsPanelModel
+    let connection: SavedConnection
+    @State private var isHovered = false
+
+    private var state: ConnectionStore.State { model.store.state(connection.id) }
+    private var driver: (any DatabaseDriver)? { model.store.driver(of: connection) }
+    private var isConnected: Bool {
+        if case .connected = state { true } else { false }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LampIcon(symbol: "powerplug.fill", lamp: driver == nil ? .unavailable : lamp)
+            Text(connection.name)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if driver == nil {
+                Text("unavailable")
+                    .foregroundStyle(Color(white: 0.5))
+                    .help("This build of TTYrant has no driver for “\(connection.driver)”.")
+            } else if isHovered {
+                Button {
+                    model.onOpenQuery(connection.id, nil)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color(white: 0.72))
+                .help("New Query Tab")
+            }
+        }
+        .foregroundStyle(Color(white: model.selected == connection.id ? 0.95 : 0.8))
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(rowFill(selected: model.selected == connection.id, hovered: isHovered)))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        // A click selects; a double click turns it on.
+        .onTapGesture(count: 2) { if driver != nil { model.connect(connection.id) } }
+        .simultaneousGesture(TapGesture().onEnded { model.selected = connection.id })
+        .contextMenu {
+            if driver != nil {
+                Button("New Query Tab") { model.onOpenQuery(connection.id, nil) }
+                Divider()
+                if state == .disconnected {
+                    Button("Connect") { model.connect(connection.id) }
+                } else {
+                    Button("Refresh") { model.store.refresh(connection.id) }
+                        .disabled(!isConnected)
+                    Button("Disconnect") { model.disconnect(connection.id) }
+                }
+                Divider()
+            }
+            Button("Edit…") { model.onEdit(connection.id) }
+            Button("Duplicate") { model.selected = model.store.duplicate(connection.id)?.id }
+            Divider()
+            Button("Remove…") { model.onRemove(connection.id) }
+        }
+        .help(helpText)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var lamp: Lamp {
+        switch state {
+        case .connected: .on
+        case .connecting: .busy
+        case .failed: .failed
+        case .disconnected: .off
+        }
+    }
+
+    private var helpText: String {
+        switch state {
+        case .connected(let summary, _, _): summary
+        case .failed(let message): message
+        default: connection.name
+        }
+    }
+}
+
+/// The indent of a row's contents at a depth of the tree.
+private func indent(_ depth: Int) -> CGFloat { 6 + CGFloat(depth) * indentStep + 10 }
+
+/// What shows under an open connection: its databases or its tree, or why
+/// there is none.
+private struct ConnectionContents: View {
+    let model: ConnectionsPanelModel
+    let connection: SavedConnection
+
+    var body: some View {
+        switch model.store.state(connection.id) {
+        case .disconnected:
+            EmptyView()
+        case .connecting:
+            LoadingRow(depth: 1, text: "Connecting…")
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                FailureText(message: message)
+                HStack {
+                    Button("Retry") { model.store.connect(connection.id) }
+                    Button("Edit…") { model.onEdit(connection.id) }
+                }
+                .controlSize(.small)
+            }
+            .padding(.leading, indent(1))
+            .padding(.vertical, 4)
+        case .connected(_, let databases, let current):
+            if let databases {
+                ForEach(Keyed.under(connection.id, databases, name: { $0 })) { keyed in
+                    let database = keyed.value
+                    DatabaseRow(model: model, connection: connection.id, database: database, isCurrent: database == current)
+                }
+            } else {
+                CatalogContents(model: model, connection: connection.id, database: nil, depth: 1)
+            }
+        }
+    }
+}
+
+/// One database on a server; open, its schemas.
+private struct DatabaseRow: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String
+    /// The one the connection is on, opened to start with.
+    let isCurrent: Bool
+    @State private var isHovered = false
+
+    private var path: String { "\(connection)/\(database)" }
+    private var isOpen: Bool { model.expanded.contains(path) }
+
+    /// Lit while its schemas are read, whether or not they show.
+    private var lamp: Lamp {
+        switch model.store.catalog(connection, database: database) {
+        case .loaded?: .on
+        case .failed?: .failed
+        case .loading?: .busy
+        case nil: .off
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Chevron(isOpen: isOpen) { model.toggle(path: path) }
+            LampIcon(symbol: "cylinder.split.1x2.fill", lamp: lamp)
+            Text(database)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: model.selected == path ? 0.97 : 0.8))
+            Spacer(minLength: 4)
+            if isHovered {
+                Button {
+                    model.onOpenQuery(connection, database)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color(white: 0.72))
+                .help("New Query Tab on \(database)")
+            }
+        }
+        .padding(.leading, 2 + indentStep)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(count: 2) { model.openDatabase(connection, database) }
+        .simultaneousGesture(TapGesture().onEnded { model.selected = path })
+        .contextMenu {
+            if lamp == .off || lamp == .failed {
+                Button("Connect") { model.openDatabase(connection, database) }
+            } else {
+                Button("Disconnect") { model.closeDatabase(connection, database) }
+            }
+            Divider()
+            Button("New Query Tab") { model.onOpenQuery(connection, database) }
+            Button("Copy Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(database, forType: .string)
+            }
+        }
+        .onAppear {
+            if isCurrent, !model.openedCurrent.contains(connection) {
+                model.openedCurrent.insert(connection)
+                model.expanded.insert(path)
+            }
+        }
+
+        if isOpen {
+            CatalogContents(model: model, connection: connection, database: database, depth: 2)
+                .onAppear { model.store.loadCatalog(connection, database: database) }
+        }
+    }
+}
+
+/// A database's schemas, or where reading them has got to.
+private struct CatalogContents: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let depth: Int
+
+    var body: some View {
+        switch model.store.catalog(connection, database: database) {
+        case nil, .loading?:
+            LoadingRow(depth: depth, text: "Reading…")
+        case .failed(let message)?:
+            VStack(alignment: .leading, spacing: 4) {
+                FailureText(message: message)
+                Button("Retry") { model.store.loadCatalog(connection, database: database) }
+                    .controlSize(.small)
+            }
+            .padding(.leading, indent(depth))
+            .padding(.vertical, 4)
+        case .loaded(let catalog)?:
+            if catalog.isEmpty {
+                Text("Nothing here")
+                    .foregroundStyle(Color(white: 0.5))
+                    .padding(.leading, indent(depth))
+                    .frame(minHeight: 22)
+            }
+            ForEach(Keyed.under("\(connection)/\(database ?? "")", catalog, name: \.name)) { keyed in
+                let node = keyed.value
+                CatalogRow(
+                    model: model, connection: connection, database: database, node: node, parents: [], depth: depth)
+            }
+        }
+    }
+}
+
+private struct LoadingRow: View {
+    let depth: Int
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.mini)
+            Text(text).foregroundStyle(Color(white: 0.55))
+        }
+        .padding(.leading, indent(depth))
+        .frame(minHeight: 22)
+    }
+}
+
+private struct FailureText: View {
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.4))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+}
+
+/// One thing in a database, and what is in it when it is open.
+private struct CatalogRow: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let node: CatalogNode
+    /// The names above it, outermost first, under the connection.
+    let parents: [String]
+    let depth: Int
+    @State private var isHovered = false
+
+    private var path: String { ([connection, database ?? ""] + parents + [node.name]).joined(separator: "/") }
+    private var isOpen: Bool { model.expanded.contains(path) }
+    /// Tables and views open in a query tab; a column or a schema does not.
+    private var opensAsTable: Bool { !node.children.isEmpty && node.children.allSatisfy { $0.children.isEmpty } }
+    /// A schema, or whatever else holds tables: drawn with a lamp, not a chevron.
+    private var isContainer: Bool { parents.isEmpty && !opensAsTable && node.kind != "table" && node.kind != "view" }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Chevron(isOpen: isOpen, isShown: !node.children.isEmpty) { model.toggle(path: path) }
+            if isContainer {
+                // A schema is lit while open, in its own color: open is not connected.
+                LampIcon(symbol: "cube.fill", lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+            } else {
+                let style = CatalogIcon.style(node)
+                Image(systemName: style.symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 16)
+                    .foregroundStyle(Color(nsColor: style.color))
+            }
+            Text(node.name)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: model.selected == path ? 0.97 : 0.8))
+            if let detail = node.detail {
+                Text(detail)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(Color(white: 0.5))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 2 + CGFloat(depth) * indentStep)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        // A click selects. A double click opens a table in a query tab and a
+        // schema in the tree; only the chevron folds.
+        .onTapGesture(count: 2) {
+            if opensAsTable {
+                openTable()
+            } else if isContainer, !node.children.isEmpty {
+                model.expanded.insert(path)
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { model.selected = path })
+        .contextMenu {
+            if opensAsTable {
+                Button("Open in Query Tab", action: openTable)
+            }
+            Button("Copy Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(node.name, forType: .string)
+            }
+        }
+        .help(node.detail.map { "\(node.name): \($0)" } ?? "\(node.kind) \(node.name)")
+
+        if isOpen {
+            ForEach(Keyed.under(path, node.children, name: \.name)) { keyed in
+                let child = keyed.value
+                CatalogRow(
+                    model: model, connection: connection, database: database, node: child,
+                    parents: parents + [node.name], depth: depth + 1)
+            }
+        }
+    }
+
+    private func openTable() {
+        model.onOpenTable(connection, database, parents.last, node.name)
+    }
+}
+
+/// Whether a connection, a database or a schema is open, as its icon's color.
+enum Lamp: Equatable {
+    case off, busy, on, failed
+    /// No driver for it in this build.
+    case unavailable
+
+    var color: NSColor {
+        switch self {
+        case .off: NSColor(white: 0.45, alpha: 1)
+        case .busy: .systemYellow
+        case .on: .systemGreen
+        case .failed: .systemRed
+        case .unavailable: NSColor(white: 0.3, alpha: 1)
+        }
+    }
+}
+
+/// A filled icon lit by a lamp. It stands where a chevron would, so the
+/// row opens and closes by its click.
+private struct LampIcon: View {
+    let symbol: String
+    let lamp: Lamp
+    /// Lit in its own color, for a row that should not read as connected.
+    var onColor: NSColor = Lamp.on.color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12, weight: .medium))
+            .frame(width: 18)
+            .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
+            .animation(.easeOut(duration: 0.2), value: lamp)
+    }
+}
+
+/// How a table, a view or a column is drawn: a symbol and a color that say
+/// what it is, and for a column what kind of value it holds.
+enum CatalogIcon {
+    struct Style: Equatable {
+        let symbol: String
+        let color: NSColor
+    }
+
+    enum ValueKind: Equatable {
+        case number, text, time, boolean, document, identifier, binary, list, other
+    }
+
+    static let schemaColor = NSColor.systemTeal
+
+    static func style(_ node: CatalogNode) -> Style {
+        switch node.kind {
+        case "schema": Style(symbol: "cube.fill", color: schemaColor)
+        case "table": Style(symbol: "tablecells.fill", color: .systemBlue)
+        case "view": Style(symbol: "eye.fill", color: .systemPurple)
+        case "materialized view": Style(symbol: "square.stack.3d.up.fill", color: .systemIndigo)
+        case "foreign table": Style(symbol: "link", color: .systemOrange)
+        case "column": style(valueKind(node.detail ?? ""))
+        default: Style(symbol: "circle.fill", color: .systemGray)
+        }
+    }
+
+    static func style(_ kind: ValueKind) -> Style {
+        switch kind {
+        case .number: Style(symbol: "number", color: .systemTeal)
+        case .text: Style(symbol: "textformat", color: .systemOrange)
+        case .time: Style(symbol: "clock.fill", color: .systemPink)
+        case .boolean: Style(symbol: "checkmark.square.fill", color: .systemGreen)
+        case .document: Style(symbol: "curlybraces", color: .systemYellow)
+        case .identifier: Style(symbol: "key.fill", color: .systemMint)
+        case .binary: Style(symbol: "doc.fill", color: .systemBrown)
+        case .list: Style(symbol: "square.grid.3x1.below.line.grid.1x2", color: .systemCyan)
+        case .other: Style(symbol: "circle.fill", color: .systemGray)
+        }
+    }
+
+    /// What a column holds, from its type's name as the database writes it.
+    /// Words common to SQL databases, not one database's list; whole words,
+    /// so `point` is not taken for an `int`.
+    static func valueKind(_ typeName: String) -> ValueKind {
+        let type = typeName.lowercased()
+        if type.hasSuffix("[]") || type.hasPrefix("array") { return .list }
+        let words = type.split { !$0.isLetter && !$0.isNumber }.map { String($0).trimmingCharacters(in: .decimalDigits) }
+        func any(_ test: (String) -> Bool) -> Bool { words.contains(where: test) }
+        if any({ ["timestamp", "timestamptz", "date", "datetime", "time", "timetz", "interval", "year"].contains($0) }) {
+            return .time
+        }
+        if any({ ["bool", "boolean", "bit"].contains($0) }) { return .boolean }
+        if any({ ["json", "jsonb", "xml"].contains($0) }) { return .document }
+        if any({ ["uuid", "guid", "uniqueidentifier"].contains($0) }) { return .identifier }
+        if any({ $0 == "bytea" || $0.hasSuffix("blob") || $0.hasSuffix("binary") }) { return .binary }
+        let numbers = [
+            "int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "bigserial", "smallserial",
+            "numeric", "decimal", "real", "double", "float", "money", "number",
+        ]
+        if any({ numbers.contains($0) }) { return .number }
+        if any({ $0.hasSuffix("char") || $0.hasSuffix("text") || ["character", "string", "name", "clob"].contains($0) }) {
+            return .text
+        }
+        return .other
+    }
+}

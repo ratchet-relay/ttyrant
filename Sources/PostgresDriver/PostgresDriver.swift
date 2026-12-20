@@ -15,8 +15,8 @@ public struct PostgresDriver: DatabaseDriver {
 
     public var connectionFields: [ConnectionField] {
         [
-            // A URL or a `key=value` string; the fields after it win over what it says.
-            ConnectionField(id: "url", label: "URL", placeholder: "postgresql://user@host:5432/database"),
+            // `connect` also takes a `url` setting, a URL or a `key=value`
+            // string, for the query tab's connection line; the form does not show it.
             ConnectionField(id: "host", label: "Host", placeholder: "localhost"),
             ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "5432"),
             ConnectionField(id: "dbname", label: "Database", placeholder: "same as the user"),
@@ -26,6 +26,8 @@ public struct PostgresDriver: DatabaseDriver {
     }
 
     public var dialect: SQLDialect { .postgres }
+    public var databaseField: String? { "dbname" }
+    public var serverDatabase: String? { "postgres" }
 
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings
@@ -120,6 +122,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     private var userCanceled = false
 
     let summary: String
+    let database: String?
 
     private static let sqlStateCanceled = "57014"
     /// Rows fetched at a time, so a result past its limit is noticed early.
@@ -148,6 +151,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         connection = opened
         let server = Self.text(PQparameterStatus(opened, "server_version"))
         let host = Self.text(PQhost(opened))
+        database = Self.text(PQdb(opened))
         summary =
             "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(Self.text(PQport(opened)))"
             + "/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
@@ -183,19 +187,21 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     func catalog() async throws -> [CatalogNode] {
         let sql = """
             select n.nspname, c.relname, c.relkind::text, a.attname, format_type(a.atttypid, a.atttypmod)
-            from pg_catalog.pg_class c
-            join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+            from pg_catalog.pg_namespace n
+            left join pg_catalog.pg_class c
+              on c.relnamespace = n.oid and c.relkind in ('r', 'p', 'v', 'm', 'f')
             left join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-            where c.relkind in ('r', 'p', 'v', 'm', 'f')
-              and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+            where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
             order by n.nspname, c.relname, a.attnum
             """
         let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
         let kinds = ["r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"]
         var schemas: [CatalogNode] = []
         for row in rows {
-            guard let schema = row[0], let relation = row[1] else { continue }
+            guard let schema = row[0] else { continue }
+            // A schema with nothing in it still shows.
             if schemas.last?.name != schema { schemas.append(CatalogNode(name: schema, kind: "schema")) }
+            guard let relation = row[1] else { continue }
             let last = schemas.count - 1
             if schemas[last].children.last?.name != relation {
                 schemas[last].children.append(CatalogNode(name: relation, kind: kinds[row[2] ?? ""] ?? "table"))
@@ -207,6 +213,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             }
         }
         return schemas
+    }
+
+    func databases() async throws -> [String] {
+        let sql = "select datname from pg_catalog.pg_database where datallowconn and not datistemplate order by datname"
+        return try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
     }
 
     // MARK: On the queue

@@ -16,6 +16,14 @@ public protocol DatabaseDriver: Sendable {
     /// How its SQL is written, for the highlighter.
     var dialect: SQLDialect { get }
 
+    /// The connection field that picks one database on a server, for a
+    /// driver whose servers hold several; nil for one that has no such thing.
+    var databaseField: String? { get }
+
+    /// A database every server of this kind has, to connect to for browsing
+    /// when none is named and the driver's own default is not there.
+    var serverDatabase: String? { get }
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -24,6 +32,9 @@ public protocol DatabaseDriver: Sendable {
 }
 
 extension DatabaseDriver {
+    public var databaseField: String? { nil }
+    public var serverDatabase: String? { nil }
+
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
@@ -48,10 +59,22 @@ public protocol DatabaseConnection: Sendable {
     /// throws an error whose `kind` is `canceled`. Does nothing when idle.
     func cancel()
 
+    /// The database it is connected to, for a driver with `databaseField`.
+    var database: String? { get }
+
+    /// The databases on its server that a connection can be made to, for a
+    /// driver with `databaseField`; empty for one without.
+    func databases() async throws -> [String]
+
     /// What the database holds, for the schema browser.
     func catalog() async throws -> [CatalogNode]
 
     func close() async
+}
+
+extension DatabaseConnection {
+    public var database: String? { nil }
+    public func databases() async throws -> [String] { [] }
 }
 
 /// One part of what a connection is made of.

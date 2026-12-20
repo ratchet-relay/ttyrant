@@ -16,6 +16,8 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleWorkspacesPanel = "panel.workspaces"
     case toggleGitPanel = "panel.git"
     case toggleAgentsPanel = "panel.agents"
+    case toggleConnectionsPanel = "panel.connections"
+    case newConnection = "connection.new"
     case toggleAgentDetail = "panel.agentDetail"
     case newAgent = "agent.new"
     case nextWaitingAgent = "agent.nextWaiting"
@@ -52,6 +54,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "Workspaces"
         case .toggleGitPanel: "Git"
         case .toggleAgentsPanel: "Agents"
+        case .toggleConnectionsPanel: "Connections"
+        case .newConnection: "New Connection…"
         case .toggleAgentDetail: "Agent Detail"
         case .newAgent: "New Agent…"
         case .nextWaitingAgent: "Go to Next Agent That Needs You"
@@ -89,6 +93,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "cmd+1"
         case .toggleGitPanel: "cmd+2"
         case .toggleAgentsPanel: "cmd+3"
+        case .toggleConnectionsPanel: "cmd+5"
+        case .newConnection: nil
         case .toggleAgentDetail: "cmd+4"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
@@ -116,10 +122,10 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
         ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
-        ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleAgentDetail]),
+        ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
     ]
 }
