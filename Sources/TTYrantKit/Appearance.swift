@@ -245,6 +245,7 @@ public struct Appearance: Equatable, Sendable {
         copy.appFontFamily = appFontFamily
         copy.appFontSize = appFontSize
         copy.agentClearPercent = agentClearPercent
+        copy.copyOnSelect = copyOnSelect
         copy.databaseIdleMinutes = databaseIdleMinutes
         copy.systemIsDark = systemIsDark
         copy.problems = problems

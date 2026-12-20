@@ -266,6 +266,7 @@ import Testing
         appearance.appFontSize = 15
         appearance.fontFamily = "Menlo"
         appearance.cursorShape = .bar
+        appearance.copyOnSelect = true
         #expect(Appearance(json: appearance.encoded()) == appearance)
 
         let shellReset = appearance.withDefaultShell
@@ -273,6 +274,7 @@ import Testing
         #expect(shellReset.appFontSize == 15)
         #expect(shellReset.fontFamily == nil)
         #expect(shellReset.cursorShape == .block)
+        #expect(shellReset.copyOnSelect)
 
         let appReset = appearance.withDefaultApp
         #expect(appReset.appFontFamily == nil)
