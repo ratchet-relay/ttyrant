@@ -247,7 +247,8 @@ extension TerminalView {
     }
 
     /// Checks the link, then calls the deprecated delegate method with the approved URL.
-    func requestOpenLinkWithCheckedURL(_ request: TerminalLinkRequest, delegate: TerminalViewDelegate) {
+    // TTYrant: public, so a delegate that handles some links itself can hand the rest to the default.
+    public func requestOpenLinkWithCheckedURL(_ request: TerminalLinkRequest, delegate: TerminalViewDelegate) {
         let policy = request.effectivePolicy
         // An approval goes only to the delegate that the view still uses.
         let isViewDelegate = terminalDelegate === delegate
