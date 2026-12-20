@@ -65,3 +65,42 @@ import Testing
         #expect(roster["b"]?.contextPercent == 10)
     }
 }
+
+@Suite struct TranscriptSessionNameTests {
+    private func tail(_ lines: [String]) -> Data { Data(lines.joined(separator: "\n").utf8) }
+    private let reply = #"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10}}}"#
+
+    @Test func theUsersNameWinsOverClaudes() throws {
+        let usage = try #require(TranscriptUsage(tail: tail([
+            #"{"type":"custom-title","customTitle":"Old name","sessionId":"s"}"#,
+            reply,
+            #"{"type":"custom-title","customTitle":" Bar colors ","sessionId":"s"}"#,
+            #"{"type":"ai-title","aiTitle":"Make the bars follow the theme","sessionId":"s"}"#,
+        ])))
+        #expect(usage.sessionName == "Bar colors")
+        #expect(usage.tokens == 10)
+    }
+
+    @Test func claudesNameStandsInAndANameNeedsNoReply() throws {
+        let named = try #require(TranscriptUsage(tail: tail([reply, #"{"type":"ai-title","aiTitle":"Fix the rows"}"#])))
+        #expect(named.sessionName == "Fix the rows")
+        let only = try #require(TranscriptUsage(tail: tail([#"{"type":"ai-title","aiTitle":"Fix the rows"}"#])))
+        #expect(only.tokens == 0)
+        #expect(TranscriptUsage(tail: tail([reply]))?.sessionName == nil)
+    }
+
+    @Test func theAgentIsTitledByItsSessionUntilItStartsOver() throws {
+        var roster = AgentRoster()
+        let start = try #require(AgentEvent(paneID: "p", payload: Data(
+            #"{"hook_event_name":"SessionStart","source":"startup","cwd":"/x/ttyrant","session_id":"s"}"#.utf8)))
+        roster.apply(start, at: Date())
+        #expect(roster["p"]?.title == "ttyrant")
+        roster.note(TranscriptUsage(model: nil, tokens: 0, sessionName: "Fix the rows"), paneID: "p")
+        #expect(roster["p"]?.title == "Fix the rows")
+        #expect(roster["p"]?.contextPercent == nil)
+        let clear = try #require(AgentEvent(paneID: "p", payload: Data(
+            #"{"hook_event_name":"SessionStart","source":"clear","cwd":"/x/ttyrant","session_id":"t"}"#.utf8)))
+        roster.apply(clear, at: Date())
+        #expect(roster["p"]?.title == "ttyrant")
+    }
+}

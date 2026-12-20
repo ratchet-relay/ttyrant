@@ -3,12 +3,17 @@ import Foundation
 /// What a Claude session's transcript says of its latest reply: the model
 /// that wrote it and how much of the context it had read by then. The hooks
 /// do not report how full the context is; the transcript they name does.
+/// It also gives the session's name.
 public struct TranscriptUsage: Equatable, Sendable {
     /// The model's id, such as `claude-opus-5-5`.
     public var model: String?
     /// The tokens the latest request put in the context: new, written to the
-    /// cache and read from it.
+    /// cache and read from it. Zero when no reply was found.
     public var tokens: Int
+    /// The name the user gave the session with `/rename`, else the one
+    /// Claude made up for it. Claude writes both again and again as the
+    /// session goes on, so the end of the transcript has them.
+    public var sessionName: String?
 
     /// How much of the end of a transcript is read. A reply's record is
     /// small, but a tool's result before it can be a whole file.
@@ -18,9 +23,10 @@ public struct TranscriptUsage: Equatable, Sendable {
     public static let defaultWindow = 200_000
     public static let largeWindow = 1_000_000
 
-    public init(model: String?, tokens: Int) {
+    public init(model: String?, tokens: Int, sessionName: String? = nil) {
         self.model = model
         self.tokens = tokens
+        self.sessionName = sessionName
     }
 
     /// Reads the end of the transcript at `path`.
@@ -33,22 +39,45 @@ public struct TranscriptUsage: Equatable, Sendable {
         self.init(tail: data)
     }
 
-    /// Finds the session's latest reply in the last lines of a transcript.
-    /// A subagent's replies are its own context, not the session's.
+    private static let marks = ["\"assistant\"", "\"custom-title\"", "\"ai-title\""].map { Data($0.utf8) }
+
+    /// Finds the session's latest reply and latest names in the last lines
+    /// of a transcript. A subagent's replies are its own context, not the
+    /// session's.
     public init?(tail: Data) {
+        var reply: (model: String?, tokens: Int)?
+        var customTitle: String?
+        var aiTitle: String?
         for line in tail.split(separator: UInt8(ascii: "\n")).reversed() {
-            guard let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                record["type"] as? String == "assistant", record["isSidechain"] as? Bool != true,
-                let message = record["message"] as? [String: Any],
-                let usage = message["usage"] as? [String: Any]
+            if reply != nil, customTitle != nil, aiTitle != nil { break }
+            // Most lines are none of these; skip them without parsing.
+            guard Self.marks.contains(where: { line.range(of: $0) != nil }),
+                let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
             else { continue }
-            let tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
-            guard tokens > 0 else { continue }
-            self.init(model: message["model"] as? String, tokens: tokens)
-            return
+            switch record["type"] as? String {
+            case "custom-title" where customTitle == nil:
+                customTitle = Self.name(record["customTitle"])
+            case "ai-title" where aiTitle == nil:
+                aiTitle = Self.name(record["aiTitle"])
+            case "assistant" where reply == nil && record["isSidechain"] as? Bool != true:
+                guard let message = record["message"] as? [String: Any],
+                    let usage = message["usage"] as? [String: Any]
+                else { continue }
+                let tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                    .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
+                if tokens > 0 { reply = (message["model"] as? String, tokens) }
+            default:
+                continue
+            }
         }
-        return nil
+        let name = customTitle ?? aiTitle
+        guard reply != nil || name != nil else { return nil }
+        self.init(model: reply?.model, tokens: reply?.tokens ?? 0, sessionName: name)
+    }
+
+    private static func name(_ value: Any?) -> String? {
+        let name = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
     }
 
     /// The share of a window the tokens fill, in percent.

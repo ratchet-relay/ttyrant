@@ -187,8 +187,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
         self.since = since
     }
 
-    /// The directory's name, for a title.
+    /// The session's name, from its transcript (see `TranscriptUsage`).
+    public var sessionName: String?
+
+    /// The session's name, else the directory's, for a title.
     public var title: String {
+        if let sessionName { return sessionName }
         guard let directory, !directory.isEmpty else { return "Claude" }
         return (directory as NSString).lastPathComponent
     }
@@ -274,6 +278,8 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func note(_ usage: TranscriptUsage, paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         if let model = usage.model { agents[index].model = ModelName.display(model) }
+        if let name = usage.sessionName { agents[index].sessionName = name }
+        guard usage.tokens > 0 else { return }
         let window = agents[index].contextWindow ?? agents[index].model.flatMap { knownWindows[$0] }
         agents[index].contextPercent = usage.percent(ofWindow: window)
     }
@@ -347,6 +353,7 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.contextPercent = event.contextPercent
                 agent.prompt = nil
                 agent.recentTools = []
+                agent.sessionName = nil
             }
             agent.subagents = []
             agent.approvals = []
