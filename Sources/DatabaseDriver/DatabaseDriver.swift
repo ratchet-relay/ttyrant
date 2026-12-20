@@ -17,6 +17,20 @@ public protocol DatabaseDriver: Sendable {
     var dialect: SQLDialect { get }
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
+
+    /// The settings as they may be written to disk: no password, including
+    /// one written inside another field.
+    func savable(_ settings: ConnectionSettings) -> ConnectionSettings
+}
+
+extension DatabaseDriver {
+    /// Drops the secret fields. A driver whose other fields can carry a
+    /// password, as a URL can, takes it out of them as well.
+    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
+        var kept = settings
+        for field in connectionFields where field.kind == .secret { kept.values[field.id] = nil }
+        return kept
+    }
 }
 
 /// One open connection. It runs one thing at a time, in the order asked.

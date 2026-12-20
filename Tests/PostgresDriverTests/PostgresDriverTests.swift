@@ -212,3 +212,28 @@ struct PostgresDriverTests {
         #expect(dialect.keywords.allSatisfy { $0 == $0.lowercased() && !$0.isEmpty })
     }
 }
+
+/// What a query tab may write to disk. Needs no server.
+struct PostgresSavableSettingsTests {
+    private func saved(_ values: [String: String]) -> [String: String] {
+        PostgresDriver().savable(ConnectionSettings(values)).values
+    }
+
+    @Test func dropsThePasswordField() {
+        #expect(saved(["host": "db", "password": "secret"]) == ["host": "db"])
+    }
+
+    @Test func takesThePasswordOutOfAURL() {
+        #expect(saved(["url": "postgresql://me:secret@db:5432/app"]) == ["url": "postgresql://me@db:5432/app"])
+        #expect(saved(["url": "postgres://me:p%40ss@db/app?sslmode=require&password=secret"])
+            == ["url": "postgres://me@db/app?sslmode=require"])
+        #expect(saved(["url": "postgresql://db/app?password=secret"]) == ["url": "postgresql://db/app"])
+        #expect(saved(["url": "postgresql://me@db/app"]) == ["url": "postgresql://me@db/app"])
+    }
+
+    @Test func takesThePasswordOutOfAConnectionString() {
+        #expect(saved(["url": #"host=db password='it\'s a secret' user=me"#]) == ["url": "host=db user=me"])
+        #expect(saved(["url": "host=db password = secret"]) == ["url": "host=db"])
+        #expect(saved(["url": "app"]) == ["url": "app"])
+    }
+}

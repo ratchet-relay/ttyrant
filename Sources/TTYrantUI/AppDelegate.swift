@@ -377,6 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 openWindow()
             }
+        case .newQueryTab: (activeController ?? openWindow()).newQueryTab()
         case .nextTab: activeController?.selectTab(offset: 1)
         case .previousTab: activeController?.selectTab(offset: -1)
         case .newWorkspace:
@@ -494,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, nil, .toggleAgentDetail]))
         let window = menu(

@@ -118,9 +118,10 @@ import Testing
         #expect(!written.contains("kind"))
         #expect(try JSONDecoder().decode(SavedState.Pane.self, from: Data(written.utf8)) == terminal)
 
-        let query = SavedState.Pane(id: PaneID(), directory: nil, kind: "query")
+        let query = SavedState.Pane(id: PaneID(), directory: nil, kind: "query", settings: ["driver": "postgres"])
         let read = try JSONDecoder().decode(SavedState.Pane.self, from: try JSONEncoder().encode(query))
         #expect(read.kind == "query")
+        #expect(read.settings == ["driver": "postgres"])
         #expect(read == query)
     }
 

@@ -22,6 +22,8 @@ protocol Pane: AnyObject {
     /// How saved state names the kind of pane, nil for a terminal: files
     /// written before there were other kinds say nothing.
     var savedKind: String? { get }
+    /// What the pane needs to come back as it was, nil for a terminal.
+    var savedSettings: [String: String]? { get }
 
     var onTitleChange: (() -> Void)? { get set }
     var onDirectoryChange: (() -> Void)? { get set }

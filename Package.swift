@@ -41,7 +41,7 @@ let package = Package(
         ),
         .target(
             name: "TTYrantUI",
-            dependencies: ["TTYrantKit", "TerminalEngine", "SwiftTermEngine"],
+            dependencies: ["TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver"],
             resources: [.process("Resources")]
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.

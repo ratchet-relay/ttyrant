@@ -243,6 +243,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return id
     }
 
+    /// Opens a query tab, blank, beside the selected one.
+    func newQueryTab() {
+        let id = PaneID()
+        let pane = QueryPane(settings: [:], appearance: app?.appearance ?? Appearance())
+        panes[id] = pane
+        wire(pane, id)
+        layout.insert(Tab(pane: id))
+        refresh()
+    }
+
     private func wire(_ pane: any Pane, _ id: PaneID) {
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
         pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
@@ -385,7 +395,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                         + "directory=\(pane?.currentDirectory ?? "none")")
             }
             return SavedState.Pane(
-                id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind)
+                id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind,
+                settings: pane?.savedSettings)
         }
         let frame = window.frame
         return SavedState.Window(
@@ -412,13 +423,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             ShellIntegration.standard.log(
                 "launch pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
                     + "transcript=\(was?.claudeTranscript ?? "none") typing=\(was?.resumeCommand ?? "nothing")")
-            // Terminals are the only kind there is. A pane saved as another
-            // kind, by a later build, comes back as a shell in its place so
-            // the tabs and splits stay as they were.
-            if let kind = was?.kind { ShellIntegration.standard.log("launch pane=\(id.rawValue.uuidString) unknown kind=\(kind)") }
-            let pane = TerminalPane(
-                id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
-                startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
+            let pane: any Pane
+            if was?.kind == QueryPane.kind {
+                pane = QueryPane(settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance())
+            } else {
+                // A pane saved as a kind this build does not know, by a later
+                // one, comes back as a shell in its place so the tabs and
+                // splits stay as they were.
+                if let kind = was?.kind {
+                    ShellIntegration.standard.log("launch pane=\(id.rawValue.uuidString) unknown kind=\(kind)")
+                }
+                pane = TerminalPane(
+                    id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
+                    startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
+            }
             panes[id] = pane
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
