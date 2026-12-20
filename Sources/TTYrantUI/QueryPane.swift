@@ -63,6 +63,7 @@ final class QueryPane: NSObject, Pane {
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let exportButton = NSButton()
+    private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
     private var bottomRow: RowView?
@@ -146,6 +147,7 @@ final class QueryPane: NSObject, Pane {
         editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         editorScroll.backgroundColor = background
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        toolbar?.fill = grid.borderFill
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -481,13 +483,15 @@ final class QueryPane: NSObject, Pane {
         exportButton.isEnabled = false
         exportButton.setContentHuggingPriority(.required, for: .horizontal)
         grid.onExport = { [weak self] in self?.showExportWizard() }
-        grid.onResultChange = { [weak self] shown in self?.exportButton.isEnabled = shown }
+        grid.onResultChange = { [weak self] hasRows in self?.exportButton.isEnabled = hasRows }
 
         // Above the grid: what can be done with the results shown.
-        let toolbar = RowView(leading: [exportButton], flexible: NSView(), trailing: [], spacing: 6)
+        let toolbar = ToolbarStrip(RowView(leading: [exportButton], flexible: NSView(), trailing: [], spacing: 6))
+        toolbar.fill = grid.borderFill
+        self.toolbar = toolbar
         let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
 
-        let table = StackedView(top: toolbar, bottom: nil, gap: 4, rest: grid.scrollView)
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: grid.scrollView)
         let results = StackedView(top: table, bottom: bottom, gap: 6)
         bottomRow = bottom
         resultsStack = results
@@ -704,8 +708,11 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     let scrollView = NSScrollView()
     /// Export Results was asked for.
     var onExport: (() -> Void)?
-    /// The grid now shows a result with columns, or no longer does.
+    /// The grid now shows rows, or no longer does.
     var onResultChange: ((Bool) -> Void)?
+    /// The lines between cells, as one solid color.
+    private(set) var borderFill = NSColor.separatorColor
+    private var hasRows: Bool { !(result?.rows.isEmpty ?? true) }
     private var popover: NSPopover?
     private let table = ResultTableView()
     private var result: QueryResult?
@@ -747,6 +754,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         textColor = text
         table.backgroundColor = background
         borderColor = text.withAlphaComponent(0.08)
+        borderFill = background.blended(withFraction: 0.11, of: text) ?? background
         rowColor = background.blended(withFraction: 0.03, of: text) ?? background
         stripeColor = background.blended(withFraction: 0.06, of: text) ?? background
         scrollView.backgroundColor = background
@@ -776,7 +784,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.reloadData()
         table.scrollRowToVisible(0)
         popover?.close()
-        onResultChange?(!(result?.columns.isEmpty ?? true))
+        onResultChange?(hasRows)
     }
 
     // MARK: Viewing a value
@@ -848,7 +856,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             menu.addItem(item("Copy Value", #selector(copyClickedValue)))
             menu.addItem(.separator())
         }
-        if result.map({ !$0.columns.isEmpty }) == true {
+        if hasRows {
             menu.addItem(item("Export Results…", #selector(exportResults)))
         }
     }
@@ -870,7 +878,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     /// Opens the export wizard, which the pane puts up.
     @objc func exportResults() {
-        guard result.map({ !$0.columns.isEmpty }) == true, let onExport else { return NSSound.beep() }
+        guard hasRows, let onExport else { return NSSound.beep() }
         onExport()
     }
 
@@ -897,6 +905,39 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         view.border = borderColor
         view.needsDisplay = true
         return view
+    }
+}
+
+/// The strip above the result grid: a row of buttons on a solid color.
+final class ToolbarStrip: NSView {
+    static let padding = NSSize(width: 8, height: 5)
+    private let row: RowView
+    var fill = NSColor.separatorColor { didSet { needsDisplay = true } }
+
+    init(_ row: RowView) {
+        self.row = row
+        super.init(frame: .zero)
+        addSubview(row)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    override var fittingSize: NSSize {
+        let inner = row.height(forWidth: max(bounds.width - Self.padding.width * 2, 0))
+        return NSSize(width: bounds.width, height: inner + Self.padding.height * 2)
+    }
+
+    override func layout() {
+        super.layout()
+        row.frame = bounds.insetBy(dx: Self.padding.width, dy: Self.padding.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        bounds.fill()
     }
 }
 
