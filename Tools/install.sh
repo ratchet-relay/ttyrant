@@ -29,6 +29,7 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \
     | grep -E "error:|warning: unable|BUILD" || true
 [ -d "$built" ] || { echo "No build at $built" >&2; exit 1; }
+if [ -n "$identity" ]; then Tools/sign-sparkle.sh "$built" "$identity"; fi
 
 rm -rf "$app"
 cp -R "$built" "$app"

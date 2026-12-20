@@ -24,7 +24,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .general:
-            "Settings for the whole app that are not about how it looks."
+            "Updates, and settings for the whole app that are not about how it looks."
         case .keybindings:
             "Choose the keys that run each action, and keys that type text into the terminal. Changes apply as you make them."
         case .appAppearance:
