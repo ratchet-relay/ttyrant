@@ -168,6 +168,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
+        gitModel.onPush = { [weak self] in self?.push() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -736,6 +737,66 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.problem = refusal
         // What was typed while the hooks ran belongs to the next commit.
         if refusal == nil, gitModel.message == message { gitModel.message = "" }
+        git.refresh()
+    }
+
+    /// Pushes the branch of the repository on show, off the main thread.
+    /// A branch with no upstream is published, once the user says where.
+    /// Never forces. What went wrong is shown in the Git panel.
+    func push() {
+        guard !isHeldBySheet, !gitModel.isPushing else { return }
+        guard let status = git.status, let branch = status.branch else {
+            Confirm.tell("Nothing to push.", detail: git.status == nil ? "This is not a git repository." : "HEAD is not on a branch.")
+            return
+        }
+        let root = status.root
+        var remote: String?
+        if status.upstream == nil {
+            guard let chosen = publishRemote(for: branch, in: root) else { return }
+            remote = chosen
+        } else if status.ahead == 0 {
+            NSSound.beep()
+            return
+        }
+        gitModel.isPushing = true
+        gitModel.problem = nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let problem = Git.push(in: root, publishingTo: remote)
+            await self?.pushed(problem)
+        }
+    }
+
+    /// Asks where a branch with no upstream goes. Nil when the user cancels
+    /// or there is no remote to go to.
+    private func publishRemote(for branch: String, in root: String) -> String? {
+        let remotes = Git.remotes(in: root)
+        guard let first = remotes.first else {
+            Confirm.tell("\(branch) has nowhere to go.", detail: "The repository has no remote.")
+            return nil
+        }
+        let alert = NSAlert.ttyrant()
+        alert.addButton(withTitle: "Publish")
+        alert.addButton(withTitle: "Cancel")
+        var picker: NSPopUpButton?
+        if remotes.count > 1 {
+            alert.messageText = "Publish \(branch)?"
+            alert.informativeText = "It is pushed under its own name and tracked from then on."
+            let popUp = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 26), pullsDown: false)
+            popUp.addItems(withTitles: remotes)
+            popUp.selectItem(withTitle: remotes.contains("origin") ? "origin" : first)
+            alert.accessoryView = popUp
+            picker = popUp
+        } else {
+            alert.messageText = "Publish \(branch) to \(first)?"
+            alert.informativeText = "It is pushed under its own name and tracked from then on."
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return picker?.titleOfSelectedItem ?? first
+    }
+
+    private func pushed(_ problem: String?) {
+        gitModel.isPushing = false
+        gitModel.problem = problem
         git.refresh()
     }
 
