@@ -21,6 +21,10 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// program has asked for pastes to be marked.
     func paste(text: String)
     func selectAll()
+    /// Find in the scrollback: show or hide the find bar, step through matches, or
+    /// search for the selection. Called directly, not through the responder chain,
+    /// because the find bar's own text field would take the action for itself.
+    func performFind(_ action: NSTextFinder.Action)
     func setFont(_ font: NSFont)
     /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.
     func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor])

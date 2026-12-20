@@ -22,6 +22,7 @@ struct KeybindingsPane: View {
 
     var body: some View {
         let sends = keybindings.sendBindings.filter { matches($0.text) || matches("text") }
+        let commands = keybindings.commandBindings.filter { matches($0.command.command) || matches("command") }
         SettingsPage(section: .keybindings, showsHeader: query.isEmpty) {
             if !keybindings.problems.isEmpty {
                 Section("Skipped Entries in the File") {
@@ -70,6 +71,26 @@ struct KeybindingsPane: View {
                     Text("Text Shortcuts")
                 } footer: {
                     Text("A text shortcut types into the terminal. Write \\n for Return, \\t for Tab and \\e for Escape.")
+                }
+            }
+
+            if query.isEmpty || !commands.isEmpty {
+                Section {
+                    ForEach(commands, id: \.chord) { binding in
+                        CommandRow(store: store, chord: binding.chord, command: binding.command)
+                    }
+                    if query.isEmpty {
+                        LabeledContent("New command shortcut") {
+                            ChordField(chord: nil, placeholder: "Record Shortcut") { chord in
+                                guard let chord else { return }
+                                store.edit { $0.setCommand(ShellCommand(""), for: chord) }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Command Shortcuts")
+                } footer: {
+                    Text("A command shortcut runs a shell command from the active pane's folder. In the background, only a failure is shown; in a new tab or split, the command is typed into the new pane's shell.")
                 }
             }
 
@@ -129,5 +150,54 @@ private struct SendTextRow: View {
         let typed = SendText.unescaped(draft)
         guard typed != text else { return }
         store.edit { $0.setSendText(typed, for: chord) }
+    }
+}
+
+private struct CommandRow: View {
+    let store: KeybindingStore
+    let chord: KeyChord
+    let command: ShellCommand
+
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack {
+            TextField("Command", text: $draft, prompt: Text("Command to run"))
+                .labelsHidden()
+                .font(.body.monospaced())
+                .focused($focused)
+                .onSubmit(commit)
+                .onChange(of: focused) { if !focused { commit() } }
+            Picker("Where", selection: Binding(
+                get: { command.place },
+                set: { place in store.edit { $0.setCommand(ShellCommand(command.command, in: place), for: chord) } }
+            )) {
+                ForEach(ShellCommand.Place.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            ChordField(chord: chord) { recorded in
+                guard let recorded, recorded != chord else { return }
+                store.edit {
+                    $0.removeBinding(chord)
+                    $0.setCommand(command, for: recorded)
+                }
+            }
+            Button {
+                store.edit { $0.removeBinding(chord) }
+            } label: {
+                Image(systemName: "minus.circle.fill")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove this shortcut")
+        }
+        .onAppear { draft = command.command }
+        .onChange(of: command) { draft = command.command }
+    }
+
+    private func commit() {
+        guard draft != command.command else { return }
+        store.edit { $0.setCommand(ShellCommand(draft, in: command.place), for: chord) }
     }
 }
