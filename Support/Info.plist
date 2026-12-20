@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Sparkle: the public half of the key that signs each release's disk images. -->
+	<key>SUPublicEDKey</key>
+	<string>VRCIG3n+CvnG70Hq5QFys+gNhwvzxUp9uyZEkBxKpWA=</string>
+	<!-- Check without asking first; General in Settings turns it off. -->
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<!-- Once a day, timed from the last check, while the app runs. -->
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
+	<!-- Check a download's signature before unpacking it. -->
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+</dict>
+</plist>

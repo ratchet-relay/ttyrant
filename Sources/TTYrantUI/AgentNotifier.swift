@@ -2,7 +2,8 @@ import AppKit
 import TTYrantKit
 @preconcurrency import UserNotifications
 
-/// Posts a system notification for an agent that needs the user. Only an
+/// Posts a system notification for an agent that needs the user, or for a
+/// new version of the app. Only an
 /// app with a bundle may: a development build run from the command line
 /// has none, and there this does nothing.
 @MainActor
@@ -11,6 +12,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private var onOpen: ((String) -> Void)?
     private var onAnswer: ((String, Bool) -> Void)?
+    private var onUpdate: (() -> Void)?
+    private static let updateID = "update"
     private static let approvalCategory = "approval"
     private var isReady = false
 
@@ -25,19 +28,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard let center else { return }
         onOpen = open
         onAnswer = answer
-        if !isReady {
-            isReady = true
-            center.delegate = self
-            center.setNotificationCategories([
-                UNNotificationCategory(
-                    identifier: Self.approvalCategory,
-                    actions: [
-                        UNNotificationAction(identifier: "allow", title: "Allow"),
-                        UNNotificationAction(identifier: "deny", title: "Deny"),
-                    ],
-                    intentIdentifiers: [])
-            ])
-        }
+        prepare(center)
         let content = UNMutableNotificationContent()
         content.title = agent.title
         let asking = agent.state == .blocked && agent.approvals.isEmpty ? agent.question : nil
@@ -61,6 +52,42 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    private func prepare(_ center: UNUserNotificationCenter) {
+        guard !isReady else { return }
+        isReady = true
+        center.delegate = self
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.approvalCategory,
+                actions: [
+                    UNNotificationAction(identifier: "allow", title: "Allow"),
+                    UNNotificationAction(identifier: "deny", title: "Deny"),
+                ],
+                intentIdentifiers: [])
+        ])
+    }
+
+    /// Says a new version of TTYrant is ready; `open` is called when it is clicked.
+    func postUpdate(version: String, open: @escaping () -> Void) {
+        guard let center else { return }
+        onUpdate = open
+        prepare(center)
+        let content = UNMutableNotificationContent()
+        content.title = "TTYrant \(version) is available"
+        content.body = "Click to see what changed and install it."
+        content.userInfo = ["update": version]
+        let request = UNNotificationRequest(identifier: Self.updateID, content: content, trigger: nil)
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            center.add(request)
+        }
+    }
+
+    /// Takes down the update's notification.
+    func clearUpdate() {
+        center?.removeDeliveredNotifications(withIdentifiers: [Self.updateID])
+    }
+
     /// Takes down a pane's notification: the user has looked at it.
     func clear(pane: String) {
         center?.removeDeliveredNotifications(withIdentifiers: [pane])
@@ -73,8 +100,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         let pane = info["pane"] as? String
         let approval = info["approval"] as? String
         let action = response.actionIdentifier
+        let update = info["update"] != nil
         await MainActor.run {
-            if let approval, action == "allow" || action == "deny" {
+            if update {
+                self.onUpdate?()
+            } else if let approval, action == "allow" || action == "deny" {
                 self.onAnswer?(approval, action == "allow")
             } else if let pane {
                 self.onOpen?(pane)

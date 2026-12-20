@@ -25,6 +25,8 @@ let package = Package(
     dependencies: [
         // Our patched copy of 1.99.6; see Vendor/SwiftTerm/VENDORED.md. Only SwiftTermEngine may import it.
         .package(path: "Vendor/SwiftTerm"),
+        // Checks for, downloads and installs new releases; see decisions.md, "Updates".
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
         .target(name: "TTYrantKit"),
@@ -41,7 +43,10 @@ let package = Package(
         ),
         .target(
             name: "TTYrantUI",
-            dependencies: ["TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver"],
+            dependencies: [
+                "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             resources: [.process("Resources")]
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.

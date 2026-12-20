@@ -1,56 +1,102 @@
 name: Release
 
-# Publishing a GitHub Release builds the app for Apple silicon and for Intel, each signed with
-# the Developer ID, in a disk image notarized and stapled, and attaches
-# TTYrant-<version>-silicon.dmg and TTYrant-<version>-intel.dmg to it. The release's tag must be the app's version with a v,
-# as v0.1.0 for MARKETING_VERSION 0.1.0.
+# Pushing a tag vX.Y.Z releases the commit it names, which must be on main, with
+# MARKETING_VERSION X.Y.Z. Only repository admins may create v* tags (ruleset "Release Tags").
 #
-# The secrets live in the `release` environment, out of reach of pull request runs:
+#   git tag -a v0.1.0 -m "TTYrant 0.1.0" origin/main && git push origin v0.1.0
+#
+# 1. `draft` makes a draft release for the tag, with notes generated from the merged pull
+#    requests. Edit them on GitHub before the builds finish if you like: the update feeds
+#    carry the notes as they are when each build ends.
+# 2. `app`, for Apple silicon and for Intel, builds the app signed with the Developer ID, in a
+#    disk image notarized and stapled, and attaches TTYrant-X.Y.Z-silicon.dmg or -intel.dmg
+#    and its update feed, appcast-silicon.xml or appcast-intel.xml, to the draft.
+# 3. `publish` publishes the release. Installed copies read the feed of their chip from the
+#    latest release, so they see the new version from then on.
+#
+# Immutable releases are on: a published release takes no more files and its tag cannot
+# move, so every file goes on while the release is a draft. To redo a failed run, re-run its
+# failed jobs; the draft is reused.
+#
+# The secrets live in the `release` environment, open to v* tags only:
 #   DEVELOPER_ID_P12_BASE64    the Developer ID Application certificate and key, as a base64 .p12
 #   DEVELOPER_ID_P12_PASSWORD  its export password
 #   NOTARY_KEY_P8_BASE64       the App Store Connect API key, as a base64 .p8
 #   NOTARY_KEY_ID              that key's ID
 #   NOTARY_ISSUER_ID           the team's issuer ID
+#   SPARKLE_ED_PRIVATE_KEY     the Sparkle key that signs the disk images for the app's
+#                              updater (generate_keys --account ttyrant -x <file>)
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 jobs:
-  app:
-    name: app (${{ matrix.chip }})
-    runs-on: xcode-27
-    timeout-minutes: 45
-    environment: release
-    strategy:
-      fail-fast: false
-      matrix:
-        chip: [silicon, intel]
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - name: Checkout the release's tag
+      - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the tag is the app's version
+      - name: Check the tag is the app's version, on main
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: |
           version=$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' TTYrant.xcodeproj/project.pbxproj | sort -u)
           if [ "$(printf '%s\n' "$version" | wc -l)" -ne 1 ] || [ "$TAG" != "v$version" ]; then
             echo "::error::The tag $TAG is not v followed by the app's version ($version)."
             exit 1
           fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $TAG names a commit that is not on main."
+            exit 1
+          fi
+
+      - name: Make the draft release, or find it from an earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)
+          case "$draft" in
+          true) echo "Reusing the draft release $TAG." ;;
+          false) echo "::error::$TAG is already published."; exit 1 ;;
+          *) gh release create "$TAG" --draft --verify-tag --generate-notes --title "TTYrant ${TAG#v}" \
+               --repo "$GITHUB_REPOSITORY" ;;
+          esac
+
+  app:
+    name: app (${{ matrix.chip }})
+    needs: draft
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: [silicon, intel]
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Put the Developer ID in a keychain of its own
         env:
@@ -88,11 +134,22 @@ jobs:
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$TTYRANT_NOTARY_KEY"
           Tools/release.sh "${{ matrix.chip }}"
 
-      - name: Attach the disk image to the release
+      - name: Attach the disk image to the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" dist/TTYrant-*-"${{ matrix.chip }}".dmg --clobber --repo "$GITHUB_REPOSITORY"
+
+      # After the image, so a feed never names an image that is not there yet.
+      - name: Write and attach the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          TTYRANT_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          gh release view "$TAG" --json body --jq .body --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          Tools/appcast.sh dist/TTYrant-*-"${{ matrix.chip }}".dmg "$TAG" "$RUNNER_TEMP/notes.md"
+          gh release upload "$TAG" dist/appcast-"${{ matrix.chip }}".xml --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Remove the keychain and the keys
         if: always()
@@ -104,3 +161,16 @@ jobs:
             security delete-keychain "$keychain"
           fi
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12"
+
+  publish:
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

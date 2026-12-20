@@ -50,6 +50,7 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp${keychain:+ --keychain $keychain}" \
     -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
+Tools/sign-sparkle.sh "$app" "$identity" "$keychain"
 
 # lipo checks one architecture a call.
 for one in $archs; do
