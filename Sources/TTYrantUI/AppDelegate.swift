@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         timer.tolerance = 2
         RunLoop.main.add(timer, forMode: .default)
+        quitOnSignals()
 
         // A menu item carries one shortcut. Bindings that type text, and any
         // further chord for an action, have none, so they are matched here.
@@ -158,6 +159,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) { saveState(quitting: true) }
+
+    private var signalSources: [DispatchSourceSignal] = []
+
+    /// Being told to stop is quitting too: Control-C on a build started
+    /// from a terminal, that terminal closing, a plain `kill`, a logout.
+    /// The windows are written down as at any quit, so the next launch
+    /// does not take it for a crash. Nobody is asked: whoever sent the
+    /// signal is not waiting for an answer.
+    private func quitOnSignals() {
+        for number in [SIGINT, SIGTERM, SIGHUP] {
+            // The default would end the process before the source hears of it.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated { self?.saveState(quitting: true) }
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
 
     /// The state written last, so that a save with nothing new writes nothing.
     private var savedState: SavedState?
