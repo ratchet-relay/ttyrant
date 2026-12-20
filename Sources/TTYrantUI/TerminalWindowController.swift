@@ -578,7 +578,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             }
         case Self.gitPanel:
             guard let paths = git.status?.worktrees.map(\.path), paths.count > 1 else { return }
-            let here = activePane?.currentDirectory.flatMap { GitWorktree.path(holding: $0, among: paths) }
+            let here = layout.selected.flatMap { workingDirectory(of: $0.activePane) }
+                .flatMap { GitWorktree.path(holding: $0, among: paths) }
             let index = here.flatMap(paths.firstIndex(of:)) ?? (offset > 0 ? -1 : 0)
             openWorktree(paths[((index + offset) % paths.count + paths.count) % paths.count])
         default:
@@ -925,8 +926,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.activePane = activePaneName
         showAgentStatus()
         markActivePaneSeen()
-        // Git is asked in the background about wherever the active pane is.
-        git.track(directory: directory)
+        // Git is asked in the background about wherever the active pane works.
+        git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
     }
 
@@ -935,6 +936,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func showAgentStatus() {
         // An agent starting or ending in a pane changes its tab's icon.
         tabBar.update(items: tabItems(), selected: layout.selectedTab)
+        // An agent may have moved into another working tree.
+        git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
+        countWorktreePanes()
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }
@@ -950,12 +954,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Worktrees
 
+    /// Where a pane's work happens, for git: its agent's directory when
+    /// Claude runs there and is in a repository (it may have gone into
+    /// another working tree while the shell stayed put), else the shell's.
+    func workingDirectory(of id: PaneID) -> String? {
+        if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory, Self.isInRepository(agent) {
+            return agent
+        }
+        return panes[id]?.currentDirectory
+    }
+
+    /// Whether a directory is in a git working tree: a `.git` in it or above.
+    static func isInRepository(_ directory: String) -> Bool {
+        var url = URL(fileURLWithPath: directory).standardizedFileURL
+        while url.path != "/" {
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { return true }
+            url.deleteLastPathComponent()
+        }
+        return false
+    }
+
     /// The window's panes that are in a working tree of the repository on
     /// show, in the order the workspaces and tabs have them.
     private func panes(inWorktree path: String) -> [PaneID] {
         let paths = git.status?.worktrees.map(\.path) ?? [path]
         return layout.panes.filter { id in
-            guard let directory = panes[id]?.currentDirectory else { return false }
+            guard let directory = workingDirectory(of: id) else { return false }
             return GitWorktree.path(holding: directory, among: paths) == path
         }
     }
