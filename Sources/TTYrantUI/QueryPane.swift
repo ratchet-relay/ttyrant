@@ -59,6 +59,7 @@ final class QueryPane: NSObject, Pane {
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
+    private let exportButton = NSButton()
     private let split = NSSplitView()
     private var hasPlacedDivider = false
     private var bottomRow: RowView?
@@ -439,7 +440,21 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
+        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export Results")
+        exportButton.isBordered = false
+        exportButton.toolTip = "Export Results…"
+        exportButton.target = grid
+        exportButton.action = #selector(ResultGrid.exportResults)
+        exportButton.isHidden = true
+        exportButton.setContentHuggingPriority(.required, for: .horizontal)
+        grid.exportName = { [weak self] in self?.title ?? "Results" }
+        grid.onResultChange = { [weak self] shown in
+            guard let self, exportButton.isHidden == shown else { return }
+            exportButton.isHidden = !shown
+            relayoutBottom()
+        }
+
+        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel, exportButton], spacing: 10)
 
         let results = StackedView(top: grid.scrollView, bottom: bottom, gap: 6)
         bottomRow = bottom
@@ -653,8 +668,13 @@ final class QueryTextView: NSTextView {
 
 /// The rows of one result, in a table that builds only the rows on screen.
 @MainActor
-final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     let scrollView = NSScrollView()
+    /// The file name an export suggests, without its extension.
+    var exportName: () -> String = { "Results" }
+    /// The grid now shows a result with columns, or no longer does.
+    var onResultChange: ((Bool) -> Void)?
+    private var popover: NSPopover?
     private let table = ResultTableView()
     private var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -679,6 +699,10 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             guard let rows = self?.result?.rows else { return [] }
             return indexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
         }
+        table.target = self
+        table.doubleAction = #selector(viewClickedValue)
+        table.menu = NSMenu()
+        table.menu?.delegate = self
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -719,7 +743,141 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         }
         table.reloadData()
         table.scrollRowToVisible(0)
+        popover?.close()
+        onResultChange?(!(result?.columns.isEmpty ?? true))
     }
+
+    // MARK: Viewing a value
+
+    @objc private func viewClickedValue() {
+        viewValue(row: table.clickedRow, column: table.clickedColumn)
+    }
+
+    /// Shows a cell's whole value, JSON laid out, in a popover by the cell.
+    func viewValue(row: Int, column: Int) {
+        guard let result, result.rows.indices.contains(row), result.columns.indices.contains(column),
+            result.rows[row].indices.contains(column)
+        else { return }
+        let info = result.columns[column]
+        let value = result.rows[row][column]
+        var text = value ?? "NULL"
+        if value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.font = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+        textView.textColor = value == nil ? .secondaryLabelColor : .labelColor
+        textView.backgroundColor = .clear
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 4, height: 6)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = text
+        let scroll = NSScrollView()
+        scroll.documentView = textView
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let characters = value.map { "\($0.count) characters" } ?? "NULL"
+        let heading = NSTextField(labelWithString: "\(info.name) · \(info.typeName) · \(characters)")
+        heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        heading.textColor = .secondaryLabelColor
+        heading.lineBreakMode = .byTruncatingMiddle
+        let stack = StackedView(top: heading, bottom: nil, gap: 6, rest: scroll)
+        let box = InsetView(stack, by: 10)
+        let controller = NSViewController()
+        controller.view = box
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        let height = min(max(CGFloat(lines) * GridCell.lineHeight(for: textView.font!) + 60, 120), 420)
+        controller.preferredContentSize = NSSize(width: 520, height: height)
+
+        popover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        self.popover = popover
+        table.scrollColumnToVisible(column)
+        popover.show(relativeTo: table.frameOfCell(atColumn: column, row: row), of: table, preferredEdge: .maxY)
+        box.window?.makeFirstResponder(textView)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow, column = table.clickedColumn
+        if row >= 0, column >= 0 {
+            menu.addItem(item("View Value", #selector(viewClickedValue)))
+            menu.addItem(item("Copy Value", #selector(copyClickedValue)))
+            menu.addItem(.separator())
+        }
+        if result.map({ !$0.columns.isEmpty }) == true {
+            menu.addItem(item("Export Results…", #selector(exportResults)))
+        }
+    }
+
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func copyClickedValue() {
+        let row = table.clickedRow, column = table.clickedColumn
+        guard let rows = result?.rows, rows.indices.contains(row), rows[row].indices.contains(column) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(rows[row][column] ?? "", forType: .string)
+    }
+
+    // MARK: Export
+
+    /// Saves the result shown, as CSV or JSON, picked in the save panel.
+    @objc func exportResults() {
+        guard let result, !result.columns.isEmpty else { return NSSound.beep() }
+        let panel = NSSavePanel()
+        var format = ResultExport(rawValue: UserDefaults.standard.string(forKey: Self.formatKey) ?? "") ?? .csv
+        let picker = NSPopUpButton()
+        picker.addItems(withTitles: ResultExport.allCases.map(\.title))
+        picker.selectItem(at: ResultExport.allCases.firstIndex(of: format) ?? 0)
+        let choice = FormatChoice { index in
+            format = ResultExport.allCases[index]
+            panel.allowedContentTypes = [format.contentType]
+        }
+        picker.target = choice
+        picker.action = #selector(FormatChoice.picked(_:))
+        let label = NSTextField(labelWithString: "Format:")
+        let rows = result.rows.count
+        let note = NSTextField(labelWithString: result.isCutShort ? "The \(rows) rows fetched, not the whole result." : "\(rows) rows.")
+        note.textColor = .secondaryLabelColor
+        let accessory = NSStackView(views: [label, picker, note])
+        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        panel.accessoryView = accessory
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = exportName()
+        panel.canCreateDirectories = true
+        let save: (NSApplication.ModalResponse) -> Void = { response in
+            _ = choice
+            guard response == .OK, let url = panel.url else { return }
+            UserDefaults.standard.set(format.rawValue, forKey: Self.formatKey)
+            do {
+                try Data(format.text(result).utf8).write(to: url, options: .atomic)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+        if let window = scrollView.window {
+            panel.beginSheetModal(for: window, completionHandler: save)
+        } else {
+            save(panel.runModal())
+        }
+    }
+
+    private static let formatKey = "ResultExportFormat"
 
     func numberOfRows(in tableView: NSTableView) -> Int { result?.rows.count ?? 0 }
 
@@ -745,6 +903,28 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         view.needsDisplay = true
         return view
     }
+}
+
+/// One view kept a fixed distance inside its own edges.
+private final class InsetView: NSView {
+    private let inset: CGFloat
+    init(_ content: NSView, by inset: CGFloat) {
+        self.inset = inset
+        super.init(frame: .zero)
+        addSubview(content)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        subviews.first?.frame = bounds.insetBy(dx: inset, dy: inset)
+    }
+}
+
+/// The save panel's format menu, which has no closure of its own to call.
+private final class FormatChoice: NSObject {
+    let onPick: (Int) -> Void
+    init(_ onPick: @escaping (Int) -> Void) { self.onPick = onPick }
+    @objc func picked(_ sender: NSPopUpButton) { onPick(sender.indexOfSelectedItem) }
 }
 
 /// One cell of the result grid: a single line of text, inset evenly on every side.
