@@ -1,0 +1,232 @@
+import Foundation
+
+/// A kind of database the app can talk to. The query tab, the result grid,
+/// saved connections and the schema browser know databases only through
+/// this protocol and `DatabaseConnection`; whatever differs from one
+/// database to the next is the driver's to answer. A driver's own client
+/// library is imported by its module and by nothing else.
+public protocol DatabaseDriver: Sendable {
+    /// The name saved connections and saved state use, such as `postgres`.
+    var id: String { get }
+    /// The name the user reads, such as `PostgreSQL`.
+    var name: String { get }
+    /// What a connection to this kind of database is made of, in the order
+    /// a form shows it.
+    var connectionFields: [ConnectionField] { get }
+    /// How its SQL is written, for the highlighter.
+    var dialect: SQLDialect { get }
+
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
+}
+
+/// One open connection. It runs one thing at a time, in the order asked.
+public protocol DatabaseConnection: Sendable {
+    /// Where it is connected, in a line: who, where and to what server.
+    var summary: String { get }
+
+    /// Runs what was typed, which may be several statements, and gives a
+    /// result for each one that ran. No result holds more than `rowLimit`
+    /// rows: at the limit the query is stopped, the result is marked as cut
+    /// short and statements after it do not run.
+    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
+
+    /// Stops what is running, from any thread. The `run` in progress then
+    /// throws an error whose `kind` is `canceled`. Does nothing when idle.
+    func cancel()
+
+    /// What the database holds, for the schema browser.
+    func catalog() async throws -> [CatalogNode]
+
+    func close() async
+}
+
+/// One part of what a connection is made of.
+public struct ConnectionField: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case text
+        case number
+        /// A password: never shown, never written to a plain file.
+        case secret
+        case file
+    }
+
+    /// The key in `ConnectionSettings.values`.
+    public var id: String
+    public var label: String
+    public var kind: Kind
+    /// What an empty field stands for, shown in gray.
+    public var placeholder: String
+
+    public init(id: String, label: String, kind: Kind = .text, placeholder: String = "") {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.placeholder = placeholder
+    }
+}
+
+/// The values of a driver's connection fields, by field id. A field left
+/// out or empty means the driver's own default, which may come from the
+/// user's environment.
+public struct ConnectionSettings: Equatable, Sendable {
+    public var values: [String: String]
+
+    public init(_ values: [String: String] = [:]) {
+        self.values = values
+    }
+
+    /// The value, or nil when it is missing or empty.
+    public subscript(field: String) -> String? {
+        get { values[field].flatMap { $0.isEmpty ? nil : $0 } }
+        set { values[field] = newValue }
+    }
+}
+
+/// What one statement gave back.
+public struct QueryResult: Equatable, Sendable {
+    public struct Column: Equatable, Sendable {
+        public var name: String
+        /// The type as the database names it, such as `timestamp with time zone`.
+        public var typeName: String
+
+        public init(name: String, typeName: String) {
+            self.name = name
+            self.typeName = typeName
+        }
+    }
+
+    /// Empty for a statement that returns no rows.
+    public var columns: [Column]
+    /// Each value as the database's own client would print it; nil is NULL.
+    public var rows: [[String?]]
+    /// True when there were more rows than the limit and the query was stopped.
+    public var isCutShort: Bool
+    /// What the database said the statement did, such as `UPDATE 3`.
+    public var status: String
+    /// The rows a statement changed, when it says.
+    public var rowsAffected: Int?
+
+    public init(
+        columns: [Column] = [], rows: [[String?]] = [], isCutShort: Bool = false, status: String = "",
+        rowsAffected: Int? = nil
+    ) {
+        self.columns = columns
+        self.rows = rows
+        self.isCutShort = isCutShort
+        self.status = status
+        self.rowsAffected = rowsAffected
+    }
+}
+
+/// What went wrong, in the database's words.
+public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible {
+    public enum Kind: Equatable, Sendable {
+        /// The connection could not be made, or was lost.
+        case connection
+        /// The database refused a statement.
+        case query
+        /// The user stopped it.
+        case canceled
+    }
+
+    public var kind: Kind
+    public var message: String
+    public var detail: String?
+    public var hint: String?
+    /// Where in the text that was run the database points, counted in
+    /// characters from 1.
+    public var position: Int?
+    /// The database's own code for the error, such as a SQLSTATE.
+    public var code: String?
+    /// The results of the statements that ran before the one that failed.
+    public var resultsBefore: [QueryResult]
+
+    public init(
+        kind: Kind, message: String, detail: String? = nil, hint: String? = nil, position: Int? = nil,
+        code: String? = nil, resultsBefore: [QueryResult] = []
+    ) {
+        self.kind = kind
+        self.message = message
+        self.detail = detail
+        self.hint = hint
+        self.position = position
+        self.code = code
+        self.resultsBefore = resultsBefore
+    }
+
+    public var description: String { message }
+}
+
+/// One named thing in a database and what is inside it: a schema and its
+/// tables, a table and its columns. What kinds there are is the driver's
+/// business; the browser shows the tree.
+public struct CatalogNode: Equatable, Sendable {
+    public var name: String
+    /// What it is, in a word the user reads: `schema`, `table`, `view`, `column`.
+    public var kind: String
+    /// More about it, such as a column's type.
+    public var detail: String?
+    public var children: [CatalogNode]
+
+    public init(name: String, kind: String, detail: String? = nil, children: [CatalogNode] = []) {
+        self.name = name
+        self.kind = kind
+        self.detail = detail
+        self.children = children
+    }
+}
+
+/// How a database's SQL is written, as data: enough to color it, not to
+/// parse it. The highlighter reads this and knows no database by name.
+public struct SQLDialect: Equatable, Sendable {
+    /// Reserved words, in lower case.
+    public var keywords: Set<String>
+    /// The characters that quote an identifier, opening and closing: `"` for
+    /// most, a backtick or square brackets for some.
+    public var identifierQuotes: [QuotePair]
+    /// True when a backslash escapes the next character inside a plain string.
+    public var stringsUseBackslashEscapes: Bool
+    /// True for strings written `$tag$ ... $tag$`.
+    public var hasDollarQuotedStrings: Bool
+    /// True when `/* */` comments can hold others.
+    public var blockCommentsNest: Bool
+    /// What starts a comment that runs to the end of the line.
+    public var lineCommentStarts: [String]
+
+    public struct QuotePair: Equatable, Sendable {
+        public var open: Character
+        public var close: Character
+
+        public init(_ open: Character, _ close: Character) {
+            self.open = open
+            self.close = close
+        }
+    }
+
+    public init(
+        keywords: Set<String>, identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")],
+        stringsUseBackslashEscapes: Bool = false, hasDollarQuotedStrings: Bool = false,
+        blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
+    ) {
+        self.keywords = keywords
+        self.identifierQuotes = identifierQuotes
+        self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
+        self.hasDollarQuotedStrings = hasDollarQuotedStrings
+        self.blockCommentsNest = blockCommentsNest
+        self.lineCommentStarts = lineCommentStarts
+    }
+}
+
+/// The drivers this build has, by id. A saved connection whose driver is
+/// not here is shown as unavailable; it is not thrown away.
+public struct DriverRegistry: Sendable {
+    public let drivers: [any DatabaseDriver]
+
+    public init(_ drivers: [any DatabaseDriver]) {
+        self.drivers = drivers
+    }
+
+    public func driver(_ id: String) -> (any DatabaseDriver)? {
+        drivers.first { $0.id == id }
+    }
+}

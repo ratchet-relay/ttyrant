@@ -29,6 +29,12 @@ let package = Package(
     targets: [
         .target(name: "TTYrantKit"),
         .target(name: "TerminalEngine"),
+        // What the app knows of any database. No client library, no AppKit.
+        .target(name: "DatabaseDriver"),
+        // libpq with the OpenSSL it needs, static, for both chips; made by Tools/build-libpq.sh.
+        .binaryTarget(name: "CLibPQ", path: "Vendor/libpq/libpq.xcframework"),
+        // Only PostgresDriver may import CLibPQ.
+        .target(name: "PostgresDriver", dependencies: ["DatabaseDriver", "CLibPQ"]),
         .target(
             name: "SwiftTermEngine",
             dependencies: ["TerminalEngine", .product(name: "SwiftTerm", package: "SwiftTerm")]
@@ -50,6 +56,8 @@ let package = Package(
         .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI"]),
+        .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
+        .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver"]),
     ],
     swiftLanguageModes: [.v6]
 )
