@@ -151,6 +151,12 @@ jobs:
           echo "TTYRANT_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           security find-identity -v -p codesigning "$keychain"
 
+      # Tools/make-dmg.sh installs dmgbuild, which needs Python 3.11 or later.
+      - name: Set up Python for the disk image
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
       - name: Build, sign and notarize
         env:
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}

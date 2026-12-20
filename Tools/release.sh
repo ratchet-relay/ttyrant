@@ -73,13 +73,9 @@ mkdir -p dist
 dmg=dist/TTYrant-$version$suffix.dmg
 rm -f "$dmg"
 
-# The disk image holds the app and a link to /Applications to drag it to, and is signed too.
-staging=$derived/dmg
-rm -rf "$staging"
-mkdir -p "$staging"
-ditto "$app" "$staging/TTYrant.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -volname "TTYrant $version" -srcfolder "$staging" -fs HFS+ -format UDZO -quiet "$dmg"
+# The disk image holds the app and a link to /Applications in a window of its own design
+# (Tools/make-dmg.sh), and is signed too.
+Tools/make-dmg.sh "$app" "$dmg" "TTYrant $version"
 codesign --sign "$identity" --timestamp ${keychain:+--keychain "$keychain"} "$dmg"
 
 # Notarizing the disk image notarizes the app in it as well.
