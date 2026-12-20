@@ -100,7 +100,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         environment = ShellIntegration.standard.environment(environment, shell: shell, paneID: id.rawValue.uuidString)
         let launch = PTYProcess.Launch(
             executable: shell,
-            arguments: ["-l"],  // a login shell
+            arguments: ShellIntegration.standard.arguments(shell: shell),
             environment: environment,
             directory: Self.existing(directory) ?? NSHomeDirectory())
         do {
