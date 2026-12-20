@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the Release app, signs it with a Developer ID, has Apple notarize it and staples the
-# ticket to it, leaving a zip in dist/ of an app that opens without a Gatekeeper warning.
+# ticket to it, leaving a disk image in dist/ whose app opens without a Gatekeeper warning.
 #
-#   Tools/release.sh            one app for Apple silicon and Intel: TTYrant-<version>.zip
-#   Tools/release.sh arm64      Apple silicon only: TTYrant-<version>-arm64.zip
-#   Tools/release.sh x86_64     Intel only: TTYrant-<version>-x86_64.zip
+#   Tools/release.sh            one app for Apple silicon and Intel: TTYrant-<version>.dmg
+#   Tools/release.sh arm64      Apple silicon only: TTYrant-<version>-arm64.dmg
+#   Tools/release.sh x86_64     Intel only: TTYrant-<version>-x86_64.dmg
 #
 # Needs, once per Mac:
 # - a "Developer ID Application" certificate, with its private key, in the login keychain
@@ -65,12 +65,21 @@ fi
 
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 mkdir -p dist
-zip=dist/TTYrant-$version$suffix.zip
-rm -f "$zip"
-ditto -c -k --keepParent "$app" "$zip"
+dmg=dist/TTYrant-$version$suffix.dmg
+rm -f "$dmg"
 
+# The disk image holds the app and a link to /Applications to drag it to, and is signed too.
+staging=$derived/dmg
+rm -rf "$staging"
+mkdir -p "$staging"
+ditto "$app" "$staging/TTYrant.app"
+ln -s /Applications "$staging/Applications"
+hdiutil create -volname "TTYrant $version" -srcfolder "$staging" -fs HFS+ -format UDZO -quiet "$dmg"
+codesign --sign "$identity" --timestamp ${keychain:+--keychain "$keychain"} "$dmg"
+
+# Notarizing the disk image notarizes the app in it as well.
 echo "Sending it to Apple to notarize; this takes a few minutes."
-result=$(xcrun notarytool submit "$zip" "$@" --wait --output-format json)
+result=$(xcrun notarytool submit "$dmg" "$@" --wait --output-format json)
 status=$(printf '%s' "$result" | plutil -extract status raw -o - -)
 if [ "$status" != Accepted ]; then
     id=$(printf '%s' "$result" | plutil -extract id raw -o - -)
@@ -79,9 +88,7 @@ if [ "$status" != Accepted ]; then
     exit 1
 fi
 
-# The ticket goes into the app, so it opens offline too; the zip is made again around it.
-xcrun stapler staple "$app"
-rm -f "$zip"
-ditto -c -k --keepParent "$app" "$zip"
-spctl --assess --type execute --verbose "$app"
-echo "Ready: $zip"
+# The ticket goes into the disk image, so it opens offline too.
+xcrun stapler staple "$dmg"
+spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+echo "Ready: $dmg"
