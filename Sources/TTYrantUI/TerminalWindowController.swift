@@ -9,7 +9,7 @@ import TTYrantKit
 @MainActor
 final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabBarDelegate {
     private(set) var layout = WindowLayout()
-    private var panes: [PaneID: TerminalPane] = [:]
+    private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
     let tabBar = TabBarView(frame: .zero)
     private let area: DockAreaView
@@ -172,7 +172,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Panes
 
-    var activePane: TerminalPane? {
+    var activePane: (any Pane)? {
         layout.selected.flatMap { panes[$0.activePane] }
     }
 
@@ -196,14 +196,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// The active pane, when the keyboard is in it and not in a panel.
-    var paneWithKeyboard: TerminalPane? {
+    var paneWithKeyboard: (any Pane)? {
         guard let pane = activePane, let responder = window?.firstResponder as? NSView,
             responder.isDescendant(of: pane.view)
         else { return nil }
         return pane
     }
 
-    func pane(_ id: PaneID) -> TerminalPane? { panes[id] }
+    func pane(_ id: PaneID) -> (any Pane)? { panes[id] }
 
     func apply(_ appearance: Appearance) {
         tabBar.font = appearance.appFont
@@ -231,7 +231,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var busyPaneCount: Int { busyCount(in: layout.panes) }
 
     private func busyCount(in ids: [PaneID]) -> Int {
-        ids.filter { panes[$0]?.hasForegroundJob ?? false }.count
+        ids.filter { panes[$0]?.isBusy ?? false }.count
     }
 
     private func makePane(directory: String?, startupCommand: String? = nil) -> PaneID {
@@ -243,10 +243,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return id
     }
 
-    private func wire(_ pane: TerminalPane, _ id: PaneID) {
+    private func wire(_ pane: any Pane, _ id: PaneID) {
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
         pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
-        pane.onExit = { [weak self] _ in self?.remove(id) }
+        pane.onClose = { [weak self] in self?.remove(id) }
+        guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
         // Back at a prompt, or gone: either way no Claude runs there now.
         pane.onPromptStarted = { [weak self] in self?.app?.agents.forget(pane: id) }
@@ -273,7 +274,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func closeActivePane() {
         guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
-        if pane.hasForegroundJob,
+        if pane.isBusy,
             !Confirm.ask("Close this pane?", detail: "A command is still running in it.", button: "Close")
         {
             return
@@ -305,7 +306,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func focusActivePane() {
         guard let pane = activePane, !isHeldBySheet else { return }
-        window?.makeFirstResponder(pane.engine.view)
+        window?.makeFirstResponder(pane.keyView)
     }
 
     /// Follows the keyboard: the pane that takes it becomes its tab's active pane.
@@ -368,7 +369,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let pane = panes[id]
             // A session file is only believed while something runs in the
             // pane: a Claude that was killed leaves its file behind.
-            let running = pane?.hasForegroundJob == true
+            let running = (pane as? TerminalPane)?.hasForegroundJob == true
             let found = integration.claudeSession(inPane: id.rawValue.uuidString)
             let session = running ? found : nil
             // A pane just restored has not got its Claude back yet. Until
@@ -383,7 +384,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                     "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
                         + "directory=\(pane?.currentDirectory ?? "none")")
             }
-            return SavedState.Pane(id: id, directory: pane?.currentDirectory, claudeSession: session)
+            return SavedState.Pane(
+                id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind)
         }
         let frame = window.frame
         return SavedState.Window(
@@ -410,9 +412,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             ShellIntegration.standard.log(
                 "launch pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
                     + "transcript=\(was?.claudeTranscript ?? "none") typing=\(was?.resumeCommand ?? "nothing")")
+            // Terminals are the only kind there is. A pane saved as another
+            // kind, by a later build, comes back as a shell in its place so
+            // the tabs and splits stay as they were.
+            if let kind = was?.kind { ShellIntegration.standard.log("launch pane=\(id.rawValue.uuidString) unknown kind=\(kind)") }
             let pane = TerminalPane(
                 id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
-                startupCommand: was?.resumeCommand)
+                startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
             panes[id] = pane
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
@@ -620,17 +626,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
-    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: TerminalPane])? {
+    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane])? {
         guard let tab = layout.remove(id) else { return nil }
-        var moved: [PaneID: TerminalPane] = [:]
+        var moved: [PaneID: any Pane] = [:]
         for paneID in tab.panes {
             guard let pane = panes.removeValue(forKey: paneID) else { continue }
-            pane.onTitleChange = nil
-            pane.onDirectoryChange = nil
-            pane.onExit = nil
-            pane.onOpenDirectory = nil
-            pane.onPromptStarted = nil
-            pane.onTerminate = nil
+            pane.releaseOwner()
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
@@ -643,7 +644,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return (tab, moved)
     }
 
-    func adopt(_ tab: Tab, panes moved: [PaneID: TerminalPane], at index: Int? = nil) {
+    func adopt(_ tab: Tab, panes moved: [PaneID: any Pane], at index: Int? = nil) {
         for (id, pane) in moved {
             panes[id] = pane
             wire(pane, id)
@@ -665,7 +666,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             tree.frame = center.bounds
             center.addSubview(tree)
         }
-        tab.panes.forEach { panes[$0]?.engine.viewDidAttach() }
+        tab.panes.forEach { panes[$0]?.viewDidAttach() }
         focusActivePane()
         updateTitles()
     }
@@ -690,7 +691,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         window?.title = activePane?.title ?? "TTYrant"
         // Which pane types go to is marked only where there is a choice.
         if let tab = layout.selected {
-            for id in tab.panes { panes[id]?.view.showsFocus = tab.panes.count > 1 && id == tab.activePane }
+            for id in tab.panes { panes[id]?.showsFocus = tab.panes.count > 1 && id == tab.activePane }
         }
         updateStatusBar()
         updateWorkspaces()

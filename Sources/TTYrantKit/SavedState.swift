@@ -23,9 +23,13 @@ public struct SavedState: Equatable, Codable, Sendable {
         public var claudeSession: String?
         /// Where Claude keeps that session's conversation.
         public var claudeTranscript: String?
+        /// The kind of pane, nil for a terminal: files written before there
+        /// were other kinds say nothing, and a terminal still writes nothing.
+        public var kind: String?
 
-        public init(id: PaneID, directory: String?, claudeSession: ClaudeSession? = nil) {
+        public init(id: PaneID, directory: String?, claudeSession: ClaudeSession? = nil, kind: String? = nil) {
             self.id = id
+            self.kind = kind
             self.directory = claudeSession?.directory ?? directory
             self.claudeSession = claudeSession?.id
             claudeTranscript = claudeSession?.transcript
