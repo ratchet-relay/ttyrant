@@ -5,7 +5,7 @@ import TTYrantKit
 
 /// One terminal: an engine drawing the screen and the shell behind it.
 @MainActor
-final class TerminalPane: NSObject, TerminalEngineDelegate {
+final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     let engine: any TerminalEngine
     private var process: PTYProcess?
     private var reportedDirectory: String?
@@ -16,7 +16,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     private(set) var title = "Shell"
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
-    var onExit: ((TerminalPane) -> Void)?
+    var onClose: (() -> Void)?
     var onNotification: ((_ title: String, _ body: String) -> Void)?
     /// The user Command-clicked a directory in the output.
     var onOpenDirectory: ((_ path: String) -> Void)?
@@ -26,7 +26,26 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
     var onTerminate: (() -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
-    let view = PaddedView()
+    private let padded = PaddedView()
+    var view: NSView { padded }
+    var keyView: NSView { engine.view }
+    var showsFocus: Bool {
+        get { padded.showsFocus }
+        set { padded.showsFocus = newValue }
+    }
+    var isBusy: Bool { hasForegroundJob }
+    var savedKind: String? { nil }
+    func viewDidAttach() { engine.viewDidAttach() }
+
+    func releaseOwner() {
+        onTitleChange = nil
+        onDirectoryChange = nil
+        onClose = nil
+        onNotification = nil
+        onOpenDirectory = nil
+        onPromptStarted = nil
+        onTerminate = nil
+    }
 
     /// Typed at the shell's first prompt, then forgotten.
     private var startupCommand: String?
@@ -37,13 +56,13 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         self.startupCommand = startupCommand
         super.init()
         engine.delegate = self
-        view.content = engine.view
+        padded.content = engine.view
         // Files dropped on the pane are named at the cursor, as if pasted:
         // Claude takes an image that way, a shell a path.
-        view.onDrop = { [weak self] paths in
+        padded.onDrop = { [weak self] paths in
             guard let self else { return }
             engine.paste(text: paths.map(ShellQuote.escaped).joined(separator: " ") + " ")
-            view.window?.makeFirstResponder(engine.view)
+            padded.window?.makeFirstResponder(engine.view)
         }
         apply(appearance)
         start(id: id, directory: directory)
@@ -84,7 +103,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
                 onExit: { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        self.onExit?(self)
+                        self.onClose?()
                     }
                 })
         } catch {
@@ -124,7 +143,7 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
         engine.setCopiesOnSelect(appearance.copyOnSelect)
-        view.edgeColor = background
+        padded.edgeColor = background
     }
 
     func send(text: String) {

@@ -109,6 +109,21 @@ import Testing
         #expect(integration.claudeSession(inPane: "pane-1") == nil)
     }
 
+    /// Panes were all terminals once and their saved form said nothing of
+    /// a kind. It still says nothing for a terminal, so a file goes back and
+    /// forth between an old build and a new one.
+    @Test func aSavedTerminalNamesNoKindAndAnotherPaneNamesIts() throws {
+        let terminal = SavedState.Pane(id: PaneID(), directory: "/somewhere")
+        let written = String(decoding: try JSONEncoder().encode(terminal), as: UTF8.self)
+        #expect(!written.contains("kind"))
+        #expect(try JSONDecoder().decode(SavedState.Pane.self, from: Data(written.utf8)) == terminal)
+
+        let query = SavedState.Pane(id: PaneID(), directory: nil, kind: "query")
+        let read = try JSONDecoder().decode(SavedState.Pane.self, from: try JSONEncoder().encode(query))
+        #expect(read.kind == "query")
+        #expect(read == query)
+    }
+
     @Test func aSessionIdThatIsNotAUUIDIsNeverTyped() throws {
         let transcript = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         try "".write(toFile: transcript, atomically: true, encoding: .utf8)

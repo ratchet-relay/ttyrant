@@ -273,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The pane with the keyboard, when a terminal has it: not while a panel
     /// or another window does.
     private var activePane: TerminalPane? {
-        controllers.first { $0.window === NSApp.keyWindow }?.paneWithKeyboard
+        controllers.first { $0.window === NSApp.keyWindow }?.paneWithKeyboard as? TerminalPane
     }
 
     @discardableResult
