@@ -199,6 +199,39 @@ public struct Agent: Equatable, Identifiable, Sendable {
         guard let toolDetail else { return toolName }
         return "\(toolName): \(toolDetail)"
     }
+
+    /// What a row shows under the agent's state, so it is never empty while
+    /// there is anything to say.
+    public enum Preview: Equatable, Sendable {
+        /// At work: the call it makes, if any, and what the user asked.
+        case working(tool: String?, prompt: String?)
+        /// Its last message.
+        case message(String)
+        /// The user's last prompt, when it left no message.
+        case prompt(String)
+        /// Its latest tool calls, when there is neither.
+        case tools(String)
+        case nothing
+    }
+
+    /// How many of the latest tool calls a preview names.
+    static let previewTools = 3
+
+    public var preview: Preview {
+        func text(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed?.isEmpty == false ? trimmed : nil
+        }
+        let prompt = text(prompt)
+        if state == .working || state == .blocked, toolLine != nil || prompt != nil {
+            return .working(tool: toolLine, prompt: prompt)
+        }
+        if let message = text(lastMessage) { return .message(message) }
+        if let prompt { return .prompt(prompt) }
+        let tools = recentTools.filter { !$0.isSubagent }.suffix(Self.previewTools)
+        if !tools.isEmpty { return .tools(tools.map(\.line).joined(separator: " · ")) }
+        return .nothing
+    }
 }
 
 /// Every pane's agent, kept up to date by the hook events.

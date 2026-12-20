@@ -242,13 +242,6 @@ private struct AgentRow: View {
     var answer: (String, Bool) -> Void = { _, _ in }
     @State private var isHovered = false
 
-    private var detail: String? {
-        switch agent.state {
-        case .working, .blocked: agent.toolLine
-        case .done, .idle: agent.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -297,11 +290,8 @@ private struct AgentRow: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let first = agent.approvals.first {
                         ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
-                    } else if let detail, !detail.isEmpty {
-                        Text(detail)
-                            .lineLimit(agent.state == .done ? (agent.denied == nil ? 3 : 2) : 1)
-                            .truncationMode(agent.state == .done ? .tail : .middle)
-                            .foregroundStyle(Color(white: 0.6))
+                    } else {
+                        preview(lines: agent.denied == nil ? 3 : 2)
                     }
                     if let denied = agent.denied, agent.approvals.isEmpty {
                         Text("Denied \(denied)")
@@ -326,6 +316,47 @@ private struct AgentRow: View {
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+extension AgentRow {
+    /// What the agent is at or left behind, in `lines` lines. The user's
+    /// own words are marked and dimmer, apart from the agent's.
+    @ViewBuilder
+    fileprivate func preview(lines: Int) -> some View {
+        switch agent.preview {
+        case .working(let tool, let prompt):
+            if let tool {
+                Text(tool)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(Color(white: 0.6))
+            }
+            if let prompt {
+                Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
+            }
+        case .message(let message):
+            Text(message)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: 0.6))
+        case .prompt(let prompt):
+            Self.asked(prompt, lines: lines)
+        case .tools(let tools):
+            Text(tools)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: 0.45))
+        case .nothing:
+            EmptyView()
+        }
+    }
+
+    private static func asked(_ prompt: String, lines: Int) -> some View {
+        Text("› \(prompt)")
+            .lineLimit(lines)
+            .truncationMode(.tail)
+            .foregroundStyle(Color(white: 0.45))
     }
 }
 
