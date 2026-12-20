@@ -1,8 +1,9 @@
 import Foundation
 
-/// What the app writes down when it quits, to open the same way next time:
-/// each window's place on screen and layout, and for each pane the directory
-/// it was in and the Claude session running there.
+/// What the app writes down to open the same way next time: each window's
+/// place on screen and layout, and for each pane the directory it was in
+/// and the Claude session running there. Written while the app runs, when
+/// any of it has changed, and once more when it quits.
 public struct SavedState: Equatable, Codable, Sendable {
     public struct Frame: Equatable, Codable, Sendable {
         public var x, y, width, height: Double
@@ -64,11 +65,19 @@ public struct SavedState: Equatable, Codable, Sendable {
     public var windows: [Window]
     /// The left dock of the window used last, for when no window was open.
     public var leftDock: Dock?
+    /// False in a state written while the app ran: found at launch, it
+    /// means the app never got to quit. Nil in a state from a build that
+    /// wrote only at quit.
+    public var endedCleanly: Bool?
 
-    public init(windows: [Window] = [], leftDock: Dock? = nil) {
+    public init(windows: [Window] = [], leftDock: Dock? = nil, endedCleanly: Bool? = true) {
         self.windows = windows
         self.leftDock = leftDock
+        self.endedCleanly = endedCleanly
     }
+
+    /// True when the app that wrote this went down without quitting.
+    public var isFromACrash: Bool { endedCleanly == false }
 
     public static let standardURL = ShellIntegration.standard.root.appendingPathComponent("state.json")
 

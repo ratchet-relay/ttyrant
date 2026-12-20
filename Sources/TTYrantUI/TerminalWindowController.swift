@@ -341,7 +341,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// The window as it is now, to open the same way after a restart. Nil
     /// for a window with nothing in it.
-    func snapshot() -> SavedState.Window? {
+    /// The panes restored with a Claude session to resume, as they were saved.
+    private var resuming: [PaneID: SavedState.Pane] = [:]
+    private var resumeDeadline = Date.distantPast
+
+    /// `logging` is for the save at quit: the ones made while running would
+    /// fill the log.
+    func snapshot(logging: Bool = true) -> SavedState.Window? {
         guard let window, !layout.allTabs.isEmpty else { return nil }
         let integration = ShellIntegration.standard
         let saved = layout.panes.map { id in
@@ -351,9 +357,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let running = pane?.hasForegroundJob == true
             let found = integration.claudeSession(inPane: id.rawValue.uuidString)
             let session = running ? found : nil
-            integration.log(
-                "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
-                    + "directory=\(pane?.currentDirectory ?? "none")")
+            // A pane just restored has not got its Claude back yet. Until
+            // it has, or has had the time to, it is saved as it was: a
+            // crash right after a launch must not lose the sessions.
+            if let was = resuming[id] {
+                if session == nil, Date() < resumeDeadline { return was }
+                resuming[id] = nil
+            }
+            if logging {
+                integration.log(
+                    "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
+                        + "directory=\(pane?.currentDirectory ?? "none")")
+            }
             return SavedState.Pane(id: id, directory: pane?.currentDirectory, claudeSession: session)
         }
         let frame = window.frame
@@ -386,7 +401,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 startupCommand: was?.resumeCommand)
             panes[id] = pane
             wire(pane, id)
+            if let was, was.claudeSession != nil { resuming[id] = was }
         }
+        resumeDeadline = Date().addingTimeInterval(60)
         area.show(dock)
         refresh()
         return true

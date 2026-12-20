@@ -224,6 +224,19 @@ import Testing
         let loaded = try #require(SavedState.load(from: file))
         #expect(loaded == state)
         #expect(loaded.windows[0].pane(pane)?.directory == "/tmp")
+        #expect(!loaded.isFromACrash)
+
+        // A state written while running says the app has not quit; one from
+        // a build that wrote only at quit says nothing and is believed.
+        var running = state
+        running.endedCleanly = false
+        try running.save(to: file)
+        #expect(SavedState.load(from: file)?.isFromACrash == true)
+        let old = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "\"endedCleanly\" : false,", with: "")
+        try old.write(to: file, atomically: true, encoding: .utf8)
+        let believed = try #require(SavedState.load(from: file))
+        #expect(believed.endedCleanly == nil)
+        #expect(!believed.isFromACrash)
 
         try "not json".write(to: file, atomically: true, encoding: .utf8)
         #expect(SavedState.load(from: file) == nil)

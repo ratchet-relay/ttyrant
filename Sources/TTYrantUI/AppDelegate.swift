@@ -63,11 +63,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.start(socket: ShellIntegration.standard.agentSocket)
         // Open as the app was when it quit. The session files name the panes
         // of that run; the panes about to start will write their own.
-        let state = SavedState.load()
+        let state = stateToRestore()
+        // Marked as not quit before any of it is opened: if restoring is
+        // what brings the app down, the next launch asks first.
+        if var marked = state {
+            marked.endedCleanly = false
+            try? marked.save()
+        }
         ShellIntegration.standard.forgetClaudeSessions()
         lastLeftDock = state?.leftDock
         let restored = (state?.windows ?? []).filter { restoreWindow($0) }
         if restored.isEmpty { openWindow() }
+        // From here on the state is kept while running, so that a crash or
+        // a kill costs a few seconds of changes and not the whole session.
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveState(quitting: false) }
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .default)
 
         // A menu item carries one shortcut. Bindings that type text, and any
         // further chord for an action, have none, so they are matched here.
@@ -144,20 +157,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationWillTerminate(_ notification: Notification) { saveState(quitting: true) }
+
+    /// The state written last, so that a save with nothing new writes nothing.
+    private var savedState: SavedState?
+
+    /// Writes the windows down. While running this happens every few
+    /// seconds, and only when something has changed; such a state says the
+    /// app did not quit, and the one written at quit says it did.
+    private func saveState(quitting: Bool) {
         // Back to front, so the windows stack up again the way they were.
         let ordered = NSApp.orderedWindows.reversed().compactMap { window in
             controllers.first { $0.window === window }
         }
         let rest = controllers.filter { controller in !ordered.contains { $0 === controller } }
         let state = SavedState(
-            windows: (rest + ordered).compactMap { $0.snapshot() },
-            leftDock: activeController?.leftDockState ?? lastLeftDock)
+            windows: (rest + ordered).compactMap { $0.snapshot(logging: quitting) },
+            leftDock: activeController?.leftDockState ?? lastLeftDock,
+            endedCleanly: quitting)
+        guard state != savedState else { return }
         do {
             try state.save()
+            savedState = state
         } catch {
             NSLog("Could not save the windows: \(error)")
         }
+    }
+
+    /// The state to open with. After a crash or a kill the user is asked
+    /// first: should restoring be what brings the app down, there has to be
+    /// a way to start without it. A state that is turned down is kept
+    /// beside the file, as a wrong click would otherwise lose it.
+    private func stateToRestore() -> SavedState? {
+        guard let state = SavedState.load() else { return nil }
+        guard state.isFromACrash, !state.windows.isEmpty else { return state }
+        let url = SavedState.standardURL
+        let tabs = state.windows.reduce(0) { $0 + $1.layout.allTabs.count }
+        var detail = tabs == 1 ? "One tab was open" : "\(tabs) tabs were open"
+        if let saved = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+            detail += " when they were last saved, at \(saved.formatted(date: .omitted, time: .standard))"
+        }
+        detail += ". Restoring brings them back with their directories and Claude sessions."
+        let alert = NSAlert()
+        alert.messageText = "TTYrant did not quit last time."
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Start Fresh")
+        ShellIntegration.standard.log("launch after no quit, tabs=\(tabs)")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() != .alertFirstButtonReturn else { return state }
+        let aside = url.deletingLastPathComponent().appendingPathComponent("state.unrestored.json")
+        try? FileManager.default.removeItem(at: aside)
+        try? FileManager.default.copyItem(at: url, to: aside)
+        ShellIntegration.standard.log("restore declined, state kept at \(aside.path)")
+        return SavedState(windows: [], leftDock: state.leftDock)
     }
 
     // MARK: Windows
