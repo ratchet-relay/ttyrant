@@ -210,7 +210,9 @@ public final class PTYProcess: @unchecked Sendable {
                 return true
             }
             if schedule {
-                outputQueue.async { [weak self] in self?.drain() }
+                // Held until it has run: output read just before the end
+                // must not be lost when nothing else holds the process.
+                outputQueue.async { self.drain() }
             }
         }
         // Only the reader closes the descriptor, so its number is never reused under a blocked read.
