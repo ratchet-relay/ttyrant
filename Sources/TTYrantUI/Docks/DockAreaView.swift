@@ -164,9 +164,11 @@ final class DockAreaView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Puts a count on a panel's button in the strip; zero takes it off.
-    func setBadge(_ count: Int, panel: String) {
+    /// Puts a count on a panel's button in the strip, in `color`; zero
+    /// takes it off.
+    func setBadge(_ count: Int, color: NSColor = TabBarView.attentionColor, panel: String) {
         buttons[panel]?.badge = count
+        buttons[panel]?.badgeColor = color
     }
 
     /// Draws the left dock as the model has it.
@@ -278,6 +280,10 @@ private final class DockStripButton: NSView {
             needsLayout = true
         }
     }
+    /// The color behind the count.
+    var badgeColor = TabBarView.attentionColor {
+        didSet { badgeLabel.layer?.backgroundColor = badgeColor.cgColor }
+    }
     private let icon = NSImageView()
     private let badgeLabel = NSTextField(labelWithString: "")
 
@@ -293,7 +299,7 @@ private final class DockStripButton: NSView {
         badgeLabel.textColor = .black
         badgeLabel.alignment = .center
         badgeLabel.wantsLayer = true
-        badgeLabel.layer?.backgroundColor = TabBarView.attentionColor.cgColor
+        badgeLabel.layer?.backgroundColor = badgeColor.cgColor
         badgeLabel.layer?.cornerRadius = 7
         badgeLabel.isHidden = true
         addSubview(badgeLabel)

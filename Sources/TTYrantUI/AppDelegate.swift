@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.onAttentionChange = { [weak self] in
             guard let self else { return }
             for controller in controllers { controller.agentsChanged() }
-            let count = agents.roster.needingAttention.count
+            let count = agents.roster.attention.count
             NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
         }
         agents.onChange = { [weak self] in

@@ -33,7 +33,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.title = agent.title
         let asking = agent.state == .blocked && agent.approvals.isEmpty ? agent.question : nil
         content.subtitle =
-            asking != nil ? "Claude has a question" : agent.state == .blocked ? "Claude needs a permission" : "Claude is waiting on you"
+            asking != nil ? (agent.reviewsPlan ? "Claude's plan is ready for review" : "Claude has a question") : agent.state == .blocked ? "Claude needs a permission" : "Claude finished — your turn"
         let body = asking ?? (agent.state == .blocked ? agent.toolLine : agent.lastMessage)
         content.body = String((body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         content.userInfo = ["pane": agent.paneID]

@@ -72,7 +72,7 @@ private struct AgentDetailBody: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     HStack(spacing: 4) {
-                        Circle().fill(agent.state.color).frame(width: 7, height: 7)
+                        StateDot(state: agent.state, size: 7)
                         Text(agent.stateLabel)
                             .foregroundStyle(
                                 agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.state.color)
@@ -92,7 +92,7 @@ private struct AgentDetailBody: View {
                 }
             }
             if let question = agent.question {
-                block("Asking you") {
+                block(agent.reviewsPlan ? "Plan ready" : "Asking you") {
                     Text(question).foregroundStyle(Color.ink(0.85))
                 }
             }
@@ -188,7 +188,7 @@ private struct AgentDetailBody: View {
                     HStack(spacing: 6) {
                         Text("\(Int(percent.rounded()))% used")
                             .monospacedDigit()
-                            .foregroundStyle(isDueClear ? Agent.State.done.color : Color.ink(0.85))
+                            .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.85))
                         if isDueClear { ClearBadge() }
                     }
                 }
