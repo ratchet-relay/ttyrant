@@ -38,6 +38,13 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         super.init()
         engine.delegate = self
         view.content = engine.view
+        // Files dropped on the pane are named at the cursor, as if pasted:
+        // Claude takes an image that way, a shell a path.
+        view.onDrop = { [weak self] paths in
+            guard let self else { return }
+            engine.paste(text: paths.map(ShellQuote.escaped).joined(separator: " ") + " ")
+            view.window?.makeFirstResponder(engine.view)
+        }
         apply(appearance)
         start(id: id, directory: directory)
         if startupCommand != nil {
@@ -200,6 +207,48 @@ final class PaddedView: NSView {
 
     private let edge = CAShapeLayer()
 
+    /// Called with the paths of the files dropped on the pane.
+    var onDrop: (([String]) -> Void)?
+
+    private static let imageTypes: [NSPasteboard.PasteboardType] = [.png, .tiff]
+
+    /// The files a drag carries, or nil when it carries none.
+    private func files(in pasteboard: NSPasteboard) -> [String]? {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        guard let urls, !urls.isEmpty else { return nil }
+        return urls.map(\.path)
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let pasteboard = sender.draggingPasteboard
+        return files(in: pasteboard) != nil || pasteboard.availableType(from: Self.imageTypes) != nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let pasteboard = sender.draggingPasteboard
+        if let files = files(in: pasteboard) {
+            onDrop?(files)
+            return true
+        }
+        // A picture with no file behind it, as dragged out of a browser or
+        // off a screenshot's thumbnail: it is given one, so that there is a
+        // path to name.
+        guard let type = pasteboard.availableType(from: Self.imageTypes), let data = pasteboard.data(forType: type),
+            let image = NSBitmapImageRep(data: data), let png = image.representation(using: .png, properties: [:])
+        else { return false }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TTYrant-drops", isDirectory: true)
+        let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
+        let file = folder.appendingPathComponent("dropped-\(stamp)-\(UUID().uuidString.prefix(4)).png")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: file)
+        } catch {
+            return false
+        }
+        onDrop?([file.path])
+        return true
+    }
+
     /// Whether the pane is marked as the one the keyboard goes to: a line
     /// around it, in the padding, clear of the text. For a tab with
     /// several panes; one alone needs no telling apart.
@@ -226,6 +275,7 @@ final class PaddedView: NSView {
         focusRing.zPosition = 1
         focusRing.actions = ["path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(focusRing)
+        registerForDraggedTypes([.fileURL] + Self.imageTypes)
     }
 
     override func viewDidChangeEffectiveAppearance() {

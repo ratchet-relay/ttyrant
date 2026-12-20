@@ -16,6 +16,9 @@ public protocol TerminalEngine: AnyObject {
     func clear()
     func copySelection()
     func paste()
+    /// Hands text to the program as a paste, marked as one when the
+    /// program has asked for pastes to be marked.
+    func paste(text: String)
     func selectAll()
     func setFont(_ font: NSFont)
     /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.

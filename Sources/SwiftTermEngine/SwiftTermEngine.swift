@@ -85,6 +85,11 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         }
     }
     public func paste() { terminalView.paste(self) }
+
+    public func paste(text: String) {
+        guard !text.isEmpty else { return }
+        terminalView.pasteText(text)
+    }
     public func selectAll() { terminalView.selectAll() }
 
     public func setFont(_ font: NSFont) {
