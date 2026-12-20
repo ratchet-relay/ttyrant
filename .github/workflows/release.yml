@@ -1,0 +1,106 @@
+name: Release
+
+# Publishing a GitHub Release builds the app for Apple silicon and for Intel, each signed with
+# the Developer ID, notarized and stapled, and attaches TTYrant-<version>-arm64.zip and
+# TTYrant-<version>-x86_64.zip to it. The release's tag must be the app's version with a v,
+# as v0.1.0 for MARKETING_VERSION 0.1.0.
+#
+# The secrets live in the `release` environment, out of reach of pull request runs:
+#   DEVELOPER_ID_P12_BASE64    the Developer ID Application certificate and key, as a base64 .p12
+#   DEVELOPER_ID_P12_PASSWORD  its export password
+#   NOTARY_KEY_P8_BASE64       the App Store Connect API key, as a base64 .p8
+#   NOTARY_KEY_ID              that key's ID
+#   NOTARY_ISSUER_ID           the team's issuer ID
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  app:
+    name: app (${{ matrix.arch }})
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: release
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout the release's tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Check the tag is the app's version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' TTYrant.xcodeproj/project.pbxproj | sort -u)
+          if [ "$(printf '%s\n' "$version" | wc -l)" -ne 1 ] || [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag $TAG is not v followed by the app's version ($version)."
+            exit 1
+          fi
+
+      - name: Put the Developer ID in a keychain of its own
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(uuidgen)
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$P12_PASSWORD" -f pkcs12 \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          rm "$RUNNER_TEMP/developer-id.p12"
+          # Apple's intermediate, which the certificate needs to be valid; checked against Apple's root.
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security verify-cert -c "$RUNNER_TEMP/DeveloperIDG2CA.cer" -p basic
+          security add-certificates -k "$keychain" "$RUNNER_TEMP/DeveloperIDG2CA.cer" || true
+          # Searched after the runner's own keychains, until the cleanup step. The list is split
+          # into words on purpose: one path a word, and the runner's paths have no spaces.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s $(security list-keychains -d user | tr -d '"') "$keychain"
+          echo "TTYRANT_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Build, sign and notarize
+        env:
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          TTYRANT_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          TTYRANT_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          export TTYRANT_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$TTYRANT_NOTARY_KEY"
+          Tools/release.sh "${{ matrix.arch }}"
+
+      - name: Attach the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/TTYrant-*-"${{ matrix.arch }}".zip --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Remove the keychain and the keys
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          if [ -f "$keychain" ]; then
+            # shellcheck disable=SC2046 # one path a word, as above
+            security list-keychains -d user -s $(security list-keychains -d user | tr -d '"' | grep -v "$keychain")
+            security delete-keychain "$keychain"
+          fi
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12"

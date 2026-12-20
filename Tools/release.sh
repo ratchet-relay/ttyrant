@@ -1,7 +1,10 @@
 #!/bin/sh
-# Builds the Release app for Apple silicon and Intel, signs it with a Developer ID, has Apple
-# notarize it and staples the ticket to it, leaving dist/TTYrant-<version>.zip: an app that
-# opens on any Mac without a Gatekeeper warning.
+# Builds the Release app, signs it with a Developer ID, has Apple notarize it and staples the
+# ticket to it, leaving a zip in dist/ of an app that opens without a Gatekeeper warning.
+#
+#   Tools/release.sh            one app for Apple silicon and Intel: TTYrant-<version>.zip
+#   Tools/release.sh arm64      Apple silicon only: TTYrant-<version>-arm64.zip
+#   Tools/release.sh x86_64     Intel only: TTYrant-<version>-x86_64.zip
 #
 # Needs, once per Mac:
 # - a "Developer ID Application" certificate, with its private key, in the login keychain
@@ -10,15 +13,28 @@
 #   from an App Store Connect API key (Users and Access > Integrations > Team Keys):
 #     xcrun notarytool store-credentials ttyrant-notary \
 #       --key AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
-#   TTYRANT_NOTARY_PROFILE names another profile.
+#   TTYRANT_NOTARY_PROFILE names another profile. CI gives the key itself instead:
+#   TTYRANT_NOTARY_KEY (the .p8's path), TTYRANT_NOTARY_KEY_ID and TTYRANT_NOTARY_ISSUER.
 set -eu
 
 cd "$(dirname "$0")/.."
-profile=${TTYRANT_NOTARY_PROFILE:-ttyrant-notary}
-derived=.build/release
+arch=${1:-universal}
+case "$arch" in
+universal) archs="arm64 x86_64"; suffix= ;;
+arm64 | x86_64) archs=$arch; suffix=-$arch ;;
+*) echo "usage: $0 [arm64 | x86_64]" >&2; exit 2 ;;
+esac
+if [ -n "${TTYRANT_NOTARY_KEY:-}" ]; then
+    set -- --key "$TTYRANT_NOTARY_KEY" --key-id "${TTYRANT_NOTARY_KEY_ID:?}" --issuer "${TTYRANT_NOTARY_ISSUER:?}"
+else
+    set -- --keychain-profile "${TTYRANT_NOTARY_PROFILE:-ttyrant-notary}"
+fi
+derived=.build/release-$arch
 app=$derived/Build/Products/Release/TTYrant.app
 
-identity=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
+# CI keeps the certificate in a keychain of its own, named here.
+keychain=${TTYRANT_KEYCHAIN:-}
+identity=$(security find-identity -v -p codesigning ${keychain:+"$keychain"} | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
 if [ -z "$identity" ]; then
     echo "No Developer ID Application certificate in the keychain." >&2
     exit 1
@@ -28,16 +44,16 @@ echo "Signing as $identity"
 
 rm -rf "$derived"
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
-    -destination 'generic/platform=macOS' -derivedDataPath "$derived" \
+    -destination 'generic/platform=macOS' -derivedDataPath "$derived" ARCHS="$archs" ONLY_ACTIVE_ARCH=NO \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
-    CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS=--timestamp -quiet build
+    CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp${keychain:+ --keychain $keychain}" \
+    -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
 
-archs=$(lipo -archs "$app/Contents/MacOS/TTYrant")
-case "$archs" in
-*arm64*x86_64* | *x86_64*arm64*) ;;
-*) echo "The app is built for $archs only, not Apple silicon and Intel." >&2; exit 1 ;;
-esac
+lipo "$app/Contents/MacOS/TTYrant" -verify_arch $archs ||
+    { echo "The app is built for $(lipo -archs "$app/Contents/MacOS/TTYrant"), not $archs." >&2; exit 1; }
+[ "$(lipo -archs "$app/Contents/MacOS/TTYrant" | wc -w)" -eq "$(echo $archs | wc -w)" ] ||
+    { echo "The app has more than $archs in it." >&2; exit 1; }
 codesign --verify --strict --deep "$app"
 codesign -dv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "The hardened runtime is off." >&2; exit 1; }
 # Xcode adds get-task-allow, which lets a debugger attach, when it signs in a build; Apple
@@ -49,17 +65,17 @@ fi
 
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 mkdir -p dist
-zip=dist/TTYrant-$version.zip
+zip=dist/TTYrant-$version$suffix.zip
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 
 echo "Sending it to Apple to notarize; this takes a few minutes."
-result=$(xcrun notarytool submit "$zip" --keychain-profile "$profile" --wait --output-format json)
+result=$(xcrun notarytool submit "$zip" "$@" --wait --output-format json)
 status=$(printf '%s' "$result" | plutil -extract status raw -o - -)
 if [ "$status" != Accepted ]; then
     id=$(printf '%s' "$result" | plutil -extract id raw -o - -)
     echo "Notarization: $status. Apple's log:" >&2
-    xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true
+    xcrun notarytool log "$id" "$@" >&2 || true
     exit 1
 fi
 
