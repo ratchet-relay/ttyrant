@@ -57,7 +57,7 @@ final class TabBarView: NSView {
     /// Tabs shrink to this and no further: past it the bar scrolls.
     static let minimumTabWidth: CGFloat = 160
     private static let addButtonWidth: CGFloat = 32
-    private static let listButtonWidth: CGFloat = 28
+    private static let listButtonWidth: CGFloat = 56
     /// How wide the fade is where tabs run on past an edge of the bar.
     private static let fadeWidth: CGFloat = 24
     /// How near an edge a dragged tab scrolls the bar.
@@ -94,7 +94,7 @@ final class TabBarView: NSView {
     }
     private let addButton: NSButton
     /// Lists every tab, to jump to one; shown only when they do not all fit.
-    private let listButton: NSButton
+    private let listButton = TabCountButton()
     /// Holds the tabs. Its bounds start at the scroll offset, so the tabs
     /// are placed in the coordinates of the whole row.
     private let clip = TabClipView()
@@ -125,8 +125,6 @@ final class TabBarView: NSView {
     override init(frame: NSRect) {
         let image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab") ?? NSImage()
         addButton = NSButton(image: image, target: nil, action: nil)
-        let list = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "All Tabs") ?? NSImage()
-        listButton = NSButton(image: list, target: nil, action: nil)
         super.init(frame: frame)
         wantsLayer = true
 
@@ -142,12 +140,7 @@ final class TabBarView: NSView {
         addButton.action = #selector(addTab)
         addSubview(addButton)
 
-        listButton.isBordered = false
-        listButton.contentTintColor = NSColor(calibratedWhite: 0.62, alpha: 1)
-        listButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        listButton.target = self
-        listButton.action = #selector(showTabList)
-        listButton.toolTip = "All Tabs"
+        listButton.onClick = { [weak self] in self?.showTabList() }
         listButton.isHidden = true
         addSubview(listButton)
 
@@ -188,32 +181,15 @@ final class TabBarView: NSView {
 
     @objc private func addTab() { delegate?.tabBarNewTab(self) }
 
-    @objc private func showTabList() {
-        let menu = NSMenu()
-        for item in items {
-            let entry = NSMenuItem(title: item.title, action: #selector(pickFromList(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = item.id
-            entry.image = item.kind.image(size: 16)
-            entry.state = item.id == selected ? .on : .off
-            if item.needsAttention {
-                let title = NSMutableAttributedString(string: item.title + "  ")
-                title.append(
-                    NSAttributedString(string: "\u{25CF}", attributes: [.foregroundColor: Self.attentionColor]))
-                entry.attributedTitle = title
+    private func showTabList() {
+        TabList.show(items: items, selected: selected, under: listButton) { [weak self] id in
+            guard let self else { return }
+            if id == selected {
+                revealSelected = true
+                needsLayout = true
+            } else {
+                delegate?.tabBar(self, select: id)
             }
-            menu.addItem(entry)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: listButton)
-    }
-
-    @objc private func pickFromList(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? TabID else { return }
-        if id == selected {
-            revealSelected = true
-            needsLayout = true
-        } else {
-            delegate?.tabBar(self, select: id)
         }
     }
 
@@ -358,6 +334,7 @@ final class TabBarView: NSView {
         listButton.frame = NSRect(
             x: addX + Self.addButtonWidth, y: Self.stripHeight, width: Self.listButtonWidth, height: buttonHeight)
         listButton.isHidden = !overflows
+        listButton.count = items.count
 
         if revealSelected, drag == nil, let index = shown.firstIndex(where: { $0.id == selected }) {
             revealSelected = false
