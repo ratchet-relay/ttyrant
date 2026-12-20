@@ -2,10 +2,35 @@ import AppKit
 import TTYrantKit
 
 struct TabBarItem: Equatable {
+    /// What runs in the tab's active pane, shown as the tab's icon.
+    enum Kind: Equatable {
+        case terminal
+        case agent
+        case query
+    }
+
     let id: TabID
     var title: String
+    var kind: Kind = .terminal
     /// An agent in one of the tab's panes calls for the user.
     var needsAttention = false
+}
+
+extension TabBarItem.Kind {
+    /// The icon, at `size` points: a template in the color of the title.
+    func image(size: CGFloat) -> NSImage? {
+        let image: NSImage?
+        switch self {
+        case .terminal:
+            image = NSImage(systemSymbolName: "terminal", accessibilityDescription: "Terminal")
+        case .query:
+            image = NSImage(systemSymbolName: "cylinder.split.1x2", accessibilityDescription: "Query")
+        case .agent:
+            image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Agent")
+        }
+        image?.size = NSSize(width: size, height: size)
+        return image
+    }
 }
 
 @MainActor
@@ -29,7 +54,14 @@ final class TabBarView: NSView {
     /// Room for the window's close, minimize and zoom buttons.
     private static let leadingInset: CGFloat = 78
     private static let maximumTabWidth: CGFloat = 240
+    /// Tabs shrink to this and no further: past it the bar scrolls.
+    static let minimumTabWidth: CGFloat = 160
     private static let addButtonWidth: CGFloat = 32
+    private static let listButtonWidth: CGFloat = 56
+    /// How wide the fade is where tabs run on past an edge of the bar.
+    private static let fadeWidth: CGFloat = 24
+    /// How near an edge a dragged tab scrolls the bar.
+    private static let autoScrollZone: CGFloat = 36
     /// The color of whatever says an agent calls for the user.
     static let attentionColor = NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.26, alpha: 1)
     static let stripHeight: CGFloat = 5
@@ -53,14 +85,27 @@ final class TabBarView: NSView {
         layer?.backgroundColor = ChromeColors.shared.bar.cgColor
         strip.layer?.backgroundColor = ChromeColors.shared.tab.cgColor
         views.values.forEach { $0.needsDisplay = true }
+        leadingFade.needsDisplay = true
+        trailingFade.needsDisplay = true
     }
 
     var font = NSFont.systemFont(ofSize: 13) {
         didSet { views.values.forEach { $0.font = font } }
     }
     private let addButton: NSButton
+    /// Lists every tab, to jump to one; shown only when they do not all fit.
+    private let listButton = TabCountButton()
+    /// Holds the tabs. Its bounds start at the scroll offset, so the tabs
+    /// are placed in the coordinates of the whole row.
+    private let clip = TabClipView()
+    private let leadingFade = EdgeFadeView(edge: .minX)
+    private let trailingFade = EdgeFadeView(edge: .maxX)
     private let dropIndicator = NSView()
     private let strip = NSView()
+    /// How far the row of tabs is scrolled.
+    private(set) var scrollOffset: CGFloat = 0
+    /// The selected tab is brought into view at the next layout.
+    private var revealSelected = false
     private var dropIndex: Int?
     private var drag: Drag?
     private var pendingUpdate: (items: [TabBarItem], selected: TabID?)?
@@ -95,10 +140,20 @@ final class TabBarView: NSView {
         addButton.action = #selector(addTab)
         addSubview(addButton)
 
+        listButton.onClick = { [weak self] in self?.showTabList() }
+        listButton.isHidden = true
+        addSubview(listButton)
+
+        clip.wantsLayer = true
+        clip.layer?.masksToBounds = true
+        addSubview(clip)
+        addSubview(leadingFade)
+        addSubview(trailingFade)
+
         dropIndicator.wantsLayer = true
         dropIndicator.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
         dropIndicator.isHidden = true
-        addSubview(dropIndicator)
+        clip.addSubview(dropIndicator)
 
         Self.bars.add(self)
     }
@@ -126,6 +181,27 @@ final class TabBarView: NSView {
 
     @objc private func addTab() { delegate?.tabBarNewTab(self) }
 
+    private func showTabList() {
+        TabList.show(items: items, selected: selected, under: listButton) { [weak self] id in
+            guard let self else { return }
+            if id == selected {
+                revealSelected = true
+                needsLayout = true
+            } else {
+                delegate?.tabBar(self, select: id)
+            }
+        }
+    }
+
+    // A wheel or a swipe scrolls the tabs sideways.
+    override func scrollWheel(with event: NSEvent) {
+        let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+        var delta = horizontal ? -event.scrollingDeltaX : -event.scrollingDeltaY
+        if !event.hasPreciseScrollingDeltas { delta *= 12 }
+        guard delta != 0, maximumScrollOffset > 0 else { return super.scrollWheel(with: event) }
+        scroll(to: scrollOffset + delta)
+    }
+
     // MARK: Contents
 
     func update(items: [TabBarItem], selected: TabID?) {
@@ -134,6 +210,7 @@ final class TabBarView: NSView {
             pendingUpdate = (items, selected)
             return
         }
+        if selected != self.selected || items.map(\.id) != self.items.map(\.id) { revealSelected = true }
         self.items = items
         self.selected = selected
 
@@ -145,6 +222,7 @@ final class TabBarView: NSView {
         for item in items {
             let view = views[item.id] ?? makeItemView(item.id)
             view.title = item.title
+            view.kind = item.kind
             view.needsAttention = item.needsAttention
             view.isSelected = item.id == selected
         }
@@ -164,7 +242,7 @@ final class TabBarView: NSView {
         let view = TabItemView(id: id, bar: self)
         view.font = font
         views[id] = view
-        addSubview(view, positioned: .below, relativeTo: dropIndicator)
+        clip.addSubview(view, positioned: .below, relativeTo: dropIndicator)
         return view
     }
 
@@ -173,9 +251,52 @@ final class TabBarView: NSView {
         layoutTabs(animated: false)
     }
 
+    /// The room for tabs when the bar does not scroll.
+    private var room: CGFloat { bounds.width - Self.leadingInset - Self.addButtonWidth }
+
     private func tabWidth(count: Int) -> CGFloat {
-        let room = bounds.width - Self.leadingInset - Self.addButtonWidth
-        return min(Self.maximumTabWidth, max(40, room / CGFloat(max(count, 1))))
+        min(Self.maximumTabWidth, max(Self.minimumTabWidth, room / CGFloat(max(count, 1))))
+    }
+
+    /// The tabs do not all fit, so the bar scrolls and offers the list.
+    var overflows: Bool { CGFloat(items.count) * Self.minimumTabWidth > room + 0.5 }
+
+    /// The part of the bar the tabs are seen through, in the bar's coordinates.
+    private var clipFrame: NSRect {
+        let trailing = overflows ? Self.addButtonWidth + Self.listButtonWidth : 0
+        return NSRect(
+            x: Self.leadingInset, y: Self.stripHeight,
+            width: max(bounds.width - Self.leadingInset - trailing, 0), height: bounds.height - Self.stripHeight)
+    }
+
+    private var maximumScrollOffset: CGFloat {
+        max(CGFloat(shown.count) * tabWidth(count: shown.count) - clipFrame.width, 0)
+    }
+
+    private func scroll(to offset: CGFloat) {
+        let offset = min(max(offset, 0), maximumScrollOffset).rounded()
+        guard offset != scrollOffset else { return }
+        scrollOffset = offset
+        applyScroll()
+    }
+
+    private func applyScroll() {
+        clip.setBoundsOrigin(NSPoint(x: scrollOffset, y: 0))
+        leadingFade.isHidden = scrollOffset <= 0
+        trailingFade.isHidden = scrollOffset >= maximumScrollOffset
+    }
+
+    /// The offset that shows the tab at `index` whole, clear of the fades
+    /// where tabs run on past the edge, scrolling as little as it can.
+    static func offset(
+        revealing index: Int, width: CGFloat, visible: CGFloat, current: CGFloat, maximum: CGFloat
+    ) -> CGFloat {
+        let margin = min(fadeWidth, max((visible - width) / 2, 0))
+        let start = CGFloat(index) * width
+        var offset = current
+        if start - margin < offset { offset = start - margin }
+        if start + width + margin > offset + visible { offset = start + width + margin - visible }
+        return min(max(offset, 0), maximum)
     }
 
     /// Tabs in the bar now: all of them, less one that is floating.
@@ -187,10 +308,12 @@ final class TabBarView: NSView {
     private func layoutTabs(animated: Bool) {
         let shown = shown
         let width = tabWidth(count: shown.count)
-        var x = Self.leadingInset
-        for item in shown {
-            let frame = NSRect(x: x, y: Self.stripHeight, width: width, height: bounds.height - Self.stripHeight)
-            x += width
+        let overflows = overflows
+        let clipFrame = clipFrame
+        let height = bounds.height - Self.stripHeight
+        clip.frame = clipFrame
+        for (index, item) in shown.enumerated() {
+            let frame = NSRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
             guard let view = views[item.id] else { continue }
             // The tab under the pointer is placed by the drag.
             if let drag, drag.id == item.id, drag.started {
@@ -202,31 +325,48 @@ final class TabBarView: NSView {
             }
         }
         strip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.stripHeight)
-        // Level with the tab titles.
-        addButton.frame = NSRect(
-            x: x, y: Self.stripHeight, width: Self.addButtonWidth,
-            height: bounds.height - Self.stripHeight - Self.topGap)
+
+        // Level with the tab titles: right after the last tab, or pinned at
+        // the end of the bar when the tabs run past it.
+        let buttonHeight = bounds.height - Self.stripHeight - Self.topGap
+        let addX = overflows ? clipFrame.maxX : Self.leadingInset + CGFloat(shown.count) * width
+        addButton.frame = NSRect(x: addX, y: Self.stripHeight, width: Self.addButtonWidth, height: buttonHeight)
+        listButton.frame = NSRect(
+            x: addX + Self.addButtonWidth, y: Self.stripHeight, width: Self.listButtonWidth, height: buttonHeight)
+        listButton.isHidden = !overflows
+        listButton.count = items.count
+
+        if revealSelected, drag == nil, let index = shown.firstIndex(where: { $0.id == selected }) {
+            revealSelected = false
+            scrollOffset = Self.offset(
+                revealing: index, width: width, visible: clipFrame.width, current: scrollOffset,
+                maximum: maximumScrollOffset)
+        }
+        scrollOffset = min(max(scrollOffset, 0), maximumScrollOffset).rounded()
+        applyScroll()
+        leadingFade.frame = NSRect(x: clipFrame.minX, y: clipFrame.minY, width: Self.fadeWidth, height: height)
+        trailingFade.frame = NSRect(
+            x: clipFrame.maxX - Self.fadeWidth, y: clipFrame.minY, width: Self.fadeWidth, height: height)
 
         if let dropIndex {
-            dropIndicator.frame = NSRect(
-                x: Self.leadingInset + CGFloat(dropIndex) * width - 1, y: 8, width: 2, height: bounds.height - 16)
+            dropIndicator.frame = NSRect(x: CGFloat(dropIndex) * width - 1, y: 3, width: 2, height: height - 11)
         }
         dropIndicator.isHidden = dropIndex == nil
     }
 
     // MARK: Dragging
 
-    /// The slot a tab centered at `x` belongs in, among `count` tabs.
+    /// The slot a tab centered at `x`, in the row's coordinates, belongs in, among `count` tabs.
     private func slot(forCenter x: CGFloat, count: Int) -> Int {
-        let index = Int(((x - Self.leadingInset) / tabWidth(count: count)).rounded(.down))
+        let index = Int((x / tabWidth(count: count)).rounded(.down))
         return min(max(index, 0), max(count - 1, 0))
     }
 
     /// Where a tab dropped at a point on the screen would be inserted.
     private func insertionIndex(atScreenPoint point: NSPoint) -> Int {
         guard let window else { return items.count }
-        let x = convert(window.convertPoint(fromScreen: point), from: nil).x
-        let index = Int(((x - Self.leadingInset) / tabWidth(count: items.count)).rounded())
+        let x = clip.convert(window.convertPoint(fromScreen: point), from: nil).x
+        let index = Int((x / tabWidth(count: items.count)).rounded())
         return min(max(index, 0), items.count)
     }
 
@@ -251,19 +391,27 @@ final class TabBarView: NSView {
 
         // Follow the pointer here until the button comes up. Events sent to
         // the tab's own view stop once that view is hidden for a tear-off.
+        // Periodic events keep the bar scrolling while a tab is held still
+        // near one of its edges.
+        NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 1.0 / 60)
+        defer { NSEvent.stopPeriodicEvents() }
         window?.trackEvents(
-            matching: [.leftMouseDragged, .leftMouseUp], timeout: NSEvent.foreverDuration, mode: .eventTracking
+            matching: [.leftMouseDragged, .leftMouseUp, .periodic], timeout: NSEvent.foreverDuration,
+            mode: .eventTracking
         ) { [weak self] event, stop in
             MainActor.assumeIsolated {
                 guard let self, let event, self.drag != nil else {
                     stop.pointee = true
                     return
                 }
-                if event.type == .leftMouseUp {
+                switch event.type {
+                case .leftMouseUp:
                     self.itemMouseUp(id, event)
                     stop.pointee = true
-                } else {
-                    self.itemMouseDragged(id, event)
+                case .periodic:
+                    self.autoScroll(id)
+                default:
+                    self.itemMouseDragged(id, at: event.locationInWindow)
                 }
             }
         }
@@ -271,17 +419,38 @@ final class TabBarView: NSView {
         if drag != nil { itemMouseUp(id, event) }
     }
 
-    private func itemMouseDragged(_ id: TabID, _ event: NSEvent) {
+    /// Scrolls the bar while a tab dragged along it is held near an edge.
+    private func autoScroll(_ id: TabID) {
+        guard let drag, drag.id == id, drag.started, !drag.isDetached, let window,
+            maximumScrollOffset > 0
+        else { return }
+        let location = window.mouseLocationOutsideOfEventStream
+        let x = convert(location, from: nil).x
+        let frame = clipFrame
+        let zone = Self.autoScrollZone
+        var step: CGFloat = 0
+        if x < frame.minX + zone {
+            step = -min((frame.minX + zone - x) / zone, 1) * 14
+        } else if x > frame.maxX - zone {
+            step = min((x - frame.maxX + zone) / zone, 1) * 14
+        }
+        guard step != 0 else { return }
+        let before = scrollOffset
+        scroll(to: scrollOffset + step)
+        if scrollOffset != before { itemMouseDragged(id, at: location) }
+    }
+
+    private func itemMouseDragged(_ id: TabID, at location: NSPoint) {
         guard var drag, drag.id == id, let view = views[id] else { return }
         defer { if self.drag != nil { self.drag = drag } }
 
         if !drag.started {
-            let moved = hypot(event.locationInWindow.x - drag.start.x, event.locationInWindow.y - drag.start.y)
+            let moved = hypot(location.x - drag.start.x, location.y - drag.start.y)
             guard moved > 4 else { return }
             drag.started = true
             self.drag = drag
             // Keep the moving tab above its neighbors.
-            addSubview(view, positioned: .below, relativeTo: dropIndicator)
+            clip.addSubview(view, positioned: .below, relativeTo: dropIndicator)
         }
 
         let screenPoint = NSEvent.mouseLocation
@@ -295,9 +464,12 @@ final class TabBarView: NSView {
             }
             setTarget(nil, for: &drag, at: screenPoint)
             self.drag = drag
-            let point = convert(event.locationInWindow, from: nil)
+            // In the row's coordinates, kept to the part of it in view.
+            let point = clip.convert(location, from: nil)
             let width = view.frame.width
-            let x = min(max(point.x - drag.grabOffset, Self.leadingInset), bounds.width - width)
+            let low = scrollOffset
+            let high = min(scrollOffset + clip.frame.width, CGFloat(items.count) * width) - width
+            let x = min(max(point.x - drag.grabOffset, low), max(high, low))
             view.frame.origin.x = x
 
             let target = slot(forCenter: x + width / 2, count: items.count)
@@ -408,6 +580,16 @@ private final class TabItemView: NSView {
     let id: TabID
     private weak var bar: TabBarView?
     private let label = TabLabel(labelWithString: "")
+    private let icon = NSImageView()
+    private static let iconSize: CGFloat = 14
+
+    var kind: TabBarItem.Kind? {
+        didSet {
+            guard kind != oldValue else { return }
+            icon.image = kind?.image(size: Self.iconSize)
+            refresh()
+        }
+    }
     private let closeButton: NSButton
     private var isHovered = false { didSet { refresh() } }
 
@@ -446,6 +628,8 @@ private final class TabItemView: NSView {
 
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        addSubview(icon)
 
         closeButton.isBordered = false
         closeButton.imageScaling = .scaleProportionallyDown
@@ -484,6 +668,7 @@ private final class TabItemView: NSView {
         // the bar, and the pointer only brightens its text.
         let white: CGFloat = isSelected ? 0.93 : isHovered ? 0.82 : 0.62
         label.textColor = NSColor(calibratedWhite: white, alpha: 1)
+        icon.contentTintColor = NSColor(calibratedWhite: white, alpha: 1)
         closeButton.contentTintColor = NSColor(calibratedWhite: isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
         needsDisplay = true
     }
@@ -493,10 +678,12 @@ private final class TabItemView: NSView {
         let body = bounds.insetBy(dx: Self.flare, dy: 0)
         let middle = (bounds.height - Self.topInset) / 2
         closeButton.frame = NSRect(x: body.maxX - 24, y: middle - 7, width: 14, height: 14)
+        let size = Self.iconSize
+        icon.frame = NSRect(x: body.minX + 11, y: (middle - size / 2).rounded(), width: size, height: size)
         let height = label.intrinsicContentSize.height
-        let dot: CGFloat = needsAttention ? 12 : 0
+        let lead = 11 + size + 6 + (needsAttention ? 12 : 0)
         label.frame = NSRect(
-            x: body.minX + 12 + dot, y: middle - height / 2, width: max(body.width - 44 - dot, 0), height: height)
+            x: body.minX + lead, y: middle - height / 2, width: max(body.width - lead - 32, 0), height: height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -505,7 +692,8 @@ private final class TabItemView: NSView {
         defer {
             if needsAttention {
                 TabBarView.attentionColor.setFill()
-                NSBezierPath(ovalIn: NSRect(x: flare + 11, y: top / 2 - 3.5, width: 7, height: 7)).fill()
+                let x = flare + 11 + Self.iconSize + 5
+                NSBezierPath(ovalIn: NSRect(x: x, y: top / 2 - 3.5, width: 7, height: 7)).fill()
             }
         }
         if isSelected {
@@ -553,4 +741,32 @@ private final class TabItemView: NSView {
 /// title bar, so a drag that starts on it would move the window.
 private final class TabLabel: NSTextField {
     override var mouseDownCanMoveWindow: Bool { false }
+}
+
+/// Holds the tabs and clips them to the bar. Its empty part is the bar's:
+/// a press there moves the window.
+private final class TabClipView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+/// Fades the tabs into the bar where they run on past one of its edges.
+private final class EdgeFadeView: NSView {
+    private let edge: NSRectEdge
+
+    init(edge: NSRectEdge) {
+        self.edge = edge
+        super.init(frame: .zero)
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bar = ChromeColors.shared.bar
+        let gradient = NSGradient(starting: bar, ending: bar.withAlphaComponent(0))
+        gradient?.draw(in: bounds, angle: edge == .minX ? 0 : 180)
+    }
 }

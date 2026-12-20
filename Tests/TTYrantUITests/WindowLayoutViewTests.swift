@@ -307,3 +307,90 @@ import TTYrantKit
         #expect(Running.sentence(["vim", "top", "claude"]) == "Still running: vim, top and claude.")
     }
 }
+
+@MainActor
+@Suite struct TabBarOverflowTests {
+    private func bar(width: CGFloat, tabs: Int, selected: Int) -> (TabBarView, [TabBarItem]) {
+        let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: width, height: TabBarView.height))
+        let items = (0..<tabs).map { TabBarItem(id: TabID(), title: "Tab \($0)") }
+        bar.update(items: items, selected: items[selected].id)
+        return (bar, items)
+    }
+
+    @Test func fewTabsDoNotScroll() {
+        let (bar, _) = bar(width: 1200, tabs: 4, selected: 3)
+        #expect(!bar.overflows)
+        #expect(bar.scrollOffset == 0)
+    }
+
+    @Test func manyTabsKeepTheirWidthAndScrollToTheSelectedOne() {
+        let (bar, items) = bar(width: 900, tabs: 20, selected: 19)
+        #expect(bar.overflows)
+        // The last tab is selected, so the row is scrolled to its end.
+        #expect(bar.scrollOffset > 0)
+        let first = bar.scrollOffset
+        bar.update(items: items, selected: items[0].id)
+        #expect(bar.scrollOffset == 0)
+        bar.update(items: items, selected: items[19].id)
+        #expect(bar.scrollOffset == first)
+    }
+
+    @Test func revealingScrollsAsLittleAsItCan() {
+        // Already in view: nothing moves.
+        #expect(TabBarView.offset(revealing: 3, width: 140, visible: 700, current: 280, maximum: 2000) == 280)
+        // Past the right edge: just far enough to clear the fade.
+        let right = TabBarView.offset(revealing: 10, width: 140, visible: 700, current: 0, maximum: 2000)
+        #expect(right == 864, "\(right)")
+        // Before the left edge, and never past the ends.
+        #expect(TabBarView.offset(revealing: 2, width: 140, visible: 700, current: 1000, maximum: 2000) == 256)
+        #expect(TabBarView.offset(revealing: 0, width: 140, visible: 700, current: 500, maximum: 2000) == 0)
+        #expect(TabBarView.offset(revealing: 19, width: 140, visible: 700, current: 0, maximum: 2100) == 2100)
+    }
+
+    @Test func everyKindHasAnIcon() {
+        for kind in [TabBarItem.Kind.terminal, .agent, .query] {
+            #expect(kind.image(size: 14) != nil, "\(kind)")
+        }
+    }
+}
+
+@MainActor
+@Suite struct TabListTests {
+    @Test func dropsTheShellsUserAndHost() {
+        #expect(TabList.title("wfitch@Wills-MacBook-Pro:~/tmp") == "~/tmp")
+        #expect(TabList.title("wfitch@Wills-MacBook-Pro: ~") == "~")
+        // Not a shell's prefix: left alone.
+        #expect(TabList.title("Localhost · rehustle") == "Localhost · rehustle")
+        #expect(TabList.title("fix the bar: scrolling") == "fix the bar: scrolling")
+        #expect(TabList.title("mail me@example.com: now") == "mail me@example.com: now")
+        #expect(TabList.title("me@host:") == "me@host:")
+    }
+
+    @Test func filtersOnEveryWordOfTheListTitle() {
+        let items = ["wfitch@mac:~/projects/ratchet-ui", "wfitch@mac:~/tmp", "Localhost · rehustle"].map {
+            TabBarItem(id: TabID(), title: $0)
+        }
+        #expect(TabList.filter(items, query: "").count == 3)
+        #expect(TabList.filter(items, query: "RATCHET").map(\.title) == [items[0].title])
+        #expect(TabList.filter(items, query: "local hust").map(\.title) == [items[2].title])
+        // The hidden user and host do not match.
+        #expect(TabList.filter(items, query: "wfitch").isEmpty)
+    }
+
+    @Test func arrowsMoveWithinWhatIsShown() {
+        let items = ["a", "b", "c"].map { TabBarItem(id: TabID(), title: $0) }
+        let model = TabListModel(items: items, selected: items[1].id)
+        #expect(model.highlighted == items[1].id)
+        model.move(1)
+        model.move(1)
+        #expect(model.highlighted == items[2].id)
+        model.move(-5)
+        #expect(model.highlighted == items[0].id)
+        model.query = "c"
+        #expect(model.highlighted == items[2].id)
+        var picked: TabID?
+        model.onPick = { picked = $0 }
+        model.pickHighlighted()
+        #expect(picked == items[2].id)
+    }
+}
