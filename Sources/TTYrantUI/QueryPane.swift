@@ -777,8 +777,8 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         for (index, column) in (result?.columns ?? []).enumerated() {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
             let header = GridHeaderCell(textCell: column.name)
-            header.titleFont = headerFont
-            header.titleColor = textColor
+            header.font = headerFont
+            header.textColor = textColor
             item.headerCell = header
             item.headerToolTip = column.typeName
             let widest = sample.reduce(width(column.name, headerFont)) { max($0, width(QueryText.cell($1[index] ?? "NULL"), font)) }
@@ -1014,10 +1014,10 @@ final class GridCell: NSView {
 }
 
 /// A column header of the result grid: its title inset like the cells below it, in the grid's font.
+/// It keeps its font and color in the cell's own `font` and `textColor`, never in Swift stored
+/// properties: AppKit copies cells with `NSCopyObject`, which does not retain those, and a
+/// copy drawn later (the header redraws when the app goes to the background) crashed.
 final class GridHeaderCell: NSTableHeaderCell {
-    var titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
-    var titleColor = NSColor.headerTextColor
-
     static func font(for font: NSFont) -> NSFont {
         NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
     }
@@ -1025,8 +1025,10 @@ final class GridHeaderCell: NSTableHeaderCell {
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        let title = NSAttributedString(string: stringValue,
-                                       attributes: [.font: titleFont, .foregroundColor: titleColor, .paragraphStyle: style])
+        let titleFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let title = NSAttributedString(
+            string: stringValue,
+            attributes: [.font: titleFont, .foregroundColor: textColor ?? .headerTextColor, .paragraphStyle: style])
         let lineHeight = GridCell.lineHeight(for: titleFont)
         let rect = NSRect(x: cellFrame.minX + GridCell.padding.width, y: (cellFrame.midY - lineHeight / 2).rounded(),
                           width: max(cellFrame.width - GridCell.padding.width * 2, 0), height: lineHeight)
