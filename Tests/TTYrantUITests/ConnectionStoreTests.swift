@@ -113,6 +113,29 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.settings(for: "a")?.values == ["host": "h", "password": "pw"])
     }
 
+    /// The file is its owner's alone: one left open to others is closed at
+    /// start, and each save keeps it so.
+    @Test func theFileIsReadableByItsOwnerOnly() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("connections.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(SavedConnections().encoded()).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        func permissions() throws -> Int {
+            try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+        }
+
+        let store = ConnectionStore(registry: DriverRegistry([FakeDriver()]), secrets: MemorySecrets(), fileURL: url)
+        store.start()
+        #expect(try permissions() == 0o600)
+
+        store.save(SavedConnection(id: "a", name: "A", driver: "fake", values: ["host": "h"]))
+        store.stop()
+        #expect(SavedConnections(json: try Data(contentsOf: url)).connection("a") != nil)
+        #expect(try permissions() == 0o600)
+    }
+
     /// Editing without typing a password keeps the one there was.
     @Test func aSecretLeftAloneIsKept() {
         let (store, secrets) = store()

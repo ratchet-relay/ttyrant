@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 final class WatchedFile {
     let url: URL
+    /// Readable and writable by its owner only, as are the files saved over it.
+    let isPrivate: Bool
     private let onChange: (Data?) -> Void
 
     private var directorySource: DispatchSourceFileSystemObject?
@@ -14,14 +16,17 @@ final class WatchedFile {
     private var lastWritten: Data?
 
     /// `onChange` gets the file's contents, or nil when there is no file.
-    init(url: URL, onChange: @escaping (Data?) -> Void) {
+    init(url: URL, isPrivate: Bool = false, onChange: @escaping (Data?) -> Void) {
         self.url = url
+        self.isPrivate = isPrivate
         self.onChange = onChange
     }
 
     func start() {
         let directory = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A file an earlier build saved open to every account is closed now.
+        restrict()
         // Editors that save by replacing the file change the directory, not the file.
         directorySource = watch(directory.path, events: [.write])
         reload()
@@ -32,6 +37,7 @@ final class WatchedFile {
         flush()
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
         try? initial.write(to: url)
+        restrict()
     }
 
     /// Saves soon. A run of edits, such as dragging in a color picker, is one save.
@@ -49,6 +55,13 @@ final class WatchedFile {
         pendingWrite = nil
         lastWritten = data
         try? data.write(to: url, options: .atomic)
+        // An atomic write puts a new file in place, made with the default permissions.
+        restrict()
+    }
+
+    private func restrict() {
+        guard isPrivate, FileManager.default.fileExists(atPath: url.path) else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private func reload() {
