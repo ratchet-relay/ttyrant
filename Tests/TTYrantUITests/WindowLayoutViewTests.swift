@@ -50,6 +50,35 @@ import TTYrantKit
         controllers.forEach { $0.window?.close() }
     }
 
+    /// Claude may work in another working tree than the shell it was
+    /// started from: git follows Claude there, and the shell elsewhere.
+    @Test func gitFollowsThePanesAgentIntoItsRepository() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-follow-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let tree = base.appendingPathComponent("repo-b7/src")
+        let plain = base.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        // A linked worktree's .git is a file.
+        try "gitdir: elsewhere\n".write(to: base.appendingPathComponent("repo-b7/.git"), atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: base) }
+        #expect(TerminalWindowController.isInRepository(tree.path))
+        #expect(!TerminalWindowController.isInRepository(plain.path))
+
+        let controller = makeWindow()
+        defer { close(controller) }
+        let pane = try #require(controller.layout.selected?.activePane)
+        let shell = controller.workingDirectory(of: pane)
+        func claude(in directory: URL) throws {
+            let json = #"{"hook_event_name":"UserPromptSubmit","cwd":"\#(directory.path)"}"#
+            app.agents.apply(try #require(AgentEvent(message: Data("\(pane.rawValue.uuidString)\n\(json)".utf8))))
+        }
+        try claude(in: tree)
+        #expect(controller.workingDirectory(of: pane) == tree.path)
+        try claude(in: plain)
+        #expect(controller.workingDirectory(of: pane) == shell)
+    }
+
     @Test func switchingTabsShowsTheOtherTabAndLeavesPanesRunning() throws {
         let controller = makeWindow()
         let first = try #require(controller.activePane)
