@@ -462,6 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editAction({ $0.send(text: "\u{05}") }, otherwise: #selector(NSResponder.moveToEndOfLine(_:)))
         case .deleteLine:
             editAction({ $0.send(text: "\u{15}") }, otherwise: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+        case .about: AboutPanel.show()
         case .checkForUpdates: Updater.shared.checkNow()
         case .openSettings: settings.show()
         case .openKeybindings:
@@ -532,7 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func rebuildMenu() {
         let main = NSMenu()
-        main.addItem(menu("TTYrant", [.checkForUpdates, nil, .openSettings, nil, .quit]))
+        main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))

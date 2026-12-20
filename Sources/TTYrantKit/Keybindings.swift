@@ -39,6 +39,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case lineStart = "terminal.lineStart"
     case lineEnd = "terminal.lineEnd"
     case deleteLine = "terminal.deleteLine"
+    case about = "app.about"
     case checkForUpdates = "app.checkForUpdates"
     case openSettings = "app.openSettings"
     case openKeybindings = "app.openKeybindings"
@@ -83,6 +84,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .lineStart: "Move to Beginning of Line"
         case .lineEnd: "Move to End of Line"
         case .deleteLine: "Delete Line"
+        case .about: "About TTYrant"
         case .checkForUpdates: "Check for Updates…"
         case .openSettings: "Settings…"
         case .openKeybindings: "Open Keybindings File"
@@ -128,6 +130,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .lineStart: "cmd+left"
         case .lineEnd: "cmd+right"
         case .deleteLine: "cmd+delete"
+        case .about: nil
         case .checkForUpdates: nil
         case .openSettings: "cmd+,"
         case .openKeybindings: nil
@@ -139,7 +142,7 @@ public enum ActionID: String, CaseIterable, Sendable {
 extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
-        ("App", [.checkForUpdates, .openSettings, .openKeybindings, .quit]),
+        ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
