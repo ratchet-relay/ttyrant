@@ -178,6 +178,20 @@ private struct AgentDetailBody: View {
                         .monospacedDigit()
                     }
                 }
+                if let progress = git.progress {
+                    fact("Commits") {
+                        HStack(spacing: 6) {
+                            Text("\(progress.commits) past \(progress.base)").lineLimit(1).truncationMode(.middle)
+                            Text("+\(progress.added)").foregroundStyle(Color(red: 0.45, green: 0.78, blue: 0.5))
+                            Text("-\(progress.deleted)").foregroundStyle(Color(red: 0.93, green: 0.45, blue: 0.43))
+                        }
+                        .monospacedDigit()
+                        .help("What the branch has committed that \(progress.base) does not have, as known here")
+                    }
+                }
+                if let pull = git.pull {
+                    fact("Pull Request") { PullRequestLink(pull: pull) }
+                }
             }
             if let model = agent.model {
                 fact("Model") { Text(model).lineLimit(1) }
@@ -219,5 +233,59 @@ private struct AgentDetailBody: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A pull request in a line: its number, how it stands and how its checks
+/// do. A click opens it in the browser.
+private struct PullRequestLink: View {
+    let pull: PullRequest
+    @State private var isHovered = false
+
+    private var standing: (text: String, color: Color) {
+        switch pull.state {
+        case .merged: ("Merged", Color(red: 0.69, green: 0.55, blue: 0.95))
+        case .closed: ("Closed", Color(red: 0.93, green: 0.45, blue: 0.43))
+        case .open:
+            if pull.isDraft {
+                ("Draft", Color(white: 0.6))
+            } else if pull.review == "APPROVED" {
+                ("Approved", Color(red: 0.45, green: 0.78, blue: 0.5))
+            } else if pull.review == "CHANGES_REQUESTED" {
+                ("Changes requested", Color(red: 0.93, green: 0.45, blue: 0.43))
+            } else {
+                ("Open", Color(red: 0.45, green: 0.78, blue: 0.5))
+            }
+        }
+    }
+
+    private var checks: (symbol: String, color: Color, meaning: String)? {
+        switch pull.checks {
+        case .passing: ("checkmark.circle.fill", Color(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
+        case .failing: ("xmark.circle.fill", Color(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
+        case .running: ("clock.fill", Color(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
+        case nil: nil
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
+            Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
+            if let checks {
+                Image(systemName: checks.symbol)
+                    .imageScale(.small)
+                    .foregroundStyle(checks.color)
+                    .help(checks.meaning)
+                    .accessibilityLabel(checks.meaning)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture {
+            if let url = URL(string: pull.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
+        }
+        .help(pull.title.isEmpty ? pull.url : pull.title)
+        .accessibilityAddTraits(.isLink)
     }
 }

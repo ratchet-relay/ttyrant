@@ -10,9 +10,17 @@ struct AgentGit: Equatable, Sendable {
     var files: Int
     var added: Int
     var deleted: Int
+    /// The branch checked out, when one is: what a pull request is looked up by.
+    var branchName: String?
+    var root: String
+    /// What the branch has committed beyond the remote's default branch.
+    var progress: BranchProgress?
+    var pull: PullRequest?
 
     init(_ status: GitStatus) {
         branch = status.headName
+        branchName = status.branch
+        root = status.root
         if let main = status.worktrees.first?.path, main != status.root {
             worktree = (status.root as NSString).lastPathComponent
         }
@@ -41,6 +49,7 @@ final class AgentStore {
     /// Git's view of each agent's directory, by pane id; none outside a repository.
     private(set) var git: [String: AgentGit] = [:]
     @ObservationIgnored private var gitAsked: [String: Date] = [:]
+    @ObservationIgnored private var pullAsked: [String: Date] = [:]
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
     @ObservationIgnored private var listener: AgentListener?
@@ -121,8 +130,23 @@ final class AgentStore {
         guard !gitLoading.contains(pane) else { return }
         gitAsked[pane] = date
         gitLoading.insert(pane)
+        // The pull request is asked of GitHub, so less often: when a turn
+        // ends, which is when one tends to have been opened, and otherwise
+        // once a minute.
+        let askPull = now || pullAsked[pane].map { date.timeIntervalSince($0) >= 60 } ?? true
+        if askPull { pullAsked[pane] = date }
+        let known = git[pane]
         Task.detached(priority: .utility) { [weak self] in
-            let loaded = GitStatus.load(directory: directory).map(AgentGit.init)
+            var loaded = GitStatus.load(directory: directory).map(AgentGit.init)
+            if let facts = loaded {
+                loaded?.progress = BranchProgress.load(in: facts.root)
+                // The default branch has no pull request of its own.
+                if let branch = facts.branchName, askPull, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
+                    loaded?.pull = PullRequest.find(branch: branch, in: facts.root)
+                } else if known?.branchName == facts.branchName, known?.root == facts.root {
+                    loaded?.pull = known?.pull
+                }
+            }
             await self?.loadedGit(pane, loaded)
         }
     }
@@ -167,6 +191,7 @@ final class AgentStore {
         for pane in git.keys where changed[pane] == nil {
             git[pane] = nil
             gitAsked[pane] = nil
+            pullAsked[pane] = nil
         }
         if changed.needingAttention != calling { onAttentionChange() }
         onChange()
