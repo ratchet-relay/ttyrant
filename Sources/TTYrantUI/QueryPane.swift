@@ -21,6 +21,13 @@ final class QueryPane: NSObject, Pane {
 
     private let driverID: String
     private let driver: (any DatabaseDriver)?
+    /// The saved connection it runs on, by id, or nil when the connection
+    /// line says where.
+    private let savedConnectionID: String?
+    /// The database on that connection's server, when it is not the one
+    /// the connection names.
+    private let database: String?
+    private weak var connections: ConnectionStore?
     private var connection: (any DatabaseConnection)?
     /// What the connection line said when the connection was made.
     private var connectedTo: String?
@@ -60,6 +67,11 @@ final class QueryPane: NSObject, Pane {
     var savedKind: String? { Self.kind }
 
     var savedSettings: [String: String]? {
+        if let savedConnectionID {
+            var settings = ["driver": driverID, "connection": savedConnectionID, "text": editor.string]
+            if let database { settings["database"] = database }
+            return settings
+        }
         var connection = ConnectionSettings()
         connection["url"] = connectionField.stringValue
         let kept = driver?.savable(connection) ?? connection
@@ -68,13 +80,27 @@ final class QueryPane: NSObject, Pane {
         return settings
     }
 
-    /// A tab from saved settings, or a blank one from none.
-    init(settings: [String: String], appearance: Appearance) {
-        driverID = settings["driver"] ?? Drivers.standard
+    /// A tab from saved settings, or a blank one from none. With a
+    /// `connection` it runs on that saved connection, which `connections`
+    /// has; its driver is the saved connection's.
+    init(settings: [String: String], appearance: Appearance, connections: ConnectionStore? = nil) {
+        savedConnectionID = settings["connection"]
+        database = savedConnectionID == nil ? nil : settings["database"]
+        self.connections = connections
+        let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
+        driverID = saved?.driver ?? settings["driver"] ?? Drivers.standard
         driver = Drivers.registry.driver(driverID)
         super.init()
         build()
-        connectionField.stringValue = settings["url"] ?? ""
+        if savedConnectionID != nil {
+            let name = [saved?.name, database].compactMap { $0 }.joined(separator: " · ")
+            connectionField.stringValue = saved == nil ? "A saved connection that is gone" : name
+            connectionField.isEditable = false
+            connectionField.isSelectable = false
+            title = saved == nil ? "Query" : name
+        } else {
+            connectionField.stringValue = settings["url"] ?? ""
+        }
         editor.string = settings["text"] ?? ""
         apply(appearance)
         if let driver {
@@ -179,22 +205,34 @@ final class QueryPane: NSObject, Pane {
     /// connection line has changed since.
     private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
         let target = connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let connection, connectedTo == target { return connection }
+        var settings = ConnectionSettings()
+        settings["url"] = target
+        if let savedConnectionID {
+            guard let saved = connections?.settings(for: savedConnectionID) else {
+                throw DatabaseError(kind: .connection, message: "This tab's saved connection has been removed.")
+            }
+            settings = saved
+            if let database, let field = driver.databaseField { settings[field] = database }
+        }
+        // Editing a saved connection changes what this tab connects with.
+        let key = savedConnectionID.map { "\($0) \(settings.values.sorted { $0.key < $1.key })" } ?? target
+        if let connection, connectedTo == key { return connection }
         if let old = connection {
             connection = nil
             await old.close()
         }
         sayStatus("Connecting…")
-        var settings = ConnectionSettings()
-        settings["url"] = target
         do {
             let opened = try await driver.connect(settings)
             connection = opened
-            connectedTo = target
+            connectedTo = key
             sayStatus(opened.summary)
             // `user@host:port/database, PostgreSQL 18`: the part before the comma names the tab.
-            title = opened.summary.split(separator: ",").first.map(String.init) ?? "Query"
-            onTitleChange?()
+            // A tab on a saved connection keeps that connection's name.
+            if savedConnectionID == nil {
+                title = opened.summary.split(separator: ",").first.map(String.init) ?? "Query"
+                onTitleChange?()
+            }
             return opened
         } catch {
             sayStatus("Not connected")
@@ -281,7 +319,7 @@ final class QueryPane: NSObject, Pane {
     private func showRunning(_ isRunning: Bool) {
         runButton.title = isRunning ? "Cancel" : "Run"
         runButton.keyEquivalent = ""
-        connectionField.isEnabled = !isRunning
+        connectionField.isEnabled = !isRunning || savedConnectionID != nil
     }
 
     // MARK: Building

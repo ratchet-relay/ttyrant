@@ -204,6 +204,26 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func anEmptySchemaStillShows() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create schema if not exists bare", rowLimit: 1)
+        let catalog = try await connection.catalog()
+        #expect(catalog.first { $0.name == "bare" } == CatalogNode(name: "bare", kind: "schema"))
+        await connection.close()
+    }
+
+    @Test func itListsTheServersDatabasesAndSaysWhichItIsOn() async throws {
+        let connection = try await connect()
+        let current = try #require(connection.database)
+        let databases = try await connection.databases()
+        #expect(databases.contains(current))
+        #expect(databases.contains("postgres"))
+        // Templates cannot be browsed into.
+        #expect(!databases.contains("template0") && !databases.contains("template1"))
+        #expect(databases == databases.sorted())
+        await connection.close()
+    }
+
     @Test func theDialectSaysWhatIsParticularToPostgres() {
         let dialect = driver.dialect
         #expect(dialect.hasDollarQuotedStrings)

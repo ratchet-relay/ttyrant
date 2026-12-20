@@ -92,3 +92,22 @@ enum QueryText {
         rows.map { row in row.map { $0 ?? "" }.joined(separator: "\t") }.joined(separator: "\n")
     }
 }
+
+extension QueryText {
+    /// An identifier as the dialect writes it: bare when it is a plain
+    /// lower-case word that is not a keyword, quoted otherwise.
+    static func identifier(_ name: String, in dialect: SQLDialect) -> String {
+        let plain = name.first.map { $0 == "_" || ($0.isASCII && $0.isLowercase) } ?? false
+            && name.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLowercase || $0.isNumber)) }
+        guard !plain || dialect.keywords.contains(name) else { return name }
+        let quote = dialect.identifierQuotes.first ?? SQLDialect.QuotePair("\"", "\"")
+        let doubled = name.replacingOccurrences(of: String(quote.close), with: String(quote.close) + String(quote.close))
+        return "\(quote.open)\(doubled)\(quote.close)"
+    }
+
+    /// What opening a table from the schema tree puts in a new query tab.
+    static func preview(schema: String?, table: String, in dialect: SQLDialect) -> String {
+        let name = [schema, table].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
+        return "select * from \(name) limit 100;"
+    }
+}

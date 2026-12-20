@@ -18,6 +18,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let gitModel = GitPanelModel()
     private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
+    private let connectionsModel: ConnectionsPanelModel
     private let git = GitMonitor()
     let statusBar = StatusBarView(frame: .zero)
     private var frameCorners: [FrameCornerView] = []
@@ -27,6 +28,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let workspacesPanel = "workspaces"
     static let gitPanel = "git"
     static let agentsPanel = "agents"
+    static let connectionsPanel = "connections"
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
 
@@ -44,7 +46,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// saved with: it says only what is open and how wide.
     private static func withOurPanels(_ dock: Dock) -> Dock {
         var dock = dock
-        dock.panels = [workspacesPanel, gitPanel, agentsPanel]
+        dock.panels = [workspacesPanel, gitPanel, agentsPanel, connectionsPanel]
         if !dock.panels.contains(dock.selectedPanel ?? "") { dock.selectedPanel = workspacesPanel }
         return dock
     }
@@ -61,6 +63,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     init(app: AppDelegate, leftDock: Dock = TerminalWindowController.defaultLeftDock) {
         self.app = app
         agentsModel = AgentsPanelModel(store: app.agents)
+        connectionsModel = ConnectionsPanelModel(store: app.connections)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         area = DockAreaView(
             frame: NSRect(
@@ -73,6 +76,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 DockPanel(
                     id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
                     view: AgentsPanelView.hosted(agentsModel)),
+                DockPanel(
+                    id: Self.connectionsPanel, title: "Connections", symbol: "cylinder.split.1x2",
+                    view: ConnectionsPanelView.hosted(connectionsModel)),
             ],
             rightPanels: [
                 Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
@@ -146,6 +152,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
+        connectionsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.connectionsPanel) }
+        connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
+        connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
+        connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
+        connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1) }
+        connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onFindPrompt = { [weak self] in self?.app?.reveal(prompt: $1, inPane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
@@ -219,6 +231,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.font = appearance.appFont
         diffModel.font = appearance.appFont
         agentsModel.font = appearance.appFont
+        connectionsModel.font = appearance.appFont
         agentsModel.clearPercent = appearance.agentClearPercent
         area.islandColor = appearance.backgroundColor
         // A window lets what is behind it through only when it says it is
@@ -251,14 +264,34 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return id
     }
 
-    /// Opens a query tab, blank, beside the selected one.
-    func newQueryTab() {
+    /// Opens a query tab beside the selected one: blank, or on a saved
+    /// connection (and one of its server's databases) with `text` in it, run
+    /// at once when `runs` says so.
+    @discardableResult
+    func newQueryTab(
+        connection: String? = nil, database: String? = nil, text: String = "", runs: Bool = false
+    ) -> QueryPane {
         let id = PaneID()
-        let pane = QueryPane(settings: [:], appearance: app?.appearance ?? Appearance())
+        var settings = ["text": text]
+        if let connection { settings["connection"] = connection }
+        if let database { settings["database"] = database }
+        let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
         panes[id] = pane
         wire(pane, id)
         layout.insert(Tab(pane: id))
         refresh()
+        if runs { pane.run() }
+        return pane
+    }
+
+    /// A table from the Connections panel: its first rows, in a new query tab.
+    func openTable(_ connection: String, database: String?, schema: String?, table: String) {
+        guard let saved = app?.connections.saved.connection(connection),
+            let dialect = app?.connections.driver(of: saved)?.dialect
+        else { return NSSound.beep() }
+        newQueryTab(
+            connection: connection, database: database,
+            text: QueryText.preview(schema: schema, table: table, in: dialect), runs: true)
     }
 
     private func wire(_ pane: any Pane, _ id: PaneID) {
@@ -433,7 +466,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                     + "transcript=\(was?.claudeTranscript ?? "none") typing=\(was?.resumeCommand ?? "nothing")")
             let pane: any Pane
             if was?.kind == QueryPane.kind {
-                pane = QueryPane(settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance())
+                pane = QueryPane(
+                    settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
+                    connections: app?.connections)
             } else {
                 // A pane saved as a kind this build does not know, by a later
                 // one, comes back as a shell in its place so the tabs and
@@ -817,6 +852,43 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             self?.newTab(directory: directory, startupCommand: "claude")
         }
         window.beginSheet(sheet)
+    }
+
+    // MARK: Connections
+
+    private var connectionSheet: NSWindow?
+
+    /// Puts the connection sheet on the window, for a new connection or to
+    /// edit the saved one with this id.
+    func showConnectionSheet(editing id: String?) {
+        guard let window, window.attachedSheet == nil, let store = app?.connections else { return }
+        let editing = id.flatMap { store.saved.connection($0) }
+        let model = ConnectionSheetModel(
+            registry: store.registry, editing: editing, secrets: id.map { store.storedSecrets($0) } ?? [:],
+            taken: store.saved.connections)
+        let sheet = ConnectionSheet.window(model)
+        connectionSheet = sheet
+        model.onCancel = { [weak self] in self?.closeConnectionSheet() }
+        model.onSave = { [weak self] connection, secrets in
+            self?.closeConnectionSheet()
+            store.save(connection, secrets: secrets)
+            self?.connectionsModel.selected = connection.id
+        }
+        window.beginSheet(sheet)
+    }
+
+    private func closeConnectionSheet() {
+        guard let sheet = connectionSheet else { return }
+        connectionSheet = nil
+        window?.endSheet(sheet)
+        if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    private func removeConnection(_ id: String) {
+        guard let store = app?.connections, let connection = store.saved.connection(id) else { return }
+        let detail = "Its password is removed from the Keychain. Query tabs open on it can no longer connect."
+        guard Confirm.ask("Remove “\(connection.name)”?", detail: detail, button: "Remove") else { return }
+        store.remove(id)
     }
 
     private func closeAgentSheet() {

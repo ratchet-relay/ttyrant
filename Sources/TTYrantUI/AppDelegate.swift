@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
     let agents = AgentStore(defaults: .standard)
+    /// The saved database connections, for the Connections panel of each window.
+    let connections = ConnectionStore()
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
@@ -38,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for controller in controllers { controller.apply(appearance) }
         }
         appearanceStore.start()
+        connections.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
         do {
@@ -158,7 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
 
-    func applicationWillTerminate(_ notification: Notification) { saveState(quitting: true) }
+    func applicationWillTerminate(_ notification: Notification) {
+        saveState(quitting: true)
+        connections.stop()
+    }
 
     private var signalSources: [DispatchSourceSignal] = []
 
@@ -404,6 +410,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
         case .toggleAgentsPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.agentsPanel)
+        case .toggleConnectionsPanel:
+            activeController?.toggleLeftDock(panel: TerminalWindowController.connectionsPanel)
+        case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
         case .toggleAgentDetail: activeController?.toggleAgentDetail()
         case .newAgent: activeController?.newAgent()
         case .splitRight: activeController?.split(.horizontal)
@@ -499,9 +508,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
-        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, nil, .toggleAgentDetail]))
+        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",
             [
