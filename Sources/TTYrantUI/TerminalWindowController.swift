@@ -797,11 +797,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func updateTitles() {
         let calling = app?.agents.roster.needingAttention ?? []
-        func calls(_ tab: Tab) -> Bool { tab.panes.contains { calling.contains($0.rawValue.uuidString) } }
-        let items = layout.tabs.map {
-            TabBarItem(id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", needsAttention: calls($0))
-        }
-        tabBar.update(items: items, selected: layout.selectedTab)
+        tabBar.update(items: tabItems(), selected: layout.selectedTab)
         area.setBadge(calling.count, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
         // Which pane types go to is marked only where there is a choice.
@@ -810,6 +806,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         updateStatusBar()
         updateWorkspaces()
+    }
+
+    private func tabItems() -> [TabBarItem] {
+        let roster = app?.agents.roster
+        let calling = roster?.needingAttention ?? []
+        func calls(_ tab: Tab) -> Bool { tab.panes.contains { calling.contains($0.rawValue.uuidString) } }
+        func kind(_ tab: Tab) -> TabBarItem.Kind {
+            if roster?[tab.activePane.rawValue.uuidString] != nil { return .agent }
+            return panes[tab.activePane] is QueryPane ? .query : .terminal
+        }
+        return layout.tabs.map {
+            TabBarItem(
+                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind($0), needsAttention: calls($0))
+        }
     }
 
     private func updateWorkspaces() {
@@ -837,6 +847,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The active pane's agent, at the status bar's right end: its model and
     /// how full its context is.
     func showAgentStatus() {
+        // An agent starting or ending in a pane changes its tab's icon.
+        tabBar.update(items: tabItems(), selected: layout.selectedTab)
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }

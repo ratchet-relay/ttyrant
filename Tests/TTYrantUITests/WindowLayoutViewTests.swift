@@ -307,3 +307,51 @@ import TTYrantKit
         #expect(Running.sentence(["vim", "top", "claude"]) == "Still running: vim, top and claude.")
     }
 }
+
+@MainActor
+@Suite struct TabBarOverflowTests {
+    private func bar(width: CGFloat, tabs: Int, selected: Int) -> (TabBarView, [TabBarItem]) {
+        let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: width, height: TabBarView.height))
+        let items = (0..<tabs).map { TabBarItem(id: TabID(), title: "Tab \($0)") }
+        bar.update(items: items, selected: items[selected].id)
+        return (bar, items)
+    }
+
+    @Test func fewTabsDoNotScroll() {
+        let (bar, _) = bar(width: 1200, tabs: 4, selected: 3)
+        #expect(!bar.overflows)
+        #expect(bar.scrollOffset == 0)
+    }
+
+    @Test func manyTabsKeepTheirWidthAndScrollToTheSelectedOne() {
+        let (bar, items) = bar(width: 900, tabs: 20, selected: 19)
+        #expect(bar.overflows)
+        // The last tab is selected, so the row is scrolled to its end.
+        #expect(bar.scrollOffset > 0)
+        let first = bar.scrollOffset
+        bar.update(items: items, selected: items[0].id)
+        #expect(bar.scrollOffset == 0)
+        bar.update(items: items, selected: items[19].id)
+        #expect(bar.scrollOffset == first)
+    }
+
+    @Test func revealingScrollsAsLittleAsItCan() {
+        // Already in view: nothing moves.
+        #expect(TabBarView.offset(revealing: 3, width: 140, visible: 700, current: 280, maximum: 2000) == 280)
+        // Past the right edge: just far enough to clear the fade.
+        let right = TabBarView.offset(revealing: 10, width: 140, visible: 700, current: 0, maximum: 2000)
+        #expect(right == 864, "\(right)")
+        // Before the left edge, and never past the ends.
+        #expect(TabBarView.offset(revealing: 2, width: 140, visible: 700, current: 1000, maximum: 2000) == 256)
+        #expect(TabBarView.offset(revealing: 0, width: 140, visible: 700, current: 500, maximum: 2000) == 0)
+        #expect(TabBarView.offset(revealing: 19, width: 140, visible: 700, current: 0, maximum: 2100) == 2100)
+    }
+
+    @Test func everyKindHasAnIcon() {
+        for kind in [TabBarItem.Kind.terminal, .agent, .query] {
+            #expect(kind.image(size: 14) != nil, "\(kind)")
+        }
+        // The spark, not the fallback symbol.
+        #expect(TabBarItem.Kind.agent.image(size: 14)?.isTemplate == false)
+    }
+}
