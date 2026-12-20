@@ -390,16 +390,16 @@ private struct GitFileRow: View {
             if let deleted = lines?.deleted, deleted > 0 {
                 Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color)
             }
-            if isHovered {
-                Button(action: toggle) {
-                    Image(systemName: staged ? "minus" : "plus")
-                        .imageScale(.small)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(staged ? "Unstage" : "Stage")
+            // Always there, so that it can be found; brighter under the pointer.
+            Button(action: toggle) {
+                Image(systemName: staged ? "minus" : "plus")
+                    .imageScale(.small)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(white: isHovered ? 0.95 : 0.5))
+            .help(staged ? "Unstage" : "Stage")
         }
         .foregroundStyle(Color(white: 0.82))
         .padding(.horizontal, 8)
@@ -413,6 +413,8 @@ private struct GitFileRow: View {
         .onTapGesture(perform: show)
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
+            Button(staged ? "Unstage" : "Stage", action: toggle)
+            Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .disabled(change == .deleted)
             Button("Copy Path") {
