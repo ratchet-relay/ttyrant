@@ -92,21 +92,6 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
     public func selectAll() { terminalView.selectAll() }
 
-    public func revealMatch(of patterns: [String], skipping: Int) -> Bool {
-        let options = SearchOptions(caseSensitive: true, regex: true)
-        for pattern in patterns {
-            // A search starts at the bottom when nothing is selected, and
-            // wraps around past the top: count first so it never wraps.
-            terminalView.clearSearch()
-            guard terminalView.searchMatchSummary(pattern, options: options).total > skipping else { continue }
-            for _ in 0...skipping { terminalView.findPrevious(pattern, options: options) }
-            // Keep the match selected, without every other one lit up.
-            terminalView.clearSearchHighlights()
-            return true
-        }
-        return false
-    }
-
     public func setFont(_ font: NSFont) {
         guard font != terminalView.font else { return }
         terminalView.font = font
