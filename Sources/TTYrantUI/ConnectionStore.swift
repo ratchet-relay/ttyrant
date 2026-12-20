@@ -232,6 +232,9 @@ final class ConnectionStore {
                 let key = current ?? Self.onlyDatabase
                 guard let self, self.attempts[id] == attempt else { return await opened.close() }
                 self.states[id] = .connected(summary: opened.summary, databases: databases, current: current)
+                // A server of databases shows their list, each off until the user
+                // turns it on. One without has nothing else to show, so it is read.
+                guard databases == nil else { return await opened.close() }
                 self.catalogs[id, default: [:]][key] = .loading
                 let catalog: Catalog
                 do {

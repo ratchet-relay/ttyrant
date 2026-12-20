@@ -189,16 +189,19 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.state("a") == .disconnected)
     }
 
-    /// A server of databases: they are listed, the one connected to is read
-    /// at once, another on its own connection when asked.
+    /// A server of databases: they are listed, and none is read until asked,
+    /// not even the one connected to; each is read on its own connection.
     @Test func eachDatabaseHasItsOwnCatalog() async {
         let (store, _) = store(FakeDriver(hasDatabases: true))
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         store.connect("s")
         await settle(store, "s", database: "app")
         #expect(store.state("s") == .connected(summary: "h with no password", databases: ["app", "postgres", "scratch"], current: "app"))
-        #expect(tables(store, "s", "app") == ["t_app"])
+        #expect(store.catalog("s", database: "app") == nil)
         #expect(store.catalog("s", database: "scratch") == nil)
+        store.loadCatalog("s", database: "app")
+        await settle(store, "s", database: "app")
+        #expect(tables(store, "s", "app") == ["t_app"])
         store.loadCatalog("s", database: "scratch")
         await settle(store, "s", database: "scratch")
         #expect(tables(store, "s", "scratch") == ["t_scratch"])
