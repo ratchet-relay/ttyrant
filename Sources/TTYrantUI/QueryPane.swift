@@ -17,7 +17,7 @@ final class QueryPane: NSObject, Pane {
     /// How saved state names it.
     static let kind = "query"
     /// No result holds more rows than this.
-    static let rowLimit = 10_000
+    static let rowLimit = 1_000
 
     private let driverID: String
     private let driver: (any DatabaseDriver)?
