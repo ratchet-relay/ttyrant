@@ -11,6 +11,8 @@ final class GitPanelModel {
     var status: GitStatus?
     /// How many of the window's panes are in each working tree, by its path.
     var paneCounts: [String: Int] = [:]
+    /// The working trees being looked at or removed, by path.
+    var busyWorktrees: Set<String> = []
     var font = NSFont.systemFont(ofSize: 13)
 
     /// The file whose change the Diff panel shows, and which of its changes.
@@ -25,6 +27,8 @@ final class GitPanelModel {
     @ObservationIgnored var onRefresh: () -> Void = {}
     /// Called with a working tree's path when its row is clicked.
     @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
+    /// Called with a working tree to remove, once its work is merged.
+    @ObservationIgnored var onRemoveWorktree: (GitWorktree) -> Void = { _ in }
     /// Called by the header's button that puts the panel away.
     @ObservationIgnored var onHide: () -> Void = {}
 }
@@ -67,7 +71,10 @@ struct GitPanelView: View {
                                 GitWorktreeRow(
                                     worktree: worktree, isCurrent: worktree.path == status.root,
                                     paneCount: model.paneCounts[worktree.path] ?? 0,
-                                    open: { model.onOpenWorktree(worktree.path) })
+                                    isMain: worktree.path == status.worktrees.first?.path,
+                                    isBusy: model.busyWorktrees.contains(worktree.path),
+                                    open: { model.onOpenWorktree(worktree.path) },
+                                    remove: { model.onRemoveWorktree(worktree) })
                             }
                         }
                         if status.files.isEmpty {
@@ -152,7 +159,11 @@ private struct GitWorktreeRow: View {
     /// Whether the active pane is in this one.
     let isCurrent: Bool
     let paneCount: Int
+    /// The main working tree is never removed.
+    let isMain: Bool
+    let isBusy: Bool
     let open: () -> Void
+    let remove: () -> Void
     @State private var isHovered = false
 
     private var folder: String { (worktree.path as NSString).lastPathComponent }
@@ -163,7 +174,7 @@ private struct GitWorktreeRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
-            Text(worktree.isPrunable ? "missing" : folder)
+            Text(isBusy ? "checking…" : worktree.isPrunable ? "missing" : folder)
                 .lineLimit(1)
                 .truncationMode(.head)
                 .foregroundStyle(Color(white: 0.5))
@@ -200,6 +211,11 @@ private struct GitWorktreeRow: View {
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(worktree.path, forType: .string)
+            }
+            if !isMain {
+                Divider()
+                Button("Remove Worktree…", action: remove)
+                    .disabled(isBusy)
             }
         }
         .accessibilityElement(children: .combine)

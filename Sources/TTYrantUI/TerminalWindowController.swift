@@ -149,6 +149,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
+        gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1) }
         gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
@@ -778,6 +779,72 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         newTab(directory: path)
     }
 
+    /// Removes a working tree whose work is merged, with its branch, after
+    /// asking. It stays while a pane is in it, while it has changes, and
+    /// while its branch is not merged; the main one always stays.
+    func removeWorktree(_ worktree: GitWorktree) {
+        guard !isHeldBySheet, let main = git.status?.worktrees.first?.path, worktree.path != main,
+            !gitModel.busyWorktrees.contains(worktree.path)
+        else { return }
+        guard worktreeIsEmpty(worktree) else { return }
+        gitModel.busyWorktrees.insert(worktree.path)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = WorktreeCleanup.plan(for: worktree, main: main)
+            await self?.confirmRemoval(of: worktree, outcome, main: main)
+        }
+    }
+
+    /// False, with the reason shown, while a pane of the window is in the
+    /// working tree: its shell would be left in a directory that is gone.
+    private func worktreeIsEmpty(_ worktree: GitWorktree) -> Bool {
+        let inside = panes(inWorktree: worktree.path).count
+        guard inside > 0 else { return true }
+        Confirm.tell(
+            "\(worktree.name) is in use.",
+            detail: inside == 1 ? "Close the pane that is in it first." : "Close the \(inside) panes that are in it first.")
+        return false
+    }
+
+    private func confirmRemoval(of worktree: GitWorktree, _ outcome: WorktreeCleanup.Outcome, main: String) {
+        gitModel.busyWorktrees.remove(worktree.path)
+        guard case .ready(let plan) = outcome else {
+            if case .refused(let reason) = outcome {
+                Confirm.tell("\(worktree.name) stays.", detail: reason)
+            }
+            return
+        }
+        guard worktreeIsEmpty(worktree) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove the working tree \((plan.path as NSString).lastPathComponent)?"
+        var detail = "This deletes \(plan.path)"
+        if let branch = plan.branch {
+            detail += " and the branch \(branch), which is merged into \(plan.base == "HEAD" ? "the main working tree's branch" : plan.base)."
+        } else {
+            detail += "."
+        }
+        alert.informativeText = detail
+        if let branch = plan.branch, plan.remoteTip != nil {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Also delete \(branch) on origin"
+            alert.suppressionButton?.state = .on
+        }
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let deleteRemote = alert.suppressionButton?.state == .on
+        gitModel.busyWorktrees.insert(worktree.path)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let problem = WorktreeCleanup.remove(plan, main: main, deleteRemote: deleteRemote)
+            await self?.worktreeRemoved(worktree, problem)
+        }
+    }
+
+    private func worktreeRemoved(_ worktree: GitWorktree, _ problem: String?) {
+        gitModel.busyWorktrees.remove(worktree.path)
+        if let problem { Confirm.tell("\(worktree.name) was not removed cleanly.", detail: problem) }
+        git.refresh()
+    }
+
     // MARK: TabBarDelegate
 
     func tabBar(_ bar: TabBarView, select id: TabID) {
@@ -901,5 +968,14 @@ enum Confirm {
         alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Says something that has one answer.
+    static func tell(_ message: String, detail: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }

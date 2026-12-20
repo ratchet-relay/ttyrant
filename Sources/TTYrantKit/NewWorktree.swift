@@ -42,16 +42,18 @@ public enum NewWorktree {
         guard !path.isEmpty else { return "Give the working tree a folder." }
         guard !FileManager.default.fileExists(atPath: path) else { return "\(path) already exists." }
         if base.hasPrefix("origin/") {
-            _ = run(["fetch", "--quiet", "origin", String(base.dropFirst("origin/".count))], in: repository, limit: 20)
+            _ = Git.change(["fetch", "--quiet", "origin", String(base.dropFirst("origin/".count))], in: repository, limit: 20)
         }
-        let result = run(["worktree", "add", "-b", branch, path, base], in: repository, limit: 60)
+        let result = Git.change(["worktree", "add", "-b", branch, path, base], in: repository, limit: 60)
         guard result.status != 0 else { return nil }
         let said = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
         return said.isEmpty ? "git worktree add failed." : said
     }
+}
 
+extension Git {
     /// Runs a git command that may write, and keeps what it complained of.
-    private static func run(_ arguments: [String], in directory: String, limit: TimeInterval)
+    static func change(_ arguments: [String], in directory: String, limit: TimeInterval)
         -> (status: Int32, errors: String)
     {
         let process = Process()
