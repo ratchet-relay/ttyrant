@@ -253,11 +253,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         for pane in panes.values { pane.apply(appearance) }
     }
 
-    /// Panes that are running a command right now.
-    var busyPaneCount: Int { busyCount(in: layout.panes) }
+    /// What runs in the busy panes, each with its tab: `vim in “notes”`.
+    var busyPanes: [String] { busyDescriptions(in: layout.panes) }
 
-    private func busyCount(in ids: [PaneID]) -> Int {
-        ids.filter { panes[$0]?.isBusy ?? false }.count
+    private func busyDescriptions(in ids: [PaneID]) -> [String] {
+        ids.compactMap { id in
+            guard let pane = panes[id], pane.isBusy else { return nil }
+            let what = pane.busyWith ?? "a command"
+            guard let tab = layout.tab(containing: id), let title = panes[tab.activePane]?.title else { return what }
+            return "\(what) in “\(title)”"
+        }
     }
 
     private func makePane(directory: String?, startupCommand: String? = nil) -> PaneID {
@@ -331,7 +336,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func closeActivePane() {
         guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
         if pane.isBusy,
-            !Confirm.ask("Close this pane?", detail: "A command is still running in it.", button: "Close")
+            !Confirm.ask("Close this pane?", detail: "Still running: \(pane.busyWith ?? "a command").", button: "Close")
         {
             return
         }
@@ -390,9 +395,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func closeTab(_ id: TabID) {
         guard let tab = layout.tab(id) else { return }
-        let busy = busyCount(in: tab.panes)
-        if busy > 0 {
-            let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
+        if let detail = Running.sentence(busyDescriptions(in: tab.panes)) {
             guard Confirm.ask("Close this tab?", detail: detail, button: "Close") else { return }
         }
         removeTab(id, remember: true)
@@ -595,9 +598,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             window?.performClose(nil)
             return
         }
-        let busy = busyCount(in: workspace.panes)
-        if busy > 0 {
-            let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
+        if let detail = Running.sentence(busyDescriptions(in: workspace.panes)) {
             guard Confirm.ask("Close \(workspace.title)?", detail: detail, button: "Close") else { return }
         }
         layout.removeWorkspace(id)
@@ -1013,7 +1014,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         guard worktreeIsEmpty(worktree) else { return }
-        let alert = NSAlert()
+        let alert = NSAlert.ttyrant()
         alert.messageText = "Remove the working tree \((plan.path as NSString).lastPathComponent)?"
         var detail = "This deletes \(plan.path)"
         if let branch = plan.branch {
@@ -1098,9 +1099,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func windowDidExitFullScreen(_ notification: Notification) { centerWindowButtons() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let busy = busyPaneCount
-        guard busy > 0 else { return true }
-        let detail = busy == 1 ? "A command is still running in one pane." : "Commands are still running in \(busy) panes."
+        guard let detail = Running.sentence(busyPanes) else { return true }
         return Confirm.ask("Close this window?", detail: detail, button: "Close")
     }
 
@@ -1159,9 +1158,33 @@ final class FrameCornerView: NSView {
 }
 
 @MainActor
+extension NSAlert {
+    /// An alert with the app's icon. A build run as a bare executable, not
+    /// from its bundle, otherwise shows a folder.
+    static func ttyrant() -> NSAlert {
+        let alert = NSAlert()
+        if let icon = NSApp.applicationIconImage { alert.icon = icon }
+        return alert
+    }
+}
+
+/// What is still running, said in a sentence: `vim in “notes” is still
+/// running.`
+enum Running {
+    static func sentence(_ busy: [String]) -> String? {
+        guard !busy.isEmpty else { return nil }
+        let list =
+            busy.count <= 2
+            ? busy.joined(separator: " and ")
+            : busy.dropLast().joined(separator: ", ") + " and " + busy.last!
+        return "Still running: \(list)."
+    }
+}
+
+@MainActor
 enum Confirm {
     static func ask(_ message: String, detail: String, button: String) -> Bool {
-        let alert = NSAlert()
+        let alert = NSAlert.ttyrant()
         alert.messageText = message
         alert.informativeText = detail
         alert.addButton(withTitle: button)
@@ -1171,7 +1194,7 @@ enum Confirm {
 
     /// Says something that has one answer.
     static func tell(_ message: String, detail: String) {
-        let alert = NSAlert()
+        let alert = NSAlert.ttyrant()
         alert.messageText = message
         alert.informativeText = detail
         alert.addButton(withTitle: "OK")

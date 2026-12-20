@@ -34,6 +34,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         set { padded.showsFocus = newValue }
     }
     var isBusy: Bool { hasForegroundJob }
+    var busyWith: String? { process?.foregroundJobName }
     var savedKind: String? { nil }
     var savedSettings: [String: String]? { nil }
     func viewDidAttach() { engine.viewDidAttach() }

@@ -151,13 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Asked every time, running commands or not.
-        let busy = controllers.reduce(0) { $0 + $1.busyPaneCount }
-        let running =
-            switch busy {
-            case 0: ""
-            case 1: "A command is still running in one pane. "
-            default: "Commands are still running in \(busy) panes. "
-            }
+        let running = Running.sentence(controllers.flatMap(\.busyPanes)).map { $0 + " " } ?? ""
         let detail = running + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
@@ -227,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             detail += " when they were last saved, at \(saved.formatted(date: .omitted, time: .standard))"
         }
         detail += ". Restoring brings them back with their directories and Claude sessions."
-        let alert = NSAlert()
+        let alert = NSAlert.ttyrant()
         alert.messageText = "TTYrant did not quit last time."
         alert.informativeText = detail
         alert.addButton(withTitle: "Restore")
@@ -515,7 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard problems != shownProblems else { return }
         shownProblems = problems
         guard !problems.isEmpty, let window = NSApp.keyWindow ?? controllers.first?.window else { return }
-        let alert = NSAlert()
+        let alert = NSAlert.ttyrant()
         alert.messageText = "Some keybindings were skipped"
         alert.informativeText = problems.joined(separator: "\n")
         alert.beginSheetModal(for: window)

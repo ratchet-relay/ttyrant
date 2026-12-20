@@ -216,10 +216,21 @@ public final class PTYProcess: @unchecked Sendable {
 
     /// True while something other than the program itself holds the terminal,
     /// for example a command the shell started.
-    public var hasForegroundJob: Bool {
-        guard isRunning, !lock.withLock({ closed }) else { return false }
+    public var hasForegroundJob: Bool { foregroundGroup != nil }
+
+    /// The name of the program in the foreground, such as `vim`, when it is
+    /// not the program started here (the shell).
+    public var foregroundJobName: String? {
+        guard let group = foregroundGroup else { return nil }
+        var name = [CChar](repeating: 0, count: 256)
+        guard proc_name(group, &name, UInt32(name.count)) > 0 else { return "a command" }
+        return String(cString: name)
+    }
+
+    private var foregroundGroup: pid_t? {
+        guard isRunning, !lock.withLock({ closed }) else { return nil }
         let group = tcgetpgrp(master)
-        return group > 0 && group != pid
+        return group > 0 && group != pid ? group : nil
     }
 
     /// The program's current working directory, asked from the kernel.

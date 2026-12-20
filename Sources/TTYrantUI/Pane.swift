@@ -19,6 +19,8 @@ protocol Pane: AnyObject {
     var currentDirectory: String? { get }
     /// True while closing the pane would cut something short, so the user is asked first.
     var isBusy: Bool { get }
+    /// What keeps it busy, in a few words for a question before closing.
+    var busyWith: String? { get }
     /// How saved state names the kind of pane, nil for a terminal: files
     /// written before there were other kinds say nothing.
     var savedKind: String? { get }
