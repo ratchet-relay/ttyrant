@@ -172,6 +172,8 @@ struct ApprovalList: View {
     let answer: (String, Bool) -> Void
     /// How many lines of a call to show.
     var lines = 2
+    /// How many more wait beyond `approvals`, shown beside the buttons.
+    var more = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -186,11 +188,32 @@ struct ApprovalList: View {
                             .buttonStyle(.borderedProminent)
                         Button("Deny") { answer(approval.id, false) }
                             .buttonStyle(.bordered)
+                        if more > 0, approval.id == approvals.last?.id {
+                            Text("+\(more) more")
+                                .foregroundStyle(Color(white: 0.5))
+                        }
                     }
                     .controlSize(.small)
                 }
             }
         }
+    }
+}
+
+/// Room for `lines` lines of text in the current font, whether or not the
+/// content fills it; content taller than that still gets its height.
+private struct Reserved<Content: View>: View {
+    let lines: Int
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Text(String(repeating: "\n", count: lines - 1) + " ")
+                .lineLimit(lines)
+                .hidden()
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -218,13 +241,6 @@ private struct AgentRow: View {
     let select: () -> Void
     var answer: (String, Bool) -> Void = { _, _ in }
     @State private var isHovered = false
-
-    private var detail: String? {
-        switch agent.state {
-        case .working, .blocked: agent.toolLine
-        case .done, .idle: agent.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -263,27 +279,28 @@ private struct AgentRow: View {
             }
             .lineLimit(1)
             .padding(.leading, 14)
-            if let git {
-                AgentGitLine(git: git)
-                    .padding(.leading, 14)
+            // Every row keeps room for all it can show, so rows do not
+            // grow and shrink under the pointer as the agents work.
+            Reserved(lines: 1) {
+                if let git { AgentGitLine(git: git) }
             }
-            if !agent.approvals.isEmpty {
-                ApprovalList(approvals: agent.approvals, answer: answer)
-                    .padding(.leading, 14)
-                    .padding(.top, 2)
-            } else if let detail, !detail.isEmpty {
-                Text(detail)
-                    .lineLimit(agent.state == .done ? 3 : 1)
-                    .truncationMode(agent.state == .done ? .tail : .middle)
-                    .foregroundStyle(Color(white: 0.6))
-                    .padding(.leading, 14)
+            .padding(.leading, 14)
+            // A denial takes the last of the three lines.
+            Reserved(lines: 3) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let first = agent.approvals.first {
+                        ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
+                    } else {
+                        preview(lines: agent.denied == nil ? 3 : 2)
+                    }
+                    if let denied = agent.denied, agent.approvals.isEmpty {
+                        Text("Denied \(denied)")
+                            .lineLimit(1)
+                            .foregroundStyle(Agent.State.blocked.color)
+                    }
+                }
             }
-            if let denied = agent.denied {
-                Text("Denied \(denied)")
-                    .lineLimit(1)
-                    .foregroundStyle(Agent.State.blocked.color)
-                    .padding(.leading, 14)
-            }
+            .padding(.leading, 14)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -299,6 +316,47 @@ private struct AgentRow: View {
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
+    }
+}
+
+extension AgentRow {
+    /// What the agent is at or left behind, in `lines` lines. The user's
+    /// own words are marked and dimmer, apart from the agent's.
+    @ViewBuilder
+    fileprivate func preview(lines: Int) -> some View {
+        switch agent.preview {
+        case .working(let tool, let prompt):
+            if let tool {
+                Text(tool)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(Color(white: 0.6))
+            }
+            if let prompt {
+                Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
+            }
+        case .message(let message):
+            Text(message)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: 0.6))
+        case .prompt(let prompt):
+            Self.asked(prompt, lines: lines)
+        case .tools(let tools):
+            Text(tools)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: 0.45))
+        case .nothing:
+            EmptyView()
+        }
+    }
+
+    private static func asked(_ prompt: String, lines: Int) -> some View {
+        Text("› \(prompt)")
+            .lineLimit(lines)
+            .truncationMode(.tail)
+            .foregroundStyle(Color(white: 0.45))
     }
 }
 
