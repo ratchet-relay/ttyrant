@@ -2,85 +2,407 @@ import DatabaseDriver
 import Foundation
 import UniformTypeIdentifiers
 
-/// A result written out as a file: CSV or JSON.
+/// The kinds of file an export writes.
 enum ResultExport: String, CaseIterable {
     case csv
     case json
+    case excel
 
     var title: String {
         switch self {
         case .csv: "CSV"
         case .json: "JSON"
+        case .excel: "Excel"
         }
     }
 
-    func text(_ result: QueryResult) -> String {
+    var fileExtension: String {
         switch self {
-        case .csv: Self.csv(result)
-        case .json: Self.json(result)
+        case .csv: "csv"
+        case .json: "json"
+        case .excel: "xlsx"
         }
     }
 
-    /// RFC 4180: a header line, CRLF between lines, fields quoted when they
-    /// hold a comma, a quote or a line break. NULL is an empty field.
-    static func csv(_ result: QueryResult) -> String {
-        func field(_ value: String?) -> String {
+    var contentType: UTType {
+        switch self {
+        case .csv: .commaSeparatedText
+        case .json: .json
+        case .excel: UTType(filenameExtension: "xlsx") ?? .data
+        }
+    }
+
+    /// The most rows a sheet holds, under its header row.
+    static let excelRowLimit = 1_048_575
+
+    // MARK: Values
+
+    /// One CSV line, RFC 4180: fields quoted when they hold a comma, a
+    /// quote or a line break; NULL is an empty field; CRLF after it.
+    static func csvLine(_ fields: [String?]) -> String {
+        fields.map { value -> String in
             guard let value else { return "" }
             guard value.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return value }
             return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        let lines = [result.columns.map { field($0.name) }] + result.rows.map { $0.map(field) }
-        return lines.map { $0.joined(separator: ",") }.joined(separator: "\r\n") + "\r\n"
+        }.joined(separator: ",") + "\r\n"
     }
 
-    /// An array of objects, one per row, keys in column order. Numbers,
-    /// booleans and JSON documents keep their kind; NULL is null; the rest
-    /// are strings. A repeated column name gets `_2`, `_3` after it.
-    static func json(_ result: QueryResult) -> String {
+    /// Keys for JSON objects: the column names, a repeated one with `_2`, `_3` after it.
+    static func jsonKeys(_ columns: [QueryResult.Column]) -> [String] {
         var seen: [String: Int] = [:]
-        let keys = result.columns.map { column -> String in
+        return columns.map { column in
             seen[column.name, default: 0] += 1
             let count = seen[column.name]!
-            return string(count == 1 ? column.name : "\(column.name)_\(count)")
+            return jsonString(count == 1 ? column.name : "\(column.name)_\(count)")
         }
-        let kinds = result.columns.map { CatalogIcon.valueKind($0.typeName) }
-        let types = result.columns.map { $0.typeName.lowercased() }
-        let objects = result.rows.map { row in
-            let fields = row.indices.filter { keys.indices.contains($0) }.map { index in
-                "    " + keys[index] + ": " + value(row[index], kind: kinds[index], type: types[index])
-            }
-            return fields.isEmpty ? "  {}" : "  {\n" + fields.joined(separator: ",\n") + "\n  }"
-        }
-        return objects.isEmpty ? "[]\n" : "[\n" + objects.joined(separator: ",\n") + "\n]\n"
     }
 
-    private static func value(_ value: String?, kind: CatalogIcon.ValueKind, type: String) -> String {
+    /// One row as a JSON object, keys in column order. Numbers, booleans
+    /// and JSON documents keep their kind; NULL is null; the rest are strings.
+    static func jsonObject(_ row: [String?], keys: [String], columns: [QueryResult.Column]) -> String {
+        let fields = row.indices.filter { keys.indices.contains($0) }.map { index in
+            "    " + keys[index] + ": " + jsonValue(row[index], type: columns[index].typeName)
+        }
+        return fields.isEmpty ? "  {}" : "  {\n" + fields.joined(separator: ",\n") + "\n  }"
+    }
+
+    private static func jsonValue(_ value: String?, type: String) -> String {
         guard let value else { return "null" }
-        switch kind {
-        case .number where isJSONNumber(value):
-            return value
-        case .boolean where ["t", "true"].contains(value.lowercased()):
-            return "true"
-        case .boolean where ["f", "false"].contains(value.lowercased()):
-            return "false"
-        case .document where !type.contains("xml") && isJSON(value):
-            return value
-        default:
-            return string(value)
+        switch CatalogIcon.valueKind(type) {
+        case .number where isNumber(value): return value
+        case .boolean: return boolean(value).map { $0 ? "true" : "false" } ?? jsonString(value)
+        case .document where !type.lowercased().contains("xml") && isJSON(value): return value
+        default: return jsonString(value)
         }
     }
 
-    private static func isJSONNumber(_ text: String) -> Bool {
+    /// One sheet row, header cells in bold. Numbers and booleans are cells
+    /// of their kind, the rest text, cut at the 32,767 characters a cell holds.
+    static func xlsxRow(_ row: [String?], columns: [QueryResult.Column], isHeader: Bool = false) -> String {
+        var out = "<row>"
+        for (index, value) in row.enumerated() {
+            guard let value else {
+                out += "<c/>"
+                continue
+            }
+            let type = isHeader || !columns.indices.contains(index) ? "" : columns[index].typeName
+            switch CatalogIcon.valueKind(type) {
+            case .number where isNumber(value):
+                out += "<c><v>\(value)</v></c>"
+            case .boolean where boolean(value) != nil:
+                out += "<c t=\"b\"><v>\(boolean(value)! ? 1 : 0)</v></c>"
+            default:
+                let text = xmlText(String(value.prefix(32_767)))
+                out += "<c t=\"inlineStr\"\(isHeader ? " s=\"1\"" : "")><is><t xml:space=\"preserve\">\(text)</t></is></c>"
+            }
+        }
+        return out + "</row>"
+    }
+
+    static func isNumber(_ text: String) -> Bool {
         text.range(of: #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#, options: .regularExpression) != nil
+    }
+
+    private static func boolean(_ text: String) -> Bool? {
+        switch text.lowercased() {
+        case "t", "true": true
+        case "f", "false": false
+        default: nil
+        }
     }
 
     private static func isJSON(_ text: String) -> Bool {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)) != nil
     }
 
-    private static func string(_ text: String) -> String {
+    static func jsonString(_ text: String) -> String {
         let data = (try? JSONEncoder().encode(text)) ?? Data("\"\"".utf8)
         return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+    }
+
+    /// Text for XML: markup escaped, and characters XML cannot hold left out.
+    static func xmlText(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.utf8.count)
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            case "\t", "\n", "\r": out.unicodeScalars.append(scalar)
+            default:
+                if scalar.value < 0x20 || scalar.value == 0xFFFE || scalar.value == 0xFFFF { continue }
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+}
+
+/// Writes an export to a file as its rows arrive. The rows go to a hidden
+/// file beside the one asked for, which takes its place only once all are
+/// written, so a stopped or failed export leaves nothing behind.
+final class ExportWriter {
+    let format: ResultExport
+    let destination: URL
+    private(set) var rowsWritten = 0
+    private let partial: URL
+    private var handle: FileHandle?
+    private var columns: [QueryResult.Column]?
+    private var keys: [String] = []
+    private var crc = CRC32()
+    private var size: UInt64 = 0
+
+    init(format: ResultExport, to destination: URL) throws {
+        self.format = format
+        self.destination = destination
+        partial = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString.prefix(8)).partial")
+        guard FileManager.default.createFile(atPath: partial.path, contents: nil) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: destination.path])
+        }
+        handle = try FileHandle(forWritingTo: partial)
+    }
+
+    deinit { discard() }
+
+    /// Writes rows, and the header before the first of them.
+    func write(columns: [QueryResult.Column], rows: [[String?]]) throws {
+        var text = ""
+        if self.columns == nil {
+            self.columns = columns
+            keys = ResultExport.jsonKeys(columns)
+            switch format {
+            case .csv: text = ResultExport.csvLine(columns.map(\.name))
+            case .json: text = "["
+            case .excel: text = XLSX.sheetStart + ResultExport.xlsxRow(columns.map(\.name), columns: columns, isHeader: true)
+            }
+        }
+        if format == .excel, rowsWritten + rows.count > ResultExport.excelRowLimit {
+            throw ExportFailure(
+                message: "An Excel sheet holds at most \(ResultExport.excelRowLimit.formatted()) rows. Set a row limit, or export as CSV.")
+        }
+        for row in rows {
+            switch format {
+            case .csv: text += ResultExport.csvLine(row)
+            case .json: text += (rowsWritten == 0 ? "\n" : ",\n") + ResultExport.jsonObject(row, keys: keys, columns: columns)
+            case .excel: text += ResultExport.xlsxRow(row, columns: columns)
+            }
+            rowsWritten += 1
+        }
+        try append(text)
+    }
+
+    /// Ends the file and puts it where it was asked for, replacing what was there.
+    func finish() throws {
+        if columns == nil { try write(columns: [], rows: []) }
+        switch format {
+        case .csv: break
+        case .json: try append(rowsWritten == 0 ? "]\n" : "\n]\n")
+        case .excel: try append(XLSX.sheetEnd)
+        }
+        try handle?.close()
+        handle = nil
+        if format == .excel {
+            let package = partial.appendingPathExtension("zip")
+            try XLSX.package(sheet: partial, crc: crc.value, size: size, to: package)
+            try FileManager.default.removeItem(at: partial)
+            try FileManager.default.moveItem(at: package, to: partial)
+        }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: partial)
+        } else {
+            try FileManager.default.moveItem(at: partial, to: destination)
+        }
+    }
+
+    /// Leaves nothing behind: for a stopped or failed export.
+    func discard() {
+        try? handle?.close()
+        handle = nil
+        try? FileManager.default.removeItem(at: partial)
+        try? FileManager.default.removeItem(at: partial.appendingPathExtension("zip"))
+    }
+
+    private func append(_ text: String) throws {
+        guard let handle, !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        if format == .excel {
+            crc.update(data)
+            size += UInt64(data.count)
+        }
+        try handle.write(contentsOf: data)
+    }
+}
+
+struct ExportFailure: LocalizedError {
+    var message: String
+    var errorDescription: String? { message }
+}
+
+/// The least an .xlsx file needs: one sheet, a bold style for its header,
+/// in a zip whose entries are stored, not compressed.
+enum XLSX {
+    static let sheetStart = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\
+        <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>\
+        </sheetView></sheetViews><sheetData>
+        """
+    static let sheetEnd = "</sheetData></worksheet>"
+
+    private static let parts: [(String, String)] = [
+        ("[Content_Types].xml", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\
+            <Default Extension="xml" ContentType="application/xml"/>\
+            <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>\
+            <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>\
+            <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>\
+            </Types>
+            """),
+        ("_rels/.rels", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>\
+            </Relationships>
+            """),
+        ("xl/workbook.xml", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" \
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">\
+            <sheets><sheet name="Results" sheetId="1" r:id="rId1"/></sheets></workbook>
+            """),
+        ("xl/_rels/workbook.xml.rels", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>\
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>\
+            </Relationships>
+            """),
+        ("xl/styles.xml", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\
+            <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>\
+            <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>\
+            <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\
+            <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>\
+            <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>\
+            <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>\
+            <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>\
+            </styleSheet>
+            """),
+    ]
+
+    /// Zips the parts and the sheet, whose CRC and size were counted as it was written.
+    static func package(sheet: URL, crc sheetCRC: UInt32, size sheetSize: UInt64, to url: URL) throws {
+        guard sheetSize < UInt64(UInt32.max) else {
+            throw ExportFailure(message: "The sheet is over 4 GB, more than this Excel writer can pack. Export as CSV.")
+        }
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        let out = try FileHandle(forWritingTo: url)
+        defer { try? out.close() }
+        var central = Data()
+        var offset: UInt32 = 0
+        var count: UInt16 = 0
+
+        func entry(_ name: String, crc: UInt32, size: UInt32, body: () throws -> Void) throws {
+            let nameData = Data(name.utf8)
+            var local = Data()
+            local.append(le32: 0x0403_4B50)
+            local.append(entryFields(crc: crc, size: size, nameLength: nameData.count))
+            local.append(le16: 0)  // extra field length
+            local.append(nameData)
+            try out.write(contentsOf: local)
+            try body()
+
+            central.append(le32: 0x0201_4B50)
+            central.append(le16: 20)  // made by
+            central.append(entryFields(crc: crc, size: size, nameLength: nameData.count))
+            central.append(le16: 0)  // extra
+            central.append(le16: 0)  // comment
+            central.append(le16: 0)  // disk
+            central.append(le16: 0)  // internal attributes
+            central.append(le32: 0)  // external attributes
+            central.append(le32: offset)
+            central.append(nameData)
+            offset += UInt32(local.count) + size
+            count += 1
+        }
+
+        for (name, text) in parts {
+            let data = Data(text.utf8)
+            var crc = CRC32()
+            crc.update(data)
+            try entry(name, crc: crc.value, size: UInt32(data.count)) { try out.write(contentsOf: data) }
+        }
+        try entry("xl/worksheets/sheet1.xml", crc: sheetCRC, size: UInt32(sheetSize)) {
+            let input = try FileHandle(forReadingFrom: sheet)
+            defer { try? input.close() }
+            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty { try out.write(contentsOf: chunk) }
+        }
+        guard UInt64(offset) + UInt64(central.count) < UInt64(UInt32.max) else {
+            throw ExportFailure(message: "The workbook is over 4 GB, more than this Excel writer can pack. Export as CSV.")
+        }
+        var end = Data()
+        end.append(le32: 0x0605_4B50)
+        end.append(le16: 0)
+        end.append(le16: 0)
+        end.append(le16: count)
+        end.append(le16: count)
+        end.append(le32: UInt32(central.count))
+        end.append(le32: offset)
+        end.append(le16: 0)
+        try out.write(contentsOf: central + end)
+    }
+
+    /// From "version needed" to the name's length: the same in the local and central headers.
+    private static func entryFields(crc: UInt32, size: UInt32, nameLength: Int) -> Data {
+        var data = Data()
+        data.append(le16: 20)  // version needed
+        data.append(le16: 0x0800)  // names in UTF-8
+        data.append(le16: 0)  // stored
+        data.append(le16: 0)  // time
+        data.append(le16: 0x21)  // 1980-01-01
+        data.append(le32: crc)
+        data.append(le32: size)
+        data.append(le32: size)
+        data.append(le16: UInt16(nameLength))
+        return data
+    }
+}
+
+/// The zip checksum, fed in pieces.
+struct CRC32 {
+    private static let table: [UInt32] = (0..<256).map { index in
+        var value = UInt32(index)
+        for _ in 0..<8 { value = value & 1 == 1 ? 0xEDB8_8320 ^ (value >> 1) : value >> 1 }
+        return value
+    }
+    private var state: UInt32 = 0xFFFF_FFFF
+
+    var value: UInt32 { state ^ 0xFFFF_FFFF }
+
+    mutating func update(_ data: Data) {
+        var state = self.state
+        data.withUnsafeBytes { bytes in
+            for byte in bytes { state = Self.table[Int((state ^ UInt32(byte)) & 0xFF)] ^ (state >> 8) }
+        }
+        self.state = state
+    }
+}
+
+extension Data {
+    fileprivate mutating func append(le16 value: UInt16) {
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
+    }
+
+    fileprivate mutating func append(le32 value: UInt32) {
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }
 }
 
@@ -135,14 +457,5 @@ extension QueryText {
             }
         }
         return out
-    }
-}
-
-extension ResultExport {
-    var contentType: UTType {
-        switch self {
-        case .csv: .commaSeparatedText
-        case .json: .json
-        }
     }
 }

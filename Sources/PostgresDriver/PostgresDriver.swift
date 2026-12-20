@@ -259,6 +259,40 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         return try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
     }
 
+    /// Through a cursor in a read-only transaction: the query runs once,
+    /// on one snapshot, and the server keeps its rows until they are asked for.
+    func fetch(
+        _ sql: String, batchSize: Int, limit: Int?,
+        handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
+    ) async throws {
+        try await withTaskCancellationHandler {
+            _ = try await onQueue { try self.runBlocking("begin read only", rowLimit: 0) }
+            do {
+                _ = try await onQueue {
+                    try self.runBlocking("declare ttyrant_export no scroll cursor for \n\(sql)\n", rowLimit: 0)
+                }
+                var handed = 0
+                while true {
+                    try Task.checkCancellation()
+                    let count = min(batchSize, (limit ?? .max) - handed)
+                    guard count > 0 else { break }
+                    let page = try await onQueue {
+                        try self.runBlocking("fetch forward \(count) from ttyrant_export", rowLimit: .max).first
+                    }
+                    guard let page else { break }
+                    handed += page.rows.count
+                    guard try await handle(page.columns, page.rows), page.rows.count == count else { break }
+                }
+            } catch {
+                _ = try? await onQueue { try self.runBlocking("rollback", rowLimit: 0) }
+                throw error
+            }
+            _ = try await onQueue { try self.runBlocking("rollback", rowLimit: 0) }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
     // MARK: On the queue
 
     private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {

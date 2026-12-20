@@ -1,30 +1,43 @@
 import DatabaseDriver
+import Foundation
 import Testing
 @testable import TTYrantUI
 
 @MainActor struct ResultExportTests {
-    let result = QueryResult(
-        columns: [
-            .init(name: "id", typeName: "int4"), .init(name: "note", typeName: "text"),
-            .init(name: "ok", typeName: "bool"), .init(name: "doc", typeName: "jsonb"), .init(name: "id", typeName: "numeric"),
-        ],
-        rows: [
-            ["1", "plain", "t", #"{"b": 1, "a": [true, null]}"#, "1.50"],
-            ["-2", "a, \"quoted\"\nline", "f", nil, "NaN"],
-        ])
+    let columns: [QueryResult.Column] = [
+        .init(name: "id", typeName: "int4"), .init(name: "note", typeName: "text"),
+        .init(name: "ok", typeName: "bool"), .init(name: "doc", typeName: "jsonb"), .init(name: "id", typeName: "numeric"),
+    ]
+    let rows: [[String?]] = [
+        ["1", "plain", "t", #"{"b": 1, "a": [true, null]}"#, "1.50"],
+        ["-2", "a, \"quoted\"\nline <&>", "f", nil, "NaN"],
+    ]
 
-    @Test func writesCSVQuotingOnlyWhatNeedsIt() {
-        #expect(ResultExport.csv(result) == """
+    private func export(_ format: ResultExport, batches: [[[String?]]]) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("out.\(format.fileExtension)")
+        let writer = try ExportWriter(format: format, to: url)
+        for batch in batches { try writer.write(columns: columns, rows: batch) }
+        try writer.finish()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["out.\(format.fileExtension)"])
+        return url
+    }
+
+    @Test func writesCSVQuotingOnlyWhatNeedsIt() throws {
+        let url = try export(.csv, batches: [[rows[0]], [rows[1]]])
+        #expect(try String(contentsOf: url, encoding: .utf8) == """
             id,note,ok,doc,id\r
             1,plain,t,"{""b"": 1, ""a"": [true, null]}",1.50\r
             -2,"a, ""quoted""
-            line",f,,NaN\r
+            line <&>",f,,NaN\r
 
             """)
     }
 
-    @Test func writesJSONKeepingKindsAndColumnOrder() {
-        #expect(ResultExport.json(result) == """
+    @Test func writesJSONKeepingKindsAndColumnOrder() throws {
+        let url = try export(.json, batches: [[rows[0]], [rows[1]]])
+        #expect(try String(contentsOf: url, encoding: .utf8) == """
             [
               {
                 "id": 1,
@@ -35,7 +48,7 @@ import Testing
               },
               {
                 "id": -2,
-                "note": "a, \\"quoted\\"\\nline",
+                "note": "a, \\"quoted\\"\\nline <&>",
                 "ok": false,
                 "doc": null,
                 "id_2": "NaN"
@@ -43,7 +56,59 @@ import Testing
             ]
 
             """)
-        #expect(ResultExport.json(QueryResult(columns: result.columns, rows: [])) == "[]\n")
+        #expect(try String(contentsOf: try export(.json, batches: []), encoding: .utf8) == "[]\n")
+    }
+
+    @Test func writesAnExcelSheetThatUnzips() throws {
+        let url = try export(.excel, batches: [rows])
+        let folder = url.deletingLastPathComponent().appendingPathComponent("unzipped")
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-q", url.path, "-d", folder.path]
+        try unzip.run()
+        unzip.waitUntilExit()
+        #expect(unzip.terminationStatus == 0)
+        let sheet = try String(contentsOf: folder.appendingPathComponent("xl/worksheets/sheet1.xml"), encoding: .utf8)
+        #expect(sheet.hasPrefix(XLSX.sheetStart))
+        #expect(sheet.contains(#"<row><c><v>1</v></c><c t="inlineStr"><is><t xml:space="preserve">plain</t></is></c><c t="b"><v>1</v></c>"#))
+        #expect(sheet.contains("line &lt;&amp;&gt;"))
+        #expect(sheet.contains(#"<c/><c t="inlineStr"><is><t xml:space="preserve">NaN</t></is></c></row>"#))
+        for part in ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml"] {
+            let data = try Data(contentsOf: folder.appendingPathComponent(part))
+            #expect(XMLParser(data: data).parse(), "\(part) is not well formed")
+        }
+        #expect(XMLParser(data: Data(sheet.utf8)).parse())
+    }
+
+    @Test func aStoppedExportLeavesNothing() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let writer = try ExportWriter(format: .csv, to: folder.appendingPathComponent("out.csv"))
+        try writer.write(columns: columns, rows: rows)
+        writer.discard()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    @Test func checksumsLikeZip() {
+        var crc = CRC32()
+        crc.update(Data("123456789".utf8))
+        #expect(crc.value == 0xCBF4_3926)
+    }
+
+    @Test func findsTheLimitAndOffsetTheQueryEndsIn() {
+        let dialect = SQLDialect.postgres
+        let query = QueryText.exportQuery("select * from t\nwhere a = 'limit 5'\nLIMIT 100 offset 20 ; -- done\n", dialect: dialect)
+        #expect(query.sql == "select * from t\nwhere a = 'limit 5'\nLIMIT 100 offset 20")
+        #expect(query.withoutLimit == "select * from t\nwhere a = 'limit 5'")
+        #expect(query.limitClause == "LIMIT 100 offset 20")
+        #expect(!query.hasSeveralStatements)
+
+        #expect(QueryText.exportQuery("select * from t offset 5", dialect: dialect).limitClause == "offset 5")
+        #expect(QueryText.exportQuery("select * from (select 1 limit 5) s", dialect: dialect).limitClause == nil)
+        #expect(QueryText.exportQuery("select 1 -- limit 5", dialect: dialect).limitClause == nil)
+        #expect(QueryText.exportQuery("select 1 as climit", dialect: dialect).limitClause == nil)
+        #expect(QueryText.exportQuery("select 1; select 2;", dialect: dialect).hasSeveralStatements)
+        #expect(!QueryText.exportQuery("select ';' as semi;", dialect: dialect).hasSeveralStatements)
     }
 
     @Test func laysOutJSONInItsOwnOrder() {

@@ -40,6 +40,9 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
+    /// The SQL whose results are shown, for an export to run again.
+    private var shownSQL: String?
+    private var exportSheet: NSWindow?
 
     private(set) var title = "Query"
     var onTitleChange: (() -> Void)?
@@ -244,9 +247,11 @@ final class QueryPane: NSObject, Pane {
         let start = clock.now
         do {
             let results = try await connection.run(sql, rowLimit: Self.rowLimit)
+            shownSQL = sql
             show(results, elapsed: clock.now - start)
         } catch {
             elapsed = clock.now - start
+            shownSQL = sql
             show(error, sql: sql, offset: offset)
         }
         if let savedConnectionID {
@@ -255,14 +260,8 @@ final class QueryPane: NSObject, Pane {
         }
     }
 
-    func cancel() {
-        guard querying else { return NSSound.beep() }
-        connection?.cancel()
-    }
-
-    /// The open connection, or a new one when there is none or the
-    /// connection line has changed since.
-    private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
+    /// What the tab connects with, and a key that changes when that does.
+    private func connectionSettings(_ driver: any DatabaseDriver) throws -> (ConnectionSettings, String) {
         let target = connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var settings = ConnectionSettings()
         settings["url"] = target
@@ -275,6 +274,38 @@ final class QueryPane: NSObject, Pane {
         }
         // Editing a saved connection changes what this tab connects with.
         let key = savedConnectionID.map { "\($0) \(settings.values.sorted { $0.key < $1.key })" } ?? target
+        return (settings, key)
+    }
+
+    /// Puts up the export wizard for the query whose results are shown.
+    private func showExportWizard() {
+        guard exportSheet == nil, let window = view.window, let driver, let shownSQL else { return NSSound.beep() }
+        let model = ExportWizardModel(
+            query: QueryText.exportQuery(shownSQL, dialect: driver.dialect),
+            source: connection?.summary ?? title, name: title,
+            connect: { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await driver.connect(try connectionSettings(driver).0)
+            })
+        let sheet = ExportWizard.window(model)
+        exportSheet = sheet
+        model.onClose = { [weak self, weak window] in
+            guard let self, let sheet = exportSheet else { return }
+            window?.endSheet(sheet)
+            exportSheet = nil
+        }
+        window.beginSheet(sheet)
+    }
+
+    func cancel() {
+        guard querying else { return NSSound.beep() }
+        connection?.cancel()
+    }
+
+    /// The open connection, or a new one when there is none or the
+    /// connection line has changed since.
+    private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
+        let (settings, key) = try connectionSettings(driver)
         if let connection, connectedTo == key { return connection }
         dropConnection()
         sayStatus("Connecting…")
@@ -447,7 +478,7 @@ final class QueryPane: NSObject, Pane {
         exportButton.action = #selector(ResultGrid.exportResults)
         exportButton.isHidden = true
         exportButton.setContentHuggingPriority(.required, for: .horizontal)
-        grid.exportName = { [weak self] in self?.title ?? "Results" }
+        grid.onExport = { [weak self] in self?.showExportWizard() }
         grid.onResultChange = { [weak self] shown in
             guard let self, exportButton.isHidden == shown else { return }
             exportButton.isHidden = !shown
@@ -670,8 +701,8 @@ final class QueryTextView: NSTextView {
 @MainActor
 final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     let scrollView = NSScrollView()
-    /// The file name an export suggests, without its extension.
-    var exportName: () -> String = { "Results" }
+    /// Export Results was asked for.
+    var onExport: (() -> Void)?
     /// The grid now shows a result with columns, or no longer does.
     var onResultChange: ((Bool) -> Void)?
     private var popover: NSPopover?
@@ -836,48 +867,11 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     // MARK: Export
 
-    /// Saves the result shown, as CSV or JSON, picked in the save panel.
+    /// Opens the export wizard, which the pane puts up.
     @objc func exportResults() {
-        guard let result, !result.columns.isEmpty else { return NSSound.beep() }
-        let panel = NSSavePanel()
-        var format = ResultExport(rawValue: UserDefaults.standard.string(forKey: Self.formatKey) ?? "") ?? .csv
-        let picker = NSPopUpButton()
-        picker.addItems(withTitles: ResultExport.allCases.map(\.title))
-        picker.selectItem(at: ResultExport.allCases.firstIndex(of: format) ?? 0)
-        let choice = FormatChoice { index in
-            format = ResultExport.allCases[index]
-            panel.allowedContentTypes = [format.contentType]
-        }
-        picker.target = choice
-        picker.action = #selector(FormatChoice.picked(_:))
-        let label = NSTextField(labelWithString: "Format:")
-        let rows = result.rows.count
-        let note = NSTextField(labelWithString: result.isCutShort ? "The \(rows) rows fetched, not the whole result." : "\(rows) rows.")
-        note.textColor = .secondaryLabelColor
-        let accessory = NSStackView(views: [label, picker, note])
-        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        panel.accessoryView = accessory
-        panel.allowedContentTypes = [format.contentType]
-        panel.nameFieldStringValue = exportName()
-        panel.canCreateDirectories = true
-        let save: (NSApplication.ModalResponse) -> Void = { response in
-            _ = choice
-            guard response == .OK, let url = panel.url else { return }
-            UserDefaults.standard.set(format.rawValue, forKey: Self.formatKey)
-            do {
-                try Data(format.text(result).utf8).write(to: url, options: .atomic)
-            } catch {
-                NSAlert(error: error).runModal()
-            }
-        }
-        if let window = scrollView.window {
-            panel.beginSheetModal(for: window, completionHandler: save)
-        } else {
-            save(panel.runModal())
-        }
+        guard result.map({ !$0.columns.isEmpty }) == true, let onExport else { return NSSound.beep() }
+        onExport()
     }
-
-    private static let formatKey = "ResultExportFormat"
 
     func numberOfRows(in tableView: NSTableView) -> Int { result?.rows.count ?? 0 }
 
@@ -918,13 +912,6 @@ private final class InsetView: NSView {
         super.layout()
         subviews.first?.frame = bounds.insetBy(dx: inset, dy: inset)
     }
-}
-
-/// The save panel's format menu, which has no closure of its own to call.
-private final class FormatChoice: NSObject {
-    let onPick: (Int) -> Void
-    init(_ onPick: @escaping (Int) -> Void) { self.onPick = onPick }
-    @objc func picked(_ sender: NSPopUpButton) { onPick(sender.indexOfSelectedItem) }
 }
 
 /// One cell of the result grid: a single line of text, inset evenly on every side.

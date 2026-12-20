@@ -198,3 +198,46 @@ extension QueryText {
         return "select * from \(name) limit 100;"
     }
 }
+
+/// A query as an export runs it: one statement, without its closing
+/// semicolon, and the LIMIT and OFFSET it ends in, if any, apart.
+struct ExportQuery: Equatable {
+    /// The query without its closing semicolons and what follows them.
+    var sql: String
+    /// The query without its LIMIT and OFFSET; `sql` when it has none.
+    var withoutLimit: String
+    /// `limit 100 offset 20` as written, or nil.
+    var limitClause: String?
+    /// More than one statement: an export runs one.
+    var hasSeveralStatements: Bool
+}
+
+extension QueryText {
+    static func exportQuery(_ sql: String, dialect: SQLDialect) -> ExportQuery {
+        let original = sql as NSString
+        // Strings, comments and quoted names blanked, so what is left is the query's own words.
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: sql, dialect: dialect)
+        where [.string, .comment, .quotedIdentifier].contains(token.kind) {
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) { units[index] = 0x20 }
+        }
+        let blank = String(decoding: units, as: UTF16.self) as NSString
+        // The end of the last statement: past trailing space and semicolons.
+        var end = blank.length
+        while end > 0 {
+            let unit = blank.character(at: end - 1)
+            guard unit == 0x3B || (Character(UnicodeScalar(unit) ?? " ")).isWhitespace else { break }
+            end -= 1
+        }
+        let hasSeveral = blank.substring(to: end).contains(";")
+        let body = original.substring(to: end)
+        let pattern = #"(?i)(?:^|\s)((?:limit\s+(?:\d+|all)(?:\s+offset\s+\d+(?:\s+rows?)?)?|offset\s+\d+(?:\s+rows?)?(?:\s+limit\s+(?:\d+|all))?))$"#
+        let regex = try! NSRegularExpression(pattern: pattern)
+        guard !hasSeveral, let match = regex.firstMatch(in: blank.substring(to: end), range: NSRange(location: 0, length: end)) else {
+            return ExportQuery(sql: body, withoutLimit: body, limitClause: nil, hasSeveralStatements: hasSeveral)
+        }
+        let clause = match.range(at: 1)
+        let without = original.substring(to: clause.location).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ExportQuery(sql: body, withoutLimit: without, limitClause: original.substring(with: clause), hasSeveralStatements: false)
+    }
+}
