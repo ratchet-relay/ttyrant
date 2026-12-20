@@ -55,5 +55,11 @@ jobs:
       - name: Build the Release app
         run: |
           xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
-            -derivedDataPath .build/xcode -quiet build
+            -destination 'generic/platform=macOS' -derivedDataPath .build/xcode -quiet build
           test -d .build/xcode/Build/Products/Release/TTYrant.app
+
+      - name: Check the app runs on Apple silicon and Intel, under the hardened runtime
+        run: |
+          binary=.build/xcode/Build/Products/Release/TTYrant.app/Contents/MacOS/TTYrant
+          lipo "$binary" -verify_arch arm64 x86_64
+          codesign -dv "$binary" 2>&1 | grep 'flags=.*runtime'

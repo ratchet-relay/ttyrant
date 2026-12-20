@@ -14,8 +14,20 @@ if ps -axo comm | grep -qx "$app/Contents/MacOS/TTYrant"; then
     exit 1
 fi
 
+# Signed with the Developer ID when there is one, so the Keychain knows the app from one
+# build to the next and stops asking for its passwords after each install. Not notarized:
+# that is Tools/release.sh, for a copy to give to someone else.
+identity=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
+set -- CODE_SIGN_IDENTITY=-
+if [ -n "$identity" ]; then
+    set -- CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" \
+        DEVELOPMENT_TEAM="$(printf '%s\n' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
+fi
+
+# The generic destination builds for Apple silicon and Intel; without it, only for this Mac.
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
-    -derivedDataPath .build/xcode build | grep -E "error:|warning: unable|BUILD" || true
+    -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \
+    | grep -E "error:|warning: unable|BUILD" || true
 [ -d "$built" ] || { echo "No build at $built" >&2; exit 1; }
 
 rm -rf "$app"

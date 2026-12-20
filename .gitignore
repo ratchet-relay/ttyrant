@@ -5,3 +5,4 @@ xcuserdata/
 *.xcuserstate
 .DS_Store
 spikes/*/state/
+dist/
