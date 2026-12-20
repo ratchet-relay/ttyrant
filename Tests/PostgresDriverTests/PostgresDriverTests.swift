@@ -206,8 +206,11 @@ struct PostgresDriverTests {
                 CatalogNode(name: "placed", kind: "column", detail: "timestamp with time zone"),
                 CatalogNode(name: "note", kind: "column", detail: "character varying(40)"),
             ])
-        // The server's own schemas are left out.
-        #expect(!catalog.contains { $0.name.hasPrefix("pg_") || $0.name == "information_schema" })
+        // The server's own schemas are read too, and known for what they are.
+        #expect(catalog.contains { $0.name == "pg_catalog" })
+        #expect(PostgresDriver().isSystemSchema("pg_catalog"))
+        #expect(PostgresDriver().isSystemSchema("information_schema"))
+        #expect(!PostgresDriver().isSystemSchema("shop"))
         await connection.close()
     }
 

@@ -15,6 +15,28 @@ final class ConnectionsPanelModel {
     var selected: String?
     /// Open rows, by path: a connection's id, then names below it joined by `/`.
     var expanded: Set<String> = []
+    /// Whether a database's system schemas are listed.
+    var showsSystemSchemas = false
+    /// Whether turning a connection on opens the database it is on.
+    var opensCurrentDatabase = false
+    /// Connections turned on from the panel whose own database is still to
+    /// be opened, once it is listed.
+    @ObservationIgnored private var toOpen: Set<String> = []
+
+    /// What of a catalog is listed: all of it, or what is not the server's own.
+    func listed(_ catalog: [CatalogNode], on id: String) -> [CatalogNode] {
+        guard !showsSystemSchemas, let saved = store.saved.connection(id), let driver = store.driver(of: saved) else {
+            return catalog
+        }
+        return catalog.filter { !driver.isSystemSchema($0.name) }
+    }
+
+    /// The connection's own database has been listed: opened if the
+    /// settings ask for it, once per turning on.
+    func listedCurrent(_ id: String, _ database: String) {
+        guard toOpen.remove(id) != nil, opensCurrentDatabase else { return }
+        openDatabase(id, database)
+    }
 
     @ObservationIgnored var onNew: () -> Void = {}
     @ObservationIgnored var onEdit: (String) -> Void = { _ in }
@@ -35,6 +57,7 @@ final class ConnectionsPanelModel {
         selected = id
         switch store.state(id) {
         case .disconnected, .failed:
+            toOpen.insert(id)
             store.connect(id)
         case .connecting, .connected:
             break
@@ -324,11 +347,14 @@ private struct ConnectionContents: View {
             }
             .padding(.leading, indent(1))
             .padding(.vertical, 4)
-        case .connected(_, let databases, _):
+        case .connected(_, let databases, let current):
             if let databases {
                 ForEach(Keyed.under(connection.id, databases, name: { $0 })) { keyed in
                     let database = keyed.value
                     DatabaseRow(model: model, connection: connection.id, database: database)
+                        .onAppear {
+                            if database == current { model.listedCurrent(connection.id, database) }
+                        }
                 }
             } else {
                 CatalogContents(model: model, connection: connection.id, database: nil, depth: 1)
@@ -342,7 +368,6 @@ private struct DatabaseRow: View {
     let model: ConnectionsPanelModel
     let connection: String
     let database: String
-    /// The one the connection is on, opened to start with.
     @State private var isHovered = false
 
     private var path: String { "\(connection)/\(database)" }
@@ -426,7 +451,8 @@ private struct CatalogContents: View {
             }
             .padding(.leading, indent(depth))
             .padding(.vertical, 4)
-        case .loaded(let catalog)?:
+        case .loaded(let all)?:
+            let catalog = model.listed(all, on: connection)
             if catalog.isEmpty {
                 Text("Nothing here")
                     .foregroundStyle(Color.ink(0.5))

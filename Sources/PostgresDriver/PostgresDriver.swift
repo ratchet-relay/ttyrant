@@ -13,6 +13,10 @@ public struct PostgresDriver: DatabaseDriver {
     public var id: String { "postgres" }
     public var name: String { "PostgreSQL" }
 
+    public func isSystemSchema(_ name: String) -> Bool {
+        name == "information_schema" || name.hasPrefix("pg_")
+    }
+
     public var connectionFields: [ConnectionField] {
         [
             // `connect` also takes a `url` setting, a URL or a `key=value`
@@ -191,7 +195,6 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             left join pg_catalog.pg_class c
               on c.relnamespace = n.oid and c.relkind in ('r', 'p', 'v', 'm', 'f')
             left join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-            where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
             order by n.nspname, c.relname, a.attnum
             """
         let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }

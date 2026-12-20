@@ -24,6 +24,41 @@ public struct Appearance: Equatable, Sendable {
     public static let defaultDiffFontFamily = "Monaco"
     public static let defaultDiffFontSize = 12.0
     public static let diffFontSizeRange = 8.0...24.0
+    /// Whether a long line in the Diff panel wraps, or runs on to be
+    /// scrolled to.
+    public var diffWraps = true
+    /// The unchanged lines shown around each change.
+    public var diffContextLines = Appearance.defaultDiffContextLines
+    public static let defaultDiffContextLines = 3
+    public static let diffContextLinesRange = 0...20
+    /// Whether changes only to whitespace are left out of a diff.
+    public var diffIgnoresWhitespace = false
+    /// Whether code in a language the app knows is colored.
+    public var diffColorsSyntax = true
+
+    /// Whether the Git panel lists files git does not track.
+    public var gitShowsUntracked = true
+    /// Whether discarding changes asks first.
+    public var gitConfirmsDiscard = true
+    /// Whether the commit box says when a line of the message runs long.
+    public var gitMessageGuide = false
+    /// The lengths the commit box holds a message's lines to.
+    public static let commitSubjectLength = 50
+    public static let commitBodyLength = 72
+
+    /// How many lines of what an agent is doing its row in the Agents
+    /// panel shows.
+    public var agentActivityLines = Appearance.defaultAgentActivityLines
+    public static let defaultAgentActivityLines = 3
+    public static let agentActivityLinesRange = 1...5
+
+    /// Whether the Workspaces panel shows the line under each workspace's title.
+    public var workspaceSummary = true
+
+    /// Whether the Connections panel lists a database's system schemas.
+    public var connectionsShowSystemSchemas = false
+    /// Whether turning a connection on opens the database it is on.
+    public var connectionsOpenCurrentDatabase = false
     /// The context use, in percent, from which an agent is marked as due a
     /// `/clear`. Zero never marks one.
     public var agentClearPercent = Appearance.defaultAgentClearPercent
@@ -139,11 +174,16 @@ public struct Appearance: Equatable, Sendable {
             problems.append("The config file is not a JSON object; using the defaults.")
             return
         }
-        if let agents = object["agents"] as? [String: Any], let percent = agents["clearAt"] as? Double {
-            if percent == 0 || Self.agentClearPercentRange.contains(percent) {
-                agentClearPercent = percent
-            } else {
-                problems.append("agents.clearAt must be 0, or between 50 and 95.")
+        if let agents = object["agents"] as? [String: Any] {
+            if let percent = agents["clearAt"] as? Double {
+                if percent == 0 || Self.agentClearPercentRange.contains(percent) {
+                    agentClearPercent = percent
+                } else {
+                    problems.append("agents.clearAt must be 0, or between 50 and 95.")
+                }
+            }
+            if let lines = number("activityLines", in: agents, within: Self.agentActivityLinesRange, at: "agents.activityLines") {
+                agentActivityLines = lines
             }
         }
         if let database = object["database"] as? [String: Any], let minutes = database["idleMinutes"] as? Double {
@@ -166,15 +206,35 @@ public struct Appearance: Equatable, Sendable {
                 }
             }
         }
-        if let diff = object["diff"] as? [String: Any], let font = diff["font"] as? [String: Any] {
-            if let family = font["family"] as? String, !family.isEmpty { diffFontFamily = family }
-            if let size = font["size"] as? Double {
-                if Self.diffFontSizeRange.contains(size) {
-                    diffFontSize = size
-                } else {
-                    problems.append("diff.font.size must be between 8 and 24.")
+        if let diff = object["diff"] as? [String: Any] {
+            if let font = diff["font"] as? [String: Any] {
+                if let family = font["family"] as? String, !family.isEmpty { diffFontFamily = family }
+                if let size = font["size"] as? Double {
+                    if Self.diffFontSizeRange.contains(size) {
+                        diffFontSize = size
+                    } else {
+                        problems.append("diff.font.size must be between 8 and 24.")
+                    }
                 }
             }
+            if let wrap = diff["wrap"] as? Bool { diffWraps = wrap }
+            if let context = number("context", in: diff, within: Self.diffContextLinesRange, at: "diff.context") {
+                diffContextLines = context
+            }
+            if let ignore = diff["ignoreWhitespace"] as? Bool { diffIgnoresWhitespace = ignore }
+            if let syntax = diff["syntax"] as? Bool { diffColorsSyntax = syntax }
+        }
+        if let git = object["git"] as? [String: Any] {
+            if let untracked = git["untracked"] as? Bool { gitShowsUntracked = untracked }
+            if let confirm = git["confirmDiscard"] as? Bool { gitConfirmsDiscard = confirm }
+            if let guide = git["messageGuide"] as? Bool { gitMessageGuide = guide }
+        }
+        if let workspaces = object["workspaces"] as? [String: Any], let summary = workspaces["summary"] as? Bool {
+            workspaceSummary = summary
+        }
+        if let connections = object["connections"] as? [String: Any] {
+            if let system = connections["systemSchemas"] as? Bool { connectionsShowSystemSchemas = system }
+            if let open = connections["openCurrentDatabase"] as? Bool { connectionsOpenCurrentDatabase = open }
         }
         if let font = object["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { fontFamily = family }
@@ -238,6 +298,18 @@ public struct Appearance: Equatable, Sendable {
         }
     }
 
+    /// A whole number in its range, or nil with the problem noted.
+    private mutating func number(
+        _ name: String, in object: [String: Any], within range: ClosedRange<Int>, at path: String
+    ) -> Int? {
+        guard let value = object[name] else { return nil }
+        guard let double = value as? Double, double.rounded() == double, range.contains(Int(double)) else {
+            problems.append("\(path) must be a whole number from \(range.lowerBound) to \(range.upperBound).")
+            return nil
+        }
+        return Int(double)
+    }
+
     private mutating func color(_ name: String, in colors: [String: Any]) -> String? {
         guard let value = colors[name] else { return nil }
         guard let text = value as? String, let rgb = RGB(hex: text) else {
@@ -247,28 +319,61 @@ public struct Appearance: Equatable, Sendable {
         return rgb.hex
     }
 
-    /// These settings with the app's part put back to the defaults.
-    public var withDefaultApp: Appearance {
+    /// These settings with the Appearance page's part put back to the
+    /// defaults: the theme, which colors the whole window, and the app's font.
+    public var withDefaultAppearance: Appearance {
+        let defaults = Appearance()
         var copy = self
-        copy.appFontFamily = nil
-        copy.appFontSize = Self.defaultAppFontSize
-        copy.diffFontFamily = Self.defaultDiffFontFamily
-        copy.diffFontSize = Self.defaultDiffFontSize
+        copy.themeID = defaults.themeID
+        copy.matchesSystem = defaults.matchesSystem
+        copy.lightThemeID = defaults.lightThemeID
+        copy.appFontFamily = defaults.appFontFamily
+        copy.appFontSize = defaults.appFontSize
         return copy
     }
 
-    /// These settings with the shell's part put back to the defaults.
-    public var withDefaultShell: Appearance {
-        var copy = Appearance()
-        copy.appFontFamily = appFontFamily
-        copy.appFontSize = appFontSize
-        copy.diffFontFamily = diffFontFamily
-        copy.diffFontSize = diffFontSize
-        copy.agentClearPercent = agentClearPercent
-        copy.copyOnSelect = copyOnSelect
-        copy.databaseIdleMinutes = databaseIdleMinutes
-        copy.systemIsDark = systemIsDark
-        copy.problems = problems
+    /// These settings with the Terminal page's part put back to the
+    /// defaults: how a terminal looks on top of the theme, and how it acts.
+    public var withDefaultTerminal: Appearance {
+        let defaults = Appearance()
+        var copy = self
+        copy.fontFamily = defaults.fontFamily
+        copy.fontSize = defaults.fontSize
+        copy.boldFont = defaults.boldFont
+        copy.ownColors = defaults.ownColors
+        copy.backgroundOpacity = defaults.backgroundOpacity
+        copy.backgroundBlur = defaults.backgroundBlur
+        copy.cursorShape = defaults.cursorShape
+        copy.cursorBlinks = defaults.cursorBlinks
+        copy.copyOnSelect = defaults.copyOnSelect
+        return copy
+    }
+
+    /// These settings with the Panels page's part put back to the defaults.
+    public var withDefaultPanels: Appearance {
+        let defaults = Appearance()
+        var copy = self
+        copy.diffFontFamily = defaults.diffFontFamily
+        copy.diffFontSize = defaults.diffFontSize
+        copy.diffWraps = defaults.diffWraps
+        copy.diffContextLines = defaults.diffContextLines
+        copy.diffIgnoresWhitespace = defaults.diffIgnoresWhitespace
+        copy.diffColorsSyntax = defaults.diffColorsSyntax
+        copy.gitShowsUntracked = defaults.gitShowsUntracked
+        copy.gitConfirmsDiscard = defaults.gitConfirmsDiscard
+        copy.gitMessageGuide = defaults.gitMessageGuide
+        copy.agentClearPercent = defaults.agentClearPercent
+        copy.agentActivityLines = defaults.agentActivityLines
+        copy.workspaceSummary = defaults.workspaceSummary
+        copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
+        copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
+        return copy
+    }
+
+    /// These settings with the Databases page's part put back to the defaults.
+    public var withDefaultDatabases: Appearance {
+        var copy = self
+        copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
         return copy
     }
 
@@ -291,11 +396,35 @@ public struct Appearance: Equatable, Sendable {
         appFont["family"] = appFontFamily
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
+        let defaults = Appearance()
         var diffFont: [String: Any] = [:]
-        if diffFontFamily != Self.defaultDiffFontFamily { diffFont["family"] = diffFontFamily }
-        if diffFontSize != Self.defaultDiffFontSize { diffFont["size"] = diffFontSize }
-        if !diffFont.isEmpty { object["diff"] = ["font": diffFont] }
-        if agentClearPercent != Self.defaultAgentClearPercent { object["agents"] = ["clearAt": agentClearPercent] }
+        if diffFontFamily != defaults.diffFontFamily { diffFont["family"] = diffFontFamily }
+        if diffFontSize != defaults.diffFontSize { diffFont["size"] = diffFontSize }
+        var diff: [String: Any] = [:]
+        if !diffFont.isEmpty { diff["font"] = diffFont }
+        if diffWraps != defaults.diffWraps { diff["wrap"] = diffWraps }
+        if diffContextLines != defaults.diffContextLines { diff["context"] = diffContextLines }
+        if diffIgnoresWhitespace != defaults.diffIgnoresWhitespace { diff["ignoreWhitespace"] = diffIgnoresWhitespace }
+        if diffColorsSyntax != defaults.diffColorsSyntax { diff["syntax"] = diffColorsSyntax }
+        if !diff.isEmpty { object["diff"] = diff }
+        var git: [String: Any] = [:]
+        if gitShowsUntracked != defaults.gitShowsUntracked { git["untracked"] = gitShowsUntracked }
+        if gitConfirmsDiscard != defaults.gitConfirmsDiscard { git["confirmDiscard"] = gitConfirmsDiscard }
+        if gitMessageGuide != defaults.gitMessageGuide { git["messageGuide"] = gitMessageGuide }
+        if !git.isEmpty { object["git"] = git }
+        var agents: [String: Any] = [:]
+        if agentClearPercent != defaults.agentClearPercent { agents["clearAt"] = agentClearPercent }
+        if agentActivityLines != defaults.agentActivityLines { agents["activityLines"] = agentActivityLines }
+        if !agents.isEmpty { object["agents"] = agents }
+        if workspaceSummary != defaults.workspaceSummary { object["workspaces"] = ["summary": workspaceSummary] }
+        var connections: [String: Any] = [:]
+        if connectionsShowSystemSchemas != defaults.connectionsShowSystemSchemas {
+            connections["systemSchemas"] = connectionsShowSystemSchemas
+        }
+        if connectionsOpenCurrentDatabase != defaults.connectionsOpenCurrentDatabase {
+            connections["openCurrentDatabase"] = connectionsOpenCurrentDatabase
+        }
+        if !connections.isEmpty { object["connections"] = connections }
         if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes {
             object["database"] = ["idleMinutes": databaseIdleMinutes]
         }

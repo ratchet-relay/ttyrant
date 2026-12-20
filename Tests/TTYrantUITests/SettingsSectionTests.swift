@@ -3,8 +3,8 @@ import Testing
 
 struct SettingsSectionTests {
     @Test func arrowsStepToTheNeighboringSection() {
-        #expect(SettingsSection.general.stepped(by: 1) == .appAppearance)
-        #expect(SettingsSection.agents.stepped(by: -1) == .shellAppearance)
+        #expect(SettingsSection.general.stepped(by: 1) == .appearance)
+        #expect(SettingsSection.panels.stepped(by: -1) == .terminal)
     }
 
     @Test func steppingStopsAtEitherEnd() {

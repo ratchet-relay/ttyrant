@@ -13,6 +13,15 @@ final class GitMonitor {
     /// or nothing is known yet.
     private(set) var status: GitStatus?
 
+    /// Whether files git does not track are listed. A change asks git again.
+    var showsUntracked = true {
+        didSet {
+            guard showsUntracked != oldValue else { return }
+            cache = [:]
+            refresh()
+        }
+    }
+
     private var directory: String?
     /// The last status seen from each directory, to show at once on coming back.
     private var cache: [String: GitStatus] = [:]
@@ -48,8 +57,9 @@ final class GitMonitor {
             return
         }
         isLoading = true
+        let untracked = showsUntracked
         Task.detached(priority: .utility) { [weak self] in
-            let loaded = GitStatus.load(directory: directory)
+            let loaded = GitStatus.load(directory: directory, untracked: untracked)
             await self?.finished(directory, loaded)
         }
     }

@@ -29,6 +29,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let agentsModel: AgentsPanelModel
     private let connectionsModel: ConnectionsPanelModel
     private let git = GitMonitor()
+    /// How the Diff panel asks git for a change, from the settings.
+    private var diffOptions = GitDiff.Options()
+    /// Whether discarding changes from the Git panel asks first.
+    private var confirmsDiscard = true
     let statusBar = StatusBarView(frame: .zero)
     private var frameCorners: [FrameCornerView] = []
     private weak var app: AppDelegate?
@@ -256,6 +260,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         diffModel.font = appearance.appFont
         diffModel.codeFont = appearance.diffFont
         diffModel.codeColors = CodeColors(appearance)
+        diffModel.wraps = appearance.diffWraps
+        diffModel.colorsSyntax = appearance.diffColorsSyntax
+        let options = GitDiff.Options(
+            contextLines: appearance.diffContextLines, ignoresWhitespace: appearance.diffIgnoresWhitespace)
+        if options != diffOptions {
+            diffOptions = options
+            loadDiff()
+        }
+        git.showsUntracked = appearance.gitShowsUntracked
+        confirmsDiscard = appearance.gitConfirmsDiscard
+        gitModel.showsMessageGuide = appearance.gitMessageGuide
+        agentsModel.activityLines = appearance.agentActivityLines
+        workspacesModel.showsSummary = appearance.workspaceSummary
+        connectionsModel.showsSystemSchemas = appearance.connectionsShowSystemSchemas
+        connectionsModel.opensCurrentDatabase = appearance.connectionsOpenCurrentDatabase
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
         agentsModel.clearPercent = appearance.agentClearPercent
@@ -758,14 +777,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func loadDiff() {
         guard let subject = diffModel.subject else { return }
+        let options = diffOptions
         Task.detached(priority: .userInitiated) { [weak self] in
-            let diff = GitDiff.load(subject.file, staged: subject.staged, in: subject.root) ?? GitDiff()
-            await self?.loaded(diff, for: subject)
+            let diff = GitDiff.load(subject.file, staged: subject.staged, options: options, in: subject.root) ?? GitDiff()
+            await self?.loaded(diff, for: subject, options: options)
         }
     }
 
-    private func loaded(_ diff: GitDiff, for subject: DiffPanelModel.Subject) {
-        guard diffModel.subject == subject else { return }
+    private func loaded(_ diff: GitDiff, for subject: DiffPanelModel.Subject, options: GitDiff.Options) {
+        // An answer asked with the settings as they were is not shown.
+        guard diffModel.subject == subject, options == diffOptions else { return }
         if diffModel.diff != diff { diffModel.diff = diff }
     }
 
@@ -868,7 +889,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if tracked > 0 { detail.append(tracked == 1 && files.count == 1 ? "The change can't be undone. What is staged stays." : "Changes to \(tracked) tracked \(tracked == 1 ? "file" : "files") can't be undone. What is staged stays.") }
         if untracked == 1, files.count == 1 { detail.append("It can be put back from the Trash.") }
         if untracked > 0, files.count > 1 { detail.append("\(untracked) untracked \(untracked == 1 ? "file goes" : "files go") to the Trash.") }
-        guard Confirm.ask(title, detail: detail.joined(separator: " "), button: untracked == files.count ? "Move to Trash" : "Discard") else { return }
+        if confirmsDiscard {
+            guard Confirm.ask(title, detail: detail.joined(separator: " "), button: untracked == files.count ? "Move to Trash" : "Discard") else { return }
+        }
         gitModel.selection = []
         Task.detached(priority: .userInitiated) { [weak self] in
             let refusal = Git.discard(files, in: root)

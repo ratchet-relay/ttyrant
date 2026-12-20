@@ -24,6 +24,10 @@ public protocol DatabaseDriver: Sendable {
     /// when none is named and the driver's own default is not there.
     var serverDatabase: String? { get }
 
+    /// Whether a schema in the catalog is the server's own, such as its
+    /// system tables, which the schema browser hides unless asked.
+    func isSystemSchema(_ name: String) -> Bool
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -34,6 +38,7 @@ public protocol DatabaseDriver: Sendable {
 extension DatabaseDriver {
     public var databaseField: String? { nil }
     public var serverDatabase: String? { nil }
+    public func isSystemSchema(_ name: String) -> Bool { false }
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.

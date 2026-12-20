@@ -28,6 +28,8 @@ final class GitPanelModel {
     /// The commit message being written. One per window: it stays when the
     /// panel turns to another repository.
     var message = ""
+    /// Whether the commit box says when the message's lines run long.
+    var showsMessageGuide = false
     var isCommitting = false
     /// The commit box replaces the last commit instead of adding one.
     var isAmending = false
@@ -414,6 +416,19 @@ private struct GitCommitBox: View {
         return staged == 1 ? "Commit 1 File" : "Commit \(staged) Files"
     }
 
+    /// A warning when the message breaks git's habit, else the summary's
+    /// length against its limit.
+    private var guide: some View {
+        let problem = CommitMessageGuide.problem(in: model.message)
+        let subject = model.message.prefix { $0 != "\n" }.count
+        return Text(problem ?? "Summary \(subject)/\(Appearance.commitSubjectLength)")
+            .font(font)
+            .monospacedDigit()
+            .foregroundStyle(problem == nil ? Color.ink(0.45) : Agent.warningColor)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func commit() {
         guard canCommit else { return }
         model.onCommit(model.message)
@@ -456,6 +471,9 @@ private struct GitCommitBox: View {
                     model.onTakeKeyboard()
                     return .handled
                 }
+            if model.showsMessageGuide, !model.message.isEmpty {
+                guide
+            }
             Toggle("Amend last commit", isOn: Binding(get: { model.isAmending }, set: { model.onAmend($0) }))
                 .toggleStyle(.checkbox)
                 .font(font)
