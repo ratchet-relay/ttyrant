@@ -27,6 +27,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case closePane = "pane.close"
     case openInFinder = "pane.openInFinder"
     case push = "git.push"
+    case fetch = "git.fetch"
     case focusNextPane = "pane.focusNext"
     case focusPreviousPane = "pane.focusPrevious"
     case clear = "terminal.clear"
@@ -69,6 +70,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .closePane: "Close Pane"
         case .openInFinder: "Open in Finder"
         case .push: "Push Branch"
+        case .fetch: "Fetch"
         case .focusNextPane: "Select Next Pane"
         case .focusPreviousPane: "Select Previous Pane"
         case .clear: "Clear"
@@ -112,6 +114,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .closePane: "cmd+w"
         case .openInFinder: nil
         case .push: "cmd+shift+p"
+        case .fetch: nil
         case .focusNextPane: "cmd+]"
         case .focusPreviousPane: "cmd+["
         case .clear: "cmd+k"
@@ -134,7 +137,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),

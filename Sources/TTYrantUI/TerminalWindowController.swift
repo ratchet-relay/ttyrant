@@ -167,7 +167,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
-        gitModel.onRefresh = { [weak self] in self?.git.refresh() }
+        gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
@@ -792,6 +792,28 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return picker?.titleOfSelectedItem ?? first
+    }
+
+    /// Fetches the repository on show from its remotes, off the main
+    /// thread, then reads its status again. With no repository it only
+    /// refreshes.
+    func fetch() {
+        guard let root = git.status?.root else {
+            git.refresh()
+            return
+        }
+        guard !gitModel.isFetching else { return }
+        gitModel.isFetching = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let problem = Git.fetch(in: root)
+            await self?.fetched(problem)
+        }
+    }
+
+    private func fetched(_ problem: String?) {
+        gitModel.isFetching = false
+        gitModel.problem = problem
+        git.refresh()
     }
 
     private func pushed(_ problem: String?) {
