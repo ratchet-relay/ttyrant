@@ -491,6 +491,26 @@ extension SQLDialect {
             to transaction trigger true truncate union unique update using vacuum values view when where
             window with
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        // Not those often used as column names (`type`, `data`, `level`, `name`).
+        unreservedKeywords: Set(
+            """
+            abort always cascade cascaded checkpoint close cluster concurrently copy cursor deallocate declare
+            definer deferred discard domain enum exclude excluding execute extension following generated
+            identity immutable include including inherits inout instead invoker isolation leakproof listen
+            local lock locked mode notify nowait out owned parallel policy preceding prepare procedural
+            recursive refresh reindex release rename replace restrict return returns rule savepoint security
+            setof share skip stable start stored strict temp temporary ties trusted unbounded unlisten
+            unlogged variadic volatile
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        typeNames: Set(
+            """
+            anyarray anyelement bigint bigserial bit bool boolean box bpchar bytea char character cidr circle
+            citext cstring date daterange decimal double float float4 float8 hstore inet int int2 int4
+            int4range int8 int8range integer interval json jsonb jsonpath line lseg macaddr macaddr8 money
+            name numeric numrange oid path pg_lsn point polygon precision real record regclass regproc
+            regtype serial serial2 serial4 serial8 smallint smallserial text time timestamp timestamptz timetz
+            tsquery tsrange tstzrange tsvector uuid varbit varchar varying void xml zone
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
         escapeStringPrefixes: ["e", "E"],
         hasDollarQuotedStrings: true,
         blockCommentsNest: true)

@@ -17,6 +17,39 @@ import TTYrantKit
         #expect(tokens("SELECT id FROM users where Active") == ["keyword:SELECT", "keyword:FROM", "keyword:where"])
     }
 
+    /// Only the type names, in order.
+    private func types(_ text: String) -> [String] {
+        tokens(text).filter { $0.hasPrefix("typeName:") }.map { String($0.dropFirst("typeName:".count)) }
+    }
+
+    @Test func unreservedKeywordsAreColoredButNeedNoQuotes() {
+        #expect(tokens("create or replace function f() returns void language sql immutable")
+            .filter { $0.hasPrefix("keyword:") }
+            == ["keyword:create", "keyword:or", "keyword:replace", "keyword:function", "keyword:returns", "keyword:language",
+                "keyword:immutable"])
+        #expect(QueryText.identifier("returns", in: .postgres) == "returns")
+        #expect(QueryText.identifier("select", in: .postgres) == "\"select\"")
+        // Words that are column names as often as keywords stay plain.
+        #expect(tokens("select type, data, level from events") == ["keyword:select", "keyword:from"])
+    }
+
+    @Test func typeNamesWhereATypeGoes() {
+        #expect(types("create table t (id bigint primary key, name text not null, born date, \"Odd\" varchar(20))")
+            == ["bigint", "text", "date", "varchar"])
+        #expect(types("select x::int, y::timestamp with time zone, cast(z as numeric)") ==
+            ["int", "timestamp", "time", "zone", "numeric"])
+        #expect(types("create function f(a int, b double precision) returns setof text") == ["int", "double", "precision", "text"])
+        #expect(types("alter table t alter column c type character varying(10), add column d jsonb[]")
+            == ["character", "varying", "jsonb"])
+    }
+
+    @Test func typeNamesThatAreColumnsStayPlain() {
+        #expect(types("select name, date, text from t where name = 'x' order by date") == [])
+        #expect(types("insert into t (name, date) values ('a', now())") == [])
+        #expect(types("select n as name from t") == [])
+        #expect(types("select 'int' -- name text") == [])
+    }
+
     @Test func stringsWithDoubledQuotes() {
         #expect(tokens("select 'it''s', 'x'") == ["keyword:select", "string:'it''s'", "string:'x'"])
     }
