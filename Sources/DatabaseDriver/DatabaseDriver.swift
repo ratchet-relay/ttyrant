@@ -77,6 +77,17 @@ public protocol DatabaseConnection: Sendable {
     /// The schema unqualified names land in, for a driver that has
     /// schemas; nil when there is none or it cannot be asked now.
     func currentSchema() async -> String?
+
+    /// Runs one query that returns rows and hands its rows over in batches
+    /// of at most `batchSize`, each after the last has been handled, until
+    /// the rows run out, `limit` rows have been handed over or `handle`
+    /// returns false. Nothing it runs can change the database. Canceling
+    /// the task, or `cancel`, stops it with a `canceled` error.
+    func fetch(
+        _ sql: String, batchSize: Int, limit: Int?,
+        handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
+    ) async throws
+
     func close() async
 }
 
@@ -85,6 +96,24 @@ extension DatabaseConnection {
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
     public func currentSchema() async -> String? { nil }
+
+    /// Runs the query whole and hands its rows over in batches: for a
+    /// driver with no way to fetch part of a result.
+    public func fetch(
+        _ sql: String, batchSize: Int, limit: Int?,
+        handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
+    ) async throws {
+        guard let result = try await run(sql, rowLimit: limit ?? .max).first(where: { !$0.columns.isEmpty }) else {
+            throw DatabaseError(kind: .query, message: "The query returned no rows to export.")
+        }
+        var start = 0
+        repeat {
+            try Task.checkCancellation()
+            let rows = Array(result.rows[start..<min(start + batchSize, result.rows.count)])
+            guard try await handle(result.columns, rows) else { return }
+            start += batchSize
+        } while start < result.rows.count
+    }
 }
 
 /// One part of what a connection is made of.

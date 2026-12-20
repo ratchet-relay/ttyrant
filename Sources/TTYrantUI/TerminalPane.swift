@@ -219,6 +219,11 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
 /// Keeps the text off the pane's edges.
 final class PaddedView: NSView {
     static let padding: CGFloat = 8
+    /// How far the content sits inside the edges: `padding`, unless the
+    /// content pads itself, as a query tab does to run its grid to the edges.
+    var contentInset: CGFloat = PaddedView.padding {
+        didSet { needsLayout = true }
+    }
 
     var content: NSView? {
         didSet {
@@ -318,7 +323,7 @@ final class PaddedView: NSView {
 
     override func layout() {
         super.layout()
-        content?.frame = bounds.insetBy(dx: min(Self.padding, bounds.width / 2), dy: min(Self.padding, bounds.height / 2))
+        content?.frame = bounds.insetBy(dx: min(contentInset, bounds.width / 2), dy: min(contentInset, bounds.height / 2))
         paintEdge()
         // Rounded and held off the edge, so that the island's own rounded
         // corners do not cut into it.

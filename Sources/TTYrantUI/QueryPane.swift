@@ -17,7 +17,7 @@ final class QueryPane: NSObject, Pane {
     /// How saved state names it.
     static let kind = "query"
     /// No result holds more rows than this.
-    static let rowLimit = 10_000
+    static let rowLimit = 1_000
 
     private let driverID: String
     private let driver: (any DatabaseDriver)?
@@ -40,6 +40,11 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
+    /// The SQL whose results are shown, for an export to run again.
+    private var shownSQL: String?
+    /// The schema unqualified names landed in when it ran, if known.
+    private var shownSchema: String?
+    private var exportSheet: NSWindow?
 
     private(set) var title = "Query"
     var onTitleChange: (() -> Void)?
@@ -59,6 +64,8 @@ final class QueryPane: NSObject, Pane {
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
+    private let exportButton = ToolbarButton(title: "Export", symbol: "arrow.down.doc")
+    private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
     private var bottomRow: RowView?
@@ -142,6 +149,9 @@ final class QueryPane: NSObject, Pane {
         editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         editorScroll.backgroundColor = background
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
+        toolbar?.fill = grid.borderFill
+        // The theme's text and font, not the system accent.
+        exportButton.style(text: text, font: appearance.appFont)
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -243,25 +253,22 @@ final class QueryPane: NSObject, Pane {
         let start = clock.now
         do {
             let results = try await connection.run(sql, rowLimit: Self.rowLimit)
+            shownSQL = sql
             show(results, elapsed: clock.now - start)
         } catch {
             elapsed = clock.now - start
+            shownSQL = sql
             show(error, sql: sql, offset: offset)
         }
+        let schema = await connection.currentSchema()
+        shownSchema = schema
         if let savedConnectionID {
-            let schema = await connection.currentSchema()
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
     }
 
-    func cancel() {
-        guard querying else { return NSSound.beep() }
-        connection?.cancel()
-    }
-
-    /// The open connection, or a new one when there is none or the
-    /// connection line has changed since.
-    private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
+    /// What the tab connects with, and a key that changes when that does.
+    private func connectionSettings(_ driver: any DatabaseDriver) throws -> (ConnectionSettings, String) {
         let target = connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var settings = ConnectionSettings()
         settings["url"] = target
@@ -274,6 +281,40 @@ final class QueryPane: NSObject, Pane {
         }
         // Editing a saved connection changes what this tab connects with.
         let key = savedConnectionID.map { "\($0) \(settings.values.sorted { $0.key < $1.key })" } ?? target
+        return (settings, key)
+    }
+
+    /// Puts up the export wizard for the query whose results are shown.
+    private func showExportWizard() {
+        guard exportSheet == nil, let window = view.window, let driver, let shownSQL else { return NSSound.beep() }
+        let model = ExportWizardModel(
+            query: QueryText.exportQuery(shownSQL, dialect: driver.dialect),
+            source: connection?.summary ?? title,
+            name: QueryText.exportFileName(
+                database: connection?.database ?? database, schema: shownSchema, sql: shownSQL, dialect: driver.dialect),
+            connect: { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await driver.connect(try connectionSettings(driver).0)
+            })
+        let sheet = ExportWizard.window(model)
+        exportSheet = sheet
+        model.onClose = { [weak self, weak window] in
+            guard let self, let sheet = exportSheet else { return }
+            window?.endSheet(sheet)
+            exportSheet = nil
+        }
+        window.beginSheet(sheet)
+    }
+
+    func cancel() {
+        guard querying else { return NSSound.beep() }
+        connection?.cancel()
+    }
+
+    /// The open connection, or a new one when there is none or the
+    /// connection line has changed since.
+    private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
+        let (settings, key) = try connectionSettings(driver)
         if let connection, connectedTo == key { return connection }
         dropConnection()
         sayStatus("Connecting…")
@@ -371,6 +412,7 @@ final class QueryPane: NSObject, Pane {
     /// The bottom row's height follows what it says.
     private func relayoutBottom() {
         bottomRow?.needsLayout = true
+        bottomRow?.superview?.needsLayout = true
         resultsStack?.needsLayout = true
     }
 
@@ -415,7 +457,7 @@ final class QueryPane: NSObject, Pane {
         editor.isContinuousSpellCheckingEnabled = false
         editor.isGrammarCheckingEnabled = false
         editor.smartInsertDeleteEnabled = false
-        editor.textContainerInset = NSSize(width: 2, height: 4)
+        editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
         editor.isVerticallyResizable = true
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
@@ -439,9 +481,23 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
+        exportButton.toolTip = "Export Results…"
+        exportButton.target = grid
+        exportButton.action = #selector(ResultGrid.exportResults)
+        exportButton.isEnabled = false
+        exportButton.setContentHuggingPriority(.required, for: .horizontal)
+        grid.onExport = { [weak self] in self?.showExportWizard() }
+        grid.onResultChange = { [weak self] hasRows in self?.exportButton.isEnabled = hasRows }
+
+        // Above the grid: what can be done with the results shown.
+        let toolbar = ToolbarStrip(RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6))
+        toolbar.fill = grid.borderFill
+        self.toolbar = toolbar
         let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
 
-        let results = StackedView(top: grid.scrollView, bottom: bottom, gap: 6)
+        let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: grid.scrollView)
+        // The grid runs to the pane's edges; the rows around it keep the padding.
+        let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
         bottomRow = bottom
         resultsStack = results
         split.isVertical = false
@@ -449,7 +505,10 @@ final class QueryPane: NSObject, Pane {
         split.addSubview(editorScroll)
         split.addSubview(results)
         split.autosaveName = nil
-        let content = StackedView(top: bar, bottom: nil, gap: 8, rest: split)
+        let content = StackedView(
+            top: ToolbarStrip(bar, padding: NSSize(width: PaddedView.padding, height: PaddedView.padding)), bottom: nil, gap: 0,
+            rest: split)
+        padded.contentInset = 0
         padded.content = content
     }
 
@@ -653,8 +712,16 @@ final class QueryTextView: NSTextView {
 
 /// The rows of one result, in a table that builds only the rows on screen.
 @MainActor
-final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     let scrollView = NSScrollView()
+    /// Export Results was asked for.
+    var onExport: (() -> Void)?
+    /// The grid now shows rows, or no longer does.
+    var onResultChange: ((Bool) -> Void)?
+    /// The lines between cells, as one solid color.
+    private(set) var borderFill = NSColor.separatorColor
+    private var hasRows: Bool { !(result?.rows.isEmpty ?? true) }
+    private var popover: NSPopover?
     private let table = ResultTableView()
     private var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -679,6 +746,10 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             guard let rows = self?.result?.rows else { return [] }
             return indexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
         }
+        table.target = self
+        table.doubleAction = #selector(viewClickedValue)
+        table.menu = NSMenu()
+        table.menu?.delegate = self
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -691,6 +762,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         textColor = text
         table.backgroundColor = background
         borderColor = text.withAlphaComponent(0.08)
+        borderFill = background.blended(withFraction: 0.11, of: text) ?? background
         rowColor = background.blended(withFraction: 0.03, of: text) ?? background
         stripeColor = background.blended(withFraction: 0.06, of: text) ?? background
         scrollView.backgroundColor = background
@@ -703,19 +775,119 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         self.result = result
         for column in table.tableColumns { table.removeTableColumn(column) }
         let sample = result?.rows.prefix(200) ?? []
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let width = { (text: String) in (text as NSString).size(withAttributes: attributes).width }
+        let headerFont = GridHeaderCell.font(for: font)
+        let width = { (text: String, font: NSFont) in (text as NSString).size(withAttributes: [.font: font]).width }
         for (index, column) in (result?.columns ?? []).enumerated() {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
-            item.title = column.name
+            let header = GridHeaderCell(textCell: column.name)
+            header.font = headerFont
+            header.textColor = textColor
+            item.headerCell = header
             item.headerToolTip = column.typeName
-            let widest = sample.reduce(width(column.name)) { max($0, width(QueryText.cell($1[index] ?? "NULL"))) }
+            let widest = sample.reduce(width(column.name, headerFont)) { max($0, width(QueryText.cell($1[index] ?? "NULL"), font)) }
             item.width = min(max((widest + GridCell.padding.width * 2 + 2).rounded(.up), 48), 360)
             item.minWidth = 24
             table.addTableColumn(item)
         }
         table.reloadData()
         table.scrollRowToVisible(0)
+        popover?.close()
+        onResultChange?(hasRows)
+    }
+
+    // MARK: Viewing a value
+
+    @objc private func viewClickedValue() {
+        viewValue(row: table.clickedRow, column: table.clickedColumn)
+    }
+
+    /// Shows a cell's whole value, JSON laid out, in a popover by the cell.
+    func viewValue(row: Int, column: Int) {
+        guard let result, result.rows.indices.contains(row), result.columns.indices.contains(column),
+            result.rows[row].indices.contains(column)
+        else { return }
+        let info = result.columns[column]
+        let value = result.rows[row][column]
+        var text = value ?? "NULL"
+        if value != nil, CatalogIcon.valueKind(info.typeName) == .document { text = QueryText.prettyJSON(text) }
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.font = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+        textView.textColor = value == nil ? .secondaryLabelColor : .labelColor
+        textView.backgroundColor = .clear
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 4, height: 6)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = text
+        let scroll = NSScrollView()
+        scroll.documentView = textView
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let characters = value.map { "\($0.count) characters" } ?? "NULL"
+        let heading = NSTextField(labelWithString: "\(info.name) · \(info.typeName) · \(characters)")
+        heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        heading.textColor = .secondaryLabelColor
+        heading.lineBreakMode = .byTruncatingMiddle
+        let stack = StackedView(top: heading, bottom: nil, gap: 6, rest: scroll)
+        let box = InsetView(stack, by: 10)
+        let controller = NSViewController()
+        controller.view = box
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+        let height = min(max(CGFloat(lines) * GridCell.lineHeight(for: textView.font!) + 60, 120), 420)
+        controller.preferredContentSize = NSSize(width: 520, height: height)
+
+        popover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        self.popover = popover
+        table.scrollColumnToVisible(column)
+        popover.show(relativeTo: table.frameOfCell(atColumn: column, row: row), of: table, preferredEdge: .maxY)
+        box.window?.makeFirstResponder(textView)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow, column = table.clickedColumn
+        if row >= 0, column >= 0 {
+            menu.addItem(item("View Value", #selector(viewClickedValue)))
+            menu.addItem(item("Copy Value", #selector(copyClickedValue)))
+            menu.addItem(.separator())
+        }
+        if hasRows {
+            menu.addItem(item("Export Results…", #selector(exportResults)))
+        }
+    }
+
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func copyClickedValue() {
+        let row = table.clickedRow, column = table.clickedColumn
+        guard let rows = result?.rows, rows.indices.contains(row), rows[row].indices.contains(column) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(rows[row][column] ?? "", forType: .string)
+    }
+
+    // MARK: Export
+
+    /// Opens the export wizard, which the pane puts up.
+    @objc func exportResults() {
+        guard hasRows, let onExport else { return NSSound.beep() }
+        onExport()
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { result?.rows.count ?? 0 }
@@ -741,6 +913,124 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         view.border = borderColor
         view.needsDisplay = true
         return view
+    }
+}
+
+/// A button of the result toolbar: a symbol and a word in the theme's
+/// text, on a rounded patch that brightens under the pointer. Drawn here,
+/// as AppKit's toolbar buttons tint their symbol with the system accent.
+final class ToolbarButton: NSButton {
+    private let symbol: String
+    private var text = NSColor.textColor
+    private var appFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private static let padding = NSSize(width: 9, height: 4)
+
+    init(title: String, symbol: String) {
+        self.symbol = symbol
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        setButtonType(.momentaryChange)
+        setAccessibilityLabel(title)
+        render()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func style(text: NSColor, font: NSFont) {
+        self.text = text
+        appFont = font
+        render()
+    }
+
+    override var isEnabled: Bool { didSet { render() } }
+
+    private func render() {
+        let color = text.withAlphaComponent(isEnabled ? 0.9 : 0.35)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: appFont.pointSize + 1, weight: .medium)
+                .applying(.init(paletteColors: [color])))
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: NSFontManager.shared.convert(appFont, toHaveTrait: .boldFontMask), .foregroundColor: color])
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + Self.padding.width * 2, height: size.height + Self.padding.height * 2)
+    }
+
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let fraction: CGFloat = !isEnabled ? 0.04 : isHighlighted ? 0.2 : isHovered ? 0.14 : 0.08
+        text.withAlphaComponent(fraction).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        super.draw(dirtyRect)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+}
+
+/// A row padded inside its own edges, on a solid color or none: the
+/// strip of buttons above the result grid, and the pane's other rows.
+final class ToolbarStrip: NSView {
+    private let row: RowView
+    private let padding: NSSize
+    var fill = NSColor.clear { didSet { needsDisplay = true } }
+
+    init(_ row: RowView, padding: NSSize = NSSize(width: 8, height: 5)) {
+        self.row = row
+        self.padding = padding
+        super.init(frame: .zero)
+        addSubview(row)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    override var fittingSize: NSSize {
+        let inner = row.height(forWidth: max(bounds.width - padding.width * 2, 0))
+        return NSSize(width: bounds.width, height: inner + padding.height * 2)
+    }
+
+    override func layout() {
+        super.layout()
+        row.frame = bounds.insetBy(dx: padding.width, dy: padding.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        bounds.fill()
+    }
+}
+
+/// One view kept a fixed distance inside its own edges.
+private final class InsetView: NSView {
+    private let inset: CGFloat
+    init(_ content: NSView, by inset: CGFloat) {
+        self.inset = inset
+        super.init(frame: .zero)
+        addSubview(content)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        subviews.first?.frame = bounds.insetBy(dx: inset, dy: inset)
     }
 }
 
@@ -792,6 +1082,29 @@ final class GridCell: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+}
+
+/// A column header of the result grid: its title inset like the cells below it, in the grid's font.
+/// It keeps its font and color in the cell's own `font` and `textColor`, never in Swift stored
+/// properties: AppKit copies cells with `NSCopyObject`, which does not retain those, and a
+/// copy drawn later (the header redraws when the app goes to the background) crashed.
+final class GridHeaderCell: NSTableHeaderCell {
+    static func font(for font: NSFont) -> NSFont {
+        NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let titleFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let title = NSAttributedString(
+            string: stringValue,
+            attributes: [.font: titleFont, .foregroundColor: textColor ?? .headerTextColor, .paragraphStyle: style])
+        let lineHeight = GridCell.lineHeight(for: titleFont)
+        let rect = NSRect(x: cellFrame.minX + GridCell.padding.width, y: (cellFrame.midY - lineHeight / 2).rounded(),
+                          width: max(cellFrame.width - GridCell.padding.width * 2, 0), height: lineHeight)
+        title.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
 }
 
 /// A row of the result grid: its stripe, and a border under it and after each column.

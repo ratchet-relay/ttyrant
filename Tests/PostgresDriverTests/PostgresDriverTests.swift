@@ -264,6 +264,41 @@ struct PostgresDriverTests {
         #expect(dialect.keywords.isSuperset(of: ["select", "returning", "ilike"]))
         #expect(dialect.keywords.allSatisfy { $0 == $0.lowercased() && !$0.isEmpty })
     }
+
+    @Test func fetchesInBatchesThroughACursorAndStopsAtTheLimit() async throws {
+        let connection = try await connect()
+        let batches = Batches()
+        try await connection.fetch("select g as n from generate_series(1, 1203) g", batchSize: 500, limit: nil) { columns, rows in
+            await batches.add(columns.map(\.name), rows)
+            return true
+        }
+        #expect(await batches.sizes == [500, 500, 203])
+        #expect(await batches.names == ["n"])
+        #expect(await batches.rows.last == ["1203"])
+
+        let limited = Batches()
+        try await connection.fetch("select g from generate_series(1, 1203) g", batchSize: 500, limit: 700) { columns, rows in
+            await limited.add(columns.map(\.name), rows)
+            return true
+        }
+        #expect(await limited.sizes == [500, 200])
+        // The transaction is over, and the connection still works.
+        #expect(await connection.reasonToStayOpen() == nil)
+        #expect(try await connection.run("select 2", rowLimit: 10).first?.rows == [["2"]])
+        await connection.close()
+    }
+
+    @Test func fetchingWritesNothing() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create temporary table kept (n int)", rowLimit: 0)
+        let error = await #expect(throws: DatabaseError.self) {
+            try await connection.fetch("insert into kept values (1) returning n", batchSize: 500, limit: nil) { _, _ in true }
+        }
+        #expect(error?.kind == .query)
+        #expect(try await connection.run("select count(*) from kept", rowLimit: 10).first?.rows == [["0"]])
+        await connection.close()
+    }
+
 }
 
 /// What a query tab may write to disk. Needs no server.
@@ -288,5 +323,18 @@ struct PostgresSavableSettingsTests {
         #expect(saved(["url": #"host=db password='it\'s a secret' user=me"#]) == ["url": "host=db user=me"])
         #expect(saved(["url": "host=db password = secret"]) == ["url": "host=db"])
         #expect(saved(["url": "app"]) == ["url": "app"])
+    }
+}
+
+
+private actor Batches {
+    var sizes: [Int] = []
+    var names: [String] = []
+    var rows: [[String?]] = []
+
+    func add(_ names: [String], _ rows: [[String?]]) {
+        sizes.append(rows.count)
+        self.names = names
+        self.rows += rows
     }
 }
