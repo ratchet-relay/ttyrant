@@ -27,6 +27,74 @@ public struct PostgresDriver: DatabaseDriver {
 
     public var dialect: SQLDialect { .postgres }
 
+    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
+        var kept = settings
+        kept.values["password"] = nil
+        if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
+        return kept
+    }
+
+    /// A URL or a `key=value` connection string with its password taken out.
+    static func withoutPassword(_ connection: String) -> String {
+        let trimmed = connection.trimmingCharacters(in: .whitespaces)
+        if let scheme = ["postgresql://", "postgres://"].first(where: { trimmed.lowercased().hasPrefix($0) }) {
+            return urlWithoutPassword(trimmed, schemeLength: scheme.count)
+        }
+        return keywordsWithoutPassword(connection)
+    }
+
+    /// `postgresql://user:secret@host/db?password=secret` loses both.
+    private static func urlWithoutPassword(_ url: String, schemeLength: Int) -> String {
+        let scheme = url.prefix(schemeLength)
+        var rest = url.dropFirst(schemeLength)
+        var query = ""
+        if let mark = rest.firstIndex(of: "?") {
+            query = String(rest[rest.index(after: mark)...])
+            rest = rest[..<mark]
+        }
+        let authorityEnd = rest.firstIndex(of: "/") ?? rest.endIndex
+        var authority = String(rest[..<authorityEnd])
+        let path = rest[authorityEnd...]
+        if let at = authority.lastIndex(of: "@") {
+            let user = authority[..<at]
+            let kept = user.firstIndex(of: ":").map { user[..<$0] } ?? user
+            authority = String(kept + authority[at...])
+        }
+        let parameters = query.split(separator: "&", omittingEmptySubsequences: true)
+            .filter { !$0.lowercased().hasPrefix("password=") && $0.lowercased() != "password" }
+        return scheme + authority + path + (parameters.isEmpty ? "" : "?" + parameters.joined(separator: "&"))
+    }
+
+    /// `host=db password='it\'s' user=me` keeps `host=db user=me`. Values
+    /// may be quoted, with backslash escapes, as libpq reads them.
+    private static func keywordsWithoutPassword(_ string: String) -> String {
+        let characters = Array(string)
+        var kept: [String] = []
+        var index = 0
+        func skipSpaces() { while index < characters.count, characters[index].isWhitespace { index += 1 } }
+        while true {
+            skipSpaces()
+            guard index < characters.count else { break }
+            let start = index
+            while index < characters.count, characters[index] != "=", !characters[index].isWhitespace { index += 1 }
+            let key = String(characters[start..<index])
+            skipSpaces()
+            if index < characters.count, characters[index] == "=" { index += 1 }
+            skipSpaces()
+            if index < characters.count, characters[index] == "'" {
+                index += 1
+                while index < characters.count, characters[index] != "'" {
+                    index += characters[index] == "\\" ? 2 : 1
+                }
+                index = min(index + 1, characters.count)
+            } else {
+                while index < characters.count, !characters[index].isWhitespace { index += 1 }
+            }
+            if key.lowercased() != "password" { kept.append(String(characters[start..<index])) }
+        }
+        return kept.joined(separator: " ")
+    }
+
     public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         try await withCheckedThrowingContinuation { continuation in
             // Connecting blocks, on the network and on name lookup.

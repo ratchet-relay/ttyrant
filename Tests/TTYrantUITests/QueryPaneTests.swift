@@ -1,0 +1,92 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+@Suite struct QueryTextTests {
+    @Test func runsTheSelectionOrElseEverything() throws {
+        let text = "select 1;\nselect 2;"
+        let all = try #require(QueryText.toRun(text, selection: NSRange(location: 3, length: 0)))
+        #expect(all.sql == text && all.offset == 0)
+        let part = try #require(QueryText.toRun(text, selection: NSRange(location: 10, length: 9)))
+        #expect(part.sql == "select 2;" && part.offset == 10)
+        #expect(QueryText.toRun(" \n\t", selection: NSRange()) == nil)
+        #expect(QueryText.toRun(text, selection: NSRange(location: 9, length: 1)) == nil)
+    }
+
+    /// The database counts code points from 1; the editor counts UTF-16 units from 0.
+    @Test func anErrorPositionPointsAtItsCharacterInTheEditor() {
+        let sql = "select '😀', bad"
+        // `b` is the 14th code point; the emoji before it is two UTF-16 units.
+        #expect(QueryText.errorRange(position: 14, in: sql, offset: 0) == NSRange(location: 14, length: 1))
+        #expect(QueryText.errorRange(position: 9, in: sql, offset: 5) == NSRange(location: 13, length: 2))
+        #expect(QueryText.errorRange(position: 0, in: sql, offset: 0) == nil)
+        #expect(QueryText.errorRange(position: 99, in: sql, offset: 0) == nil)
+        #expect(QueryText.lineAndColumn(12, in: "select\n  from x").map { [$0.0, $0.1] } == [2, 5])
+    }
+
+    @Test func theFooterSaysWhatCameBack() {
+        let rows = QueryResult(columns: [.init(name: "a", typeName: "int4")], rows: [["1"]], status: "SELECT 1")
+        #expect(QueryText.footer(rows, rowLimit: 10, elapsed: .milliseconds(12)) == "1 row · 12 ms")
+        var cut = rows
+        cut.rows = Array(repeating: ["1"], count: 10)
+        cut.isCutShort = true
+        #expect(QueryText.footer(cut, rowLimit: 10, elapsed: .seconds(2)).hasPrefix("10 rows, stopped at the limit of 10"))
+        let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
+        #expect(QueryText.footer(update, rowLimit: 10, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+    }
+
+    @Test func anErrorSaysWhereItIs() {
+        let error = DatabaseError(kind: .query, message: "syntax error", hint: "check it", position: 10)
+        #expect(QueryText.describe(error, in: "select\n  from") == "syntax error\nHint: check it\nAt line 2, column 3.")
+        #expect(QueryText.describe(DatabaseError(kind: .canceled, message: "whatever"), in: "") == "Canceled.")
+    }
+
+    @Test func cellsAreOneLineAndCopiesAreWhole() {
+        #expect(QueryText.cell("a\nb\r\nc\td") == "a↵b↵c    d")
+        #expect(QueryText.cell(String(repeating: "x", count: 600)).count == 501)
+        #expect(QueryText.tabSeparated([["a", nil], ["b\nc", "d"]]) == "a\t\nb\nc\td")
+    }
+}
+
+@MainActor
+@Suite struct QueryPaneTests {
+    private let app = AppDelegate()
+
+    @Test func itSavesItsConnectionWithoutThePasswordAndItsText() {
+        let pane = QueryPane(
+            settings: ["url": "postgresql://me:secret@db/app", "text": "select 1"], appearance: Appearance())
+        #expect(pane.savedKind == "query")
+        #expect(pane.savedSettings == ["driver": "postgres", "url": "postgresql://me@db/app", "text": "select 1"])
+        #expect(pane.currentDirectory == nil)
+        #expect(!pane.isBusy)
+    }
+
+    /// Saved by a build that had a driver this one lacks: kept, not dropped.
+    @Test func aTabForAnUnknownDriverKeepsWhatItHad() {
+        let pane = QueryPane(settings: ["driver": "oracle", "url": "x", "text": "t"], appearance: Appearance())
+        #expect(pane.savedSettings == ["driver": "oracle", "url": "x", "text": "t"])
+    }
+
+    @Test func aQueryTabIsSavedAndComesBack() throws {
+        let source = TerminalWindowController(app: app)
+        source.newTab(directory: nil)
+        source.newQueryTab()
+        #expect(source.activePane is QueryPane)
+        #expect(source.activePane?.keyView.window === source.window)
+
+        let saved = try #require(source.snapshot())
+        let query = try #require(saved.panes.first { $0.kind == "query" })
+        #expect(query.settings == ["driver": "postgres", "text": ""])
+        let reread = try JSONDecoder().decode(SavedState.Window.self, from: JSONEncoder().encode(saved))
+
+        let copy = TerminalWindowController(app: app)
+        #expect(copy.restore(reread))
+        #expect(copy.pane(query.id) is QueryPane)
+        #expect(copy.layout.panes.filter { copy.pane($0) is TerminalPane }.count == 1)
+        source.window?.close()
+        copy.window?.close()
+    }
+}

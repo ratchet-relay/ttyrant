@@ -35,6 +35,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
     var isBusy: Bool { hasForegroundJob }
     var savedKind: String? { nil }
+    var savedSettings: [String: String]? { nil }
     func viewDidAttach() { engine.viewDidAttach() }
 
     func releaseOwner() {

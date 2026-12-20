@@ -1,0 +1,619 @@
+import AppKit
+import DatabaseDriver
+import PostgresDriver
+import TTYrantKit
+
+/// The databases this build can talk to.
+enum Drivers {
+    static let registry = DriverRegistry([PostgresDriver()])
+    /// What a new query tab uses.
+    static let standard = "postgres"
+}
+
+/// A query tab: a connection, an editor above, results below. It runs what
+/// is typed and shows what comes back; nothing in it changes a row by itself.
+@MainActor
+final class QueryPane: NSObject, Pane {
+    /// How saved state names it.
+    static let kind = "query"
+    /// No result holds more rows than this.
+    static let rowLimit = 10_000
+
+    private let driverID: String
+    private let driver: (any DatabaseDriver)?
+    private var connection: (any DatabaseConnection)?
+    /// What the connection line said when the connection was made.
+    private var connectedTo: String?
+    private var running: Task<Void, Never>?
+    /// True while a query, not a connection, is under way: only that can be canceled.
+    private var querying = false
+    private var results: [QueryResult] = []
+    private var elapsed: Duration = .zero
+
+    private(set) var title = "Query"
+    var onTitleChange: (() -> Void)?
+    var onDirectoryChange: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    private let padded = PaddedView()
+    private let connectionField = NSTextField()
+    private let runButton = NSButton()
+    private let editor = QueryTextView()
+    private let editorScroll = NSScrollView()
+    private let grid = ResultGrid()
+    private let resultPicker = NSPopUpButton()
+    private let footer = NSTextField(wrappingLabelWithString: "")
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let split = NSSplitView()
+    private var hasPlacedDivider = false
+    private var bottomRow: RowView?
+    private var resultsStack: StackedView?
+
+    var view: NSView { padded }
+    var keyView: NSView { editor }
+    var showsFocus: Bool {
+        get { padded.showsFocus }
+        set { padded.showsFocus = newValue }
+    }
+    var currentDirectory: String? { nil }
+    var isBusy: Bool { running != nil }
+    var savedKind: String? { Self.kind }
+
+    var savedSettings: [String: String]? {
+        var connection = ConnectionSettings()
+        connection["url"] = connectionField.stringValue
+        let kept = driver?.savable(connection) ?? connection
+        var settings = ["driver": driverID, "text": editor.string]
+        if let url = kept["url"] { settings["url"] = url }
+        return settings
+    }
+
+    /// A tab from saved settings, or a blank one from none.
+    init(settings: [String: String], appearance: Appearance) {
+        driverID = settings["driver"] ?? Drivers.standard
+        driver = Drivers.registry.driver(driverID)
+        super.init()
+        build()
+        connectionField.stringValue = settings["url"] ?? ""
+        editor.string = settings["text"] ?? ""
+        apply(appearance)
+        if let driver {
+            sayStatus("Not connected")
+            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(Self.rowLimit.formatted()) rows.")
+        } else {
+            sayStatus("Unavailable")
+            say("This tab was made for “\(driverID)”, which this build of TTYrant has no driver for.")
+        }
+    }
+
+    // MARK: Pane
+
+    func viewDidAttach() {
+        guard !hasPlacedDivider, split.bounds.height > 0 else { return }
+        hasPlacedDivider = true
+        split.setPosition((split.bounds.height * 0.4).rounded(), ofDividerAt: 0)
+    }
+
+    func apply(_ appearance: Appearance) {
+        let text = NSColor(hex: appearance.textHex) ?? .textColor
+        let background = appearance.backgroundColor
+        padded.edgeColor = background
+        editor.font = appearance.font
+        editor.textColor = text
+        editor.backgroundColor = background
+        editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
+        editorScroll.backgroundColor = background
+        grid.apply(font: appearance.font, text: text, background: background)
+        for label in [footer, statusLabel] {
+            label.font = appearance.appFont
+            label.textColor = text.withAlphaComponent(0.7)
+        }
+        connectionField.font = appearance.font
+    }
+
+    func terminate() {
+        running?.cancel()
+        guard let connection else { return }
+        self.connection = nil
+        connection.cancel()
+        Task { await connection.close() }
+    }
+
+    func releaseOwner() {
+        onTitleChange = nil
+        onDirectoryChange = nil
+        onClose = nil
+    }
+
+    // MARK: Running
+
+    @objc private func runOrCancel() {
+        if running != nil { cancel() } else { run() }
+    }
+
+    func run() {
+        guard running == nil else { return NSSound.beep() }
+        guard let driver else { return NSSound.beep() }
+        guard let (sql, offset) = QueryText.toRun(editor.string, selection: editor.selectedRange()) else {
+            return NSSound.beep()
+        }
+        running = Task { [weak self] in
+            await self?.run(sql, offset: offset, on: driver)
+        }
+        showRunning(true)
+    }
+
+    private func run(_ sql: String, offset: Int, on driver: any DatabaseDriver) async {
+        defer {
+            running = nil
+            querying = false
+            showRunning(false)
+        }
+        let connection: any DatabaseConnection
+        do {
+            connection = try await connected(driver)
+        } catch {
+            show(error, sql: sql, offset: offset)
+            return
+        }
+        guard !Task.isCancelled else { return }
+        querying = true
+        say("Running…")
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            let results = try await connection.run(sql, rowLimit: Self.rowLimit)
+            show(results, elapsed: clock.now - start)
+        } catch {
+            elapsed = clock.now - start
+            show(error, sql: sql, offset: offset)
+        }
+    }
+
+    func cancel() {
+        guard querying else { return NSSound.beep() }
+        connection?.cancel()
+    }
+
+    /// The open connection, or a new one when there is none or the
+    /// connection line has changed since.
+    private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
+        let target = connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let connection, connectedTo == target { return connection }
+        if let old = connection {
+            connection = nil
+            await old.close()
+        }
+        sayStatus("Connecting…")
+        var settings = ConnectionSettings()
+        settings["url"] = target
+        do {
+            let opened = try await driver.connect(settings)
+            connection = opened
+            connectedTo = target
+            sayStatus(opened.summary)
+            // `user@host:port/database, PostgreSQL 18`: the part before the comma names the tab.
+            title = opened.summary.split(separator: ",").first.map(String.init) ?? "Query"
+            onTitleChange?()
+            return opened
+        } catch {
+            sayStatus("Not connected")
+            throw error
+        }
+    }
+
+    private func show(_ results: [QueryResult], elapsed: Duration) {
+        self.results = results
+        self.elapsed = elapsed
+        resultPicker.removeAllItems()
+        for (number, result) in results.enumerated() {
+            let count = result.rows.count
+            let what = result.columns.isEmpty ? result.status : "\(count.formatted()) \(count == 1 ? "row" : "rows")"
+            resultPicker.addItem(withTitle: "\(number + 1). \(what)")
+        }
+        resultPicker.isHidden = results.count < 2
+        relayoutBottom()
+        // The last result that has rows, as a script usually ends on what it is for.
+        let index = results.lastIndex { !$0.columns.isEmpty } ?? results.count - 1
+        if index >= 0 { resultPicker.selectItem(at: index) }
+        showPickedResult()
+    }
+
+    @objc private func showPickedResult() {
+        let index = resultPicker.indexOfSelectedItem
+        guard results.indices.contains(index) else {
+            grid.show(nil)
+            say("Nothing came back · \(QueryText.time(elapsed))")
+            return
+        }
+        let result = results[index]
+        grid.show(result.columns.isEmpty ? nil : result)
+        say(QueryText.footer(result, rowLimit: Self.rowLimit, elapsed: elapsed))
+    }
+
+    private func show(_ error: any Error, sql: String, offset: Int) {
+        guard let error = error as? DatabaseError else {
+            say(String(describing: error))
+            return
+        }
+        // What ran before the statement that failed still has its results.
+        if !error.resultsBefore.isEmpty {
+            show(error.resultsBefore, elapsed: elapsed)
+        } else {
+            results = []
+            resultPicker.isHidden = true
+            relayoutBottom()
+            grid.show(nil)
+        }
+        say(QueryText.describe(error, in: sql))
+        if error.kind == .connection, let lost = connection {
+            // Gone or never there: the next run connects afresh.
+            connection = nil
+            sayStatus("Not connected")
+            Task { await lost.close() }
+        }
+        if let position = error.position, let range = QueryText.errorRange(position: position, in: sql, offset: offset) {
+            editor.setSelectedRange(range)
+            editor.scrollRangeToVisible(range)
+            editor.showFindIndicator(for: range)
+        }
+    }
+
+    /// The line under the grid.
+    private func say(_ text: String) {
+        footer.stringValue = text
+        relayoutBottom()
+    }
+
+    /// Where the tab is connected, at the right of that line.
+    private func sayStatus(_ text: String) {
+        statusLabel.stringValue = text
+        statusLabel.toolTip = text
+        relayoutBottom()
+    }
+
+    /// The bottom row's height follows what it says.
+    private func relayoutBottom() {
+        bottomRow?.needsLayout = true
+        resultsStack?.needsLayout = true
+    }
+
+    private func showRunning(_ isRunning: Bool) {
+        runButton.title = isRunning ? "Cancel" : "Run"
+        runButton.keyEquivalent = ""
+        connectionField.isEnabled = !isRunning
+    }
+
+    // MARK: Building
+
+    private func build() {
+        connectionField.placeholderString =
+            "postgresql://user@host:5432/database, a connection string, or blank for PG* and ~/.pgpass"
+        connectionField.isBordered = false
+        connectionField.isBezeled = true
+        connectionField.bezelStyle = .roundedBezel
+        connectionField.focusRingType = .none
+        connectionField.lineBreakMode = .byTruncatingTail
+        connectionField.cell?.isScrollable = true
+        connectionField.target = self
+        connectionField.action = #selector(connectionEntered)
+
+        runButton.title = "Run"
+        runButton.bezelStyle = .rounded
+        runButton.target = self
+        runButton.action = #selector(runOrCancel)
+        runButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bar = RowView(leading: [], flexible: connectionField, trailing: [runButton], spacing: 8)
+
+        editor.onRun = { [weak self] in self?.run() }
+        editor.onCancel = { [weak self] in self?.cancel() }
+        editor.isRichText = false
+        editor.allowsUndo = true
+        editor.usesFindBar = true
+        editor.isIncrementalSearchingEnabled = true
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.isGrammarCheckingEnabled = false
+        editor.smartInsertDeleteEnabled = false
+        editor.textContainerInset = NSSize(width: 2, height: 4)
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = false
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        editorScroll.documentView = editor
+        editorScroll.hasVerticalScroller = true
+        editorScroll.autohidesScrollers = true
+        editorScroll.borderType = .noBorder
+
+        resultPicker.isHidden = true
+        resultPicker.controlSize = .small
+        resultPicker.target = self
+        resultPicker.action = #selector(showPickedResult)
+        resultPicker.setContentHuggingPriority(.required, for: .horizontal)
+        footer.maximumNumberOfLines = 6
+        footer.isSelectable = true
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+        statusLabel.alignment = .right
+        statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
+
+        let results = StackedView(top: grid.scrollView, bottom: bottom, gap: 6)
+        bottomRow = bottom
+        resultsStack = results
+        split.isVertical = false
+        split.dividerStyle = .thin
+        split.addSubview(editorScroll)
+        split.addSubview(results)
+        split.autosaveName = nil
+        let content = StackedView(top: bar, bottom: nil, gap: 8, rest: split)
+        padded.content = content
+    }
+
+    /// Return in the connection line: connect now, to see that it works.
+    @objc private func connectionEntered() {
+        guard running == nil, let driver else { return }
+        running = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                running = nil
+                showRunning(false)
+            }
+            do {
+                _ = try await connected(driver)
+                say("Connected.")
+            } catch {
+                say((error as? DatabaseError).map { QueryText.describe($0, in: "") }
+                    ?? String(describing: error))
+            }
+            editor.window?.makeFirstResponder(editor)
+        }
+        showRunning(true)
+    }
+}
+
+/// Lays out by frame, top to bottom: a view at its fitting height, then
+/// `rest` filling what is left, or `top` filling it above `bottom` at its
+/// fitting height.
+final class StackedView: NSView {
+    private let top: NSView
+    private let bottom: NSView?
+    private let rest: NSView?
+    private let gap: CGFloat
+
+    init(top: NSView, bottom: NSView?, gap: CGFloat, rest: NSView? = nil) {
+        self.top = top
+        self.bottom = bottom
+        self.rest = rest
+        self.gap = gap
+        super.init(frame: .zero)
+        for view in [top, bottom, rest].compactMap({ $0 }) { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        if let rest {
+            let height = Self.height(of: top, width: width)
+            top.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            rest.frame = NSRect(x: 0, y: height + gap, width: width, height: max(bounds.height - height - gap, 0))
+        } else if let bottom {
+            let height = min(Self.height(of: bottom, width: width), bounds.height)
+            bottom.frame = NSRect(x: 0, y: bounds.height - height, width: width, height: height)
+            top.frame = NSRect(x: 0, y: 0, width: width, height: max(bounds.height - height - gap, 0))
+        }
+    }
+}
+
+extension StackedView {
+    fileprivate static func height(of view: NSView, width: CGFloat) -> CGFloat {
+        (view as? RowView)?.height(forWidth: width) ?? view.fittingSize.height
+    }
+}
+
+/// Lays out by frame, left to right: views at their fitting size, one in
+/// the middle taking the width left and wrapping in it, then more at their
+/// fitting size, the last of them given at most half the row.
+final class RowView: NSView {
+    private let leading: [NSView]
+    private let flexible: NSView
+    private let trailing: [NSView]
+    private let spacing: CGFloat
+
+    init(leading: [NSView], flexible: NSView, trailing: [NSView], spacing: CGFloat) {
+        self.leading = leading
+        self.flexible = flexible
+        self.trailing = trailing
+        self.spacing = spacing
+        super.init(frame: .zero)
+        for view in leading + [flexible] + trailing { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    private struct Placement {
+        var view: NSView
+        var x: CGFloat
+        var size: NSSize
+    }
+
+    private func place(width: CGFloat) -> [Placement] {
+        var placements: [Placement] = []
+        var x: CGFloat = 0
+        for view in leading where !view.isHidden {
+            let size = view.fittingSize
+            placements.append(Placement(view: view, x: x, size: size))
+            x += size.width + spacing
+        }
+        var right = width
+        for view in trailing.reversed() where !view.isHidden {
+            var size = view.fittingSize
+            size.width = min(size.width, width / 2)
+            right -= size.width
+            placements.append(Placement(view: view, x: right, size: size))
+            right -= spacing
+        }
+        let flexibleWidth = max(right - x, 0)
+        var size = flexible.fittingSize
+        if let field = flexible as? NSTextField {
+            size = field.sizeThatFits(NSSize(width: flexibleWidth, height: .greatestFiniteMagnitude))
+        }
+        size.width = flexibleWidth
+        placements.append(Placement(view: flexible, x: x, size: size))
+        return placements
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        place(width: width).map(\.size.height).max() ?? 0
+    }
+
+    override func layout() {
+        super.layout()
+        let placements = place(width: bounds.width)
+        let height = placements.map(\.size.height).max() ?? 0
+        for placement in placements {
+            // Centered on the row when one line high, else from the top.
+            let y = placement.size.height < height && height < 40 ? ((height - placement.size.height) / 2).rounded() : 0
+            placement.view.frame = NSRect(origin: NSPoint(x: placement.x, y: y), size: placement.size)
+        }
+    }
+}
+
+/// The query editor: plain text, with Command-Return to run and
+/// Command-Period or Escape to cancel.
+final class QueryTextView: NSTextView {
+    var onRun: (() -> Void)?
+    var onCancel: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
+            onRun?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Escape and Command-Period. No word completion: the tab offers none.
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+}
+
+/// The rows of one result, in a table that builds only the rows on screen.
+@MainActor
+final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    let scrollView = NSScrollView()
+    private let table = ResultTableView()
+    private var result: QueryResult?
+    private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    private var textColor = NSColor.textColor
+    private static let cellID = NSUserInterfaceItemIdentifier("cell")
+
+    override init() {
+        super.init()
+        table.dataSource = self
+        table.delegate = self
+        table.allowsMultipleSelection = true
+        table.allowsColumnReordering = false
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.gridStyleMask = [.solidVerticalGridLineMask]
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.style = .plain
+        table.rows = { [weak self] indexes in
+            guard let rows = self?.result?.rows else { return [] }
+            return indexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+        }
+        scrollView.documentView = table
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+    }
+
+    func apply(font: NSFont, text: NSColor, background: NSColor) {
+        self.font = font
+        textColor = text
+        table.backgroundColor = background
+        table.gridColor = text.withAlphaComponent(0.12)
+        scrollView.backgroundColor = background
+        table.rowHeight = (font.ascender - font.descender + font.leading).rounded(.up) + 4
+        show(result)
+    }
+
+    /// Shows a result's rows, or an empty grid for nil.
+    func show(_ result: QueryResult?) {
+        self.result = result
+        for column in table.tableColumns { table.removeTableColumn(column) }
+        let sample = result?.rows.prefix(200) ?? []
+        let characterWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        for (index, column) in (result?.columns ?? []).enumerated() {
+            let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
+            item.title = column.name
+            item.headerToolTip = column.typeName
+            let longest = sample.reduce(column.name.count) { max($0, QueryText.cell($1[index] ?? "NULL").count) }
+            item.width = min(max(CGFloat(longest) * characterWidth + 14, 48), 360)
+            item.minWidth = 24
+            table.addTableColumn(item)
+        }
+        table.reloadData()
+        table.scrollRowToVisible(0)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { result?.rows.count ?? 0 }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let tableColumn, let column = Int(tableColumn.identifier.rawValue), let rows = result?.rows,
+            rows.indices.contains(row), rows[row].indices.contains(column)
+        else { return nil }
+        let field: NSTextField
+        if let reused = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? NSTextField {
+            field = reused
+        } else {
+            field = NSTextField(labelWithString: "")
+            field.identifier = Self.cellID
+            field.lineBreakMode = .byTruncatingTail
+            field.cell?.truncatesLastVisibleLine = true
+        }
+        field.font = font
+        if let value = rows[row][column] {
+            field.stringValue = QueryText.cell(value)
+            field.textColor = textColor
+        } else {
+            field.stringValue = "NULL"
+            field.textColor = textColor.withAlphaComponent(0.4)
+        }
+        return field
+    }
+}
+
+/// Command-C copies the selected rows, whole, as tab-separated text.
+final class ResultTableView: NSTableView {
+    var rows: ((IndexSet) -> [[String?]])?
+
+    @objc func copy(_ sender: Any?) {
+        guard let rows = rows?(selectedRowIndexes), !rows.isEmpty else { return NSSound.beep() }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(QueryText.tabSeparated(rows), forType: .string)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) { return !selectedRowIndexes.isEmpty }
+        return super.validateUserInterfaceItem(item)
+    }
+}
