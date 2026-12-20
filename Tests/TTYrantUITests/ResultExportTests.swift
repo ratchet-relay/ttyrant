@@ -111,6 +111,20 @@ import Testing
         #expect(!QueryText.exportQuery("select ';' as semi;", dialect: dialect).hasSeveralStatements)
     }
 
+    @Test func namesTheFileDatabaseSchemaTable() {
+        let dialect = SQLDialect.postgres
+        func name(_ sql: String, database: String? = "shop", schema: String? = "public") -> String {
+            QueryText.exportFileName(database: database, schema: schema, sql: sql, dialect: dialect)
+        }
+        #expect(name("select * from customers limit 100;") == "shop-public-customers")
+        #expect(name("select * from Sales.Orders o join x on true") == "shop-sales-orders")
+        #expect(name(#"select * from "My Schema"."Odd ""T"" 2""#) == "shop-My-Schema-Odd-T-2")
+        #expect(name("select 'from nowhere' -- from comments\nfrom real_one") == "shop-public-real_one")
+        #expect(name("select 1", schema: nil) == "shop-results")
+        #expect(name("select 1", database: nil, schema: nil) == "results")
+        #expect(name("select * from café") == "shop-public-caf")
+    }
+
     @Test func laysOutJSONInItsOwnOrder() {
         #expect(QueryText.prettyJSON(#"{"z":[1,{"s":"a,{b}\"c"}],"e":{},"l":[]}"#) == """
             {

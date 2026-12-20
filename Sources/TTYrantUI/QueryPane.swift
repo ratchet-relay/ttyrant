@@ -42,6 +42,8 @@ final class QueryPane: NSObject, Pane {
     private var elapsed: Duration = .zero
     /// The SQL whose results are shown, for an export to run again.
     private var shownSQL: String?
+    /// The schema unqualified names landed in when it ran, if known.
+    private var shownSchema: String?
     private var exportSheet: NSWindow?
 
     private(set) var title = "Query"
@@ -258,8 +260,9 @@ final class QueryPane: NSObject, Pane {
             shownSQL = sql
             show(error, sql: sql, offset: offset)
         }
+        let schema = await connection.currentSchema()
+        shownSchema = schema
         if let savedConnectionID {
-            let schema = await connection.currentSchema()
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
     }
@@ -286,7 +289,9 @@ final class QueryPane: NSObject, Pane {
         guard exportSheet == nil, let window = view.window, let driver, let shownSQL else { return NSSound.beep() }
         let model = ExportWizardModel(
             query: QueryText.exportQuery(shownSQL, dialect: driver.dialect),
-            source: connection?.summary ?? title, name: title,
+            source: connection?.summary ?? title,
+            name: QueryText.exportFileName(
+                database: connection?.database ?? database, schema: shownSchema, sql: shownSQL, dialect: driver.dialect),
             connect: { [weak self] in
                 guard let self else { throw CancellationError() }
                 return try await driver.connect(try connectionSettings(driver).0)

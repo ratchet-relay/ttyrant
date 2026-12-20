@@ -241,3 +241,54 @@ extension QueryText {
         return ExportQuery(sql: body, withoutLimit: without, limitClause: original.substring(with: clause), hasSeveralStatements: false)
     }
 }
+
+extension QueryText {
+    /// A plain file name for an export: `database-schema-table`, from the
+    /// first table the query reads, letters, digits, `_` and `-` only.
+    /// A schema the query names wins over the one it ran in; `results`
+    /// stands in for a table when none is found.
+    static func exportFileName(database: String?, schema: String?, sql: String, dialect: SQLDialect) -> String {
+        let source = firstTable(in: sql, dialect: dialect)
+        let parts = [database, source?.schema ?? schema, source?.table ?? "results"]
+            .compactMap { $0 }
+            .map { part in
+                part.unicodeScalars
+                    .map { CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "_" ? String($0) : "-" }
+                    .joined()
+                    .split(separator: "-", omittingEmptySubsequences: true)
+                    .joined(separator: "-")
+            }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? "results" : parts.joined(separator: "-")
+    }
+
+    /// The schema, if written, and name of the first table after a FROM,
+    /// past strings and comments, quotes taken off.
+    static func firstTable(in sql: String, dialect: SQLDialect) -> (schema: String?, table: String)? {
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where [.string, .comment].contains(token.kind) {
+            for index in token.range.location..<min(NSMaxRange(token.range), units.count) { units[index] = 0x20 }
+        }
+        let text = String(decoding: units, as: UTF16.self)
+        let quotes = dialect.identifierQuotes.map { quote -> String in
+            let open = NSRegularExpression.escapedPattern(for: String(quote.open))
+            let close = NSRegularExpression.escapedPattern(for: String(quote.close))
+            return "\(open)(?:[^\(close)]|\(close)\(close))+\(close)"
+        }
+        let name = "(" + (quotes + ["[A-Za-z_][A-Za-z0-9_$]*"]).joined(separator: "|") + ")"
+        let pattern = "(?i)\\bfrom\\s+" + name + "(?:\\s*\\.\\s*" + name + ")?"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+            let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+        else { return nil }
+        func unquoted(_ range: NSRange) -> String? {
+            guard range.location != NSNotFound else { return nil }
+            let raw = (text as NSString).substring(with: range)
+            guard let quote = dialect.identifierQuotes.first(where: { raw.first == $0.open }) else { return raw.lowercased() }
+            return String(raw.dropFirst().dropLast())
+                .replacingOccurrences(of: String(quote.close) + String(quote.close), with: String(quote.close))
+        }
+        guard let first = unquoted(match.range(at: 1)) else { return nil }
+        if let second = unquoted(match.range(at: 2)) { return (first, second) }
+        return (nil, first)
+    }
+}

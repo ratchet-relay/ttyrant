@@ -67,9 +67,7 @@ final class ExportWizardModel {
         folder = saved.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
-        let unsafe = CharacterSet(charactersIn: "/:\\")
-        fileName = name.components(separatedBy: unsafe).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        if fileName.isEmpty { fileName = "Results" }
+        fileName = name
     }
 
     // MARK: What will run
