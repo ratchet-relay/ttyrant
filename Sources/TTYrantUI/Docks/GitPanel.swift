@@ -3,6 +3,12 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
+/// A row of the Git panel's file list: a file, and which of its changes.
+struct GitRow: Hashable {
+    var path: String
+    var staged: Bool
+}
+
 /// What the Git panel shows. The window controller fills it from the git
 /// monitor of the active pane's directory.
 @MainActor
@@ -23,6 +29,50 @@ final class GitPanelModel {
     /// panel turns to another repository.
     var message = ""
     var isCommitting = false
+
+    /// The rows picked out, to stage or unstage together. Rows that have
+    /// since gone from the list may linger in it and count for nothing.
+    var selection: Set<GitRow> = []
+    /// Where a Shift-click's range starts: the row clicked last without Shift.
+    @ObservationIgnored private var anchor: GitRow?
+
+    /// The file rows in the order the panel lists them.
+    var rows: [GitRow] {
+        guard let status else { return [] }
+        return status.conflicts.map { GitRow(path: $0.path, staged: false) }
+            + status.stagedFiles.map { GitRow(path: $0.path, staged: true) }
+            + status.changedFiles.map { GitRow(path: $0.path, staged: false) }
+            + status.untrackedFiles.map { GitRow(path: $0.path, staged: false) }
+    }
+
+    /// A click on a row. Plain, it picks that row alone and returns true:
+    /// its diff is to be shown. With Command it adds the row or takes it
+    /// out; with Shift it picks every row from the last one clicked to it.
+    func click(_ row: GitRow, command: Bool, shift: Bool) -> Bool {
+        let rows = rows
+        if shift, let anchor, let from = rows.firstIndex(of: anchor), let to = rows.firstIndex(of: row) {
+            selection = Set(rows[min(from, to)...max(from, to)])
+            return false
+        }
+        anchor = row
+        if command {
+            // Rows that are gone would only be counted by mistake.
+            selection.formIntersection(rows)
+            if selection.remove(row) == nil { selection.insert(row) }
+            return false
+        }
+        selection = [row]
+        return true
+    }
+
+    /// The files a row's stage or unstage button acts on: the row's own, or
+    /// when the row is one of several picked on its side, all of those.
+    func files(actedOnFrom row: GitRow) -> [GitFile] {
+        guard let status else { return [] }
+        let picked = Set(rows).intersection(selection).filter { $0.staged == row.staged }
+        let paths = picked.contains(row) && picked.count > 1 ? Set(picked.map(\.path)) : [row.path]
+        return status.files.filter { paths.contains($0.path) }
+    }
 
     /// Called with a file, and whether its staged change is meant, when its row is clicked.
     @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
@@ -130,11 +180,23 @@ struct GitPanelView: View {
                     action: { staged ? model.onUnstage(files) : model.onStage(files) })
             }
             ForEach(files, id: \.path) { file in
+                let row = GitRow(path: file.path, staged: staged)
                 GitFileRow(
                     file: file, staged: staged, root: root,
                     isShown: model.shown.map { $0.path == file.path && $0.staged == staged } ?? false,
-                    show: { model.onShowDiff(file, staged) },
-                    toggle: { staged ? model.onUnstage([file]) : model.onStage([file]) })
+                    isSelected: model.selection.contains(row),
+                    count: model.files(actedOnFrom: row).count,
+                    show: {
+                        let flags = NSEvent.modifierFlags
+                        if model.click(row, command: flags.contains(.command), shift: flags.contains(.shift)) {
+                            model.onShowDiff(file, staged)
+                        }
+                    },
+                    toggle: {
+                        let files = model.files(actedOnFrom: row)
+                        model.selection = []
+                        staged ? model.onUnstage(files) : model.onStage(files)
+                    })
             }
         }
     }
@@ -350,6 +412,11 @@ private struct GitFileRow: View {
     let staged: Bool
     let root: String
     var isShown = false
+    /// Picked out, alone or with others, for the button to act on.
+    var isSelected = false
+    /// How many files the button acts on: more than one on a row picked
+    /// with others.
+    var count = 1
     var show: () -> Void = {}
     /// Stages the file's change, or unstages it.
     var toggle: () -> Void = {}
@@ -358,6 +425,11 @@ private struct GitFileRow: View {
     private var change: GitChange {
         if file.isConflicted { return .conflicted }
         return (staged ? file.staged : file.unstaged) ?? .modified
+    }
+
+    private var action: String {
+        let verb = staged ? "Unstage" : "Stage"
+        return count > 1 ? "\(verb) \(count) Files" : verb
     }
 
     private var lines: GitLines? { staged ? file.stagedLines : file.unstagedLines }
@@ -399,21 +471,24 @@ private struct GitFileRow: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color(white: isHovered ? 0.95 : 0.5))
-            .help(staged ? "Unstage" : "Stage")
+            .help(action)
         }
         .foregroundStyle(Color(white: 0.82))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .fill(isShown ? Color.accentColor.opacity(0.35) : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+                .fill(
+                    isShown || isSelected
+                        ? Color.accentColor.opacity(isShown ? 0.35 : 0.22)
+                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: show)
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
-            Button(staged ? "Unstage" : "Stage", action: toggle)
+            Button(action, action: toggle)
             Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .disabled(change == .deleted)

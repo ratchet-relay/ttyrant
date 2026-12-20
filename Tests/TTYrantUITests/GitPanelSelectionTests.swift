@@ -1,0 +1,60 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+@testable import TTYrantUI
+
+@MainActor @Suite struct GitPanelSelectionTests {
+    /// A panel with one staged file and three changed ones.
+    private func panel() -> GitPanelModel {
+        var status = GitStatus(root: "/repo", porcelain: Data())
+        status.files = ["s.txt", "a.txt", "b.txt", "c.txt"].map { path in
+            var file = GitFile(path: path)
+            if path == "s.txt" { file.staged = .modified } else { file.unstaged = .modified }
+            return file
+        }
+        let model = GitPanelModel()
+        model.status = status
+        return model
+    }
+
+    private func row(_ path: String, staged: Bool = false) -> GitRow { GitRow(path: path, staged: staged) }
+
+    @Test func aPlainClickPicksOneRowAndShowsIt() {
+        let model = panel()
+        #expect(model.click(row("a.txt"), command: false, shift: false))
+        #expect(model.selection == [row("a.txt")])
+        #expect(model.files(actedOnFrom: row("a.txt")).map(\.path) == ["a.txt"])
+        #expect(model.click(row("b.txt"), command: false, shift: false))
+        #expect(model.selection == [row("b.txt")])
+    }
+
+    @Test func commandAddsAndTakesOutAndShiftPicksARange() {
+        let model = panel()
+        _ = model.click(row("a.txt"), command: false, shift: false)
+        #expect(!model.click(row("c.txt"), command: true, shift: false))
+        #expect(model.selection == [row("a.txt"), row("c.txt")])
+        #expect(model.files(actedOnFrom: row("c.txt")).map(\.path) == ["a.txt", "c.txt"])
+        // A row outside the picked ones acts for itself.
+        #expect(model.files(actedOnFrom: row("b.txt")).map(\.path) == ["b.txt"])
+        _ = model.click(row("c.txt"), command: true, shift: false)
+        #expect(model.selection == [row("a.txt")])
+
+        _ = model.click(row("a.txt"), command: false, shift: false)
+        #expect(!model.click(row("c.txt"), command: false, shift: true))
+        #expect(model.selection == [row("a.txt"), row("b.txt"), row("c.txt")])
+    }
+
+    @Test func aButtonActsOnlyOnItsOwnSideAndOnRowsStillThere() {
+        let model = panel()
+        // From the staged row down to the last changed one.
+        _ = model.click(row("s.txt", staged: true), command: false, shift: false)
+        _ = model.click(row("c.txt"), command: false, shift: true)
+        #expect(model.selection.count == 4)
+        #expect(model.files(actedOnFrom: row("s.txt", staged: true)).map(\.path) == ["s.txt"])
+        #expect(model.files(actedOnFrom: row("b.txt")).map(\.path) == ["a.txt", "b.txt", "c.txt"])
+
+        // A file that has since been committed is not staged again.
+        model.status?.files.removeAll { $0.path == "c.txt" }
+        #expect(model.files(actedOnFrom: row("b.txt")).map(\.path) == ["a.txt", "b.txt"])
+    }
+}
