@@ -29,6 +29,8 @@ final class GitPanelModel {
     /// panel turns to another repository.
     var message = ""
     var isCommitting = false
+    /// The commit box replaces the last commit instead of adding one.
+    var isAmending = false
     var isPushing = false
     var isFetching = false
 
@@ -37,6 +39,8 @@ final class GitPanelModel {
     var selection: Set<GitRow> = []
     /// Where a Shift-click's range starts: the row clicked last without Shift.
     @ObservationIgnored private var anchor: GitRow?
+    /// The row the keyboard is on: the one clicked or moved to last.
+    private(set) var cursor: GitRow?
 
     /// The file rows in the order the panel lists them.
     var rows: [GitRow] {
@@ -54,8 +58,10 @@ final class GitPanelModel {
         let rows = rows
         if shift, let anchor, let from = rows.firstIndex(of: anchor), let to = rows.firstIndex(of: row) {
             selection = Set(rows[min(from, to)...max(from, to)])
+            cursor = row
             return false
         }
+        cursor = row
         anchor = row
         if command {
             // Rows that are gone would only be counted by mistake.
@@ -65,6 +71,34 @@ final class GitPanelModel {
         }
         selection = [row]
         return true
+    }
+
+    /// An arrow key: the next row up or down becomes the one picked, and is
+    /// returned so its diff is shown. With Shift the picked range grows or
+    /// shrinks from where it started instead, and nil is returned.
+    func move(by offset: Int, extending: Bool) -> GitRow? {
+        let rows = rows
+        guard !rows.isEmpty else { return nil }
+        let index: Int
+        if let cursor, let at = rows.firstIndex(of: cursor) {
+            index = min(max(at + offset, 0), rows.count - 1)
+        } else {
+            index = offset > 0 ? 0 : rows.count - 1
+        }
+        let row = rows[index]
+        if extending, let anchor, let from = rows.firstIndex(of: anchor) {
+            selection = Set(rows[min(from, index)...max(from, index)])
+            cursor = row
+            return nil
+        }
+        _ = click(row, command: false, shift: false)
+        return row
+    }
+
+    /// The files the keyboard acts on: those picked on the cursor's side.
+    var filesAtCursor: (files: [GitFile], staged: Bool)? {
+        guard let cursor, rows.contains(cursor) else { return nil }
+        return (files(actedOnFrom: cursor), cursor.staged)
     }
 
     /// The files a row's stage or unstage button acts on: the row's own, or
@@ -80,9 +114,14 @@ final class GitPanelModel {
     @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
     @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
+    /// Called to throw away files' changes in the working tree, once confirmed.
+    @ObservationIgnored var onDiscard: ([GitFile]) -> Void = { _ in }
+    /// Called when amending is turned on or off.
+    @ObservationIgnored var onAmend: (Bool) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored var onPush: () -> Void = {}
-    /// Called to commit what is staged, with the message as written.
+    /// Called to commit what is staged, with the message as written; it amends
+    /// the last commit when `isAmending` is on.
     @ObservationIgnored var onCommit: (String) -> Void = { _ in }
     /// Called with a working tree's path when its row is clicked.
     @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
@@ -95,6 +134,7 @@ final class GitPanelModel {
 /// The repository the active pane is in: its branch and what has changed.
 struct GitPanelView: View {
     let model: GitPanelModel
+    @FocusState private var listHasKeyboard: Bool
 
     /// The panel as an AppKit view, sized by the dock and not by its contents.
     @MainActor
@@ -162,8 +202,12 @@ struct GitPanelView: View {
                     .font(font)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($listHasKeyboard)
+                    .onKeyPress(keys: [.upArrow, .downArrow, .space, .delete], action: key)
                 }
-                if !status.stagedFiles.isEmpty || !model.message.isEmpty {
+                if !status.stagedFiles.isEmpty || !model.message.isEmpty || model.isAmending {
                     GitCommitBox(model: model, staged: status.stagedFiles.count, font: font)
                 }
             } else {
@@ -176,6 +220,32 @@ struct GitPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
+    }
+
+    /// Up and Down pick the next row and show its diff (with Shift, grow the
+    /// pick); Space stages or unstages what is picked; Command-Delete discards it.
+    private func key(_ press: KeyPress) -> KeyPress.Result {
+        switch press.key {
+        case .upArrow, .downArrow:
+            let offset = press.key == .upArrow ? -1 : 1
+            if let row = model.move(by: offset, extending: press.modifiers.contains(.shift)),
+                let file = model.status?.files.first(where: { $0.path == row.path })
+            {
+                model.onShowDiff(file, row.staged)
+            }
+            return .handled
+        case .space:
+            guard let (files, staged) = model.filesAtCursor else { return .ignored }
+            model.selection = []
+            staged ? model.onUnstage(files) : model.onStage(files)
+            return .handled
+        case .delete where press.modifiers.contains(.command):
+            guard let (files, staged) = model.filesAtCursor, !staged else { return .ignored }
+            model.onDiscard(files)
+            return .handled
+        default:
+            return .ignored
+        }
     }
 
     @ViewBuilder
@@ -194,6 +264,7 @@ struct GitPanelView: View {
                     isSelected: model.selection.contains(row),
                     count: model.files(actedOnFrom: row).count,
                     show: {
+                        listHasKeyboard = true
                         let flags = NSEvent.modifierFlags
                         if model.click(row, command: flags.contains(.command), shift: flags.contains(.shift)) {
                             model.onShowDiff(file, staged)
@@ -203,7 +274,8 @@ struct GitPanelView: View {
                         let files = model.files(actedOnFrom: row)
                         model.selection = []
                         staged ? model.onUnstage(files) : model.onStage(files)
-                    })
+                    },
+                    discard: staged || file.isConflicted ? nil : { model.onDiscard(model.files(actedOnFrom: row)) })
             }
         }
     }
@@ -308,8 +380,17 @@ private struct GitCommitBox: View {
     let staged: Int
     let font: Font
 
+    private var canAmend: Bool { model.status?.canAmendLastCommit ?? false }
+
     private var canCommit: Bool {
-        staged > 0 && !model.isCommitting && !model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.isAmending ? canAmend : staged > 0) && !model.isCommitting
+            && !model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var title: String {
+        if model.isCommitting { return model.isAmending ? "Amending…" : "Committing…" }
+        if model.isAmending { return "Amend Last Commit" }
+        return staged == 1 ? "Commit 1 File" : "Commit \(staged) Files"
     }
 
     private func commit() {
@@ -342,8 +423,15 @@ private struct GitCommitBox: View {
                     commit()
                     return .handled
                 }
+            Toggle("Amend last commit", isOn: Binding(get: { model.isAmending }, set: { model.onAmend($0) }))
+                .toggleStyle(.checkbox)
+                .font(font)
+                .foregroundStyle(Color.ink(canAmend ? 0.72 : 0.4))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(model.isCommitting || (!canAmend && !model.isAmending))
+                .help(canAmend ? "Replace the last commit: new message, plus what is staged" : "The last commit is pushed already, or there is none")
             Button(action: commit) {
-                Text(model.isCommitting ? "Committing…" : staged == 1 ? "Commit 1 File" : "Commit \(staged) Files")
+                Text(title)
                     .font(font.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 26)
                     .foregroundStyle(Color.ink(canCommit ? 0.95 : 0.5))
@@ -354,7 +442,7 @@ private struct GitCommitBox: View {
             }
             .buttonStyle(.plain)
             .disabled(!canCommit)
-            .help("Commit what is staged (Command-Return)")
+            .help(model.isAmending ? "Amend the last commit (Command-Return)" : "Commit what is staged (Command-Return)")
         }
         .padding(8)
     }
@@ -465,6 +553,8 @@ private struct GitFileRow: View {
     var show: () -> Void = {}
     /// Stages the file's change, or unstages it.
     var toggle: () -> Void = {}
+    /// Throws away the change in the working tree; nil where there is none to throw away.
+    var discard: (() -> Void)?
     @State private var isHovered = false
 
     private var change: GitChange {
@@ -534,6 +624,10 @@ private struct GitFileRow: View {
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
             Button(action, action: toggle)
+            if let discard {
+                let what = count > 1 ? "\(count) Files" : file.isUntracked ? "File" : "Changes"
+                Button(file.isUntracked && count == 1 ? "Move to Trash…" : "Discard \(what)…", action: discard)
+            }
             Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .disabled(change == .deleted)

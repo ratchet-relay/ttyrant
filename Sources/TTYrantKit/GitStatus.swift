@@ -293,3 +293,12 @@ public enum Git {
         return accepting.contains(process.terminationStatus) ? data : nil
     }
 }
+
+extension GitStatus {
+    /// Whether the last commit can be amended without rewriting a commit that
+    /// was pushed: there is one, and it is not on the upstream yet. TTYrant
+    /// never force-pushes, so a pushed commit stays as it is.
+    public var canAmendLastCommit: Bool {
+        commit != nil && !(upstream != nil && ahead == 0)
+    }
+}

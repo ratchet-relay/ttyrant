@@ -58,3 +58,51 @@ import Testing
         #expect(model.files(actedOnFrom: row("b.txt")).map(\.path) == ["a.txt", "b.txt"])
     }
 }
+
+@MainActor @Suite struct GitPanelKeyboardTests {
+    private func panel() -> GitPanelModel {
+        var status = GitStatus(root: "/repo", porcelain: Data())
+        status.files = ["s.txt", "a.txt", "b.txt", "c.txt"].map { path in
+            var file = GitFile(path: path)
+            if path == "s.txt" { file.staged = .modified } else { file.unstaged = .modified }
+            return file
+        }
+        let model = GitPanelModel()
+        model.status = status
+        return model
+    }
+
+    private func row(_ path: String, staged: Bool = false) -> GitRow { GitRow(path: path, staged: staged) }
+
+    @Test func arrowsStartAtAnEndAndStopAtTheEdges() {
+        let model = panel()
+        #expect(model.move(by: 1, extending: false) == row("s.txt", staged: true))
+        #expect(model.move(by: -1, extending: false) == row("s.txt", staged: true))
+        let other = panel()
+        #expect(other.move(by: -1, extending: false) == row("c.txt"))
+        #expect(other.move(by: 1, extending: false) == row("c.txt"))
+        #expect(other.selection == [row("c.txt")])
+    }
+
+    @Test func arrowsFollowAClickAndShiftGrowsThePick() {
+        let model = panel()
+        _ = model.click(row("a.txt"), command: false, shift: false)
+        #expect(model.move(by: 1, extending: false) == row("b.txt"))
+        #expect(model.move(by: 1, extending: true) == nil)
+        #expect(model.selection == [row("b.txt"), row("c.txt")])
+        #expect(model.move(by: -1, extending: true) == nil)
+        #expect(model.move(by: -1, extending: true) == nil)
+        #expect(model.selection == [row("a.txt"), row("b.txt")])
+        #expect(model.filesAtCursor?.files.map(\.path) == ["a.txt", "b.txt"])
+        #expect(model.filesAtCursor?.staged == false)
+    }
+
+    @Test func theKeyboardActsOnTheCursorsSideOnly() {
+        let model = panel()
+        _ = model.click(row("s.txt", staged: true), command: false, shift: false)
+        #expect(model.move(by: 1, extending: true) == nil)
+        // The pick spans both sides; the cursor is on the unstaged one.
+        #expect(model.filesAtCursor?.files.map(\.path) == ["a.txt"])
+        #expect(model.filesAtCursor?.staged == false)
+    }
+}
