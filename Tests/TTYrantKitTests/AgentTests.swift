@@ -220,6 +220,27 @@ import Testing
         #expect(try asked("Write") == "")
     }
 
+    @Test func aQuestionIsShownWithNothingToAllowOrDeny() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#))
+        var request = try event(
+            #"""
+            {"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_input":{"questions":[
+             {"question":"Which database?","header":"DB","options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}
+            """#)
+        request.requestID = "q1"
+        roster.apply(request)
+        #expect(roster["pane-1"]?.question == "Which database?")
+        #expect(roster["pane-1"]?.approvals.isEmpty == true)
+        // Nothing waits on TTYrant's answer: the hook is hung up on.
+        #expect(roster.approvals.isEmpty)
+        #expect(roster["pane-1"]?.state == .blocked)
+
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion"}"#))
+        #expect(roster["pane-1"]?.question == nil)
+        #expect(roster["pane-1"]?.state == .working)
+    }
+
     @Test func keepsARequestUntilItIsAnsweredOrTheSessionMovesOn() throws {
         var roster = AgentRoster()
         func ask(_ id: String, _ command: String) throws {

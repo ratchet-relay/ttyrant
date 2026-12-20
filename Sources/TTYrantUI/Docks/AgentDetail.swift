@@ -73,7 +73,7 @@ private struct AgentDetailBody: View {
                         .truncationMode(.middle)
                     HStack(spacing: 4) {
                         Circle().fill(agent.state.color).frame(width: 7, height: 7)
-                        Text(agent.state.label)
+                        Text(agent.stateLabel)
                             .foregroundStyle(
                                 agent.state == .idle || agent.state == .working ? Color(white: 0.65) : agent.state.color)
                         Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
@@ -91,12 +91,17 @@ private struct AgentDetailBody: View {
                     Text(denied).foregroundStyle(Agent.State.blocked.color)
                 }
             }
+            if let question = agent.question {
+                block("Asking you") {
+                    Text(question).foregroundStyle(Color(white: 0.85))
+                }
+            }
             if !agent.approvals.isEmpty {
                 block("Asking to run") {
                     ApprovalList(
                         approvals: agent.approvals, answer: answer, lines: 12)
                 }
-            } else if agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
+            } else if agent.question == nil, agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
                 block(agent.state == .blocked ? "Asking to run" : "Running") {
                     Text(tool).foregroundStyle(Color(white: 0.85))
                 }

@@ -40,8 +40,10 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         let content = UNMutableNotificationContent()
         content.title = agent.title
-        content.subtitle = agent.state == .blocked ? "Claude needs a permission" : "Claude is waiting on you"
-        let body = agent.state == .blocked ? agent.toolLine : agent.lastMessage
+        let asking = agent.state == .blocked && agent.approvals.isEmpty ? agent.question : nil
+        content.subtitle =
+            asking != nil ? "Claude has a question" : agent.state == .blocked ? "Claude needs a permission" : "Claude is waiting on you"
+        let body = asking ?? (agent.state == .blocked ? agent.toolLine : agent.lastMessage)
         content.body = String((body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         content.userInfo = ["pane": agent.paneID]
         // One request can be answered from here; with several, the user
