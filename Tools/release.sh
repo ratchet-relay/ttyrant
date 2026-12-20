@@ -30,7 +30,7 @@ rm -rf "$derived"
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$derived" \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
-    OTHER_CODE_SIGN_FLAGS=--timestamp -quiet build
+    CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS=--timestamp -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
 
 archs=$(lipo -archs "$app/Contents/MacOS/TTYrant")
@@ -40,6 +40,12 @@ case "$archs" in
 esac
 codesign --verify --strict --deep "$app"
 codesign -dv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "The hardened runtime is off." >&2; exit 1; }
+# Xcode adds get-task-allow, which lets a debugger attach, when it signs in a build; Apple
+# refuses to notarize an app that has it. Caught here rather than after the upload.
+if codesign -d --entitlements - "$app" 2>/dev/null | grep -q get-task-allow; then
+    echo "The app has the get-task-allow entitlement, which notarization refuses." >&2
+    exit 1
+fi
 
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 mkdir -p dist
