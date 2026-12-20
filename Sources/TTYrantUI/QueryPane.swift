@@ -651,6 +651,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var result: QueryResult?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var textColor = NSColor.textColor
+    private var rowColor = NSColor.clear
     private var stripeColor = NSColor.clear
     private var borderColor = NSColor.separatorColor
     private static let cellID = NSUserInterfaceItemIdentifier("cell")
@@ -681,8 +682,9 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         self.font = font
         textColor = text
         table.backgroundColor = background
-        borderColor = text.withAlphaComponent(0.12)
-        stripeColor = background.blended(withFraction: 0.04, of: text) ?? background
+        borderColor = text.withAlphaComponent(0.08)
+        rowColor = background.blended(withFraction: 0.03, of: text) ?? background
+        stripeColor = background.blended(withFraction: 0.06, of: text) ?? background
         scrollView.backgroundColor = background
         table.rowHeight = GridCell.rowHeight(for: font)
         show(result)
@@ -726,7 +728,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let view = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? GridRowView ?? GridRowView()
         view.identifier = Self.rowID
-        view.fill = row % 2 == 1 ? stripeColor : .clear
+        view.fill = row % 2 == 1 ? stripeColor : rowColor
         view.border = borderColor
         view.needsDisplay = true
         return view
@@ -735,7 +737,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
 /// One cell of the result grid: a single line of text, inset evenly on every side.
 final class GridCell: NSView {
-    static let padding = NSSize(width: 6, height: 2)
+    static let padding = NSSize(width: 6, height: 4)
     private var text = NSAttributedString()
     private var lineHeight: CGFloat = 0
 
