@@ -266,10 +266,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers where controller.reveal(pane: id) { return }
     }
 
-    func reveal(prompt search: PromptSearch, inPane id: String) {
-        for controller in controllers where controller.reveal(prompt: search, inPane: id) { return }
-    }
-
     private var activeController: TerminalWindowController? {
         controllers.first { $0.window === NSApp.keyWindow } ?? controllers.first { $0.window === NSApp.mainWindow }
     }

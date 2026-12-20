@@ -36,8 +36,7 @@ struct AgentDetailView: View {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                             isDueClear: model.isDueClear(agent),
-                            answer: { model.store.answer(approval: $0, allow: $1) },
-                            findPrompt: { model.onFindPrompt(agent.paneID, $0) })
+                            answer: { model.store.answer(approval: $0, allow: $1) })
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -60,7 +59,6 @@ private struct AgentDetailBody: View {
     let now: Date
     let isDueClear: Bool
     var answer: (String, Bool) -> Void = { _, _ in }
-    var findPrompt: (PromptSearch) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -123,17 +121,10 @@ private struct AgentDetailBody: View {
                         .foregroundStyle(Color(white: 0.85))
                 }
             }
-            if let message = agent.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                block("Last message") {
-                    Text(message).foregroundStyle(Color(white: 0.85))
-                }
-            }
             if !agent.prompts.isEmpty {
                 block("Your prompts") {
-                    ForEach(Array(agent.prompts.enumerated()).reversed(), id: \.element.id) { index, prompt in
-                        PromptLine(prompt: prompt, now: now) {
-                            if let search = PromptSearch(prompts: agent.prompts, index: index) { findPrompt(search) }
-                        }
+                    ForEach(agent.prompts.reversed()) { prompt in
+                        PromptLine(prompt: prompt, now: now)
                     }
                 }
             }
@@ -227,35 +218,24 @@ private struct AgentDetailBody: View {
     }
 }
 
-/// One of the user's prompts. A click scrolls the pane to it.
+/// One of the user's prompts, with how long ago it was.
 private struct PromptLine: View {
     let prompt: Agent.Prompt
     let now: Date
-    let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
-        // A button: the detail view's text is selectable, and selectable
-        // text takes the click for itself.
-        Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(prompt.text)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .foregroundStyle(Color(white: isHovered ? 0.95 : 0.8))
-                Spacer(minLength: 4)
-                Text(AgentTime.elapsed(now.timeIntervalSince(prompt.date)))
-                    .monospacedDigit()
-                    .fixedSize()
-                    .foregroundStyle(Color(white: 0.45))
-            }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(prompt.text)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .foregroundStyle(Color(white: 0.8))
+            Spacer(minLength: 4)
+            Text(AgentTime.elapsed(now.timeIntervalSince(prompt.date)))
+                .monospacedDigit()
+                .fixedSize()
+                .foregroundStyle(Color(white: 0.45))
         }
-        .buttonStyle(.plain)
-        .textSelection(.disabled)
-        .onHover { isHovered = $0 }
-        .help("Scroll to it in the pane")
+        .padding(.vertical, 2)
     }
 }
 
