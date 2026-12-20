@@ -140,12 +140,14 @@ import Testing
     /// arguments one to a line, and returns those lines.
     private func claude(
         _ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#,
-        behindAnotherStandIn: Bool = false
+        behindAnotherStandIn: Bool = false, inHomeOnly: Bool = false
     ) throws -> [String] {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
         try ours.write(to: integration.claudeSettings, atomically: true, encoding: .utf8)
-        let real = scratch.appendingPathComponent("real bin")
+        let home = scratch.appendingPathComponent("home")
+        let real = inHomeOnly
+            ? home.appendingPathComponent(".local/bin") : scratch.appendingPathComponent("real bin")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         let fake = real.appendingPathComponent("claude")
         try "#!/bin/sh\nprintf '%s\\n' \"$@\"\n".write(to: fake, atomically: true, encoding: .utf8)
@@ -154,7 +156,7 @@ import Testing
             .write(to: scratch.appendingPathComponent("theirs.json"), atomically: true, encoding: .utf8)
 
         let shim = integration.shimDirectory.appendingPathComponent("claude")
-        var path = [integration.shimDirectory.path, real.path, "/usr/bin", "/bin"]
+        var path = [integration.shimDirectory.path] + (inHomeOnly ? [] : [real.path]) + ["/usr/bin", "/bin"]
         if behindAnotherStandIn {
             let other = scratch.appendingPathComponent("other bin")
             try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
@@ -163,7 +165,8 @@ import Testing
         }
 
         let arguments = arguments.map { $0.replacingOccurrences(of: "@scratch", with: scratch.path) }
-        let output = try run(shim.path, arguments, environment: ["PATH": path.joined(separator: ":")])
+        let output = try run(
+            shim.path, arguments, environment: ["PATH": path.joined(separator: ":"), "HOME": home.path])
         return output.split(separator: "\n").map {
             $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
                 .replacingOccurrences(of: scratch.path, with: "@scratch")
@@ -187,6 +190,15 @@ import Testing
         let arguments = try claude(["hi"], behindAnotherStandIn: true)
         #expect(arguments.count == 3)
         #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
+        #expect(arguments.last == "hi")
+    }
+
+    /// The app started from the Dock has launchd's PATH, which leaves out
+    /// ~/.local/bin, where Claude's installer puts it.
+    @Test func shimFindsClaudeInItsInstallFolderWhenPathLacksIt() throws {
+        let arguments = try claude(["hi"], inHomeOnly: true)
+        #expect(arguments.count == 3)
+        #expect(arguments.first == "--settings")
         #expect(arguments.last == "hi")
     }
 
