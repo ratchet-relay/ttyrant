@@ -240,6 +240,20 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         return nil
     }
 
+    /// The first schema on the search path that exists. Not asked in a
+    /// failed transaction, where every statement is refused.
+    func currentSchema() async -> String? {
+        await withCheckedContinuation { done in
+            queue.async {
+                guard let connection = self.connection, PQtransactionStatus(connection) == PQTRANS_IDLE
+                    || PQtransactionStatus(connection) == PQTRANS_INTRANS
+                else { return done.resume(returning: nil) }
+                let row = (try? self.runBlocking("select pg_catalog.current_schema()", rowLimit: 1))?.first?.rows.first
+                done.resume(returning: row?.first ?? nil)
+            }
+        }
+    }
+
     func databases() async throws -> [String] {
         let sql = "select datname from pg_catalog.pg_database where datallowconn and not datistemplate order by datname"
         return try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }

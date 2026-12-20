@@ -204,6 +204,20 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// The schema names land in follows the search path, and is not asked
+    /// in a failed transaction.
+    @Test func itSaysWhichSchemaItIsIn() async throws {
+        let connection = try await connect()
+        #expect(await connection.currentSchema() == "public")
+        _ = try await connection.run("create schema if not exists sales; set search_path = sales, public", rowLimit: 1)
+        #expect(await connection.currentSchema() == "sales")
+        _ = try await connection.run("begin", rowLimit: 1)
+        _ = try? await connection.run("select nope", rowLimit: 1)
+        #expect(await connection.currentSchema() == nil)
+        _ = try await connection.run("rollback; drop schema sales", rowLimit: 1)
+        await connection.close()
+    }
+
     /// What a new connection would not have: an open transaction, `SET`
     /// values, temporary tables. What the connection itself set does not count.
     @Test func itSaysWhatClosingWouldLose() async throws {

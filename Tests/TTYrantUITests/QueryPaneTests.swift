@@ -6,6 +6,15 @@ import TTYrantKit
 @testable import TTYrantUI
 
 @Suite struct QueryTextTests {
+    @Test func findsTheNamesWrittenBeforeADot() {
+        let dialect = SQLDialect.postgres
+        #expect(QueryText.qualifiers(in: "select * from rh_garbage.customers limit 10;", dialect: dialect) == ["rh_garbage"])
+        #expect(QueryText.qualifiers(in: "select c.id from Sales . orders c join \"Odd \"\"One\"\"\".t on true", dialect: dialect)
+            == ["c", "sales", "Odd \"One\""])
+        #expect(QueryText.qualifiers(in: "select 'a.b', 1.5 -- x.y\n/* p.q */ from t", dialect: dialect).isEmpty)
+        #expect(QueryText.qualifiers(in: "select s.t.* from s.t", dialect: dialect) == ["s", "t"])
+    }
+
     @Test func runsTheSelectionOrElseEverything() throws {
         let text = "select 1;\nselect 2;"
         let all = try #require(QueryText.toRun(text, selection: NSRange(location: 3, length: 0)))

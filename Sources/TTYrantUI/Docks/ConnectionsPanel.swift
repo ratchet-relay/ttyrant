@@ -65,6 +65,57 @@ final class ConnectionsPanelModel {
         collapse(under: "\(id)/\(database)")
     }
 
+    /// A query ran there: the connection and its database are turned on
+    /// and opened, whatever was off before, and so are the schemas it
+    /// named (`named`: every name written before a dot, of which only the
+    /// schemas count), or the `current` one when it named none.
+    func reveal(_ id: String, database: String?, named: [String], current: String?) {
+        guard store.saved.connection(id) != nil else { return }
+        switch store.state(id) {
+        case .disconnected, .failed:
+            openedCurrent.remove(id)
+            store.connect(id)
+        case .connecting, .connected:
+            break
+        }
+        if let database { expanded.insert("\(id)/\(database)") }
+        whenRead(id, database) { [weak self] catalog in
+            let schemas = Set(catalog.map(\.name))
+            let opened = named.filter(schemas.contains)
+            for schema in opened.isEmpty ? [current].compactMap({ $0 }) : opened {
+                self?.expanded.insert([id, database ?? "", schema].joined(separator: "/"))
+            }
+        }
+    }
+
+    /// Runs `then` with a database's catalog once it is read, reading it
+    /// when the connection is on and nobody has asked yet, even with the
+    /// panel hidden. Given up when it fails or the connection goes off.
+    private func whenRead(_ id: String, _ database: String?, then: @escaping @MainActor ([CatalogNode]) -> Void) {
+        @MainActor final class Waiting { var isOver = false }
+        let waiting = Waiting()
+        let seen = withObservationTracking {
+            (store.state(id), store.catalog(id, database: database))
+        } onChange: {
+            Task { @MainActor [weak self] in
+                guard !waiting.isOver else { return }
+                waiting.isOver = true
+                self?.whenRead(id, database, then: then)
+            }
+        }
+        switch seen {
+        case (_, .loaded(let nodes)?):
+            waiting.isOver = true
+            then(nodes)
+        case (.connected, nil):
+            store.loadCatalog(id, database: database)
+        case (.disconnected, _), (.failed, _), (_, .failed?):
+            waiting.isOver = true
+        default:
+            break
+        }
+    }
+
     /// What a chevron does.
     func toggle(path: String) {
         if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }

@@ -74,6 +74,9 @@ public protocol DatabaseConnection: Sendable {
     /// connection would serve as well.
     func reasonToStayOpen() async -> String?
 
+    /// The schema unqualified names land in, for a driver that has
+    /// schemas; nil when there is none or it cannot be asked now.
+    func currentSchema() async -> String?
     func close() async
 }
 
@@ -81,6 +84,7 @@ extension DatabaseConnection {
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
+    public func currentSchema() async -> String? { nil }
 }
 
 /// One part of what a connection is made of.
