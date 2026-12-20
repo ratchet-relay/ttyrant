@@ -29,6 +29,14 @@ final class DiffPanelModel {
     /// The font of the diff's lines.
     var codeFont = NSFont(name: "Monaco", size: 12) ?? .monospacedSystemFont(ofSize: 12, weight: .regular)
     var codeColors = CodeColors(Appearance())
+    /// Whether a long line wraps, or runs on to be scrolled to.
+    var wraps = true
+    /// Whether code is colored by its language.
+    var colorsSyntax = true {
+        didSet {
+            if colorsSyntax != oldValue { highlight() }
+        }
+    }
     /// Each line's tokens by its id; empty when the file's language is not
     /// known, and the lines are drawn plain.
     private(set) var tokens: [Int: [CodeToken]] = [:]
@@ -38,7 +46,7 @@ final class DiffPanelModel {
     @ObservationIgnored var onToggleStaged: (Subject) -> Void = { _ in }
 
     private func highlight() {
-        guard let diff, let path = subject?.file.path, let language = CodeLanguage.forPath(path) else {
+        guard colorsSyntax, let diff, let path = subject?.file.path, let language = CodeLanguage.forPath(path) else {
             if !tokens.isEmpty { tokens = [:] }
             return
         }
@@ -170,15 +178,20 @@ struct DiffPanelView: View {
         let digits = CGFloat(max(2, String(largest).count))
         let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
         let numberWidth = digits * digitWidth + 4
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(diff.lines) { line in
-                    DiffLineRow(
-                        line: line, tokens: model.tokens[line.id], colors: model.codeColors, numberWidth: numberWidth)
+        return GeometryReader { geometry in
+            ScrollView(model.wraps ? .vertical : [.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(diff.lines) { line in
+                        DiffLineRow(
+                            line: line, tokens: model.tokens[line.id], colors: model.codeColors,
+                            numberWidth: numberWidth, wraps: model.wraps)
+                    }
                 }
+                // Rows shorter than the widest still fill the panel.
+                .frame(minWidth: geometry.size.width, alignment: .leading)
+                .font(codeFont)
+                .padding(.bottom, 10)
             }
-            .font(codeFont)
-            .padding(.bottom, 10)
         }
     }
 }
@@ -195,6 +208,7 @@ private struct DiffLineRow: View {
     let tokens: [CodeToken]?
     let colors: CodeColors
     let numberWidth: CGFloat
+    let wraps: Bool
 
     private var sign: String {
         switch line.kind {
@@ -266,11 +280,12 @@ private struct DiffLineRow: View {
                 Text(sign)
                     .foregroundStyle(tint)
                     .frame(width: 16)
-                // A long line wraps: the dock is narrow, and scrolling
-                // sideways to read one line hides the rest.
+                // By default a long line wraps: the dock is narrow, and
+                // scrolling sideways to read one line hides the rest.
                 Text(code)
                     .foregroundStyle(Color.ink(line.kind == .context ? 0.7 : 0.9))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(wraps ? nil : 1)
+                    .fixedSize(horizontal: !wraps, vertical: true)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

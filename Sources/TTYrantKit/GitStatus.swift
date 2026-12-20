@@ -235,8 +235,9 @@ public struct GitStatus: Equatable, Sendable {
 
 extension GitStatus {
     /// Asks git about the repository a directory is in. Nil when it is in
-    /// none. Runs git and waits for it: not for the main thread.
-    public static func load(directory: String) -> GitStatus? {
+    /// none. Runs git and waits for it: not for the main thread. Without
+    /// `untracked`, files git does not track are left out.
+    public static func load(directory: String, untracked: Bool = true) -> GitStatus? {
         guard
             let found = Git.run(
                 ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
@@ -244,7 +245,8 @@ extension GitStatus {
         else { return nil }
         let paths = String(decoding: found, as: UTF8.self).split(separator: "\n").map(String.init)
         guard let root = paths.first, !root.isEmpty,
-            let porcelain = Git.run(["status", "--porcelain=v2", "--branch", "--show-stash", "-z"], in: root)
+            let porcelain = Git.run(
+                ["status", "--porcelain=v2", "--branch", "--show-stash", "-z"] + (untracked ? [] : ["-uno"]), in: root)
         else { return nil }
         var status = GitStatus(
             root: root, porcelain: porcelain,

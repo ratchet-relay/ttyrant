@@ -14,6 +14,8 @@ final class AgentsPanelModel {
     var font = NSFont.systemFont(ofSize: 13)
     /// The context use from which an agent is marked as due a `/clear`; zero never.
     var clearPercent = Appearance.defaultAgentClearPercent
+    /// How many lines of what an agent is doing its row shows.
+    var activityLines = Appearance.defaultAgentActivityLines
     /// The agent clicked last: the one the detail shows when the active
     /// pane has none.
     var selectedPane: String?
@@ -94,6 +96,7 @@ struct AgentsPanelView: View {
                                 AgentRow(
                                     agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                                     isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
+                                    activityLines: model.activityLines,
                                     select: {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
@@ -272,6 +275,8 @@ private struct AgentRow: View {
     /// Whether it runs in the pane that has the keyboard.
     let isCurrent: Bool
     let isDueClear: Bool
+    /// The lines kept for what it is doing.
+    let activityLines: Int
     let select: () -> Void
     var answer: (String, Bool) -> Void = { _, _ in }
     @State private var isHovered = false
@@ -317,18 +322,19 @@ private struct AgentRow: View {
                 if let git { AgentGitLine(git: git) }
             }
             .padding(.leading, 14)
-            // A denial takes the last of the three lines.
-            Reserved(lines: 3) {
+            // A denial takes the last of the lines.
+            Reserved(lines: activityLines) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let first = agent.approvals.first {
                         ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
                     } else if let question = agent.question {
                         // Answered in the pane: its choices are Claude's to show.
                         Text(question)
-                            .lineLimit(3)
+                            .lineLimit(activityLines)
                             .foregroundStyle(Color.ink(0.85))
                     } else {
-                        preview(lines: agent.denied == nil ? 3 : 2)
+                        let lines = agent.denied == nil ? activityLines : activityLines - 1
+                        if lines > 0 { preview(lines: lines) }
                     }
                     if let denied = agent.denied, agent.approvals.isEmpty {
                         Text("Denied \(denied)")
@@ -380,7 +386,7 @@ extension AgentRow {
                     .truncationMode(.middle)
                     .foregroundStyle(Color.ink(0.6))
             }
-            if let prompt {
+            if let prompt, tool == nil || lines > 1 {
                 Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
             }
         case .message(let message):

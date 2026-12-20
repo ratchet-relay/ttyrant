@@ -4,9 +4,10 @@ import TTYrantKit
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general
-    case appAppearance
-    case shellAppearance
-    case agents
+    case appearance
+    case terminal
+    case panels
+    case databases
     case keybindings
 
     var id: String { rawValue }
@@ -14,45 +15,50 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "General"
+        case .appearance: "Appearance"
+        case .terminal: "Terminal"
+        case .panels: "Panels"
+        case .databases: "Databases"
         case .keybindings: "Keyboard Shortcuts"
-        case .appAppearance: "App Appearance"
-        case .shellAppearance: "Shell Appearance"
-        case .agents: "Agents"
         }
     }
 
     var summary: String {
         switch self {
         case .general:
-            "Updates, and settings for the whole app that are not about how it looks."
+            "Updates, and settings for the app as a whole."
+        case .appearance:
+            "Choose the theme, which colors the whole window, and the font of the app's own text: tab titles, panels and the status bar."
+        case .terminal:
+            "Set the font, colors, background, cursor and selection of every terminal. Changes apply to open terminals as you make them."
+        case .panels:
+            "Choose what the side panels show you."
+        case .databases:
+            "Choose how query tabs use their connections."
         case .keybindings:
             "Choose the keys that run each action, and keys that type text into the terminal. Changes apply as you make them."
-        case .appAppearance:
-            "Set the font of the app's own text: tab titles, panels and the status bar. The bars take their colors from the terminal's theme, set in Shell Appearance."
-        case .shellAppearance:
-            "Set the font, colors, background and cursor of every terminal. Changes apply to open terminals as you make them."
-        case .agents:
-            "Choose what the Agents panel tells you about the Claude sessions in your panes."
         }
     }
 
     var symbol: String {
         switch self {
         case .general: "gearshape.fill"
+        case .appearance: "paintpalette.fill"
+        case .terminal: "apple.terminal.fill"
+        case .panels: "sidebar.right"
+        case .databases: "cylinder.split.1x2.fill"
         case .keybindings: "keyboard.fill"
-        case .appAppearance: "macwindow"
-        case .shellAppearance: "apple.terminal.fill"
-        case .agents: "sparkles"
         }
     }
 
     var color: Color {
         switch self {
         case .general: .gray
+        case .appearance: .purple
+        case .terminal: .blue
+        case .panels: .teal
+        case .databases: .green
         case .keybindings: .gray
-        case .appAppearance: .purple
-        case .shellAppearance: .blue
-        case .agents: .orange
         }
     }
 
@@ -260,11 +266,12 @@ struct SettingsView: View {
             SettingsSidebar(section: $section, query: $query)
             Group {
                 switch section {
-                case .general: GeneralPane(store: appearance)
+                case .general: GeneralPane()
+                case .appearance: AppearancePane(store: appearance, openFile: openFile)
+                case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
+                case .panels: PanelsPane(store: appearance, openFile: openFile)
+                case .databases: DatabasesPane(store: appearance, openFile: openFile)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
-                case .appAppearance: AppAppearancePane(store: appearance, openFile: openFile)
-                case .shellAppearance: AppearancePane(store: appearance, openFile: openFile)
-                case .agents: AgentsPane(store: appearance)
                 }
             }
             .frame(width: Self.detailWidth)

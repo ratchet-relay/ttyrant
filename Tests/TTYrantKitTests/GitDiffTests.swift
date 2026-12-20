@@ -126,6 +126,24 @@ import Testing
         #expect(try status().stagedFiles.isEmpty)
         #expect(try status().changedFiles.map(\.path) == ["kept.txt"])
 
+        // Context and whitespace follow the settings; untracked files can be left out.
+        try write("a\nb\nc\nd\ne\nf\ng\n", "lines.txt")
+        let fresh = try #require(try status().untrackedFiles.first { $0.path == "lines.txt" })
+        #expect(Git.stage([fresh], in: repo.path) == nil)
+        try #require(Git.change(identity + ["commit", "-q", "-m", "lines"], in: repo.path) == nil)
+        try write("a\nb\nc\nD\ne\nf\ng  \n", "lines.txt")
+        try write("new\n", "loose.txt")
+        let lines = try #require(try status().changedFiles.first { $0.path == "lines.txt" })
+        let wide = try #require(GitDiff.load(lines, staged: false, in: repo.path))
+        let narrow = try #require(GitDiff.load(lines, staged: false, options: .init(contextLines: 0), in: repo.path))
+        #expect(wide.lines.filter { $0.kind == .context }.count > 0)
+        #expect(narrow.lines.filter { $0.kind == .context }.isEmpty)
+        #expect(wide.added == 2)
+        let quiet = try #require(GitDiff.load(lines, staged: false, options: .init(ignoresWhitespace: true), in: repo.path))
+        #expect(quiet.added == 1)
+        #expect(try status().untrackedFiles.map(\.path) == ["loose.txt"])
+        #expect(try #require(GitStatus.load(directory: repo.path, untracked: false)).untrackedFiles.isEmpty)
+
         // Git's refusal comes back in its words.
         #expect(Git.change(["add", "--", "no-such-file"], in: repo.path)?.contains("no-such-file") == true)
     }

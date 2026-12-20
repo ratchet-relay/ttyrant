@@ -256,7 +256,7 @@ import Testing
         #expect(unknown.problems.count == 1)
     }
 
-    @Test func theAppFontIsKeptApartFromTheShells() {
+    @Test func theAppFontIsSavedOnlyWhenSet() {
         var appearance = Appearance()
         #expect(appearance.appFontFamily == nil)
         #expect(appearance.appFontSize == 13)
@@ -264,23 +264,7 @@ import Testing
 
         appearance.appFontFamily = "Helvetica Neue"
         appearance.appFontSize = 15
-        appearance.fontFamily = "Menlo"
-        appearance.cursorShape = .bar
-        appearance.copyOnSelect = true
         #expect(Appearance(json: appearance.encoded()) == appearance)
-
-        let shellReset = appearance.withDefaultShell
-        #expect(shellReset.appFontFamily == "Helvetica Neue")
-        #expect(shellReset.appFontSize == 15)
-        #expect(shellReset.fontFamily == nil)
-        #expect(shellReset.cursorShape == .block)
-        #expect(shellReset.copyOnSelect)
-
-        let appReset = appearance.withDefaultApp
-        #expect(appReset.appFontFamily == nil)
-        #expect(appReset.appFontSize == 13)
-        #expect(appReset.fontFamily == "Menlo")
-        #expect(appReset.cursorShape == .bar)
 
         let tooBig = Appearance(json: Data(#"{"app": {"font": {"size": 40}}}"#.utf8))
         #expect(tooBig.diffFontFamily == "Monaco")
@@ -297,14 +281,96 @@ import Testing
         appearance.diffFontFamily = "Menlo"
         appearance.diffFontSize = 14
         #expect(Appearance(json: appearance.encoded()) == appearance)
-        #expect(appearance.withDefaultShell.diffFontFamily == "Menlo")
-        #expect(appearance.withDefaultApp.diffFontFamily == "Monaco")
-        #expect(appearance.withDefaultApp.diffFontSize == 12)
+        #expect(appearance.withDefaultAppearance.diffFontFamily == "Menlo")
+        #expect(appearance.withDefaultPanels.diffFontFamily == "Monaco")
+        #expect(appearance.withDefaultPanels.diffFontSize == 12)
 
         let tooSmall = Appearance(json: Data(#"{"diff": {"font": {"family": "Menlo", "size": 2}}}"#.utf8))
         #expect(tooSmall.diffFontFamily == "Menlo")
         #expect(tooSmall.diffFontSize == 12)
         #expect(tooSmall.problems.count == 1)
+    }
+
+    /// Each settings page resets what it shows, and only that.
+    @Test func eachPageRestoresOnlyItsOwnDefaults() {
+        var changed = Appearance()
+        changed.themeID = "nord"
+        changed.matchesSystem = true
+        changed.appFontFamily = "Helvetica Neue"
+        changed.fontFamily = "Menlo"
+        changed.foreground = "#ffffff"
+        changed.backgroundOpacity = 0.8
+        changed.cursorShape = .bar
+        changed.copyOnSelect = true
+        changed.agentClearPercent = 60
+        changed.databaseIdleMinutes = 30
+
+        let appearance = changed.withDefaultAppearance
+        #expect(appearance.themeID == nil)
+        #expect(!appearance.matchesSystem)
+        #expect(appearance.appFontFamily == nil)
+        #expect(appearance.fontFamily == "Menlo")
+        #expect(appearance.foreground == "#ffffff")
+
+        let terminal = changed.withDefaultTerminal
+        #expect(terminal.fontFamily == nil)
+        #expect(terminal.foreground == nil)
+        #expect(terminal.backgroundOpacity == 1)
+        #expect(terminal.cursorShape == .block)
+        #expect(!terminal.copyOnSelect)
+        #expect(terminal.themeID == "nord")
+        #expect(terminal.appFontFamily == "Helvetica Neue")
+        #expect(terminal.agentClearPercent == 60)
+
+        let panels = changed.withDefaultPanels
+        #expect(panels.agentClearPercent == Appearance.defaultAgentClearPercent)
+        #expect(panels.databaseIdleMinutes == 30)
+
+        let databases = changed.withDefaultDatabases
+        #expect(databases.databaseIdleMinutes == Appearance.defaultDatabaseIdleMinutes)
+        #expect(databases.copyOnSelect)
+
+        // Every change above is undone by one page or another.
+        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultPanels.withDefaultDatabases
+        #expect(all == Appearance())
+    }
+
+    @Test func panelSettingsAreReadSavedAndReset() {
+        let plain = Appearance()
+        for key in ["diff", "git", "agents", "workspaces", "connections"] {
+            #expect(!String(decoding: plain.encoded(), as: UTF8.self).contains("\"\(key)\""))
+        }
+
+        var changed = Appearance()
+        changed.diffWraps = false
+        changed.diffContextLines = 8
+        changed.diffIgnoresWhitespace = true
+        changed.diffColorsSyntax = false
+        changed.gitShowsUntracked = false
+        changed.gitConfirmsDiscard = false
+        changed.gitMessageGuide = true
+        changed.agentActivityLines = 5
+        changed.workspaceSummary = false
+        changed.connectionsShowSystemSchemas = true
+        changed.connectionsOpenCurrentDatabase = true
+        #expect(Appearance(json: changed.encoded()) == changed)
+        #expect(changed.withDefaultPanels == plain)
+
+        let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60}, "git": {"untracked": false}}"#
+        let read = Appearance(json: Data(file.utf8))
+        #expect(read.diffContextLines == 3)
+        #expect(read.agentActivityLines == 3)
+        #expect(read.agentClearPercent == 60)
+        #expect(!read.gitShowsUntracked)
+        #expect(read.problems.count == 2)
+    }
+
+    @Test func commitMessageGuide() {
+        #expect(CommitMessageGuide.problem(in: "Fix the thing") == nil)
+        #expect(CommitMessageGuide.problem(in: String(repeating: "x", count: 51))?.contains("51") == true)
+        #expect(CommitMessageGuide.problem(in: "Summary\nbody right away")?.contains("line 2") == true)
+        #expect(CommitMessageGuide.problem(in: "Summary\n\n" + String(repeating: "y", count: 73))?.contains("Line 3") == true)
+        #expect(CommitMessageGuide.problem(in: "Summary\n\n" + String(repeating: "y", count: 72)) == nil)
     }
 
     @Test func hexColors() {

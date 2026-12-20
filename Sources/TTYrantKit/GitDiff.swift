@@ -87,11 +87,25 @@ public struct GitDiff: Equatable, Sendable {
         return (old, new)
     }
 
+    /// How a diff is asked for, beyond which file.
+    public struct Options: Equatable, Sendable {
+        /// The unchanged lines shown around each change.
+        public var contextLines = 3
+        /// Whether changes only to whitespace are left out.
+        public var ignoresWhitespace = false
+
+        public init(contextLines: Int = 3, ignoresWhitespace: Bool = false) {
+            self.contextLines = contextLines
+            self.ignoresWhitespace = ignoresWhitespace
+        }
+    }
+
     /// The git command that prints a file's change: the one in the index
     /// when `staged`, otherwise the one in the working tree. An untracked
     /// file is shown whole, as an addition.
-    public static func arguments(for file: GitFile, staged: Bool) -> [String] {
-        let common = ["diff", "--no-color", "--no-ext-diff"]
+    public static func arguments(for file: GitFile, staged: Bool, options: Options = Options()) -> [String] {
+        var common = ["diff", "--no-color", "--no-ext-diff", "-U\(max(0, options.contextLines))"]
+        if options.ignoresWhitespace { common.append("-w") }
         if staged {
             return common + ["--cached", "-M", "--"] + [file.originalPath, file.path].compactMap { $0 }
         }
@@ -100,9 +114,9 @@ public struct GitDiff: Equatable, Sendable {
     }
 
     /// Loads a file's change. Nil when git could not be asked.
-    public static func load(_ file: GitFile, staged: Bool, in root: String) -> GitDiff? {
+    public static func load(_ file: GitFile, staged: Bool, options: Options = Options(), in root: String) -> GitDiff? {
         // Comparing with no index, git exits 1 when the files differ.
-        Git.run(arguments(for: file, staged: staged), in: root, accepting: [0, 1]).map(GitDiff.init)
+        Git.run(arguments(for: file, staged: staged, options: options), in: root, accepting: [0, 1]).map(GitDiff.init)
     }
 }
 

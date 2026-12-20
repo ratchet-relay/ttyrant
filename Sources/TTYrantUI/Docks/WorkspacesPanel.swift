@@ -42,6 +42,8 @@ final class WorkspacesPanelModel {
     /// The workspace whose title is being typed, if any.
     var editing: WorkspaceID?
     var font = NSFont.systemFont(ofSize: 13)
+    /// Whether each workspace shows the line under its title.
+    var showsSummary = true
     /// The workspace a dragged tab would go to, from the tab bar or the panel.
     var dropTarget: WorkspaceID?
     /// A drag inside the panel: a workspace being moved, or one of the tabs.
@@ -324,7 +326,7 @@ private struct WorkspaceHeader: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                Summary(model: model, item: item)
+                if model.showsSummary { Summary(model: model, item: item) }
             }
 
             Spacer(minLength: 2)
