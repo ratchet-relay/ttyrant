@@ -302,10 +302,13 @@ import Testing
     func aNewerBashStartsAsALoginShellRunsTheProfileThenReportsToTheTerminal() throws {
         let bash = try #require(Self.modernBash)
         #expect(ShellIntegration(root: URL(fileURLWithPath: "/x")).arguments(shell: bash) == ["-l"])
-        try checkBash(bash, extra: "shopt -q login_shell && echo -n login; echo -n \"[$HISTFILE]\"; ")
+        let output = try checkBash(bash, extra: "shopt -q login_shell && echo -n login; echo -n \"[${HISTFILE#$HOME}]\"; ")
+        // A real login shell, keeping bash's own history file, not POSIX mode's.
+        #expect(output.contains("login[/.bash_history]|"), "output was: \(output.debugDescription)")
     }
 
-    private func checkBash(_ bash: String, extra: String = "") throws {
+    @discardableResult
+    private func checkBash(_ bash: String, extra: String = "") throws -> String {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
         let home = scratch.appendingPathComponent("home dir é")
@@ -334,6 +337,7 @@ import Testing
         #expect(output.hasSuffix(
             "|1|no|unset|unset|\(integration.shimDirectory.path)|_ttyrant_precmd\necho -n theirs;\n_ttyrant_arm|\n"),
             "output was: \(output.debugDescription)")
+        return output
     }
 
     // MARK: fish
@@ -357,16 +361,24 @@ import Testing
         let environment = integration.environment(
             ["PATH": "/usr/bin:/bin", "HOME": home.path, "XDG_DATA_DIRS": "/their/share"], shell: fish, paneID: "p")
         let script = """
-            cd $HOME; __ttyrant_preexec; false; __ttyrant_postexec; __ttyrant_prompt
-            echo "|$FROM_CONFIG|$XDG_DATA_DIRS|$PATH[1]|"
+            cd $HOME; __ttyrant_prompt
+            echo "|$FROM_CONFIG|$XDG_DATA_DIRS|$PATH[1]|"(functions -q __ttyrant_report; and echo ours; or echo own)
+            functions -q __ttyrant_report; and begin; __ttyrant_preexec; false; __ttyrant_postexec; __ttyrant_report; end
             """
         let output = try run(fish, integration.arguments(shell: fish) + ["-i", "-c", script], environment: environment)
+        #expect(output.contains("|1|/their/share|\(integration.shimDirectory.path)|"), "output was: \(output.debugDescription)")
 
-        let encodedHome = try #require(home.path.addingPercentEncoding(
-            withAllowedCharacters: CharacterSet(charactersIn: "/._~-").union(.init(charactersIn: "a"..."z"))
-                .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))))
-        #expect(output.contains("\u{1b}]133;C\u{07}\u{1b}]133;D;1\u{07}\u{1b}]7;file://"), "output was: \(output.debugDescription)")
-        #expect(output.contains("\(encodedHome)\u{07}\u{1b}]133;A\u{07}"), "output was: \(output.debugDescription)")
-        #expect(output.hasSuffix("|1|/their/share|\(integration.shimDirectory.path)|\n"), "output was: \(output.debugDescription)")
+        // fish 4 reports to the terminal itself; earlier ones get ours.
+        let major = try run(fish, ["-c", "string split -f1 . -- $version"], environment: [:])
+        if (Int(major.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) >= 4 {
+            #expect(output.hasSuffix("|own\n"), "output was: \(output.debugDescription)")
+        } else {
+            let encodedHome = try #require(home.path.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet(charactersIn: "/._~-").union(.init(charactersIn: "a"..."z"))
+                    .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))))
+            #expect(output.contains("|ours\n\u{1b}]133;C\u{07}\u{1b}]133;D;1\u{07}\u{1b}]7;file://"),
+                    "output was: \(output.debugDescription)")
+            #expect(output.hasSuffix("\(encodedHome)\u{07}\u{1b}]133;A\u{07}"), "output was: \(output.debugDescription)")
+        }
     }
 }

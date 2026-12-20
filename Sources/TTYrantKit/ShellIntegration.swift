@@ -566,19 +566,23 @@ public struct ShellIntegration: Sendable {
         set -q TTYRANT_SHELL_DIR; or return 0
         functions -q __ttyrant_prompt; and return 0
 
-        set -g __ttyrant_running
-
-        # Before each prompt.
+        # Before each prompt. Startup files, and path_helper on a Mac, reorder
+        # PATH. Put the stand-ins back in front.
         function __ttyrant_prompt --on-event fish_prompt
-            # Startup files, and path_helper on a Mac, reorder PATH. Put the
-            # stand-ins back in front.
             set -l shims $TTYRANT_SHELL_DIR/bin
             if test "$PATH[1]" != "$shims"
                 set -gx PATH $shims (string match -v -- $shims $PATH)
             end
-            # OSC 7: the directory, as a file URL.
+        end
+
+        # fish 4 sends OSC 7 and OSC 133 itself; ours would only double them.
+        test (string split -f1 . -- $version) -lt 4; or return 0
+
+        set -g __ttyrant_running
+
+        # OSC 7: the directory, as a file URL. OSC 133 A: a prompt starts.
+        function __ttyrant_report --on-event fish_prompt
             printf '\e]7;file://%s%s\a' (prompt_hostname) (string escape --style=url -- $PWD)
-            # OSC 133 A: a prompt starts.
             printf '\e]133;A\a'
         end
 
