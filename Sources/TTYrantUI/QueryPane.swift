@@ -405,6 +405,7 @@ final class QueryPane: NSObject, Pane {
     /// The bottom row's height follows what it says.
     private func relayoutBottom() {
         bottomRow?.needsLayout = true
+        bottomRow?.superview?.needsLayout = true
         resultsStack?.needsLayout = true
     }
 
@@ -449,7 +450,7 @@ final class QueryPane: NSObject, Pane {
         editor.isContinuousSpellCheckingEnabled = false
         editor.isGrammarCheckingEnabled = false
         editor.smartInsertDeleteEnabled = false
-        editor.textContainerInset = NSSize(width: 2, height: 4)
+        editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
         editor.isVerticallyResizable = true
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
@@ -492,7 +493,8 @@ final class QueryPane: NSObject, Pane {
         let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
 
         let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: grid.scrollView)
-        let results = StackedView(top: table, bottom: bottom, gap: 6)
+        // The grid runs to the pane's edges; the rows around it keep the padding.
+        let results = StackedView(top: table, bottom: ToolbarStrip(bottom, padding: NSSize(width: PaddedView.padding, height: 6)), gap: 0)
         bottomRow = bottom
         resultsStack = results
         split.isVertical = false
@@ -500,7 +502,10 @@ final class QueryPane: NSObject, Pane {
         split.addSubview(editorScroll)
         split.addSubview(results)
         split.autosaveName = nil
-        let content = StackedView(top: bar, bottom: nil, gap: 8, rest: split)
+        let content = StackedView(
+            top: ToolbarStrip(bar, padding: NSSize(width: PaddedView.padding, height: PaddedView.padding)), bottom: nil, gap: 0,
+            rest: split)
+        padded.contentInset = 0
         padded.content = content
     }
 
@@ -908,14 +913,16 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 }
 
-/// The strip above the result grid: a row of buttons on a solid color.
+/// A row padded inside its own edges, on a solid color or none: the
+/// strip of buttons above the result grid, and the pane's other rows.
 final class ToolbarStrip: NSView {
-    static let padding = NSSize(width: 8, height: 5)
     private let row: RowView
-    var fill = NSColor.separatorColor { didSet { needsDisplay = true } }
+    private let padding: NSSize
+    var fill = NSColor.clear { didSet { needsDisplay = true } }
 
-    init(_ row: RowView) {
+    init(_ row: RowView, padding: NSSize = NSSize(width: 8, height: 5)) {
         self.row = row
+        self.padding = padding
         super.init(frame: .zero)
         addSubview(row)
     }
@@ -926,13 +933,13 @@ final class ToolbarStrip: NSView {
     override var isFlipped: Bool { true }
 
     override var fittingSize: NSSize {
-        let inner = row.height(forWidth: max(bounds.width - Self.padding.width * 2, 0))
-        return NSSize(width: bounds.width, height: inner + Self.padding.height * 2)
+        let inner = row.height(forWidth: max(bounds.width - padding.width * 2, 0))
+        return NSSize(width: bounds.width, height: inner + padding.height * 2)
     }
 
     override func layout() {
         super.layout()
-        row.frame = bounds.insetBy(dx: Self.padding.width, dy: Self.padding.height)
+        row.frame = bounds.insetBy(dx: padding.width, dy: padding.height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
