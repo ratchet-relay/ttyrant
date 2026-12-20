@@ -15,13 +15,13 @@ extension Appearance {
         return .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
-    /// The font for the app's own text, or the system font when the family
-    /// is not installed.
     /// The terminal's background, which the window's islands share.
     var backgroundColor: NSColor {
         NSColor(hex: backgroundHex) ?? .black
     }
 
+    /// The font for the app's own text, or the system font when the family
+    /// is not installed.
     var appFont: NSFont {
         let size = CGFloat(appFontSize)
         if let appFontFamily,

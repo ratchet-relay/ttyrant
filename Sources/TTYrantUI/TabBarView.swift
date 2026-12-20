@@ -30,10 +30,6 @@ final class TabBarView: NSView {
     private static let leadingInset: CGFloat = 78
     private static let maximumTabWidth: CGFloat = 240
     private static let addButtonWidth: CGFloat = 32
-    /// Browser colors: a dark frame, and a lighter selected tab that runs
-    /// into a strip of its own color along the bottom of the bar.
-    static let barColor = NSColor(srgbRed: 0.118, green: 0.122, blue: 0.133, alpha: 1)
-    static let tabColor = NSColor(srgbRed: 0.208, green: 0.212, blue: 0.227, alpha: 1)
     /// The color of whatever says an agent calls for the user.
     static let attentionColor = NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.26, alpha: 1)
     static let stripHeight: CGFloat = 5
@@ -52,6 +48,13 @@ final class TabBarView: NSView {
     private var selected: TabID?
     private var views: [TabID: TabItemView] = [:]
     /// The font of the tab titles.
+    /// Repaints the bar in the window's colors, which follow the theme.
+    func paintChrome() {
+        layer?.backgroundColor = ChromeColors.shared.bar.cgColor
+        strip.layer?.backgroundColor = ChromeColors.shared.tab.cgColor
+        views.values.forEach { $0.needsDisplay = true }
+    }
+
     var font = NSFont.systemFont(ofSize: 13) {
         didSet { views.values.forEach { $0.font = font } }
     }
@@ -79,13 +82,12 @@ final class TabBarView: NSView {
         addButton = NSButton(image: image, target: nil, action: nil)
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = Self.barColor.cgColor
 
         // The selected tab flares into this strip, which runs to both edges
         // of the window: the tab is joined to the window, as in Chrome.
         strip.wantsLayer = true
-        strip.layer?.backgroundColor = Self.tabColor.cgColor
         addSubview(strip)
+        paintChrome()
 
         addButton.isBordered = false
         addButton.contentTintColor = NSColor(calibratedWhite: 0.62, alpha: 1)
@@ -519,7 +521,7 @@ private final class TabItemView: NSView {
             path.appendArc(
                 from: NSPoint(x: bounds.width - flare, y: 0), to: NSPoint(x: bounds.width, y: 0), radius: flare)
             path.close()
-            TabBarView.tabColor.setFill()
+            ChromeColors.shared.tab.setFill()
             path.fill()
         } else if showsSeparator {
             NSColor(calibratedWhite: 0.3, alpha: 1).setFill()

@@ -20,6 +20,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let agentsModel: AgentsPanelModel
     private let git = GitMonitor()
     let statusBar = StatusBarView(frame: .zero)
+    private var frameCorners: [FrameCornerView] = []
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
 
@@ -128,6 +129,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             corner.frame = NSRect(x: side == .left ? 0 : 900 - size, y: top - size, width: size, height: size)
             corner.autoresizingMask = side == .left ? [.minYMargin] : [.minXMargin, .minYMargin]
             content.addSubview(corner)
+            frameCorners.append(corner)
         }
         window.contentView = content
 
@@ -206,6 +208,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func pane(_ id: PaneID) -> (any Pane)? { panes[id] }
 
     func apply(_ appearance: Appearance) {
+        ChromeColors.shared.follow(appearance)
+        tabBar.paintChrome()
+        area.paintChrome()
+        statusBar.needsDisplay = true
+        frameCorners.forEach { $0.needsDisplay = true }
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
@@ -1010,7 +1017,7 @@ final class FrameCornerView: NSView {
                 withCenter: NSPoint(x: 0, y: 0), radius: radius, startAngle: 90, endAngle: 0, clockwise: true)
         }
         path.close()
-        TabBarView.barColor.setFill()
+        ChromeColors.shared.bar.setFill()
         path.fill()
     }
 }
