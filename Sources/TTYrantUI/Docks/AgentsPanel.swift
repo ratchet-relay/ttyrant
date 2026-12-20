@@ -292,22 +292,22 @@ private struct AgentRow: View {
                 if let git { AgentGitLine(git: git) }
             }
             .padding(.leading, 14)
+            // A denial takes the last of the three lines.
             Reserved(lines: 3) {
-                if let first = agent.approvals.first {
-                    ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
-                } else if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .lineLimit(agent.state == .done ? 3 : 1)
-                        .truncationMode(agent.state == .done ? .tail : .middle)
-                        .foregroundStyle(Color(white: 0.6))
-                }
-            }
-            .padding(.leading, 14)
-            Reserved(lines: 1) {
-                if let denied = agent.denied {
-                    Text("Denied \(denied)")
-                        .lineLimit(1)
-                        .foregroundStyle(Agent.State.blocked.color)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let first = agent.approvals.first {
+                        ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
+                    } else if let detail, !detail.isEmpty {
+                        Text(detail)
+                            .lineLimit(agent.state == .done ? (agent.denied == nil ? 3 : 2) : 1)
+                            .truncationMode(agent.state == .done ? .tail : .middle)
+                            .foregroundStyle(Color(white: 0.6))
+                    }
+                    if let denied = agent.denied, agent.approvals.isEmpty {
+                        Text("Denied \(denied)")
+                            .lineLimit(1)
+                            .foregroundStyle(Agent.State.blocked.color)
+                    }
                 }
             }
             .padding(.leading, 14)
