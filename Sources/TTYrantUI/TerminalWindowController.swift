@@ -629,8 +629,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         updateTitles()
     }
 
-    /// Steps through what the left dock shows: agents or working trees when
-    /// their panel is up, workspaces otherwise.
+    /// Steps through what the left dock shows: agents, changed files (the
+    /// Git panel taking the keyboard) or the tabs listed under the
+    /// workspaces when their panel is up, workspaces otherwise.
     func stepThroughPanel(offset: Int) {
         switch leftDock.isVisible ? leftDock.selectedPanel : nil {
         case Self.agentsPanel:
@@ -638,11 +639,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 app?.reveal(pane: agent.paneID)
             }
         case Self.gitPanel:
-            guard let paths = git.status?.worktrees.map(\.path), paths.count > 1 else { return }
-            let here = layout.selected.flatMap { workingDirectory(of: $0.activePane) }
-                .flatMap { GitWorktree.path(holding: $0, among: paths) }
-            let index = here.flatMap(paths.firstIndex(of:)) ?? (offset > 0 ? -1 : 0)
-            openWorktree(paths[((index + offset) % paths.count + paths.count) % paths.count])
+            // The file list takes the keyboard and moves as the arrow keys
+            // move it, showing each file's diff.
+            gitModel.onTakeKeyboard()
+            _ = gitModel.press(offset > 0 ? .down : .up)
+        case Self.workspacesPanel:
+            layout.selectListedTab(offset: offset)
+            refresh()
         default:
             selectWorkspace(offset: offset)
         }
