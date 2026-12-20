@@ -204,6 +204,25 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// What a new connection would not have: an open transaction, `SET`
+    /// values, temporary tables. What the connection itself set does not count.
+    @Test func itSaysWhatClosingWouldLose() async throws {
+        let connection = try await connect()
+        #expect(await connection.reasonToStayOpen() == nil)
+        _ = try await connection.run("begin", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == "in a transaction")
+        _ = try? await connection.run("select nope", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == "in a transaction")
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == nil)
+        _ = try await connection.run("set search_path = public", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == "has settings made with SET")
+        _ = try await connection.run("create temp table scratch (x int)", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == "holds temporary tables")
+        await connection.close()
+        #expect(await connection.reasonToStayOpen() == nil)
+    }
+
     @Test func anEmptySchemaStillShows() async throws {
         let connection = try await connect()
         _ = try await connection.run("create schema if not exists bare", rowLimit: 1)

@@ -39,8 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceStore.onChange = { [weak self] in
             guard let self else { return }
             for controller in controllers { controller.apply(appearance) }
+            applyDatabaseIdleTime()
         }
         appearanceStore.start()
+        applyDatabaseIdleTime()
         connections.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -154,6 +156,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let running = Running.sentence(controllers.flatMap(\.busyPanes)).map { $0 + " " } ?? ""
         let detail = running + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
+    }
+
+    /// How long a query tab's connection may sit unused, from the config.
+    private func applyDatabaseIdleTime() {
+        let minutes = appearance.databaseIdleMinutes
+        connections.idleTimeout = minutes > 0 ? .seconds(minutes * 60) : nil
     }
 
     func applicationWillTerminate(_ notification: Notification) {

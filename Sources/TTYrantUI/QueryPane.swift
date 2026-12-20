@@ -23,11 +23,15 @@ final class QueryPane: NSObject, Pane {
     private let driver: (any DatabaseDriver)?
     /// The saved connection it runs on, by id, or nil when the connection
     /// line says where.
-    private let savedConnectionID: String?
+    let savedConnectionID: String?
     /// The database on that connection's server, when it is not the one
     /// the connection names.
     private let database: String?
     private weak var connections: ConnectionStore?
+    /// The database the store was told this tab is connected to, while it is.
+    private var reportedDatabase: String??
+    /// Closes the connection once it has sat unused long enough.
+    private var idleClose: Task<Void, Never>?
     private var connection: (any DatabaseConnection)?
     /// What the connection line said when the connection was made.
     private var connectedTo: String?
@@ -88,9 +92,10 @@ final class QueryPane: NSObject, Pane {
         savedConnectionID = settings["connection"]
         database = savedConnectionID == nil ? nil : settings["database"]
         self.connections = connections
+        defer { if savedConnectionID != nil { connections?.register(self) } }
         let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
         driverID = saved?.driver ?? settings["driver"] ?? Drivers.standard
-        driver = Drivers.registry.driver(driverID)
+        driver = (connections?.registry ?? Drivers.registry).driver(driverID)
         super.init()
         build()
         if savedConnectionID != nil {
@@ -140,10 +145,50 @@ final class QueryPane: NSObject, Pane {
 
     func terminate() {
         running?.cancel()
-        guard let connection else { return }
-        self.connection = nil
-        connection.cancel()
-        Task { await connection.close() }
+        connection?.cancel()
+        dropConnection()
+    }
+
+    /// Closes the connection, if there is one, and tells the store.
+    private func dropConnection() {
+        idleClose?.cancel()
+        idleClose = nil
+        if let database = reportedDatabase, let savedConnectionID {
+            connections?.sessionClosed(savedConnectionID, database: database)
+        }
+        reportedDatabase = nil
+        guard let old = connection else { return }
+        connection = nil
+        connectedTo = nil
+        Task { await old.close() }
+    }
+
+    /// After a run, or a connect: the connection closes once it has been
+    /// unused for the store's idle time, unless closing would lose
+    /// something: an open transaction, `SET` values, temporary tables.
+    private func scheduleIdleClose() {
+        idleClose?.cancel()
+        // No store, as in a test: the default. A store with none: never.
+        let timeout: Duration? = connections.map { $0.idleTimeout } ?? .seconds(Appearance.defaultDatabaseIdleMinutes * 60)
+        guard connection != nil, let timeout else { return }
+        idleClose = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, let self, running == nil, let connection = self.connection else { return }
+            if let reason = await connection.reasonToStayOpen() {
+                guard !Task.isCancelled else { return }
+                sayStatus("\(connection.summary) · \(reason), kept open")
+                scheduleIdleClose()
+                return
+            }
+            guard !Task.isCancelled, running == nil, self.connection != nil else { return }
+            dropConnection()
+            sayStatus("Disconnected after \(Self.describe(timeout)) unused; the next run connects again")
+        }
+    }
+
+    static func describe(_ duration: Duration) -> String {
+        let minutes = Int(duration.components.seconds / 60)
+        return minutes == 1 ? "a minute" : minutes > 0 ? "\(minutes) minutes" : "\(duration.components.seconds) seconds"
     }
 
     func releaseOwner() {
@@ -171,10 +216,12 @@ final class QueryPane: NSObject, Pane {
     }
 
     private func run(_ sql: String, offset: Int, on driver: any DatabaseDriver) async {
+        idleClose?.cancel()
         defer {
             running = nil
             querying = false
             showRunning(false)
+            scheduleIdleClose()
         }
         let connection: any DatabaseConnection
         do {
@@ -218,15 +265,16 @@ final class QueryPane: NSObject, Pane {
         // Editing a saved connection changes what this tab connects with.
         let key = savedConnectionID.map { "\($0) \(settings.values.sorted { $0.key < $1.key })" } ?? target
         if let connection, connectedTo == key { return connection }
-        if let old = connection {
-            connection = nil
-            await old.close()
-        }
+        dropConnection()
         sayStatus("Connecting…")
         do {
             let opened = try await driver.connect(settings)
             connection = opened
             connectedTo = key
+            if let savedConnectionID {
+                reportedDatabase = .some(opened.database)
+                connections?.sessionOpened(savedConnectionID, database: opened.database)
+            }
             sayStatus(opened.summary)
             // `user@host:port/database, PostgreSQL 18`: the part before the comma names the tab.
             // A tab on a saved connection keeps that connection's name.
@@ -285,11 +333,10 @@ final class QueryPane: NSObject, Pane {
             grid.show(nil)
         }
         say(QueryText.describe(error, in: sql))
-        if error.kind == .connection, let lost = connection {
+        if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
-            connection = nil
+            dropConnection()
             sayStatus("Not connected")
-            Task { await lost.close() }
         }
         if let position = error.position, let range = QueryText.errorRange(position: position, in: sql, offset: offset) {
             editor.setSelectedRange(range)
@@ -403,6 +450,7 @@ final class QueryPane: NSObject, Pane {
             guard let self else { return }
             defer {
                 running = nil
+                scheduleIdleClose()
                 showRunning(false)
             }
             do {
@@ -654,5 +702,18 @@ final class ResultTableView: NSTableView {
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) { return !selectedRowIndexes.isEmpty }
         return super.validateUserInterfaceItem(item)
+    }
+}
+
+extension QueryPane: SavedConnectionUser {
+    var connectedDatabase: String? { reportedDatabase ?? nil }
+
+    /// Turned off in the Connections panel: stop, and close.
+    func letGoOfConnection() {
+        guard connection != nil else { return }
+        connection?.cancel()
+        running?.cancel()
+        dropConnection()
+        sayStatus("Disconnected from the Connections panel; the next run connects again")
     }
 }
