@@ -5,13 +5,19 @@ name: Release
 #
 #   git tag -a v0.1.0 -m "TTYrant 0.1.0" origin/main && git push origin v0.1.0
 #
-# 1. `draft` makes a draft release for the tag, with notes generated from the merged pull
+# 1. `check` stops a tag that is not the app's version or names a commit not on main.
+# 2. `test` builds the package and runs every test on the tagged commit, as CI's `test` job
+#    does. CI tests each pull request against the main it last saw, and squash merges make
+#    a commit on main that CI never ran, so the commit a tag names is tested here. A failure
+#    stops the release before anything is drafted or sent to Apple: delete the tag, fix
+#    main, and tag again.
+# 3. `draft` makes a draft release for the tag, with notes generated from the merged pull
 #    requests. Edit them on GitHub before the builds finish if you like: the update feeds
 #    carry the notes as they are when each build ends.
-# 2. `app`, for Apple silicon and for Intel, builds the app signed with the Developer ID, in a
+# 4. `app`, for Apple silicon and for Intel, builds the app signed with the Developer ID, in a
 #    disk image notarized and stapled, and attaches TTYrant-X.Y.Z-silicon.dmg or -intel.dmg
 #    and its update feed, appcast-silicon.xml or appcast-intel.xml, to the draft.
-# 3. `publish` publishes the release. Installed copies read the feed of their chip from the
+# 5. `publish` publishes the release. Installed copies read the feed of their chip from the
 #    latest release, so they see the new version from then on.
 #
 # Immutable releases are on: a published release takes no more files and its tag cannot
@@ -41,11 +47,9 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 jobs:
-  draft:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 5
     steps:
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +71,29 @@ jobs:
             exit 1
           fi
 
+  test:
+    needs: check
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the package and its tests
+        run: swift build --build-tests
+
+      - name: Run the tests
+        run: swift test --skip-build
+
+  draft:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
       - name: Make the draft release, or find it from an earlier run
         env:
           GH_TOKEN: ${{ github.token }}
