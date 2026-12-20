@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [TerminalWindowController] = []
     private var closedTabs = ClosedTabs()
     private let store = KeybindingStore()
+    var keybindings: Keybindings { store.keybindings }
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
     let agents = AgentStore(defaults: .standard)
@@ -425,6 +426,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .renameWorkspace: activeController?.beginRenamingWorkspace()
         case .closeWorkspace: activeController?.closeSelectedWorkspace()
+        case .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
+            .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
+            activeController?.showWorkspace(at: action.workspacePosition!)
         case .toggleWorkspacesPanel:
             activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
         case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
@@ -555,7 +559,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .action(let action):
             // The chord shown in the menu is left to the menu, when the menu
             // gets to see it.
-            guard store.keybindings.chord(for: action) != chord || !chord.reachesMenus else { return false }
+            guard !actionsInMenus.contains(action) || store.keybindings.chord(for: action) != chord
+                || !chord.reachesMenus
+            else { return false }
             perform(action)
             return true
         case nil:
@@ -567,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func keybindingsChanged() {
         rebuildMenu()
+        controllers.forEach { $0.updateWorkspaces() }
         reportProblems()
     }
 
@@ -581,7 +588,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.beginSheetModal(for: window)
     }
 
+    /// The actions with a menu item, which the menu runs from its own chord.
+    private var actionsInMenus: Set<ActionID> = []
+
     private func rebuildMenu() {
+        actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .fetch, nil, .closePane]))
@@ -605,6 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 submenu.addItem(.separator())
                 continue
             }
+            actionsInMenus.insert(action)
             let chord = store.keybindings.chord(for: action)
             let item = NSMenuItem(
                 title: action.title, action: #selector(menuItemChosen(_:)),

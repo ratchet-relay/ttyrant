@@ -21,6 +21,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let area: DockAreaView
     private var center: NSView { area.center }
     private let workspacesModel = WorkspacesPanelModel()
+    /// The Workspaces panel, to find which workspace a tab dragged off the
+    /// tab bar is over.
+    private let workspacesView: NSView
     private let gitModel = GitPanelModel()
     private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
@@ -71,6 +74,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel = AgentsPanelModel(store: app.agents)
         connectionsModel = ConnectionsPanelModel(store: app.connections)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
+        workspacesView = workspaces
         area = DockAreaView(
             frame: NSRect(
                 x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
@@ -154,6 +158,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
         workspacesModel.onClose = { [weak self] in self?.closeWorkspace($0) }
         workspacesModel.onNew = { [weak self] in self?.app?.perform(.newWorkspace) }
+        workspacesModel.onSelectTab = { [weak self] in self?.selectTabFromPanel($0) }
+        workspacesModel.onMoveTab = { [weak self] in self?.moveTab($0, toWorkspace: $1) }
+        workspacesModel.onMoveWorkspace = { [weak self] in self?.moveWorkspace($0, to: $1) }
+        workspacesModel.onSetColor = { [weak self] id, color in self?.changeWorkspace(id) { $0.color = color } }
+        workspacesModel.onSetSymbol = { [weak self] id, symbol in self?.changeWorkspace(id) { $0.symbol = symbol } }
+        workspacesModel.onSetCollapsed = { [weak self] id, collapsed in
+            self?.changeWorkspace(id) { $0.isCollapsed = collapsed ? true : nil }
+        }
         workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
         workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -309,7 +321,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func wire(_ pane: any Pane, _ id: PaneID) {
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
-        pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
+        pane.onDirectoryChange = { [weak self] in
+            self?.updateStatusBar()
+            self?.updateWorkspaces()
+        }
         pane.onClose = { [weak self] in self?.remove(id) }
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
@@ -568,6 +583,47 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func selectWorkspace(offset: Int) {
         layout.selectWorkspaceNeighbor(offset: offset)
         refresh()
+    }
+
+    /// Shows the workspace at a place in the list, from 0. Beeps past the end.
+    func showWorkspace(at position: Int) {
+        guard layout.workspaces.indices.contains(position) else {
+            NSSound.beep()
+            return
+        }
+        layout.selectWorkspace(at: position)
+        refresh()
+    }
+
+    private func selectTabFromPanel(_ id: TabID) {
+        layout.select(id)
+        refresh()
+    }
+
+    /// Moves a tab into another workspace; the window keeps showing what it
+    /// showed, unless the move emptied that workspace.
+    func moveTab(_ id: TabID, toWorkspace target: WorkspaceID) {
+        layout.move(id, toWorkspace: target)
+        refresh()
+    }
+
+    /// Moves a tab into a new workspace after the one in view, and shows it.
+    func moveTabToNewWorkspace(_ id: TabID) {
+        let target = layout.addWorkspace()
+        layout.move(id, toWorkspace: target)
+        layout.selectWorkspace(target)
+        refresh()
+    }
+
+    func moveWorkspace(_ id: WorkspaceID, to index: Int) {
+        layout.moveWorkspace(id, to: index)
+        updateWorkspaces()
+    }
+
+    private func changeWorkspace(_ id: WorkspaceID, _ change: (inout Workspace) -> Void) {
+        layout.updateWorkspace(id, change)
+        updateWorkspaces()
+        updateTitles()
     }
 
     /// Steps through what the left dock shows: agents or working trees when
@@ -899,28 +955,60 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func tabItems() -> [TabBarItem] {
-        let roster = app?.agents.roster
-        let attention = roster?.attention ?? [:]
+        let attention = app?.agents.roster.attention ?? [:]
         func calls(_ tab: Tab) -> Attention? { tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max() }
-        func kind(_ tab: Tab) -> TabBarItem.Kind {
-            if roster?[tab.activePane.rawValue.uuidString] != nil { return .agent }
-            return panes[tab.activePane] is QueryPane ? .query : .terminal
-        }
         return layout.tabs.map {
             TabBarItem(
-                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind($0), attention: calls($0))
+                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind(of: $0), attention: calls($0))
         }
     }
 
-    private func updateWorkspaces() {
-        let attention = app?.agents.roster.attention ?? [:]
-        let items = layout.workspaces.map {
-            WorkspacesPanelModel.Item(
-                id: $0.id, title: $0.title, tabCount: $0.tabs.count,
-                attention: $0.tabs.flatMap(\.panes).compactMap { attention[$0.rawValue.uuidString] }.max())
+    func updateWorkspaces() {
+        let roster = app?.agents.roster
+        let attention = roster?.attention ?? [:]
+        let keybindings = app?.keybindings
+        let items = layout.workspaces.enumerated().map { position, workspace in
+            var item = WorkspacesPanelModel.Item(
+                id: workspace.id, title: workspace.title, color: workspace.color, symbol: workspace.symbol,
+                isCollapsed: workspace.isCollapsed == true)
+            item.tabs = workspace.tabs.map { tab in
+                WorkspacesPanelModel.TabRow(
+                    id: tab.id, title: panes[tab.activePane]?.title ?? "Shell", kind: kind(of: tab),
+                    attention: tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max(),
+                    isSelected: tab.id == workspace.selectedTab)
+            }
+            let agents = workspace.panes.compactMap { roster?[$0.rawValue.uuidString] }
+            item.working = agents.filter { $0.state == .working }.count
+            item.blocked = agents.filter { $0.state == .blocked }.count
+            item.done = agents.filter { $0.state == .done }.count
+            item.attention = workspace.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
+            item.place = place(of: workspace)
+            if position < ActionID.showWorkspace.count {
+                item.shortcut = keybindings?.chord(for: ActionID.showWorkspace[position])?.displayString
+            }
+            return item
         }
         if workspacesModel.items != items { workspacesModel.items = items }
         if workspacesModel.selected != layout.selectedWorkspace { workspacesModel.selected = layout.selectedWorkspace }
+        let accent = layout.workspace(layout.selectedWorkspace)?.color?.nsColor
+        if tabBar.accent != accent { tabBar.accent = accent }
+    }
+
+    /// Where most of a workspace's tabs work: the directory's name, and its
+    /// branch when it is in a git working tree.
+    private func place(of workspace: Workspace) -> String? {
+        let directories = workspace.tabs.compactMap { workingDirectory(of: $0.activePane) }
+        let counts = Dictionary(directories.map { ($0, 1) }, uniquingKeysWith: +)
+        guard let common = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) })?.key
+        else { return nil }
+        let name = common == NSHomeDirectory() ? "~" : URL(fileURLWithPath: common).lastPathComponent
+        guard let branch = GitHead.branch(holding: common) else { return name }
+        return "\(name) · \(branch)"
+    }
+
+    private func kind(of tab: Tab) -> TabBarItem.Kind {
+        if app?.agents.roster[tab.activePane.rawValue.uuidString] != nil { return .agent }
+        return panes[tab.activePane] is QueryPane ? .query : .terminal
     }
 
     private func updateStatusBar() {
@@ -1193,6 +1281,51 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func tabBarNewTab(_ bar: TabBarView) { app?.perform(.newTab) }
+
+    func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? {
+        let menu = NSMenu()
+        let move = NSMenuItem(title: "Move to Workspace", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        let holder = layout.workspaces.first { $0.tabs.contains { $0.id == id } }?.id
+        for workspace in layout.workspaces where workspace.id != holder {
+            submenu.addItem(ActionMenuItem(title: workspace.title) { [weak self] in
+                self?.moveTab(id, toWorkspace: workspace.id)
+            })
+        }
+        if !submenu.items.isEmpty { submenu.addItem(.separator()) }
+        submenu.addItem(ActionMenuItem(title: "New Workspace") { [weak self] in self?.moveTabToNewWorkspace(id) })
+        move.submenu = submenu
+        menu.addItem(move)
+        menu.addItem(.separator())
+        menu.addItem(ActionMenuItem(title: "Close Tab") { [weak self] in self?.closeTab(id) })
+        return menu
+    }
+
+    func tabBar(_ bar: TabBarView, hoverOutsideAt screenPoint: NSPoint?) {
+        let target = screenPoint.flatMap(workspace(atScreenPoint:))
+        let holder = layout.workspaces.first { $0.tabs.contains { tab in tab.id == bar.draggedTab } }?.id
+        let shown = target == holder ? nil : target
+        if workspacesModel.dropTarget != shown { workspacesModel.dropTarget = shown }
+    }
+
+    func tabBar(_ bar: TabBarView, drop id: TabID, outsideAt screenPoint: NSPoint) -> Bool {
+        workspacesModel.dropTarget = nil
+        guard let target = workspace(atScreenPoint: screenPoint) else { return false }
+        moveTab(id, toWorkspace: target)
+        return true
+    }
+
+    /// The workspace under a point on the screen in this window's
+    /// Workspaces panel, when the panel is on show.
+    private func workspace(atScreenPoint screenPoint: NSPoint) -> WorkspaceID? {
+        guard let window, leftDock.isVisible, leftDock.selectedPanel == Self.workspacesPanel,
+            workspacesView.window === window, window.frame.contains(screenPoint)
+        else { return nil }
+        var point = workspacesView.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        guard workspacesView.bounds.contains(point) else { return nil }
+        if !workspacesView.isFlipped { point.y = workspacesView.bounds.height - point.y }
+        return workspacesModel.workspace(at: point)
+    }
 
     func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint) {
         // A window's only tab is the window: move it.

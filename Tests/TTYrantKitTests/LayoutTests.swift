@@ -255,4 +255,77 @@ import Testing
         let decoded = try JSONDecoder().decode(WindowLayout.self, from: JSONEncoder().encode(layout))
         #expect(decoded == layout)
     }
+
+    @Test func aTabMovedToAnotherWorkspaceIsSelectedThereAndTheViewStays() {
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        let a = Tab(pane: PaneID()), b = Tab(pane: PaneID())
+        layout.insert(a)
+        layout.insert(b)
+        let other = layout.addWorkspace()
+        let c = Tab(pane: PaneID())
+        layout.insert(c)
+        layout.selectWorkspace(home)
+
+        layout.move(b.id, toWorkspace: other)
+        #expect(layout.selectedWorkspace == home)
+        #expect(layout.workspace(home)?.tabs.map(\.id) == [a.id])
+        #expect(layout.workspace(other)?.tabs.map(\.id) == [c.id, b.id])
+        #expect(layout.workspace(other)?.selectedTab == b.id)
+    }
+
+    @Test func movingTheLastTabOutTakesItsWorkspaceAndShowsTheOther() {
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        let a = Tab(pane: PaneID())
+        layout.insert(a)
+        let other = layout.addWorkspace()
+        layout.insert(Tab(pane: PaneID()))
+        layout.selectWorkspace(home)
+
+        layout.move(a.id, toWorkspace: other, at: 0)
+        #expect(layout.workspaces.map(\.id) == [other])
+        #expect(layout.selectedWorkspace == other)
+        #expect(layout.tabs.first?.id == a.id)
+    }
+
+    @Test func workspacesReorderAndSelectByPosition() {
+        var layout = WindowLayout()
+        let first = layout.selectedWorkspace
+        let second = layout.addWorkspace()
+        let third = layout.addWorkspace()
+
+        layout.moveWorkspace(third, to: 0)
+        #expect(layout.workspaces.map(\.id) == [third, first, second])
+        layout.moveWorkspace(third, to: 99)
+        #expect(layout.workspaces.map(\.id) == [first, second, third])
+
+        layout.selectWorkspace(at: 1)
+        #expect(layout.selectedWorkspace == second)
+        layout.selectWorkspace(at: 8)
+        #expect(layout.selectedWorkspace == second)
+    }
+
+    @Test func aWorkspaceKeepsItsLookAndCannotLoseItsTitleThatWay() throws {
+        var layout = WindowLayout()
+        let id = layout.selectedWorkspace
+        layout.updateWorkspace(id) {
+            $0.color = .teal
+            $0.symbol = "hammer.fill"
+            $0.isCollapsed = true
+            $0.title = ""
+        }
+        let workspace = try #require(layout.workspace(id))
+        #expect(workspace.title == "Workspace 1")
+        #expect(workspace.color == .teal && workspace.symbol == "hammer.fill" && workspace.isCollapsed == true)
+        let decoded = try JSONDecoder().decode(WindowLayout.self, from: JSONEncoder().encode(layout))
+        #expect(decoded == layout)
+    }
+
+    @Test func aWorkspaceSavedBeforeColorsDecodesWithoutThem() throws {
+        let id = UUID().uuidString
+        let json = #"{"id":{"rawValue":"\#(id)"},"title":"Old","tabs":[]}"#
+        let workspace = try JSONDecoder().decode(Workspace.self, from: Data(json.utf8))
+        #expect(workspace.title == "Old" && workspace.color == nil && workspace.symbol == nil)
+    }
 }
