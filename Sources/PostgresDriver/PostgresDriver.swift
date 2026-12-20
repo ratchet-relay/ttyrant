@@ -1,0 +1,344 @@
+import CLibPQ
+import DatabaseDriver
+import Foundation
+
+/// PostgreSQL, through libpq. This module is the only one that imports it.
+///
+/// A connection is made the way psql makes one: what the settings leave out
+/// comes from the `PG*` environment variables, a service file and
+/// `~/.pgpass`, all of which libpq reads by itself.
+public struct PostgresDriver: DatabaseDriver {
+    public init() {}
+
+    public var id: String { "postgres" }
+    public var name: String { "PostgreSQL" }
+
+    public var connectionFields: [ConnectionField] {
+        [
+            // A URL or a `key=value` string; the fields after it win over what it says.
+            ConnectionField(id: "url", label: "URL", placeholder: "postgresql://user@host:5432/database"),
+            ConnectionField(id: "host", label: "Host", placeholder: "localhost"),
+            ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "5432"),
+            ConnectionField(id: "dbname", label: "Database", placeholder: "same as the user"),
+            ConnectionField(id: "user", label: "User", placeholder: NSUserName()),
+            ConnectionField(id: "password", label: "Password", kind: .secret, placeholder: "from ~/.pgpass"),
+        ]
+    }
+
+    public var dialect: SQLDialect { .postgres }
+
+    public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        try await withCheckedThrowingContinuation { continuation in
+            // Connecting blocks, on the network and on name lookup.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try PostgresConnection(settings) as any DatabaseConnection })
+            }
+        }
+    }
+}
+
+final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
+    /// Everything that touches `connection` runs here, one thing at a time:
+    /// libpq allows one thread in a connection.
+    private let queue = DispatchQueue(label: "ttyrant.postgres.connection", qos: .userInitiated)
+    private var connection: OpaquePointer?
+    private var typeNames = PostgresConnection.commonTypeNames
+
+    /// Guards what `cancel` shares with a running query.
+    private let lock = NSLock()
+    /// libpq's handle for stopping the query that is running, nil when idle.
+    private var canceler: OpaquePointer?
+    private var cancelWasSent = false
+    private var userCanceled = false
+
+    let summary: String
+
+    private static let sqlStateCanceled = "57014"
+    /// Rows fetched at a time, so a result past its limit is noticed early.
+    private static let chunk: Int32 = 500
+
+    init(_ settings: ConnectionSettings) throws {
+        // Later entries win, so: our defaults, then the URL, then the fields.
+        var pairs = [("connect_timeout", "10"), ("fallback_application_name", "TTYrant")]
+        if let url = settings["url"] { pairs.append(("dbname", url)) }
+        for key in ["host", "port", "dbname", "user", "password"] {
+            if let value = settings[key] { pairs.append((key, value)) }
+        }
+        // Values come back as text in this encoding whatever the database's own.
+        pairs.append(("client_encoding", "UTF8"))
+
+        var keywords: [UnsafePointer<CChar>?] = pairs.map { UnsafePointer(strdup($0.0)) } + [nil]
+        var values: [UnsafePointer<CChar>?] = pairs.map { UnsafePointer(strdup($0.1)) } + [nil]
+        defer { (keywords + values).forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        // The 1 lets the first `dbname` be a whole URL or connection string.
+        let opened = PQconnectdbParams(&keywords, &values, 1)
+        guard let opened, PQstatus(opened) == CONNECTION_OK else {
+            let message = opened.map { Self.text(PQerrorMessage($0)) } ?? "out of memory"
+            PQfinish(opened)
+            throw DatabaseError(kind: .connection, message: message.isEmpty ? "could not connect" : message)
+        }
+        connection = opened
+        let server = Self.text(PQparameterStatus(opened, "server_version"))
+        let host = Self.text(PQhost(opened))
+        summary =
+            "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(Self.text(PQport(opened)))"
+            + "/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
+    }
+
+    deinit {
+        // Nothing else can be using it now.
+        PQfinish(connection)
+    }
+
+    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+        try await withTaskCancellationHandler {
+            try await onQueue { try self.runBlocking(sql, rowLimit: rowLimit) }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func cancel() {
+        sendCancel(byUser: true)
+    }
+
+    func close() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async {
+                PQfinish(self.connection)
+                self.connection = nil
+                done.resume()
+            }
+        }
+    }
+
+    func catalog() async throws -> [CatalogNode] {
+        let sql = """
+            select n.nspname, c.relname, c.relkind::text, a.attname, format_type(a.atttypid, a.atttypmod)
+            from pg_catalog.pg_class c
+            join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+            left join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+            where c.relkind in ('r', 'p', 'v', 'm', 'f')
+              and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+            order by n.nspname, c.relname, a.attnum
+            """
+        let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        let kinds = ["r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"]
+        var schemas: [CatalogNode] = []
+        for row in rows {
+            guard let schema = row[0], let relation = row[1] else { continue }
+            if schemas.last?.name != schema { schemas.append(CatalogNode(name: schema, kind: "schema")) }
+            let last = schemas.count - 1
+            if schemas[last].children.last?.name != relation {
+                schemas[last].children.append(CatalogNode(name: relation, kind: kinds[row[2] ?? ""] ?? "table"))
+            }
+            if let column = row[3] {
+                let relations = schemas[last].children.count - 1
+                schemas[last].children[relations].children.append(
+                    CatalogNode(name: column, kind: "column", detail: row[4]))
+            }
+        }
+        return schemas
+    }
+
+    // MARK: On the queue
+
+    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try body() }) }
+        }
+    }
+
+    private func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+        guard let connection else {
+            throw DatabaseError(kind: .connection, message: "The connection is closed.")
+        }
+        lock.withLock {
+            canceler = PQcancelCreate(connection)
+            cancelWasSent = false
+            userCanceled = false
+        }
+        defer {
+            // `cancel` holds the lock while it uses the handle, so it is not freed under it.
+            lock.withLock {
+                PQcancelFinish(canceler)
+                canceler = nil
+            }
+        }
+        guard PQsendQuery(connection, sql) == 1 else { throw lost(connection) }
+        PQsetChunkedRowsMode(connection, Self.chunk)
+
+        var results: [QueryResult] = []
+        var types: [[Oid]] = []
+        /// The statement whose rows are arriving.
+        var open: (result: QueryResult, types: [Oid])?
+        var stoppedAtLimit = false
+        var failure: DatabaseError?
+
+        while let result = PQgetResult(connection) {
+            defer { PQclear(result) }
+            let status = PQresultStatus(result)
+            switch status {
+            case PGRES_TUPLES_CHUNK, PGRES_TUPLES_OK:
+                var current = open ?? columns(of: result)
+                let rows = Int(PQntuples(result))
+                let room = max(0, rowLimit - current.result.rows.count)
+                for row in 0..<min(rows, room) { current.result.rows.append(values(of: result, row: Int32(row))) }
+                if rows > room, !stoppedAtLimit {
+                    // Stop the server sending what will not be shown.
+                    stoppedAtLimit = true
+                    current.result.isCutShort = true
+                    sendCancel(byUser: false)
+                }
+                // In chunks, the statement's status comes with its last
+                // rows, and the result that ends it has none to give.
+                finish(&current.result, from: result)
+                if status == PGRES_TUPLES_OK {
+                    results.append(current.result)
+                    types.append(current.types)
+                    open = nil
+                } else {
+                    open = current
+                }
+            case PGRES_COMMAND_OK:
+                var done = QueryResult()
+                finish(&done, from: result)
+                results.append(done)
+                types.append([])
+            case PGRES_FATAL_ERROR:
+                var error = error(from: result)
+                let wasCanceled = error.code == Self.sqlStateCanceled
+                if wasCanceled, stoppedAtLimit, !lock.withLock({ userCanceled }), let cut = open {
+                    // Our own stop at the row limit: a result, not a failure.
+                    results.append(cut.result)
+                    types.append(cut.types)
+                    open = nil
+                } else if failure == nil {
+                    if wasCanceled { error.kind = .canceled }
+                    failure = error
+                }
+            case PGRES_COPY_OUT:
+                // COPY ... TO STDOUT: there is nowhere to put it. Read it away.
+                var buffer: UnsafeMutablePointer<CChar>?
+                while PQgetCopyData(connection, &buffer, 0) > 0 { PQfreemem(buffer) }
+                failure = failure ?? DatabaseError(kind: .query, message: "COPY to STDOUT is not supported here.")
+            case PGRES_COPY_IN, PGRES_COPY_BOTH:
+                PQputCopyEnd(connection, "COPY from STDIN is not supported here.")
+            default:
+                break
+            }
+        }
+        if PQstatus(connection) == CONNECTION_BAD { throw lost(connection) }
+
+        nameTypes(in: &results, types: types, connection)
+        if var failure {
+            failure.resultsBefore = results
+            throw failure
+        }
+        return results
+    }
+
+    private func sendCancel(byUser: Bool) {
+        lock.withLock {
+            guard let canceler else { return }
+            if byUser { userCanceled = true }
+            // A handle sends once; make it fit to send again.
+            if cancelWasSent { PQcancelReset(canceler) }
+            cancelWasSent = true
+            _ = PQcancelBlocking(canceler)
+        }
+    }
+
+    private func columns(of result: OpaquePointer) -> (result: QueryResult, types: [Oid]) {
+        let count = PQnfields(result)
+        let columns = (0..<count).map { QueryResult.Column(name: Self.text(PQfname(result, $0)), typeName: "") }
+        return (QueryResult(columns: columns), (0..<count).map { PQftype(result, $0) })
+    }
+
+    private func values(of result: OpaquePointer, row: Int32) -> [String?] {
+        (0..<PQnfields(result)).map { column in
+            PQgetisnull(result, row, column) == 1 ? nil : Self.text(PQgetvalue(result, row, column))
+        }
+    }
+
+    private func finish(_ done: inout QueryResult, from result: OpaquePointer) {
+        let status = Self.text(PQcmdStatus(result))
+        guard !status.isEmpty else { return }
+        done.status = status
+        done.rowsAffected = Int(Self.text(PQcmdTuples(result)))
+    }
+
+    private func error(from result: OpaquePointer) -> DatabaseError {
+        func field(_ code: Character) -> String? {
+            let text = Self.text(PQresultErrorField(result, Int32(code.asciiValue ?? 0)))
+            return text.isEmpty ? nil : text
+        }
+        return DatabaseError(
+            kind: .query,
+            // The fields as libpq names them: M, D, H, P and C.
+            message: field("M") ?? Self.text(PQresultErrorMessage(result)),
+            detail: field("D"), hint: field("H"), position: field("P").flatMap(Int.init), code: field("C"))
+    }
+
+    private func lost(_ connection: OpaquePointer) -> DatabaseError {
+        let message = Self.text(PQerrorMessage(connection)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return DatabaseError(kind: .connection, message: message.isEmpty ? "The connection was lost." : message)
+    }
+
+    /// Fills in the columns' type names, asking the server for the ones not
+    /// yet known. Where it cannot answer (a failed transaction), a type
+    /// stays a number.
+    private func nameTypes(in results: inout [QueryResult], types: [[Oid]], _ connection: OpaquePointer) {
+        let unknown = Set(types.joined()).subtracting(typeNames.keys)
+        if !unknown.isEmpty {
+            let list = unknown.map(String.init).joined(separator: ",")
+            let answer = PQexec(
+                connection, "select oid, pg_catalog.format_type(oid, null) from pg_catalog.pg_type where oid in (\(list))")
+            if PQresultStatus(answer) == PGRES_TUPLES_OK {
+                for row in 0..<PQntuples(answer) {
+                    guard let oid = Oid(Self.text(PQgetvalue(answer, row, 0))) else { continue }
+                    typeNames[oid] = Self.text(PQgetvalue(answer, row, 1))
+                }
+            }
+            PQclear(answer)
+        }
+        for (index, oids) in types.enumerated() {
+            for (column, oid) in oids.enumerated() {
+                results[index].columns[column].typeName = typeNames[oid] ?? "type \(oid)"
+            }
+        }
+    }
+
+    private static func text(_ pointer: UnsafePointer<CChar>?) -> String {
+        pointer.map { String(cString: $0) } ?? ""
+    }
+
+    /// The types nearly every result has, so most need no question asked.
+    private static let commonTypeNames: [Oid: String] = [
+        16: "boolean", 17: "bytea", 18: "\"char\"", 19: "name", 20: "bigint", 21: "smallint", 23: "integer",
+        25: "text", 26: "oid", 114: "json", 700: "real", 701: "double precision", 1042: "character",
+        1043: "character varying", 1082: "date", 1083: "time without time zone",
+        1114: "timestamp without time zone", 1184: "timestamp with time zone", 1186: "interval",
+        1700: "numeric", 2950: "uuid", 3802: "jsonb",
+    ]
+}
+
+extension SQLDialect {
+    /// PostgreSQL's reserved words, and the unreserved ones that read as
+    /// keywords where they are used.
+    public static let postgres = SQLDialect(
+        keywords: Set(
+            """
+            all alter analyze and any array as asc begin between by case cast check collate column commit
+            conflict constraint create cross current_date current_time current_timestamp current_user
+            database default deferrable delete desc distinct do drop else end except exists explain false
+            fetch filter for foreign from full function grant group having if ilike in index inner insert
+            intersect into is isnull join key language lateral left like limit materialized natural not
+            notnull null nulls offset on only or order outer over partition primary procedure references
+            returning revoke right rollback row rows schema select sequence set similar some table then
+            to transaction trigger true truncate union unique update using vacuum values view when where
+            window with
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        hasDollarQuotedStrings: true,
+        blockCommentsNest: true)
+}

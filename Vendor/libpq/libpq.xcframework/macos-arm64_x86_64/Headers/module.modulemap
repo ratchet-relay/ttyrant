@@ -1,0 +1,4 @@
+module CLibPQ {
+    header "libpq-fe.h"
+    export *
+}
