@@ -351,7 +351,5 @@ import TTYrantKit
         for kind in [TabBarItem.Kind.terminal, .agent, .query] {
             #expect(kind.image(size: 14) != nil, "\(kind)")
         }
-        // The spark, not the fallback symbol.
-        #expect(TabBarItem.Kind.agent.image(size: 14)?.isTemplate == false)
     }
 }

@@ -17,11 +17,7 @@ struct TabBarItem: Equatable {
 }
 
 extension TabBarItem.Kind {
-    /// The Claude spark from Anthropic's press kit, in its own color.
-    private static let spark: NSImage? = Bundle.module.image(forResource: "ClaudeSpark")
-
-    /// The icon, at `size` points. Only the agent's keeps its own color;
-    /// the others are templates in the color of the title.
+    /// The icon, at `size` points: a template in the color of the title.
     func image(size: CGFloat) -> NSImage? {
         let image: NSImage?
         switch self {
@@ -30,8 +26,7 @@ extension TabBarItem.Kind {
         case .query:
             image = NSImage(systemSymbolName: "cylinder.split.1x2", accessibilityDescription: "Query")
         case .agent:
-            image = (Self.spark?.copy() as? NSImage)
-                ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Agent")
+            image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Agent")
         }
         image?.size = NSSize(width: size, height: size)
         return image
@@ -696,8 +691,7 @@ private final class TabItemView: NSView {
         // the bar, and the pointer only brightens its text.
         let white: CGFloat = isSelected ? 0.93 : isHovered ? 0.82 : 0.62
         label.textColor = NSColor(calibratedWhite: white, alpha: 1)
-        // The spark keeps its own color; the symbols take the title's.
-        icon.contentTintColor = kind == .agent ? nil : NSColor(calibratedWhite: white, alpha: 1)
+        icon.contentTintColor = NSColor(calibratedWhite: white, alpha: 1)
         closeButton.contentTintColor = NSColor(calibratedWhite: isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
         needsDisplay = true
     }
