@@ -62,7 +62,7 @@ final class QueryPane: NSObject, Pane {
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
-    private let exportButton = NSButton()
+    private let exportButton = ToolbarButton(title: "Export", symbol: "arrow.down.doc")
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
@@ -148,8 +148,8 @@ final class QueryPane: NSObject, Pane {
         editorScroll.backgroundColor = background
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
-        // The theme's text, as the status line has it, not the system accent.
-        exportButton.contentTintColor = text.withAlphaComponent(0.8)
+        // The theme's text and font, not the system accent.
+        exportButton.style(text: text, font: appearance.appFont)
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -476,10 +476,6 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        exportButton.image = NSImage(systemSymbolName: "arrow.down.doc", accessibilityDescription: "Export Results")?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-        exportButton.bezelStyle = .toolbar
-        exportButton.imagePosition = .imageOnly
         exportButton.toolTip = "Export Results…"
         exportButton.target = grid
         exportButton.action = #selector(ResultGrid.exportResults)
@@ -913,6 +909,74 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         view.needsDisplay = true
         return view
     }
+}
+
+/// A button of the result toolbar: a symbol and a word in the theme's
+/// text, on a rounded patch that brightens under the pointer. Drawn here,
+/// as AppKit's toolbar buttons tint their symbol with the system accent.
+final class ToolbarButton: NSButton {
+    private let symbol: String
+    private var text = NSColor.textColor
+    private var appFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private static let padding = NSSize(width: 9, height: 4)
+
+    init(title: String, symbol: String) {
+        self.symbol = symbol
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        setButtonType(.momentaryChange)
+        setAccessibilityLabel(title)
+        render()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func style(text: NSColor, font: NSFont) {
+        self.text = text
+        appFont = font
+        render()
+    }
+
+    override var isEnabled: Bool { didSet { render() } }
+
+    private func render() {
+        let color = text.withAlphaComponent(isEnabled ? 0.9 : 0.35)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: appFont.pointSize + 1, weight: .medium)
+                .applying(.init(paletteColors: [color])))
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: NSFontManager.shared.convert(appFont, toHaveTrait: .boldFontMask), .foregroundColor: color])
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + Self.padding.width * 2, height: size.height + Self.padding.height * 2)
+    }
+
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let fraction: CGFloat = !isEnabled ? 0.04 : isHighlighted ? 0.2 : isHovered ? 0.14 : 0.08
+        text.withAlphaComponent(fraction).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        super.draw(dirtyRect)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
 }
 
 /// A row padded inside its own edges, on a solid color or none: the
