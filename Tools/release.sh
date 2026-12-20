@@ -15,6 +15,9 @@
 #       --key AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
 #   TTYRANT_NOTARY_PROFILE names another profile. CI gives the key itself instead:
 #   TTYRANT_NOTARY_KEY (the .p8's path), TTYRANT_NOTARY_KEY_ID and TTYRANT_NOTARY_ISSUER.
+#
+# TTYRANT_VERSION (X.Y.Z) is the version to build; CI sets it from the tag. Without it the
+# build takes the project's MARKETING_VERSION, 0.0.0, which marks a build that is not a release.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -48,8 +51,15 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$derived" ARCHS="$archs" ONLY_ACTIVE_ARCH=NO \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp${keychain:+ --keychain $keychain}" \
-    -quiet build
+    ${TTYRANT_VERSION:+MARKETING_VERSION="$TTYRANT_VERSION"} -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
+if [ -n "${TTYRANT_VERSION:-}" ]; then
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        built=$(/usr/libexec/PlistBuddy -c "Print :$key" "$app/Contents/Info.plist")
+        [ "$built" = "$TTYRANT_VERSION" ] ||
+            { echo "The app's $key is $built, not $TTYRANT_VERSION." >&2; exit 1; }
+    done
+fi
 Tools/sign-sparkle.sh "$app" "$identity" "$keychain"
 
 # lipo checks one architecture a call.

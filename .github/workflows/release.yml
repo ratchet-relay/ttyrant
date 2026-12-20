@@ -1,11 +1,15 @@
 name: Release
 
-# Pushing a tag vX.Y.Z releases the commit it names, which must be on main, with
-# MARKETING_VERSION X.Y.Z. Only repository admins may create v* tags (ruleset "Release Tags").
+# Pushing a tag vX.Y.Z releases the commit it names, which must be on main. The tag is the
+# version: the build gets MARKETING_VERSION X.Y.Z from it (and the build number, which Sparkle
+# compares, follows MARKETING_VERSION), so no commit sets the version. The project's own
+# MARKETING_VERSION is 0.0.0 and marks a build that is not a release. Only repository admins
+# may create v* tags (ruleset "Release Tags").
 #
 #   git tag -a v0.1.0 -m "TTYrant 0.1.0" origin/main && git push origin v0.1.0
 #
-# 1. `check` stops a tag that is not the app's version or names a commit not on main.
+# 1. `check` stops a tag that is not vX.Y.Z, is not above every earlier v* tag, or names a
+#    commit not on main.
 # 2. `test` builds the package and runs every test on the tagged commit, as CI's `test` job
 #    does. CI tests each pull request against the main it last saw, and squash merges make
 #    a commit on main that CI never ran, so the commit a tag names is tested here. A failure
@@ -57,13 +61,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the tag is the app's version, on main
+      - name: Check the tag is a new version, on main
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' TTYrant.xcodeproj/project.pbxproj | sort -u)
-          if [ "$(printf '%s\n' "$version" | wc -l)" -ne 1 ] || [ "$TAG" != "v$version" ]; then
-            echo "::error::The tag $TAG is not v followed by the app's version ($version)."
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The tag $TAG is not vX.Y.Z."
+            exit 1
+          fi
+          highest=$(git tag -l 'v*' | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; } | { grep -vx "$TAG" || true; } | sort -V | tail -1)
+          if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "$highest" "$TAG" | sort -V | tail -1)" != "$TAG" ]; then
+            echo "::error::The tag $TAG is not above the latest version, $highest."
             exit 1
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -171,7 +179,9 @@ jobs:
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
           TTYRANT_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           TTYRANT_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+          TAG: ${{ github.ref_name }}
         run: |
+          export TTYRANT_VERSION="${TAG#v}"
           export TTYRANT_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$TTYRANT_NOTARY_KEY"
           Tools/release.sh "${{ matrix.chip }}"
