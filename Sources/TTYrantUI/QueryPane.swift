@@ -737,7 +737,7 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
 /// One cell of the result grid: a single line of text, inset evenly on every side.
 final class GridCell: NSView {
-    static let padding = NSSize(width: 6, height: 4)
+    static let padding = NSSize(width: 6, height: 12)
     private var text = NSAttributedString()
     private var lineHeight: CGFloat = 0
 
