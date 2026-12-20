@@ -369,6 +369,24 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         workspaces[index].title = title
     }
 
+    /// The tabs the Workspaces panel lists, top to bottom: every tab of an
+    /// open workspace, and only the one a folded workspace shows.
+    public var listedTabs: [TabID] {
+        workspaces.flatMap { workspace -> [TabID] in
+            guard workspace.isCollapsed == true else { return workspace.tabs.map(\.id) }
+            return (workspace.selectedTab ?? workspace.tabs.first?.id).map { [$0] } ?? []
+        }
+    }
+
+    /// Selects the listed tab `offset` places from the one in view, and its
+    /// workspace, wrapping at either end.
+    public mutating func selectListedTab(offset: Int) {
+        let listed = listedTabs
+        guard !listed.isEmpty else { return }
+        let here = selectedTab.flatMap(listed.firstIndex(of:)) ?? (offset > 0 ? -1 : 0)
+        select(listed[((here + offset) % listed.count + listed.count) % listed.count])
+    }
+
     /// Selects the workspace at a position in the list, if there is one.
     public mutating func selectWorkspace(at position: Int) {
         guard workspaces.indices.contains(position) else { return }

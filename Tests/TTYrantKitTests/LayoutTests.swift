@@ -340,4 +340,29 @@ import Testing
         let workspace = try JSONDecoder().decode(Workspace.self, from: Data(json.utf8))
         #expect(workspace.title == "Old" && workspace.color == nil && workspace.symbol == nil)
     }
+
+    @Test func panelStepsGoThroughListedTabsAcrossWorkspacesAndWrap() {
+        var layout = WindowLayout()
+        let home = layout.selectedWorkspace
+        let a = Tab(pane: PaneID()), b = Tab(pane: PaneID())
+        layout.insert(a)
+        layout.insert(b)
+        let folded = layout.addWorkspace()
+        let c = Tab(pane: PaneID()), d = Tab(pane: PaneID())
+        layout.insert(c)
+        layout.insert(d)
+        layout.updateWorkspace(folded) { $0.isCollapsed = true }
+        // A folded workspace lists only the tab it shows.
+        #expect(layout.listedTabs == [a.id, b.id, d.id])
+
+        layout.select(a.id)
+        layout.selectListedTab(offset: 1)
+        #expect(layout.selectedTab == b.id)
+        layout.selectListedTab(offset: 1)
+        #expect(layout.selectedTab == d.id && layout.selectedWorkspace == folded)
+        layout.selectListedTab(offset: 1)
+        #expect(layout.selectedTab == a.id && layout.selectedWorkspace == home)
+        layout.selectListedTab(offset: -1)
+        #expect(layout.selectedTab == d.id)
+    }
 }
