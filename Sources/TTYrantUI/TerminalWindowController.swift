@@ -458,14 +458,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             settings: pane?.savedSettings)
     }
 
+    /// How much of a closed pane's scrollback is kept to draw again.
+    static let closedTabLines = 2000
+
     /// A tab about to close, as it would be saved, to reopen later.
     private func closedTab(_ id: TabID) -> ClosedTab? {
         guard let workspace = layout.workspaces.first(where: { $0.tabs.contains { $0.id == id } }),
             let index = workspace.tabs.firstIndex(where: { $0.id == id })
         else { return nil }
         let tab = workspace.tabs[index]
+        var transcripts: [PaneID: String] = [:]
+        for id in tab.panes {
+            transcripts[id] = (panes[id] as? TerminalPane)?.engine.transcript(maxLines: Self.closedTabLines)
+        }
         return ClosedTab(
-            tab: tab, panes: tab.panes.map { savedPane($0, logging: false) }, workspace: workspace.id, index: index)
+            tab: tab, panes: tab.panes.map { savedPane($0, logging: false) }, workspace: workspace.id, index: index,
+            transcripts: transcripts)
     }
 
     /// Puts a closed tab back: in its workspace at its place when this
@@ -481,7 +489,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             ShellIntegration.standard.log(
                 "reopen pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
                     + "typing=\(was?.resumeCommand ?? "nothing")")
-            let pane = restoredPane(id, was)
+            let pane = restoredPane(id, was, replaying: closed.transcripts[id])
             panes[id] = pane
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
@@ -491,7 +499,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// A pane made again from how it was saved.
-    private func restoredPane(_ id: PaneID, _ was: SavedState.Pane?) -> any Pane {
+    private func restoredPane(_ id: PaneID, _ was: SavedState.Pane?, replaying transcript: String? = nil) -> any Pane {
         if was?.kind == QueryPane.kind {
             return QueryPane(
                 settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
@@ -505,7 +513,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         return TerminalPane(
             id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
-            startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
+            startupCommand: was?.kind == nil ? was?.resumeCommand : nil, replaying: transcript)
     }
 
     /// Fills a new window from a saved one: its workspaces, tabs and splits,

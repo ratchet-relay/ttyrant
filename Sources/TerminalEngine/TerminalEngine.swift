@@ -30,6 +30,10 @@ public protocol TerminalEngine: AnyObject, Sendable {
     func setDrawsBoldText(_ drawsBold: Bool)
     /// Whether a selection made with the mouse is copied as soon as it is made.
     func setCopiesOnSelect(_ copies: Bool)
+    /// The main screen's last `maxLines` lines above the cursor, with their
+    /// colors, as output that draws them again when fed back. Nil when
+    /// there is nothing.
+    func transcript(maxLines: Int) -> String?
 }
 
 public struct TerminalCursor: Equatable, Sendable {
