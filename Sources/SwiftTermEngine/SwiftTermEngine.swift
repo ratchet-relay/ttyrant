@@ -12,6 +12,8 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     private let defaultCursorColor: NSColor
     private var cursor: TerminalCursor
     private var shellEvents: TerminalOscObservation?
+    /// The shell's directory, as its last OSC 7 said, for telling a relative path from a web address.
+    private var shellDirectory: String?
 
     public var view: NSView { terminalView }
 
@@ -156,7 +158,26 @@ extension SwiftTermEngine: TerminalViewDelegate {
     }
 
     public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        shellDirectory = directory.map { URL(string: $0)?.isFileURL == true ? URL(string: $0)!.path : $0 }
         delegate?.terminalEngine(self, didChangeDirectory: directory)
+    }
+
+    /// A Command-click on a link, before SwiftTerm checks it. A web address
+    /// written without a scheme, which SwiftTerm takes for a relative path,
+    /// and a URL with a sentence's period after it, open as web pages; the
+    /// rest go the default way, to `requestOpenLink(source:link:params:)`.
+    public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        let directory = shellDirectory
+        if !request.isExplicit,
+            let url = DetectedLink.webURL(request.link, isLocalFile: { path in
+                guard let directory else { return false }
+                return FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(path))
+            })
+        {
+            request.openDefault(url.absoluteString)
+            return
+        }
+        source.requestOpenLinkWithCheckedURL(request, delegate: self)
     }
 
     public func notification(source: TerminalView, title: String, body: String) {

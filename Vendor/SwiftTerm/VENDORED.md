@@ -21,6 +21,9 @@ upstream has no public API for.
 - The view says whether the program has kitty keyboard reporting on:
   `TerminalView.kittyKeyboardActive`. Upstream keeps the terminal's flags
   internal to the view.
+- A delegate that handles some links itself can give the rest to the
+  default handling: `TerminalView.requestOpenLinkWithCheckedURL(_:delegate:)`
+  is public. Upstream keeps it internal.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.
