@@ -40,7 +40,8 @@ must pass before a merge.
   import libpq. A change to the vendored SwiftTerm is marked `// TTYrant:` and
   noted in `Vendor/SwiftTerm/VENDORED.md`.
 - A new dependency needs a reason, a license compatible with the GPL-3.0, and an
-  entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+  entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), whose last paragraph
+  says what else to update.
 
 ## License of contributions
 

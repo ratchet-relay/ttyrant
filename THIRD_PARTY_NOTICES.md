@@ -15,4 +15,10 @@ How SwiftTerm differs from upstream is described in
 libpq and OpenSSL are recorded in [`Vendor/libpq/VERSIONS`](Vendor/libpq/VERSIONS),
 and `Tools/build-libpq.sh` builds them from unmodified source.
 
-When this list changes, update this file and the license texts beside the code.
+The app carries these license texts, and its own, in
+`Sources/TTYrantUI/Resources/License-*.txt`, and links each one from its About
+panel (`AboutPanel.thirdParty`). A test checks that the copies match the files
+above.
+
+When this list changes, update this file, the license texts beside the code, the
+copies in the app's resources and `AboutPanel.thirdParty`.
