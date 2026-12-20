@@ -41,6 +41,10 @@ public final class PTYProcess: @unchecked Sendable {
     public let pid: pid_t
 
     private let master: Int32
+    /// Our own hold on the terminal, let go of once the program has exited
+    /// and what it wrote has been read: when the last holder closes it, macOS
+    /// throws away output not yet read, and a short program's would be lost.
+    private let slave: Int32
     private let lock = NSLock()
     private var closed = false
     private var exited = false
@@ -81,8 +85,8 @@ public final class PTYProcess: @unchecked Sendable {
         _ = fcntl(master, F_SETFD, FD_CLOEXEC)
 
         // The first open of the slave resets the terminal, so the size and
-        // modes are set after it, and it stays open until the child has its own.
-        let slave = open(slavePath, O_RDWR | O_NOCTTY)
+        // modes are set after it. It stays open until the program has exited.
+        let slave = open(slavePath, O_RDWR | O_NOCTTY | O_CLOEXEC)
         if slave >= 0 {
             var size = winsize(
                 ws_row: UInt16(clamping: launch.rows), ws_col: UInt16(clamping: launch.columns),
@@ -95,7 +99,8 @@ public final class PTYProcess: @unchecked Sendable {
                 _ = tcsetattr(slave, TCSANOW, &attributes)
             }
         }
-        defer { if slave >= 0 { close(slave) } }
+        var keepsSlave = false
+        defer { if slave >= 0 && !keepsSlave { close(slave) } }
 
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -142,8 +147,10 @@ public final class PTYProcess: @unchecked Sendable {
             throw LaunchError(step: "starting \(launch.executable)", code: result)
         }
 
+        keepsSlave = true
         self.pid = pid
         self.master = master
+        self.slave = slave
         self.callbackQueue = callbackQueue
         self.outputQueue = outputQueue ?? callbackQueue
         self.output = Output(onOutput)
@@ -156,6 +163,7 @@ public final class PTYProcess: @unchecked Sendable {
             guard let self else { return }
             self.lock.withLock { self.exited = true }
             self.exitSource?.cancel()
+            self.letGoOfTerminal()
             // Let output that is still in the pipe reach the screen first.
             self.callbackQueue.asyncAfter(deadline: .now() + 0.05) { onExit(code) }
         }
@@ -163,6 +171,24 @@ public final class PTYProcess: @unchecked Sendable {
         source.resume()
 
         Thread.detachNewThread { [self] in readLoop() }
+    }
+
+    /// Closes our hold on the terminal once the reader has taken what the
+    /// program left in it, or after a second: a reader held back by a slow
+    /// screen must not keep the pane open. The reader then sees the end.
+    private func letGoOfTerminal() {
+        guard slave >= 0 else { return }
+        for _ in 0..<1000 {
+            let unread: Int32 = lock.withLock {
+                guard !closed else { return 0 }
+                var count: Int32 = 0
+                // FIONREAD, _IOR('f', 127, int): the macro does not reach Swift.
+                return ioctl(master, 0x4004_667F, &count) == 0 ? count : 0
+            }
+            if unread == 0 { break }
+            usleep(1000)
+        }
+        close(slave)
     }
 
     private func readLoop() {
@@ -274,11 +300,11 @@ public final class PTYProcess: @unchecked Sendable {
     }
 
     private func closeMaster() {
-        let shouldClose = lock.withLock {
-            if closed { return false }
+        // Under the lock, so the number is not reused while it is asked about.
+        lock.withLock {
+            guard !closed else { return }
             closed = true
-            return true
+            close(master)
         }
-        if shouldClose { close(master) }
     }
 }
