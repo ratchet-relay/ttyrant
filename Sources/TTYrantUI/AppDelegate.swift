@@ -261,6 +261,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
     }
 
+    /// A window's panes moved, came or went: the agents list follows them.
+    func panesMoved() {
+        agents.setPaneOrder(controllers.flatMap(\.paneNames))
+    }
+
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
     func reveal(pane id: String) {
         for controller in controllers where controller.reveal(pane: id) { return }
@@ -308,6 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         controllers.append(controller)
+        panesMoved()
         window.makeKeyAndOrderFront(nil)
         return true
     }
@@ -319,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app: self,
             leftDock: activeController?.leftDockState ?? lastLeftDock ?? TerminalWindowController.defaultLeftDock)
         controllers.append(controller)
+        panesMoved()
         guard let window = controller.window else { return controller }
         if let topLeft {
             window.setFrameTopLeftPoint(topLeft)
@@ -357,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func windowClosed(_ controller: TerminalWindowController) {
         lastLeftDock = controller.leftDockState
         controllers.removeAll { $0 === controller }
+        panesMoved()
     }
 
     // MARK: Actions

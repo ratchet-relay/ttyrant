@@ -266,6 +266,22 @@ public struct AgentRoster: Equatable, Sendable {
     /// name. A resumed session's start names neither; its transcript names
     /// the model, and this then gives the window.
     public var knownWindows: [String: Int] = [:]
+    /// Every pane in the order the windows show them: workspaces, tabs left
+    /// to right, then the panes of a split. The agents keep this order, so
+    /// moving a tab moves its agent; one whose pane is not in it goes last.
+    public var paneOrder: [String] = [] {
+        didSet {
+            guard paneOrder != oldValue else { return }
+            let ranks = ranks()
+            agents = agents.enumerated()
+                .sorted { (ranks[$0.element.paneID] ?? Int.max, $0.offset) < (ranks[$1.element.paneID] ?? Int.max, $1.offset) }
+                .map(\.element)
+        }
+    }
+
+    private func ranks() -> [String: Int] {
+        Dictionary(paneOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
 
     public init() {}
 
@@ -340,8 +356,10 @@ public struct AgentRoster: Equatable, Sendable {
         if let known = agents.firstIndex(where: { $0.paneID == event.paneID }) {
             index = known
         } else {
-            agents.append(Agent(paneID: event.paneID, since: date))
-            index = agents.count - 1
+            let ranks = ranks()
+            let rank = ranks[event.paneID] ?? Int.max
+            index = agents.firstIndex { (ranks[$0.paneID] ?? Int.max) > rank } ?? agents.count
+            agents.insert(Agent(paneID: event.paneID, since: date), at: index)
         }
         var agent = agents[index]
         defer { agents[index] = agent }
