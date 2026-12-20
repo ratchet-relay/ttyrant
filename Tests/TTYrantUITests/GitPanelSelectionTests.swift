@@ -143,5 +143,10 @@ import Testing
         #expect(!model.press(.delete, command: true))
         #expect(model.press(.space))
         #expect(unstaged == ["s.txt"])
+
+        var returned = 0
+        model.onReturnKeyboard = { returned += 1 }
+        #expect(model.press(.escape))
+        #expect(returned == 1)
     }
 }

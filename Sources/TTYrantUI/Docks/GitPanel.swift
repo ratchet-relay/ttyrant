@@ -102,13 +102,14 @@ final class GitPanelModel {
     }
 
     enum Key {
-        case up, down, space, delete
+        case up, down, space, delete, escape
     }
 
     /// A key pressed while the file list has the keyboard. Up and Down pick
     /// the next row and show its diff (with Shift, grow the pick instead);
-    /// Space stages or unstages what is picked; Command-Delete discards it.
-    /// Returns false for a key it does nothing with.
+    /// Space stages or unstages what is picked; Command-Delete discards it;
+    /// Escape gives the keyboard back to the terminal. Returns false for a
+    /// key it does nothing with.
     func press(_ key: Key, shift: Bool = false, command: Bool = false) -> Bool {
         switch key {
         case .up, .down:
@@ -126,6 +127,9 @@ final class GitPanelModel {
         case .delete:
             guard command, let (files, staged) = filesAtCursor, !staged else { return false }
             onDiscard(files)
+            return true
+        case .escape:
+            onReturnKeyboard()
             return true
         }
     }
@@ -147,6 +151,9 @@ final class GitPanelModel {
     @ObservationIgnored var onDiscard: ([GitFile]) -> Void = { _ in }
     /// Called when a row is clicked, to give the file list the keyboard.
     @ObservationIgnored var onTakeKeyboard: () -> Void = {}
+    /// Called on Escape in the file list or the commit box, to give the
+    /// keyboard back to the active pane.
+    @ObservationIgnored var onReturnKeyboard: () -> Void = {}
     /// Called when amending is turned on or off.
     @ObservationIgnored var onAmend: (Bool) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
@@ -425,6 +432,11 @@ private struct GitCommitBox: View {
                 .onKeyPress(keys: [.return]) { press in
                     guard press.modifiers.contains(.command) else { return .ignored }
                     commit()
+                    return .handled
+                }
+                // Back to the terminal; the message stays for later.
+                .onKeyPress(.escape) {
+                    model.onReturnKeyboard()
                     return .handled
                 }
             Toggle("Amend last commit", isOn: Binding(get: { model.isAmending }, set: { model.onAmend($0) }))
@@ -710,6 +722,7 @@ final class GitPanelHostingView: NSHostingView<GitPanelView> {
             case 125: .down
             case 49: .space
             case 51, 117: .delete
+            case 53: .escape
             default: nil
             }
         if let key, model.press(key, shift: flags.contains(.shift), command: flags.contains(.command)) { return }

@@ -177,6 +177,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
         gitModel.onCommit = { [weak self] in self?.commit(message: $0) }
         gitModel.onDiscard = { [weak self] in self?.discard($0) }
+        gitModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
         diffModel.onHide = { [weak self] in self?.hideRightDock() }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
