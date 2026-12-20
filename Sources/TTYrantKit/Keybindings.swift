@@ -6,6 +6,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case newWindow = "window.new"
     case newTab = "tab.new"
     case newQueryTab = "tab.newQuery"
+    case reopenClosedTab = "tab.reopenClosed"
     case nextTab = "tab.next"
     case previousTab = "tab.previous"
     case newWorkspace = "workspace.new"
@@ -43,6 +44,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .newWindow: "New Window"
         case .newTab: "New Tab"
         case .newQueryTab: "New Query Tab"
+        case .reopenClosedTab: "Reopen Closed Tab"
         case .nextTab: "Show Next Tab"
         case .previousTab: "Show Previous Tab"
         case .newWorkspace: "New Workspace"
@@ -82,7 +84,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         switch self {
         case .newWindow: "cmd+n"
         case .newTab: "cmd+t"
-        case .newQueryTab: "cmd+shift+t"
+        case .newQueryTab: "cmd+opt+t"
+        case .reopenClosedTab: "cmd+shift+t"
         case .nextTab: "cmd+shift+]"
         case .previousTab: "cmd+shift+["
         case .newWorkspace: "cmd+shift+n"
@@ -122,7 +125,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder]),
         ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),

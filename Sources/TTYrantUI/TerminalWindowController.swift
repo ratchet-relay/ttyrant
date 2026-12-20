@@ -335,15 +335,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         {
             return
         }
-        remove(tab.activePane)
+        remove(tab.activePane, remember: true)
     }
 
     /// Takes a pane out of its tab. The tab goes with its last pane, and the
-    /// window with its last tab.
-    func remove(_ id: PaneID) {
+    /// window with its last tab. A tab the user closed is remembered, to be
+    /// reopened; one whose shell ended by itself is not.
+    func remove(_ id: PaneID, remember: Bool = false) {
         guard let tab = layout.tab(containing: id) else { return }
         guard tab.panes.count > 1 else {
-            removeTab(tab.id)
+            removeTab(tab.id, remember: remember)
             return
         }
         layout.update(tab.id) { $0.close(id) }
@@ -394,10 +395,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let detail = busy == 1 ? "A command is still running in it." : "\(busy) panes are still running commands."
             guard Confirm.ask("Close this tab?", detail: detail, button: "Close") else { return }
         }
-        removeTab(id)
+        removeTab(id, remember: true)
     }
 
-    private func removeTab(_ id: TabID) {
+    private func removeTab(_ id: TabID, remember: Bool = false) {
+        if remember, let closed = closedTab(id) { app?.remember(closed) }
         guard let tab = layout.remove(id) else { return }
         tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
@@ -420,34 +422,87 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// fill the log.
     func snapshot(logging: Bool = true) -> SavedState.Window? {
         guard let window, !layout.allTabs.isEmpty else { return nil }
-        let integration = ShellIntegration.standard
-        let saved = layout.panes.map { id in
-            let pane = panes[id]
-            // A session file is only believed while something runs in the
-            // pane: a Claude that was killed leaves its file behind.
-            let running = (pane as? TerminalPane)?.hasForegroundJob == true
-            let found = integration.claudeSession(inPane: id.rawValue.uuidString)
-            let session = running ? found : nil
-            // A pane just restored has not got its Claude back yet. Until
-            // it has, or has had the time to, it is saved as it was: a
-            // crash right after a launch must not lose the sessions.
-            if let was = resuming[id] {
-                if session == nil, Date() < resumeDeadline { return was }
-                resuming[id] = nil
-            }
-            if logging {
-                integration.log(
-                    "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
-                        + "directory=\(pane?.currentDirectory ?? "none")")
-            }
-            return SavedState.Pane(
-                id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind,
-                settings: pane?.savedSettings)
-        }
+        let saved = layout.panes.map { savedPane($0, logging: logging) }
         let frame = window.frame
         return SavedState.Window(
             frame: .init(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
             layout: layout, panes: saved)
+    }
+
+    /// A pane as it is now, as a save writes it down.
+    private func savedPane(_ id: PaneID, logging: Bool) -> SavedState.Pane {
+        let integration = ShellIntegration.standard
+        let pane = panes[id]
+        // A session file is only believed while something runs in the
+        // pane: a Claude that was killed leaves its file behind.
+        let running = (pane as? TerminalPane)?.hasForegroundJob == true
+        let found = integration.claudeSession(inPane: id.rawValue.uuidString)
+        let session = running ? found : nil
+        // A pane just restored has not got its Claude back yet. Until
+        // it has, or has had the time to, it is saved as it was: a
+        // crash right after a launch must not lose the sessions.
+        if let was = resuming[id] {
+            if session == nil, Date() < resumeDeadline { return was }
+            resuming[id] = nil
+        }
+        if logging {
+            integration.log(
+                "quit pane=\(id.rawValue.uuidString) job=\(running) session=\(found?.id ?? "none") "
+                    + "directory=\(pane?.currentDirectory ?? "none")")
+        }
+        return SavedState.Pane(
+            id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind,
+            settings: pane?.savedSettings)
+    }
+
+    /// A tab about to close, as it would be saved, to reopen later.
+    private func closedTab(_ id: TabID) -> ClosedTab? {
+        guard let workspace = layout.workspaces.first(where: { $0.tabs.contains { $0.id == id } }),
+            let index = workspace.tabs.firstIndex(where: { $0.id == id })
+        else { return nil }
+        let tab = workspace.tabs[index]
+        return ClosedTab(
+            tab: tab, panes: tab.panes.map { savedPane($0, logging: false) }, workspace: workspace.id, index: index)
+    }
+
+    /// Puts a closed tab back: in its workspace at its place when this
+    /// window still has that workspace, else in the one shown, with each
+    /// pane in its directory and Claude resumed.
+    func reopen(_ closed: ClosedTab) {
+        let ownWorkspace = layout.workspaces.contains { $0.id == closed.workspace }
+        if ownWorkspace { layout.selectWorkspace(closed.workspace) }
+        layout.insert(closed.tab, at: ownWorkspace ? min(closed.index, layout.tabs.count) : nil)
+        layout.select(closed.tab.id)
+        for id in closed.tab.panes {
+            let was = closed.pane(id)
+            ShellIntegration.standard.log(
+                "reopen pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
+                    + "typing=\(was?.resumeCommand ?? "nothing")")
+            let pane = restoredPane(id, was)
+            panes[id] = pane
+            wire(pane, id)
+            if let was, was.claudeSession != nil { resuming[id] = was }
+        }
+        resumeDeadline = max(resumeDeadline, Date().addingTimeInterval(60))
+        refresh()
+    }
+
+    /// A pane made again from how it was saved.
+    private func restoredPane(_ id: PaneID, _ was: SavedState.Pane?) -> any Pane {
+        if was?.kind == QueryPane.kind {
+            return QueryPane(
+                settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
+                connections: app?.connections)
+        }
+        // A pane saved as a kind this build does not know, by a later one,
+        // comes back as a shell in its place so the tabs and splits stay as
+        // they were.
+        if let kind = was?.kind {
+            ShellIntegration.standard.log("launch pane=\(id.rawValue.uuidString) unknown kind=\(kind)")
+        }
+        return TerminalPane(
+            id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
+            startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
     }
 
     /// Fills a new window from a saved one: its workspaces, tabs and splits,
@@ -469,22 +524,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             ShellIntegration.standard.log(
                 "launch pane=\(id.rawValue.uuidString) session=\(was?.claudeSession ?? "none") "
                     + "transcript=\(was?.claudeTranscript ?? "none") typing=\(was?.resumeCommand ?? "nothing")")
-            let pane: any Pane
-            if was?.kind == QueryPane.kind {
-                pane = QueryPane(
-                    settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
-                    connections: app?.connections)
-            } else {
-                // A pane saved as a kind this build does not know, by a later
-                // one, comes back as a shell in its place so the tabs and
-                // splits stay as they were.
-                if let kind = was?.kind {
-                    ShellIntegration.standard.log("launch pane=\(id.rawValue.uuidString) unknown kind=\(kind)")
-                }
-                pane = TerminalPane(
-                    id: id, directory: was?.directory, appearance: app?.appearance ?? Appearance(),
-                    startupCommand: was?.kind == nil ? was?.resumeCommand : nil)
-            }
+            let pane = restoredPane(id, was)
             panes[id] = pane
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
