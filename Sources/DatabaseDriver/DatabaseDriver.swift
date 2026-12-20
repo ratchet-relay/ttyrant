@@ -255,8 +255,15 @@ public struct CatalogNode: Equatable, Sendable {
 /// How a database's SQL is written, as data: enough to color it, not to
 /// parse it. The highlighter reads this and knows no database by name.
 public struct SQLDialect: Equatable, Sendable {
-    /// Reserved words, in lower case.
+    /// Reserved words, in lower case: colored, and a name that is one is quoted.
     public var keywords: Set<String>
+    /// Words colored as keywords that are still plain names where a name
+    /// goes, such as `returns`, so a name that is one needs no quotes.
+    public var unreservedKeywords: Set<String>
+    /// Type names, in lower case, each word of one written in several
+    /// (`double`, `precision`). Colored only where a type goes, as many
+    /// are column names too (`name`, `date`, `text`).
+    public var typeNames: Set<String>
     /// The characters that quote an identifier, opening and closing: `"` for
     /// most, a backtick or square brackets for some.
     public var identifierQuotes: [QuotePair]
@@ -283,11 +290,14 @@ public struct SQLDialect: Equatable, Sendable {
     }
 
     public init(
-        keywords: Set<String>, identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")],
+        keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
+        identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
     ) {
         self.keywords = keywords
+        self.unreservedKeywords = unreservedKeywords
+        self.typeNames = typeNames
         self.identifierQuotes = identifierQuotes
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
         self.escapeStringPrefixes = escapeStringPrefixes

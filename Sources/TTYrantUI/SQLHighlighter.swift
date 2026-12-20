@@ -14,6 +14,8 @@ struct SQLToken: Equatable {
         case quotedIdentifier
         /// A positional parameter, such as `$1`.
         case parameter
+        /// A type's name where a type goes, such as `text` in `name text`.
+        case typeName
     }
 
     let kind: Kind
@@ -35,6 +37,19 @@ enum SQLTokenizer {
         let dialect: SQLDialect
         var index = 0
         var tokens: [SQLToken] = []
+        /// What was passed, comments left out: enough to tell where a type goes.
+        private var marks: [Mark] = []
+
+        private enum Mark {
+            /// A bare word, lowercased.
+            case word(String, NSRange)
+            /// A name in identifier quotes.
+            case quotedName
+            /// `::`, `,`, `(`, `)`, `[` or `;`.
+            case punctuation(String)
+            /// A string, a number, a parameter, an operator.
+            case other
+        }
 
         private let lineComments: [[UInt16]]
         private let quotes: [(open: UInt16, close: UInt16)]
@@ -84,12 +99,82 @@ enum SQLTokenizer {
                 } else if isWordStart(unit) {
                     while index < units.count, isWordUnit(units[index]) { index += 1 }
                     let word = String(decoding: units[start..<index], as: UTF16.self).lowercased()
-                    if dialect.keywords.contains(word) { add(.keyword, from: start) }
+                    marks.append(.word(word, NSRange(location: start, length: index - start)))
+                    if dialect.keywords.contains(word) || dialect.unreservedKeywords.contains(word) {
+                        add(.keyword, from: start)
+                    }
+                } else if unit == colon, at(index + 1) == colon {
+                    index += 2
+                    marks.append(.punctuation("::"))
                 } else {
                     index += 1
+                    let character = String(decoding: [unit], as: UTF16.self)
+                    if [",", "(", ")", "[", ";"].contains(character) {
+                        marks.append(.punctuation(character))
+                    } else if !(UnicodeScalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false) {
+                        marks.append(.other)
+                    }
                 }
             }
+            if !dialect.typeNames.isEmpty {
+                tokens += typeNames()
+                tokens.sort { $0.range.location < $1.range.location }
+            }
             return tokens
+        }
+
+        /// Type names where a type goes: after `::`, `returns`, `setof` or
+        /// `type`; after `as` in a cast; after a column's or argument's name,
+        /// followed by what ends or continues a definition; and the rest of
+        /// a type written in several words, as `timestamp with time zone`.
+        private func typeNames() -> [SQLToken] {
+            let before: Set<String> = ["returns", "setof", "type"]
+            let continues: Set<String> = [
+                "not", "null", "default", "primary", "references", "unique", "check", "constraint",
+                "generated", "collate", "array", "with", "without",
+            ]
+            func word(_ index: Int) -> String? {
+                guard marks.indices.contains(index), case .word(let word, _) = marks[index] else { return nil }
+                return word
+            }
+            func punctuation(_ index: Int) -> String? {
+                guard marks.indices.contains(index), case .punctuation(let mark) = marks[index] else { return nil }
+                return mark
+            }
+            func isKeyword(_ word: String) -> Bool {
+                dialect.keywords.contains(word) || dialect.unreservedKeywords.contains(word)
+            }
+            /// A name of the kind a column or argument has: a word that is no keyword, or a quoted one.
+            func isName(_ index: Int) -> Bool {
+                if marks.indices.contains(index), case .quotedName = marks[index] { return true }
+                return word(index).map { !isKeyword($0) } ?? false
+            }
+            func endsOrContinues(_ index: Int) -> Bool {
+                guard marks.indices.contains(index) else { return true }
+                if let mark = punctuation(index) { return mark != "::" }
+                guard let next = word(index) else { return false }
+                return continues.contains(next) || (dialect.typeNames.contains(next) && !isKeyword(next))
+            }
+            var colored: Set<Int> = []
+            var found: [SQLToken] = []
+            for (index, mark) in marks.enumerated() {
+                guard case .word(let name, let range) = mark, dialect.typeNames.contains(name), !isKeyword(name) else {
+                    continue
+                }
+                let previous = word(index - 1)
+                let isType =
+                    punctuation(index - 1) == "::"
+                    || previous.map(before.contains) == true
+                    || (previous == "as" && [")", ";", nil].contains(punctuation(index + 1)) && word(index + 1) == nil)
+                    || colored.contains(index - 1)
+                    || (["with", "without"].contains(previous) && colored.contains(index - 2))
+                    || (isName(index - 1) && endsOrContinues(index + 1))
+                if isType {
+                    colored.insert(index)
+                    found.append(SQLToken(kind: .typeName, range: range))
+                }
+            }
+            return found
         }
 
         // MARK: Pieces
@@ -181,6 +266,11 @@ enum SQLTokenizer {
 
         private mutating func add(_ kind: SQLToken.Kind, from start: Int) {
             tokens.append(SQLToken(kind: kind, range: NSRange(location: start, length: index - start)))
+            switch kind {
+            case .comment, .keyword, .typeName: break
+            case .quotedIdentifier: marks.append(.quotedName)
+            case .string, .number, .parameter: marks.append(.other)
+            }
         }
 
         private func at(_ position: Int) -> UInt16? {
@@ -214,6 +304,7 @@ enum SQLTokenizer {
         private let backslash: UInt16 = 92
         private let dollar: UInt16 = 36
         private let dot: UInt16 = 46
+        private let colon: UInt16 = 58
         private let underscore: UInt16 = 95
         private let plus: UInt16 = 43
         private let minus: UInt16 = 45
@@ -239,6 +330,7 @@ struct SQLColors: Equatable {
     var comment: NSColor
     var quotedIdentifier: NSColor
     var parameter: NSColor
+    var typeName: NSColor
 
     init(_ appearance: Appearance) {
         let text = NSColor(hex: appearance.textHex) ?? .textColor
@@ -253,6 +345,7 @@ struct SQLColors: Equatable {
         comment = color(8, text.withAlphaComponent(0.5))
         quotedIdentifier = color(6, .systemTeal)
         parameter = color(13, .systemPurple)
+        typeName = color(14, .systemCyan)
     }
 
     func color(_ kind: SQLToken.Kind) -> NSColor {
@@ -263,6 +356,7 @@ struct SQLColors: Equatable {
         case .comment: comment
         case .quotedIdentifier: quotedIdentifier
         case .parameter: parameter
+        case .typeName: typeName
         }
     }
 }
