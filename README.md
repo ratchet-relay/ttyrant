@@ -1,0 +1,107 @@
+# TTYrant
+
+A native macOS terminal built around AI coding agents.
+
+TTYrant is a terminal first: tabs, splits and a shell that behaves the way you
+expect. Around it sit docks that know what your agents are doing. Every pane
+runs `claude` through TTYrant's hooks, so each Claude Code session shows up in
+the Agents panel with its state, current tool, pending permission requests,
+context usage, branch and worktree, whether you started it from the app or typed
+it by hand.
+
+It is written in Swift with AppKit, and it runs only on macOS.
+
+> TTYrant is early software, built for its author's daily use first. Expect
+> rough edges and changes between releases.
+
+## Features
+
+- **Agents panel.** A live list of Claude Code sessions across every window and
+  tab. Click one to bring its pane forward. Allow or deny a permission request
+  in one click, and jump to the next agent that needs you.
+- **Tabs, splits and docks.** Its own tab bar, with drag to reorder and tear-off
+  to a new window. Each tab is a tree of split panes. Docks on the left, right
+  and bottom hold panels and stay put when you switch tabs.
+- **Git panel.** Changes in the active pane's working tree, or in the agent's
+  worktree. Diffs, stage and unstage, commit, fetch and push.
+- **Postgres query tabs.** Saved connections, a schema tree, SQL highlighting,
+  a result grid, and export to CSV or JSON.
+- **Plain-text config.** Settings, keybindings and themes live in
+  `~/.config/ttyrant` and apply live when the files change, with no restart.
+  The settings window edits the same files.
+- **Themes.** Light and dark themes that can follow the system appearance.
+- **Updates.** Checks for new releases and installs them (via Sparkle).
+
+## Install
+
+Download the disk image for your Mac's chip (Apple silicon or Intel) from
+[Releases](https://github.com/willfitch/ttyrant/releases) and drag TTYrant to
+Applications. Requires macOS 14 or later.
+
+If a release says it is unsigned, macOS refuses to open it the first time. Go to
+System Settings, Privacy & Security, and click "Open Anyway", or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/TTYrant.app
+```
+
+## Build from source
+
+You need Xcode 27.3 or later (CI pins 27.3).
+
+```sh
+swift build                  # build the package
+swift test                   # run the tests
+swift run TTYrantDev         # run a development build
+Tools/install.sh             # build the Release app and install it to /Applications
+```
+
+A development build keeps its state in `~/.local/share/ttyrant-dev`, apart from
+the installed app's `~/.local/share/ttyrant`, so both can run at once. They share
+`~/.config/ttyrant`.
+
+`Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
+and run the script from another terminal.
+
+### Layout
+
+| Path | What it holds |
+|---|---|
+| `Sources/TTYrantKit` | Models with no AppKit: config, layout, agents |
+| `Sources/TerminalEngine` | The PTY and the engine protocol |
+| `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
+| `Sources/DatabaseDriver`, `Sources/PostgresDriver` | Database access; Postgres via a static libpq |
+| `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
+| `App` | The app's entry point |
+| `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the libpq build |
+| `Tools` | Install, release, icon and libpq build scripts |
+
+## Extensions
+
+Extensions are separate programs. They talk to TTYrant over a local socket and
+never run inside the app. An extension that only talks to TTYrant this way is
+not a derivative work of TTYrant, and you can license it however you like.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
+[SECURITY.md](SECURITY.md); please don't open a public issue for it.
+
+## License
+
+Copyright (C) 2026 Will Fitch.
+
+TTYrant is free software: you can redistribute it and modify it under the terms
+of the GNU General Public License, version 3 only, as published by the Free
+Software Foundation. See [LICENSE](LICENSE).
+
+Using TTYrant puts you under no obligation, for yourself or across a company. The
+GPL's conditions apply only when you distribute TTYrant or a modified version:
+whoever receives it must also get its full source under the same license.
+
+**Additional term under section 7(e) of the GPL:** this license grants no rights
+to the TTYrant name, logo or icon. A modified version must not use them as its
+own name or branding. See [TRADEMARKS.md](TRADEMARKS.md).
+
+TTYrant includes third-party software under its own licenses. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
