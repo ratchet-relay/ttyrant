@@ -25,6 +25,10 @@ public struct AgentEvent: Equatable, Sendable {
     public var subagentType: String?
     /// What the user typed, on `UserPromptSubmit`.
     public var prompt: String?
+    /// The session's transcript, a file of one JSON record a line.
+    public var transcriptPath: String?
+    /// How many tokens the model's context holds.
+    public var contextWindow: Int?
     /// Names a `PermissionRequest` whose hook waits for an answer. The
     /// listener gives it; Claude's JSON has nothing of the kind.
     public var requestID: String?
@@ -60,13 +64,15 @@ public struct AgentEvent: Equatable, Sendable {
         subagentID = json["agent_id"] as? String
         subagentType = json["agent_type"] as? String
         prompt = json["prompt"] as? String
+        transcriptPath = json["transcript_path"] as? String
         if let model = json["model"] as? String {
-            self.model = model
+            self.model = ModelName.display(model)
         } else if let model = json["model"] as? [String: Any] {
             self.model = (model["display_name"] as? String) ?? (model["id"] as? String)
         }
         if let window = json["context_window"] as? [String: Any] {
             contextPercent = (window["used_percentage"] as? NSNumber)?.doubleValue
+            contextWindow = (window["context_window_size"] as? NSNumber)?.intValue
         }
     }
 
@@ -148,6 +154,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var lastMessage: String?
     public var model: String?
     public var contextPercent: Double?
+    public var transcriptPath: String?
+    public var contextWindow: Int?
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
     /// What the user last asked of it.
@@ -221,6 +229,14 @@ public struct AgentRoster: Equatable, Sendable {
         return others.first(where: \.needsAttention) ?? others.first { $0.state == .blocked }
     }
 
+    /// What a pane's transcript says of its session: the model, and how
+    /// full the context is.
+    public mutating func note(_ usage: TranscriptUsage, paneID: String) {
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        if let model = usage.model { agents[index].model = ModelName.display(model) }
+        agents[index].contextPercent = usage.percent(ofWindow: agents[index].contextWindow)
+    }
+
     /// Every request that still waits for an answer, by its id.
     public var approvals: Set<String> { Set(agents.flatMap { $0.approvals.map(\.id) }) }
 
@@ -267,6 +283,8 @@ public struct AgentRoster: Equatable, Sendable {
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
         agent.model = event.model ?? agent.model
         agent.contextPercent = event.contextPercent ?? agent.contextPercent
+        agent.transcriptPath = event.transcriptPath ?? agent.transcriptPath
+        agent.contextWindow = event.contextWindow ?? agent.contextWindow
 
         func enter(_ state: Agent.State) {
             if agent.state != state {

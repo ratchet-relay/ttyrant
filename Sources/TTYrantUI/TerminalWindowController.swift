@@ -568,10 +568,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let directory = activePane?.currentDirectory
         statusBar.show(directory: directory)
         agentsModel.activePane = activePaneName
+        showAgentStatus()
         markActivePaneSeen()
         // Git is asked in the background about wherever the active pane is.
         git.track(directory: directory)
         countWorktreePanes()
+    }
+
+    /// The active pane's agent, at the status bar's right end: its model and
+    /// how full its context is.
+    func showAgentStatus() {
+        let agent = activePaneName.flatMap { app?.agents.roster[$0] }
+        let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
+        let parts = [agent?.model, percent].compactMap { $0 }
+        statusBar.show(agent: parts.isEmpty ? nil : parts.joined(separator: " · "))
     }
 
     private func showGitStatus() {

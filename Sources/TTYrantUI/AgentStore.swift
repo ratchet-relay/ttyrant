@@ -41,6 +41,8 @@ final class AgentStore {
     @ObservationIgnored var isWatched: (String) -> Bool = { _ in false }
     /// Called when the set of panes whose agent calls for the user changes.
     @ObservationIgnored var onAttentionChange: () -> Void = {}
+    /// Called when anything about any agent changes.
+    @ObservationIgnored var onChange: () -> Void = {}
     /// Called with an agent that has just come to need the user, unwatched.
     @ObservationIgnored var onNeedsUser: (Agent) -> Void = { _ in }
 
@@ -85,16 +87,21 @@ final class AgentStore {
         guard !gitLoading.contains(pane) else { return }
         gitAsked[pane] = date
         gitLoading.insert(pane)
+        // The transcript is read on the same beat: it says how full the
+        // context is, which the hooks do not.
+        let transcript = roster[pane]?.transcriptPath
         Task.detached(priority: .utility) { [weak self] in
             let loaded = GitStatus.load(directory: directory).map(AgentGit.init)
-            await self?.loadedGit(pane, loaded)
+            let usage = transcript.flatMap(TranscriptUsage.init(path:))
+            await self?.loadedGit(pane, loaded, usage)
         }
     }
 
-    private func loadedGit(_ pane: String, _ loaded: AgentGit?) {
+    private func loadedGit(_ pane: String, _ loaded: AgentGit?, _ usage: TranscriptUsage?) {
         gitLoading.remove(pane)
         guard roster[pane] != nil else { return }
         if git[pane] != loaded { git[pane] = loaded }
+        if let usage { change { $0.note(usage, paneID: pane) } }
     }
 
     /// Answers a permission request from outside its pane.
@@ -130,6 +137,7 @@ final class AgentStore {
             gitAsked[pane] = nil
         }
         if changed.needingAttention != calling { onAttentionChange() }
+        onChange()
     }
 
     func stop() {

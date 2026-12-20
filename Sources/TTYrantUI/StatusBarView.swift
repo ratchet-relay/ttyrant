@@ -26,6 +26,7 @@ final class StatusBarView: NSView {
     }
     private let pathButton = NSButton(title: "", target: nil, action: nil)
     private let branchButton = NSButton(title: "", target: nil, action: nil)
+    private let agentLabel = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -57,6 +58,23 @@ final class StatusBarView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Shows the active pane's agent at the right end: its model and how
+    /// full its context is. Nothing when the pane runs no agent.
+    func show(agent text: String?) {
+        guard (text ?? "") != agentLabel.stringValue || agentLabel.superview == nil else { return }
+        if agentLabel.superview == nil {
+            agentLabel.textColor = Self.textColor
+            agentLabel.lineBreakMode = .byTruncatingTail
+            addSubview(agentLabel)
+        }
+        agentLabel.font = font
+        agentLabel.stringValue = text ?? ""
+        agentLabel.isHidden = text == nil
+        needsLayout = true
+    }
+
+    var shownAgent: String? { agentLabel.isHidden || agentLabel.superview == nil ? nil : agentLabel.stringValue }
 
     /// Shows a directory, or nothing when there is none to show.
     func show(directory: String?) {
@@ -101,7 +119,16 @@ final class StatusBarView: NSView {
     override func layout() {
         super.layout()
         var x = Self.leadingInset
-        let end = bounds.width - Self.trailingInset
+        var end = bounds.width - Self.trailingInset
+        // The agent keeps the right end, up to a third of the bar.
+        if agentLabel.superview != nil, !agentLabel.isHidden {
+            agentLabel.font = font
+            let size = agentLabel.fittingSize
+            let width = min(size.width, max(0, (end - x) / 3))
+            agentLabel.frame = NSRect(
+                x: end - width, y: ((bounds.height - size.height) / 2).rounded(), width: width, height: size.height)
+            end -= width + Self.spacing
+        }
         // The branch is short and keeps its room; the path gets the rest.
         let branchSize = branchButton.isHidden ? .zero : branchButton.fittingSize
         let branchWidth = min(branchSize.width, max(0, (end - x) / 2))

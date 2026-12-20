@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let count = agents.roster.needingAttention.count
             NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
         }
+        agents.onChange = { [weak self] in
+            for controller in self?.controllers ?? [] { controller.showAgentStatus() }
+        }
         agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
         agents.start(socket: ShellIntegration.standard.agentSocket)
         // Open as the app was when it quit. The session files name the panes
