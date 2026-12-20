@@ -15,7 +15,7 @@ final class KeybindingStore {
     @ObservationIgnored private var file: WatchedFile?
 
     func start() {
-        let file = WatchedFile(url: Self.fileURL) { [weak self] data in
+        let file = WatchedFile(url: Self.fileURL, format: .keybindings) { [weak self] data in
             self?.set(Keybindings(userJSON: data))
         }
         self.file = file
@@ -64,7 +64,7 @@ final class AppearanceStore {
     }
 
     func start() {
-        let file = WatchedFile(url: Self.fileURL) { [weak self] data in
+        let file = WatchedFile(url: Self.fileURL, format: .config) { [weak self] data in
             self?.set(Appearance(json: data))
         }
         self.file = file
