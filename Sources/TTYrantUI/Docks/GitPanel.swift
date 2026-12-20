@@ -33,6 +33,7 @@ final class GitPanelModel {
     var isAmending = false
     var isPushing = false
     var isPulling = false
+    var isRebasing = false
     var isFetching = false
 
     /// The rows picked out, to stage or unstage together. Rows that have
@@ -162,6 +163,7 @@ final class GitPanelModel {
     @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored var onPush: () -> Void = {}
     @ObservationIgnored var onPull: () -> Void = {}
+    @ObservationIgnored var onRebase: () -> Void = {}
     /// Called to commit what is staged, with the message as written; it amends
     /// the last commit when `isAmending` is on.
     @ObservationIgnored var onCommit: (String) -> Void = { _ in }
@@ -218,7 +220,8 @@ struct GitPanelView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         GitHeadRow(
                             status: status, isPushing: model.isPushing, isPulling: model.isPulling,
-                            push: model.onPush, pull: model.onPull)
+                            isRebasing: model.isRebasing, push: model.onPush, pull: model.onPull,
+                            rebase: model.onRebase)
                         if status.worktrees.count > 1 {
                             heading("Worktrees", status.worktrees.count)
                             ForEach(status.worktrees, id: \.path) { worktree in
@@ -506,8 +509,10 @@ private struct GitHeadRow: View {
     let status: GitStatus
     let isPushing: Bool
     let isPulling: Bool
+    let isRebasing: Bool
     let push: () -> Void
     let pull: () -> Void
+    let rebase: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -525,8 +530,15 @@ private struct GitHeadRow: View {
             }
             if isPulling {
                 ProgressView().controlSize(.mini).help("Pulling…")
-            } else if status.branch != nil, status.upstream != nil {
+            } else if status.branch != nil, status.upstream != nil, !status.upstreamIsRebasedAway {
+                // A rebased branch has nothing to pull: what the upstream
+                // has, it already holds.
                 pullButton
+            }
+            if isRebasing {
+                ProgressView().controlSize(.mini).help("Rebasing…")
+            } else if let base = status.base, status.behindBase > 0 {
+                rebaseButton(base)
             }
             if status.stashes > 0 { count("tray.full", status.stashes, status.stashes == 1 ? "stash" : "stashes") }
         }
@@ -538,7 +550,18 @@ private struct GitHeadRow: View {
     /// Always there on a branch, so the row does not shift as the count comes
     /// and goes; dim and inert with nothing to push.
     @ViewBuilder private var pushButton: some View {
-        if let upstream = status.upstream {
+        if let upstream = status.upstream, status.upstreamIsRebasedAway {
+            Button(action: push) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.up").imageScale(.small)
+                    Text("Force Push")
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(nsColor: .systemOrange))
+            .help("Push the rebased branch over \(upstream), if nobody else has pushed to it")
+        } else if let upstream = status.upstream {
             let ahead = status.ahead
             Button(action: push) {
                 HStack(spacing: 2) {
@@ -564,6 +587,23 @@ private struct GitHeadRow: View {
             .foregroundStyle(Color.ink(0.85))
             .help("Push this branch and track it")
         }
+    }
+
+    /// Shown only while the main branch has commits this one does not.
+    private func rebaseButton(_ base: String) -> some View {
+        let behind = status.behindBase
+        let name = base.split(separator: "/").dropFirst().joined(separator: "/")
+        return Button(action: rebase) {
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.triangle.branch").imageScale(.small)
+                Text("\(name) \(behind)").monospacedDigit()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.ink(0.85))
+        .help("Rebase onto \(base), \(behind) \(behind == 1 ? "commit" : "commits") ahead of this branch")
+        .accessibilityLabel("Rebase onto \(base)")
     }
 
     /// There whenever the branch has an upstream, and live even at 0: the
