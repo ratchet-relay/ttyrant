@@ -17,6 +17,7 @@ public enum TTYrantApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [TerminalWindowController] = []
+    private var closedTabs = ClosedTabs()
     private let store = KeybindingStore()
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
@@ -267,6 +268,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
     }
 
+    /// Keeps a tab the user closed, to reopen with cmd+shift+T.
+    func remember(_ closed: ClosedTab) {
+        closedTabs.remember(closed)
+    }
+
     /// A window's panes moved, came or went: the agents list follows them.
     func panesMoved() {
         agents.setPaneOrder(controllers.flatMap(\.paneNames))
@@ -392,6 +398,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openWindow()
             }
         case .newQueryTab: (activeController ?? openWindow()).newQueryTab()
+        case .reopenClosedTab:
+            guard let closed = closedTabs.takeLatest() else {
+                NSSound.beep()
+                return
+            }
+            (activeController ?? makeWindow(topLeft: nil)).reopen(closed)
         case .nextTab: activeController?.selectTab(offset: 1)
         case .previousTab: activeController?.selectTab(offset: -1)
         case .newWorkspace:
@@ -512,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, nil, .closePane]))
         main.addItem(menu("Edit", [.copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
