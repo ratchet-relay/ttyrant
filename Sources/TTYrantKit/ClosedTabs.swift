@@ -7,12 +7,18 @@ public struct ClosedTab: Equatable, Sendable {
     /// The workspace it was in, and its place there.
     public var workspace: WorkspaceID
     public var index: Int
+    /// What each terminal pane showed, with its colors, to draw again. Kept
+    /// in memory only: scrollback holds secrets often enough.
+    public var transcripts: [PaneID: String]
 
-    public init(tab: Tab, panes: [SavedState.Pane], workspace: WorkspaceID, index: Int) {
+    public init(
+        tab: Tab, panes: [SavedState.Pane], workspace: WorkspaceID, index: Int, transcripts: [PaneID: String] = [:]
+    ) {
         self.tab = tab
         self.panes = panes
         self.workspace = workspace
         self.index = index
+        self.transcripts = transcripts
     }
 
     public func pane(_ id: PaneID) -> SavedState.Pane? { panes.first { $0.id == id } }

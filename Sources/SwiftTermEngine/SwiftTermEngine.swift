@@ -92,6 +92,8 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
     public func selectAll() { terminalView.selectAll() }
 
+    public func transcript(maxLines: Int) -> String? { terminalView.ttyrantTranscript(maxLines: maxLines) }
+
     public func setFont(_ font: NSFont) {
         guard font != terminalView.font else { return }
         terminalView.font = font

@@ -59,6 +59,28 @@ import TerminalEngine
         #expect(sink.sent.isEmpty)
     }
 
+    /// A closed tab is drawn again from its transcript: fed to a new
+    /// terminal, it reads back the same, colors and all, and a line the
+    /// terminal wrapped stays one line.
+    @Test func aTranscriptDrawsTheScreenAgain() throws {
+        let engine = SwiftTermEngine()
+        let long = String(repeating: "word ", count: 30)
+        engine.feed(ArraySlice("plain\r\n\u{1b}[1;31mred bold\u{1b}[0m and not\r\n\(long)\r\n界 wide\r\n$ ".utf8))
+        let transcript = try #require(engine.transcript(maxLines: 100))
+        // The live prompt, where the cursor is, is left to the new shell.
+        #expect(!transcript.contains("$"))
+        #expect(transcript.contains("\u{1b}[0;1;31mred bold"))
+        #expect(transcript.contains(long.trimmingCharacters(in: .whitespaces)))
+
+        let again = SwiftTermEngine()
+        again.feed(ArraySlice(transcript.utf8))
+        #expect(again.transcript(maxLines: 100) == transcript)
+        #expect(SwiftTermEngine().transcript(maxLines: 100) == nil)
+        // Only the last lines are kept.
+        let last = try #require(engine.transcript(maxLines: 1))
+        #expect(last == "\u{1b}[0m界 wide\u{1b}[0m\r\n")
+    }
+
     @Test func aFinishedSelectionIsCopiedOnlyWhenTheSettingIsOn() {
         // The test writes the real clipboard; put back what was there.
         let pasteboard = NSPasteboard.general
