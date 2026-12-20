@@ -254,6 +254,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
         diffModel.font = appearance.appFont
+        diffModel.codeFont = appearance.diffFont
+        diffModel.codeColors = CodeColors(appearance)
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
         agentsModel.clearPercent = appearance.agentClearPercent

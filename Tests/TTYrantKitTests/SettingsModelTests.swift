@@ -283,8 +283,28 @@ import Testing
         #expect(appReset.cursorShape == .bar)
 
         let tooBig = Appearance(json: Data(#"{"app": {"font": {"size": 40}}}"#.utf8))
+        #expect(tooBig.diffFontFamily == "Monaco")
         #expect(tooBig.appFontSize == 13)
         #expect(tooBig.problems.count == 1)
+    }
+
+    @Test func theDiffFontIsMonacoUnlessSaid() {
+        var appearance = Appearance()
+        #expect(appearance.diffFontFamily == "Monaco")
+        #expect(appearance.diffFontSize == 12)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("diff"))
+
+        appearance.diffFontFamily = "Menlo"
+        appearance.diffFontSize = 14
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        #expect(appearance.withDefaultShell.diffFontFamily == "Menlo")
+        #expect(appearance.withDefaultApp.diffFontFamily == "Monaco")
+        #expect(appearance.withDefaultApp.diffFontSize == 12)
+
+        let tooSmall = Appearance(json: Data(#"{"diff": {"font": {"family": "Menlo", "size": 2}}}"#.utf8))
+        #expect(tooSmall.diffFontFamily == "Menlo")
+        #expect(tooSmall.diffFontSize == 12)
+        #expect(tooSmall.problems.count == 1)
     }
 
     @Test func hexColors() {

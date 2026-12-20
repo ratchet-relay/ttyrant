@@ -6,7 +6,7 @@ import Foundation
 /// terminals), and a nil color is the default one below.
 ///
 /// The file is JSON:
-/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"theme": "nord", "foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "diff": {"font": {"family": "Monaco", "size": 12}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"theme": "nord", "foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -18,6 +18,12 @@ public struct Appearance: Equatable, Sendable {
     /// The font of the app's own text.
     public var appFontFamily: String?
     public var appFontSize = Appearance.defaultAppFontSize
+    /// The font of the code in the Diff panel, monospaced or not.
+    public var diffFontFamily = Appearance.defaultDiffFontFamily
+    public var diffFontSize = Appearance.defaultDiffFontSize
+    public static let defaultDiffFontFamily = "Monaco"
+    public static let defaultDiffFontSize = 12.0
+    public static let diffFontSizeRange = 8.0...24.0
     /// The context use, in percent, from which an agent is marked as due a
     /// `/clear`. Zero never marks one.
     public var agentClearPercent = Appearance.defaultAgentClearPercent
@@ -160,6 +166,16 @@ public struct Appearance: Equatable, Sendable {
                 }
             }
         }
+        if let diff = object["diff"] as? [String: Any], let font = diff["font"] as? [String: Any] {
+            if let family = font["family"] as? String, !family.isEmpty { diffFontFamily = family }
+            if let size = font["size"] as? Double {
+                if Self.diffFontSizeRange.contains(size) {
+                    diffFontSize = size
+                } else {
+                    problems.append("diff.font.size must be between 8 and 24.")
+                }
+            }
+        }
         if let font = object["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { fontFamily = family }
             if let size = font["size"] as? Double {
@@ -236,6 +252,8 @@ public struct Appearance: Equatable, Sendable {
         var copy = self
         copy.appFontFamily = nil
         copy.appFontSize = Self.defaultAppFontSize
+        copy.diffFontFamily = Self.defaultDiffFontFamily
+        copy.diffFontSize = Self.defaultDiffFontSize
         return copy
     }
 
@@ -244,6 +262,8 @@ public struct Appearance: Equatable, Sendable {
         var copy = Appearance()
         copy.appFontFamily = appFontFamily
         copy.appFontSize = appFontSize
+        copy.diffFontFamily = diffFontFamily
+        copy.diffFontSize = diffFontSize
         copy.agentClearPercent = agentClearPercent
         copy.copyOnSelect = copyOnSelect
         copy.databaseIdleMinutes = databaseIdleMinutes
@@ -271,6 +291,10 @@ public struct Appearance: Equatable, Sendable {
         appFont["family"] = appFontFamily
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
+        var diffFont: [String: Any] = [:]
+        if diffFontFamily != Self.defaultDiffFontFamily { diffFont["family"] = diffFontFamily }
+        if diffFontSize != Self.defaultDiffFontSize { diffFont["size"] = diffFontSize }
+        if !diffFont.isEmpty { object["diff"] = ["font": diffFont] }
         if agentClearPercent != Self.defaultAgentClearPercent { object["agents"] = ["clearAt": agentClearPercent] }
         if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes {
             object["database"] = ["idleMinutes": databaseIdleMinutes]
