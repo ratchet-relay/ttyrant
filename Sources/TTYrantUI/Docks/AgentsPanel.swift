@@ -293,7 +293,7 @@ private struct AgentRow: View {
                 .fill(
                     isCurrent
                         ? Color.accentColor.opacity(0.35)
-                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+                        : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

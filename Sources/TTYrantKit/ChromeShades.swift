@@ -1,0 +1,28 @@
+/// The colors of the window's own parts, made from the terminal background
+/// so they follow the theme: the tab bar a shade lighter than the
+/// background, the selected tab, the frame and the status bar lighter
+/// again. With the standard theme's background they come out as the fixed
+/// colors the bars had before themes.
+public struct ChromeShades: Equatable, Sendable {
+    /// The tab bar behind the tabs.
+    public let bar: RGB
+    /// The selected tab, the strip under the bar, the frame around the
+    /// islands and the status bar.
+    public let tab: RGB
+
+    static let barLift = 0.03
+    static let tabLift = 0.13
+
+    public init(background: RGB) {
+        bar = Self.lift(background, by: Self.barLift)
+        tab = Self.lift(background, by: Self.tabLift)
+    }
+
+    /// `color` moved `fraction` of the way to white.
+    static func lift(_ color: RGB, by fraction: Double) -> RGB {
+        func channel(_ value: UInt8) -> UInt8 {
+            UInt8((Double(value) + (255 - Double(value)) * fraction).rounded())
+        }
+        return RGB(red: channel(color.red), green: channel(color.green), blue: channel(color.blue))
+    }
+}

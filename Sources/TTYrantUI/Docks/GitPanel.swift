@@ -266,7 +266,7 @@ private struct GitWorktreeRow: View {
                 .fill(
                     isCurrent
                         ? Color.accentColor.opacity(0.35)
-                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+                        : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -481,7 +481,7 @@ private struct GitFileRow: View {
                 .fill(
                     isShown || isSelected
                         ? Color.accentColor.opacity(isShown ? 0.35 : 0.22)
-                        : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+                        : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

@@ -149,7 +149,7 @@ final class StatusBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         // Part of the window's frame, which is the selected tab's color.
-        TabBarView.tabColor.setFill()
+        ChromeColors.shared.tab.setFill()
         bounds.fill()
     }
 }

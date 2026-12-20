@@ -27,7 +27,8 @@ public struct Theme: Equatable, Identifiable, Sendable {
             "#555b66", "#deb0b0", "#b0d6b2", "#ddd5a8", "#abbede", "#ceb5da", "#a5d0d5", "#eceef2",
         ])
 
-    /// All of them are dark: the tab bar and the status bar are.
+    /// All of them are dark: the bars take their shades from the background
+    /// (`ChromeShades`) but keep light text.
     public static let all: [Theme] = [
         standard,
         Theme(

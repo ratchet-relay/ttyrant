@@ -50,6 +50,11 @@ final class DockAreaView: NSView {
     private let frameLayer = CAShapeLayer()
     private let blur = NSVisualEffectView()
 
+    /// Repaints the frame in the window's colors, which follow the theme.
+    func paintChrome() {
+        frameLayer.fillColor = ChromeColors.shared.tab.cgColor
+    }
+
     private func paint() {
         holder.layer?.backgroundColor = islandColor.cgColor
         rightHolder.layer?.backgroundColor = islandColor.cgColor
@@ -103,7 +108,7 @@ final class DockAreaView: NSView {
         // The frame around the islands is the selected tab's color: the tab,
         // the strip under the bar and the window's borders are one piece.
         frameLayer.fillRule = .evenOdd
-        frameLayer.fillColor = TabBarView.tabColor.cgColor
+        paintChrome()
         frameLayer.actions = ["path": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(frameLayer)
         blur.material = .hudWindow
