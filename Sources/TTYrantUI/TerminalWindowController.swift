@@ -298,6 +298,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard let tab = layout.selected, tab.panes.count > 1 else { return }
         layout.update(tab.id) { $0.activate($0.neighbor(offset: offset)) }
         focusActivePane()
+        // The pane is already the active one when the keyboard reaches it,
+        // so nothing else would move the mark, or the tab's title.
+        updateTitles()
     }
 
     private func focusActivePane() {
