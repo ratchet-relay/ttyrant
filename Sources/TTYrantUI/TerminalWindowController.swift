@@ -16,6 +16,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var center: NSView { area.center }
     private let workspacesModel = WorkspacesPanelModel()
     private let gitModel = GitPanelModel()
+    private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
     private let git = GitMonitor()
     let statusBar = StatusBarView(frame: .zero)
@@ -26,13 +27,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let gitPanel = "git"
     static let agentsPanel = "agents"
     static let agentDetailPanel = "agentDetail"
+    static let diffPanel = "diff"
 
-    /// The right dock with the one panel it has, keeping only whether a
-    /// saved one was open and how wide.
+    /// The right dock with its panels, keeping only whether a saved one was
+    /// open and how wide. It opens on the agent: a diff needs a file clicked.
     private static func withDetailPanel(_ saved: Dock?) -> Dock {
         var dock = saved ?? Dock()
         if saved == nil { dock.length = 320 }
-        dock.panels = [agentDetailPanel]
+        dock.panels = [agentDetailPanel, diffPanel]
         dock.selectedPanel = agentDetailPanel
         return dock
     }
@@ -71,7 +73,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                     id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
                     view: AgentsPanelView.hosted(agentsModel)),
             ],
-            rightPanel: AgentDetailView.hosted(agentsModel))
+            rightPanels: [
+                Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
+                Self.diffPanel: DiffPanelView.hosted(diffModel),
+            ])
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -145,6 +150,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
+        gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1) }
+        gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
+        gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
+        diffModel.onHide = { [weak self] in self?.hideRightDock() }
+        diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         git.onChange = { [weak self] in self?.showGitStatus() }
 
         centerWindowButtons()
@@ -197,6 +207,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
+        diffModel.font = appearance.appFont
         agentsModel.font = appearance.appFont
         agentsModel.clearPercent = appearance.agentClearPercent
         area.islandColor = appearance.backgroundColor
@@ -362,8 +373,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         restored.docks[.left] = dock
         restored.docks[.right] = Self.withDetailPanel(restored.docks[.right])
         layout = restored
-        area.showRight(rightDock)
-        agentsModel.showsDetail = rightDock.isVisible
+        showRightDock()
 
         for id in layout.panes {
             let was = saved.pane(id)
@@ -471,9 +481,86 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Shows or hides the agent's detail, the right dock's panel.
     func toggleAgentDetail() {
         layout.docks[.right]?.toggle(Self.agentDetailPanel)
-        area.showRight(rightDock)
-        agentsModel.showsDetail = rightDock.isVisible
+        showRightDock()
         focusActivePane()
+    }
+
+    /// Draws the right dock as the model has it, and tells the panels that
+    /// mark what is on show there.
+    private func showRightDock() {
+        area.showRight(rightDock)
+        agentsModel.showsDetail = rightDock.isVisible && rightDock.selectedPanel == Self.agentDetailPanel
+        let showsDiff = rightDock.isVisible && rightDock.selectedPanel == Self.diffPanel
+        gitModel.shown = showsDiff ? diffModel.subject.map { ($0.file.path, $0.staged) } : nil
+    }
+
+    private func hideRightDock() {
+        layout.docks[.right]?.isVisible = false
+        showRightDock()
+        focusActivePane()
+    }
+
+    // MARK: Diffs and the index
+
+    /// Shows a file's change in the right dock: the staged one, or the one
+    /// in the working tree.
+    func showDiff(of file: GitFile, staged: Bool) {
+        guard let root = git.status?.root else { return }
+        let subject = DiffPanelModel.Subject(root: root, file: file, staged: staged)
+        if diffModel.subject != subject {
+            diffModel.subject = subject
+            diffModel.diff = nil
+        }
+        layout.docks[.right]?.selectedPanel = Self.diffPanel
+        layout.docks[.right]?.isVisible = true
+        showRightDock()
+        loadDiff()
+    }
+
+    private func loadDiff() {
+        guard let subject = diffModel.subject else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let diff = GitDiff.load(subject.file, staged: subject.staged, in: subject.root) ?? GitDiff()
+            await self?.loaded(diff, for: subject)
+        }
+    }
+
+    private func loaded(_ diff: GitDiff, for subject: DiffPanelModel.Subject) {
+        guard diffModel.subject == subject else { return }
+        if diffModel.diff != diff { diffModel.diff = diff }
+    }
+
+    /// The repository changed: the diff on show is asked for again. When the
+    /// file's change has moved between the index and the working tree, as
+    /// after staging it, the diff follows it there.
+    private func followDiff() {
+        guard var subject = diffModel.subject, let status = git.status, status.root == subject.root else { return }
+        if let file = status.files.first(where: { $0.path == subject.file.path }) {
+            subject.file = file
+            let has = (staged: file.staged != nil, unstaged: file.unstaged != nil)
+            if subject.staged, !has.staged, has.unstaged { subject.staged = false }
+            if !subject.staged, !has.unstaged, has.staged { subject.staged = true }
+        }
+        diffModel.subject = subject
+        if rightDock.isVisible, rightDock.selectedPanel == Self.diffPanel {
+            gitModel.shown = (subject.file.path, subject.staged)
+            loadDiff()
+        }
+    }
+
+    /// Stages files' changes or takes them out of the index, off the main
+    /// thread. Git's refusal is shown in the Git panel.
+    private func changeIndex(_ files: [GitFile], stage: Bool) {
+        guard let root = git.status?.root, !files.isEmpty else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let refusal = stage ? Git.stage(files, in: root) : Git.unstage(files, in: root)
+            await self?.indexChanged(refusal)
+        }
+    }
+
+    private func indexChanged(_ refusal: String?) {
+        gitModel.problem = refusal
+        git.refresh()
     }
 
     /// The left dock as it is now, for a new window to start with.
@@ -586,6 +673,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func showGitStatus() {
         gitModel.status = git.status
+        followDiff()
         statusBar.show(branch: git.status?.headName)
         countWorktreePanes()
     }

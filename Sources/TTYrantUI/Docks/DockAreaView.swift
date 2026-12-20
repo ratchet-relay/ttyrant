@@ -52,15 +52,15 @@ final class DockAreaView: NSView {
 
     /// Called with the width the user dragged the right dock to.
     var onResizeRight: ((Double) -> Void)?
-    /// The right dock's one panel. It has no strip: an action shows it.
-    private let rightPanel: NSView
+    /// The right dock's panels, by id. It has no strip: an action shows one.
+    private let rightPanels: [String: NSView]
     private let rightHolder = NSView()
     private let rightDivider = DockDividerView()
     private var rightDock = Dock()
 
-    init(frame: NSRect, panels: [DockPanel], rightPanel: NSView) {
+    init(frame: NSRect, panels: [DockPanel], rightPanels: [String: NSView]) {
         self.panels = panels
-        self.rightPanel = rightPanel
+        self.rightPanels = rightPanels
         super.init(frame: frame)
         wantsLayer = true
         // The frame around the islands is the selected tab's color: the tab,
@@ -78,9 +78,12 @@ final class DockAreaView: NSView {
         addSubview(divider)
         addSubview(rightHolder)
         addSubview(rightDivider)
-        rightPanel.frame = rightHolder.bounds
-        rightPanel.autoresizingMask = [.width, .height]
-        rightHolder.addSubview(rightPanel)
+        for panel in rightPanels.values {
+            panel.frame = rightHolder.bounds
+            panel.autoresizingMask = [.width, .height]
+            panel.isHidden = true
+            rightHolder.addSubview(panel)
+        }
         rightHolder.isHidden = true
         rightDivider.isHidden = true
         rightDivider.onDrag = { [weak self] x in
@@ -132,6 +135,7 @@ final class DockAreaView: NSView {
     /// Draws the right dock as the model has it.
     func showRight(_ dock: Dock) {
         rightDock = dock
+        for (id, panel) in rightPanels { panel.isHidden = id != dock.selectedPanel }
         rightHolder.isHidden = !dock.isVisible
         rightDivider.isHidden = !dock.isVisible
         arrange()

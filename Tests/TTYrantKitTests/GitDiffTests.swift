@@ -1,0 +1,92 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct GitDiffTests {
+    @Test func readsHunksWithTheirLineNumbers() {
+        let output = """
+            diff --git a/a.txt b/a.txt
+            index 1111111..2222222 100644
+            --- a/a.txt
+            +++ b/a.txt
+            @@ -3,4 +3,5 @@ func top()
+             three
+            -four
+            +FOUR
+            +four and a half
+             five
+            \\ No newline at end of file
+
+            """
+        let diff = GitDiff(Data(output.utf8))
+        #expect(diff.added == 2)
+        #expect(diff.deleted == 1)
+        #expect(diff.lines.map(\.kind) == [.hunk, .context, .deleted, .added, .added, .context, .note])
+        #expect(diff.lines[1].old == 3 && diff.lines[1].new == 3)
+        #expect(diff.lines[2].old == 4 && diff.lines[2].new == nil)
+        #expect(diff.lines[3].old == nil && diff.lines[3].new == 4)
+        #expect(diff.lines[5].old == 5 && diff.lines[5].new == 6)
+        #expect(diff.lines[3].text == "FOUR")
+        #expect(diff.lines[6].text == "No newline at end of file")
+    }
+
+    @Test func keepsWhatIsSaidOfAFileWithNoHunks() {
+        let output = "diff --git a/i.png b/i.png\nnew file mode 100644\nBinary files /dev/null and b/i.png differ\n"
+        #expect(
+            GitDiff(Data(output.utf8)).lines.map(\.text) == [
+                "new file mode 100644", "Binary files /dev/null and b/i.png differ",
+            ])
+        #expect(GitDiff(Data()).lines.isEmpty)
+    }
+
+    @Test func cutsADiffThatIsTooLong() {
+        let body = (0..<(GitDiff.limit + 50)).map { "+line \($0)" }.joined(separator: "\n")
+        let diff = GitDiff(Data("@@ -0,0 +1,\(GitDiff.limit + 50) @@\n\(body)\n".utf8))
+        #expect(diff.lines.count == GitDiff.limit + 1)
+        #expect(diff.lines.last?.kind == .note)
+    }
+
+    @Test func stagesUnstagesAndShowsChangesInARealRepository() throws {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-diff-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        func write(_ text: String, _ name: String) throws {
+            try Data(text.utf8).write(to: repo.appendingPathComponent(name))
+        }
+        func status() throws -> GitStatus { try #require(GitStatus.load(directory: repo.path)) }
+        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        try write("one\ntwo\n", "kept.txt")
+
+        // Before the first commit: an untracked file is shown whole, staged, and taken back out.
+        var loose = try #require(try status().untrackedFiles.first)
+        var diff = try #require(GitDiff.load(loose, staged: false, in: repo.path))
+        #expect(diff.lines.filter { $0.kind == .added }.map(\.text) == ["one", "two"])
+        #expect(Git.stage([loose], in: repo.path) == nil)
+        #expect(try status().stagedFiles.map(\.path) == ["kept.txt"])
+        #expect(Git.unstage(try status().stagedFiles, in: repo.path) == nil)
+        #expect(try status().stagedFiles.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: repo.appendingPathComponent("kept.txt").path))
+
+        loose = try #require(try status().untrackedFiles.first)
+        #expect(Git.stage([loose], in: repo.path) == nil)
+        let identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+        try #require(Git.change(identity + ["commit", "-q", "-m", "first"], in: repo.path) == nil)
+
+        // After it: an edit shows in the working tree, then in the index, then in the working tree again.
+        try write("one\nTWO\n", "kept.txt")
+        let edited = try #require(try status().changedFiles.first)
+        diff = try #require(GitDiff.load(edited, staged: false, in: repo.path))
+        #expect(diff.added == 1 && diff.deleted == 1)
+        #expect(GitDiff.load(edited, staged: true, in: repo.path)?.lines.isEmpty == true)
+        #expect(Git.stage([edited], in: repo.path) == nil)
+        let staged = try #require(try status().stagedFiles.first)
+        #expect(GitDiff.load(staged, staged: true, in: repo.path)?.added == 1)
+        #expect(Git.unstage([staged], in: repo.path) == nil)
+        #expect(try status().stagedFiles.isEmpty)
+        #expect(try status().changedFiles.map(\.path) == ["kept.txt"])
+
+        // Git's refusal comes back in its words.
+        #expect(Git.change(["add", "--", "no-such-file"], in: repo.path)?.contains("no-such-file") == true)
+    }
+}

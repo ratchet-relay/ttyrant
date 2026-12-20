@@ -13,6 +13,15 @@ final class GitPanelModel {
     var paneCounts: [String: Int] = [:]
     var font = NSFont.systemFont(ofSize: 13)
 
+    /// The file whose change the Diff panel shows, and which of its changes.
+    var shown: (path: String, staged: Bool)?
+    /// What git said when it refused to stage or unstage.
+    var problem: String?
+
+    /// Called with a file, and whether its staged change is meant, when its row is clicked.
+    @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
+    @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
+    @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
     /// Called with a working tree's path when its row is clicked.
     @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
@@ -67,6 +76,14 @@ struct GitPanelView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.top, 6)
                         }
+                        if let problem = model.problem {
+                            Text(problem)
+                                .foregroundStyle(GitChange.deleted.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 6)
+                        }
                         section("Conflicts", status.conflicts, staged: false, root: status.root)
                         section("Staged", status.stagedFiles, staged: true, root: status.root)
                         section("Changes", status.changedFiles, staged: false, root: status.root)
@@ -91,9 +108,17 @@ struct GitPanelView: View {
     @ViewBuilder
     private func section(_ title: String, _ files: [GitFile], staged: Bool, root: String) -> some View {
         if !files.isEmpty {
-            heading(title, files.count)
+            heading(title, files.count) {
+                PanelHeaderButton(
+                    symbol: staged ? "minus" : "plus", help: staged ? "Unstage All" : "Stage All",
+                    action: { staged ? model.onUnstage(files) : model.onStage(files) })
+            }
             ForEach(files, id: \.path) { file in
-                GitFileRow(file: file, staged: staged, root: root)
+                GitFileRow(
+                    file: file, staged: staged, root: root,
+                    isShown: model.shown.map { $0.path == file.path && $0.staged == staged } ?? false,
+                    show: { model.onShowDiff(file, staged) },
+                    toggle: { staged ? model.onUnstage([file]) : model.onStage([file]) })
             }
         }
     }
@@ -101,16 +126,21 @@ struct GitPanelView: View {
 
 extension GitPanelView {
     private func heading(_ title: String, _ count: Int) -> some View {
+        heading(title, count) { EmptyView() }
+    }
+
+    private func heading(_ title: String, _ count: Int, @ViewBuilder button: () -> some View) -> some View {
         HStack(spacing: 6) {
             Text(title)
             Text("\(count)").monospacedDigit()
+            Spacer()
+            button()
         }
         .font(font.weight(.semibold))
         .foregroundStyle(Color(white: 0.5))
-        .padding(.horizontal, 8)
+        .padding(.leading, 8)
         .padding(.top, 8)
         .frame(height: 30, alignment: .bottomLeading)
-        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 }
@@ -235,6 +265,10 @@ private struct GitFileRow: View {
     /// Whether the row stands for the file's change in the index.
     let staged: Bool
     let root: String
+    var isShown = false
+    var show: () -> Void = {}
+    /// Stages the file's change, or unstages it.
+    var toggle: () -> Void = {}
     @State private var isHovered = false
 
     private var change: GitChange {
@@ -272,13 +306,27 @@ private struct GitFileRow: View {
             if let deleted = lines?.deleted, deleted > 0 {
                 Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color)
             }
+            if isHovered {
+                Button(action: toggle) {
+                    Image(systemName: staged ? "minus" : "plus")
+                        .imageScale(.small)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(staged ? "Unstage" : "Stage")
+            }
         }
         .foregroundStyle(Color(white: 0.82))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: isHovered ? TabBarView.tabColor : .clear)))
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isShown ? Color.accentColor.opacity(0.35) : Color(nsColor: isHovered ? TabBarView.tabColor : .clear))
+        )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .onTapGesture(perform: show)
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -288,13 +336,12 @@ private struct GitFileRow: View {
                 NSPasteboard.general.setString(url.path, forType: .string)
             }
         }
-        .accessibilityElement(children: .combine)
     }
 }
 
 extension GitChange {
     /// Soft colors that sit on the terminal's dark background.
-    fileprivate var color: Color {
+    var color: Color {
         switch self {
         case .added: Color(red: 0.55, green: 0.76, blue: 0.56)
         case .deleted: Color(red: 0.86, green: 0.50, blue: 0.50)

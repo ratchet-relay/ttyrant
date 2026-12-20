@@ -267,7 +267,8 @@ public enum Git {
     public static let executable = "/usr/bin/git"
 
     /// What a git command printed, or nil when it failed or could not run.
-    public static func run(_ arguments: [String], in directory: String) -> Data? {
+    /// `accepting` names the exit codes that are not failures.
+    public static func run(_ arguments: [String], in directory: String, accepting: Set<Int32> = [0]) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["-C", directory] + arguments
@@ -289,6 +290,6 @@ public enum Git {
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? data : nil
+        return accepting.contains(process.terminationStatus) ? data : nil
     }
 }

@@ -1,0 +1,151 @@
+import Foundation
+
+/// One file's change as git prints it, read into lines that can be drawn.
+public struct GitDiff: Equatable, Sendable {
+    public struct Line: Equatable, Identifiable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            /// A hunk's `@@` line.
+            case hunk
+            case context
+            case added
+            case deleted
+            /// Something said about the change, not part of it: a binary
+            /// file, a missing newline, a diff cut short.
+            case note
+        }
+
+        public let id: Int
+        public var kind: Kind
+        public var text: String
+        /// The line's number in the old file and in the new one.
+        public var old: Int?
+        public var new: Int?
+    }
+
+    public var lines: [Line] = []
+    public var added = 0
+    public var deleted = 0
+
+    /// The most lines kept. A longer diff is cut, and says so.
+    public static let limit = 4000
+
+    public init() {}
+
+    /// Reads `git diff` output for one file. The lines before the first hunk
+    /// name the file and its modes; of those only what says more than the
+    /// file's name is kept.
+    public init(_ output: Data) {
+        var old = 0
+        var new = 0
+        var inHunk = false
+        func append(_ kind: Line.Kind, _ text: String, old: Int? = nil, new: Int? = nil) {
+            lines.append(Line(id: lines.count, kind: kind, text: text, old: old, new: new))
+        }
+        let text = String(decoding: output, as: UTF8.self)
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if lines.count >= Self.limit {
+                append(.note, "The rest is not shown: the diff is longer than \(Self.limit) lines.")
+                break
+            }
+            let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
+            if line.hasPrefix("@@") {
+                inHunk = true
+                (old, new) = Self.starts(ofHunk: line)
+                append(.hunk, String(line))
+            } else if !inHunk {
+                let noted = ["Binary files", "new file mode", "deleted file mode", "old mode", "new mode", "rename "]
+                if noted.contains(where: line.hasPrefix) { append(.note, String(line)) }
+            } else if line.hasPrefix("+") {
+                append(.added, String(line.dropFirst()), new: new)
+                new += 1
+                added += 1
+            } else if line.hasPrefix("-") {
+                append(.deleted, String(line.dropFirst()), old: old)
+                old += 1
+                deleted += 1
+            } else if line.hasPrefix(" ") {
+                append(.context, String(line.dropFirst()), old: old, new: new)
+                old += 1
+                new += 1
+            } else if line.hasPrefix("\\") {
+                append(.note, String(line.dropFirst(2)))
+            } else if line.hasPrefix("diff --git") {
+                // Another file's change follows, as when a rename is asked by both names.
+                inHunk = false
+            }
+        }
+    }
+
+    /// Where a hunk starts in the old file and the new: `@@ -12,7 +14,9 @@`.
+    static func starts(ofHunk line: Substring) -> (old: Int, new: Int) {
+        var old = 0
+        var new = 0
+        for word in line.split(separator: " ").prefix(3) {
+            let number = Int(word.dropFirst().split(separator: ",").first ?? "") ?? 0
+            if word.hasPrefix("-") { old = number } else if word.hasPrefix("+") { new = number }
+        }
+        return (old, new)
+    }
+
+    /// The git command that prints a file's change: the one in the index
+    /// when `staged`, otherwise the one in the working tree. An untracked
+    /// file is shown whole, as an addition.
+    public static func arguments(for file: GitFile, staged: Bool) -> [String] {
+        let common = ["diff", "--no-color", "--no-ext-diff"]
+        if staged {
+            return common + ["--cached", "-M", "--"] + [file.originalPath, file.path].compactMap { $0 }
+        }
+        if file.isUntracked { return common + ["--no-index", "--", "/dev/null", file.path] }
+        return common + ["--", file.path]
+    }
+
+    /// Loads a file's change. Nil when git could not be asked.
+    public static func load(_ file: GitFile, staged: Bool, in root: String) -> GitDiff? {
+        // Comparing with no index, git exits 1 when the files differ.
+        Git.run(arguments(for: file, staged: staged), in: root, accepting: [0, 1]).map(GitDiff.init)
+    }
+}
+
+extension Git {
+    /// Runs a git command that changes the repository. Returns what git
+    /// said when it refused, and nil when it did as asked.
+    public static func change(_ arguments: [String], in directory: String) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-C", directory] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = "C"
+        process.environment = environment
+        let errors = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return "Could not run git: \(error.localizedDescription)"
+        }
+        let said = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        let text = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "git \(arguments.first ?? "") failed." : text
+    }
+
+    /// Puts files' changes in the index: additions, edits and deletions.
+    public static func stage(_ files: [GitFile], in root: String) -> String? {
+        guard !files.isEmpty else { return nil }
+        return change(["add", "-A", "--"] + files.map(\.path), in: root)
+    }
+
+    /// Takes files' changes back out of the index, leaving the working tree
+    /// as it is.
+    public static func unstage(_ files: [GitFile], in root: String) -> String? {
+        guard !files.isEmpty else { return nil }
+        // A renamed file is in the index under both names.
+        let paths = files.flatMap { [$0.originalPath, $0.path].compactMap { $0 } }
+        // Before the first commit there is no HEAD to restore from.
+        let hasHead = run(["rev-parse", "--verify", "-q", "HEAD"], in: root) != nil
+        return change((hasHead ? ["restore", "--staged", "--"] : ["rm", "--cached", "-r", "-q", "--"]) + paths, in: root)
+    }
+}
