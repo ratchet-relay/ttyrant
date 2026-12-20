@@ -32,6 +32,7 @@ final class GitPanelModel {
     /// The commit box replaces the last commit instead of adding one.
     var isAmending = false
     var isPushing = false
+    var isPulling = false
     var isFetching = false
 
     /// The rows picked out, to stage or unstage together. Rows that have
@@ -160,6 +161,7 @@ final class GitPanelModel {
     @ObservationIgnored var onAmend: (Bool) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored var onPush: () -> Void = {}
+    @ObservationIgnored var onPull: () -> Void = {}
     /// Called to commit what is staged, with the message as written; it amends
     /// the last commit when `isAmending` is on.
     @ObservationIgnored var onCommit: (String) -> Void = { _ in }
@@ -214,7 +216,9 @@ struct GitPanelView: View {
             if let status = model.status {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
-                        GitHeadRow(status: status, isPushing: model.isPushing, push: model.onPush)
+                        GitHeadRow(
+                            status: status, isPushing: model.isPushing, isPulling: model.isPulling,
+                            push: model.onPush, pull: model.onPull)
                         if status.worktrees.count > 1 {
                             heading("Worktrees", status.worktrees.count)
                             ForEach(status.worktrees, id: \.path) { worktree in
@@ -501,7 +505,9 @@ struct PanelHeaderButton: View {
 private struct GitHeadRow: View {
     let status: GitStatus
     let isPushing: Bool
+    let isPulling: Bool
     let push: () -> Void
+    let pull: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -517,7 +523,11 @@ private struct GitHeadRow: View {
             } else if status.branch != nil {
                 pushButton
             }
-            if status.behind > 0 { count("arrow.down", status.behind, "behind \(status.upstream ?? "upstream")") }
+            if isPulling {
+                ProgressView().controlSize(.mini).help("Pulling…")
+            } else if status.branch != nil, status.upstream != nil {
+                pullButton
+            }
             if status.stashes > 0 { count("tray.full", status.stashes, status.stashes == 1 ? "stash" : "stashes") }
         }
         .padding(.horizontal, 8)
@@ -554,6 +564,24 @@ private struct GitHeadRow: View {
             .foregroundStyle(Color.ink(0.85))
             .help("Push this branch and track it")
         }
+    }
+
+    /// There whenever the branch has an upstream, and live even at 0: the
+    /// count is only as fresh as the last fetch, and a pull fetches first.
+    @ViewBuilder private var pullButton: some View {
+        let upstream = status.upstream ?? "upstream"
+        let behind = status.behind
+        Button(action: pull) {
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.down").imageScale(.small)
+                if behind > 0 { Text("\(behind)").monospacedDigit() }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.ink(behind > 0 ? 0.85 : 0.4))
+        .help(behind > 0 ? "Pull \(behind) from \(upstream)" : "Fetch and pull from \(upstream)")
+        .accessibilityLabel(behind > 0 ? "Pull \(behind) from \(upstream)" : "Fetch and pull")
     }
 
     private func count(_ symbol: String, _ number: Int, _ meaning: String) -> some View {
