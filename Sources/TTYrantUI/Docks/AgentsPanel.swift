@@ -112,6 +112,11 @@ struct AgentsPanelView: View {
     }
 }
 
+extension Agent {
+    /// The state as the user reads it: a question is not a permission.
+    var stateLabel: String { state == .blocked && question != nil && approvals.isEmpty ? "Has a question" : state.label }
+}
+
 extension Agent.State {
     var label: String {
         switch self {
@@ -271,7 +276,7 @@ private struct AgentRow: View {
                 }
             }
             HStack(spacing: 4) {
-                Text(agent.state.label)
+                Text(agent.stateLabel)
                     .foregroundStyle(agent.state == .idle || agent.state == .working ? Color(white: 0.6) : agent.state.color)
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
@@ -290,6 +295,11 @@ private struct AgentRow: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let first = agent.approvals.first {
                         ApprovalList(approvals: [first], answer: answer, lines: 1, more: agent.approvals.count - 1)
+                    } else if let question = agent.question {
+                        // Answered in the pane: its choices are Claude's to show.
+                        Text(question)
+                            .lineLimit(3)
+                            .foregroundStyle(Color(white: 0.85))
                     } else {
                         preview(lines: agent.denied == nil ? 3 : 2)
                     }
