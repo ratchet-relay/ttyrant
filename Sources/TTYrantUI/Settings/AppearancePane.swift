@@ -54,6 +54,14 @@ struct AppAppearancePane: View {
         Binding(get: { appearance.appFontSize }, set: { size in store.edit { $0.appFontSize = size } })
     }
 
+    private var diffFamily: Binding<String> {
+        Binding(get: { appearance.diffFontFamily }, set: { family in store.edit { $0.diffFontFamily = family } })
+    }
+
+    private var diffSize: Binding<Double> {
+        Binding(get: { appearance.diffFontSize }, set: { size in store.edit { $0.diffFontSize = size } })
+    }
+
     var body: some View {
         SettingsPage(section: .appAppearance) {
             AppearanceProblems(problems: appearance.problems)
@@ -74,6 +82,27 @@ struct AppAppearancePane: View {
                         Text("\(appearance.appFontSize.formatted()) pt").monospacedDigit()
                     }
                 }
+            }
+
+            Section {
+                Picker("Font", selection: diffFamily) {
+                    ForEach(Appearance.monospacedFamilies, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                    if !Appearance.monospacedFamilies.contains(appearance.diffFontFamily) {
+                        Text("\(appearance.diffFontFamily) (not monospaced or not installed)")
+                            .tag(appearance.diffFontFamily)
+                    }
+                }
+                LabeledContent("Size") {
+                    Stepper(value: diffSize, in: Appearance.diffFontSizeRange, step: 1) {
+                        Text("\(appearance.diffFontSize.formatted()) pt").monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("Diff Panel")
+            } footer: {
+                Text("Code in a language the app knows is colored from the terminal's theme.")
             }
 
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultApp)

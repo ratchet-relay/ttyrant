@@ -33,6 +33,18 @@ extension Appearance {
         return .systemFont(ofSize: size)
     }
 
+    /// The Diff panel's font, or the system monospaced one when the family
+    /// is not installed.
+    var diffFont: NSFont {
+        let size = CGFloat(diffFontSize)
+        if let font = NSFont(descriptor: NSFontDescriptor().withFamily(diffFontFamily), size: size),
+            font.familyName == diffFontFamily
+        {
+            return font
+        }
+        return .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
     /// Every installed family, by name.
     static let allFamilies: [String] = NSFontManager.shared.availableFontFamilies
         .filter { !$0.hasPrefix(".") }

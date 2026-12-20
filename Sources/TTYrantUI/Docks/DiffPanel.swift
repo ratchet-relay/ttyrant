@@ -16,14 +16,66 @@ final class DiffPanelModel {
         var staged: Bool
     }
 
-    var subject: Subject?
+    var subject: Subject? {
+        didSet {
+            if subject?.file.path != oldValue?.file.path { highlight() }
+        }
+    }
     /// Nil until git has answered.
-    var diff: GitDiff?
+    var diff: GitDiff? {
+        didSet { highlight() }
+    }
     var font = NSFont.systemFont(ofSize: 13)
+    /// The font of the diff's lines.
+    var codeFont = NSFont(name: "Monaco", size: 12) ?? .monospacedSystemFont(ofSize: 12, weight: .regular)
+    var codeColors = CodeColors(Appearance())
+    /// Each line's tokens by its id; empty when the file's language is not
+    /// known, and the lines are drawn plain.
+    private(set) var tokens: [Int: [CodeToken]] = [:]
 
     @ObservationIgnored var onHide: () -> Void = {}
     /// Stages the change on show, or unstages it.
     @ObservationIgnored var onToggleStaged: (Subject) -> Void = { _ in }
+
+    private func highlight() {
+        guard let diff, let path = subject?.file.path, let language = CodeLanguage.forPath(path) else {
+            if !tokens.isEmpty { tokens = [:] }
+            return
+        }
+        tokens = diff.tokens(in: language)
+    }
+}
+
+/// The colors code is drawn in, from the theme's sixteen colors, so a diff
+/// follows the theme as the terminal does.
+struct CodeColors: Equatable {
+    var keyword: Color
+    var typeName: Color
+    var string: Color
+    var number: Color
+    var comment: Color
+
+    init(_ appearance: Appearance) {
+        let palette = appearance.ansiHexes
+        func color(_ index: Int, _ fallback: NSColor) -> Color {
+            Color(nsColor: palette.indices.contains(index) ? NSColor(hex: palette[index]) ?? fallback : fallback)
+        }
+        keyword = color(13, .systemPurple)
+        typeName = color(14, .systemCyan)
+        string = color(2, .systemGreen)
+        number = color(3, .systemYellow)
+        comment = color(8, .systemGray)
+    }
+
+    func color(_ kind: CodeToken.Kind) -> Color {
+        switch kind {
+        case .keyword: keyword
+        case .typeName: typeName
+        case .string: string
+        case .number: number
+        case .comment: comment
+        }
+    }
 }
 
 struct DiffPanelView: View {
@@ -38,7 +90,7 @@ struct DiffPanelView: View {
     }
 
     private var font: Font { Font(model.font as CTFont) }
-    private var codeFont: Font { .system(size: max(10, model.font.pointSize - 1), design: .monospaced) }
+    private var codeFont: Font { Font(model.codeFont as CTFont) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,11 +168,13 @@ struct DiffPanelView: View {
         // Wide enough for the largest line number on show.
         let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
         let digits = CGFloat(max(2, String(largest).count))
-        let numberWidth = digits * (max(10, model.font.pointSize - 1) * 0.62) + 4
+        let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
+        let numberWidth = digits * digitWidth + 4
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(diff.lines) { line in
-                    DiffLineRow(line: line, numberWidth: numberWidth)
+                    DiffLineRow(
+                        line: line, tokens: model.tokens[line.id], colors: model.codeColors, numberWidth: numberWidth)
                 }
             }
             .font(codeFont)
@@ -137,6 +191,9 @@ enum DiffColors {
 
 private struct DiffLineRow: View {
     let line: GitDiff.Line
+    /// Nil draws the text plain, in one color.
+    let tokens: [CodeToken]?
+    let colors: CodeColors
     let numberWidth: CGFloat
 
     private var sign: String {
@@ -153,6 +210,33 @@ private struct DiffLineRow: View {
         case .deleted: DiffColors.deleted
         default: .clear
         }
+    }
+
+    /// The line's text, its tokens colored; the rest takes the row's color.
+    private var code: AttributedString {
+        guard !line.text.isEmpty else { return AttributedString(" ") }
+        guard let tokens, !tokens.isEmpty else { return AttributedString(line.text) }
+        let text = line.text
+        let length = text.utf16.count
+        var result = AttributedString()
+        var position = 0
+        func piece(_ start: Int, _ end: Int) -> AttributedString {
+            let from = String.Index(utf16Offset: start, in: text)
+            let to = String.Index(utf16Offset: end, in: text)
+            return AttributedString(String(text[from..<to]))
+        }
+        for token in tokens {
+            let start = max(token.range.location, position)
+            let end = min(token.range.location + token.range.length, length)
+            guard start < end else { continue }
+            if start > position { result += piece(position, start) }
+            var colored = piece(start, end)
+            colored.foregroundColor = colors.color(token.kind)
+            result += colored
+            position = end
+        }
+        if position < length { result += piece(position, length) }
+        return result
     }
 
     var body: some View {
@@ -184,7 +268,7 @@ private struct DiffLineRow: View {
                     .frame(width: 16)
                 // A long line wraps: the dock is narrow, and scrolling
                 // sideways to read one line hides the rest.
-                Text(line.text.isEmpty ? " " : line.text)
+                Text(code)
                     .foregroundStyle(Color.ink(line.kind == .context ? 0.7 : 0.9))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
