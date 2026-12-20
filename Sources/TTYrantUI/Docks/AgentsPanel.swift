@@ -40,6 +40,9 @@ final class AgentsPanelModel {
     @ObservationIgnored var onHide: () -> Void = {}
     /// Called by the header's plus button.
     @ObservationIgnored var onNew: () -> Void = {}
+    /// Called with an agent's pane id and a search when one of the user's
+    /// prompts is clicked in the detail view.
+    @ObservationIgnored var onFindPrompt: (String, PromptSearch) -> Void = { _, _ in }
 
     init(store: AgentStore) {
         self.store = store

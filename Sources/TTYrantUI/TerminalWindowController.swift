@@ -147,6 +147,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
         agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
+        agentsModel.onFindPrompt = { [weak self] in self?.app?.reveal(prompt: $1, inPane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
         gitModel.onRefresh = { [weak self] in self?.git.refresh() }
@@ -835,6 +836,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.update(tab.id) { $0.activate(id) }
         refresh()
         window?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    /// Shows a pane and scrolls it to one of the user's prompts, or beeps
+    /// when the prompt is no longer in its scrollback. False when the pane
+    /// is not in this window.
+    func reveal(prompt search: PromptSearch, inPane name: String) -> Bool {
+        guard reveal(pane: name) else { return false }
+        let pane = panes.first { $0.key.rawValue.uuidString == name }?.value as? TerminalPane
+        if pane?.engine.revealMatch(of: search.patterns, skipping: search.skipping) != true { NSSound.beep() }
         return true
     }
 

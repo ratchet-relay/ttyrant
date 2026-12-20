@@ -59,6 +59,27 @@ import TerminalEngine
         #expect(sink.sent.isEmpty)
     }
 
+    @Test func aMatchIsFoundCountingUpFromTheBottom() throws {
+        let engine = SwiftTermEngine()
+        let view = try #require(engine.view as? TerminalView)
+        var output = ""
+        for letter in ["A", "B", "C"] {
+            output += "> yes \(letter)\r\n"
+            output += String(repeating: "reply\r\n", count: 60)
+        }
+        engine.feed(ArraySlice(output.utf8))
+        let pattern = #"^\s*[>❯›]\s+yes\s\w"#
+        #expect(engine.revealMatch(of: [pattern], skipping: 0))
+        #expect(view.getSelection() == "> yes C")
+        #expect(engine.revealMatch(of: [pattern], skipping: 2))
+        #expect(view.getSelection() == "> yes A")
+        // Past the top it does not wrap around: it says there is no such match.
+        #expect(!engine.revealMatch(of: [pattern], skipping: 3))
+        // The next pattern is tried when the first finds nothing.
+        #expect(engine.revealMatch(of: [#"^nothing"#, #"^> yes B"#], skipping: 0))
+        #expect(view.getSelection() == "> yes B")
+    }
+
     @Test func aFinishedSelectionIsCopiedOnlyWhenTheSettingIsOn() {
         // The test writes the real clipboard; put back what was there.
         let pasteboard = NSPasteboard.general

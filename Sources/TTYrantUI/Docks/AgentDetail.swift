@@ -36,7 +36,8 @@ struct AgentDetailView: View {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                             isDueClear: model.isDueClear(agent),
-                            answer: { model.store.answer(approval: $0, allow: $1) })
+                            answer: { model.store.answer(approval: $0, allow: $1) },
+                            findPrompt: { model.onFindPrompt(agent.paneID, $0) })
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -59,6 +60,7 @@ private struct AgentDetailBody: View {
     let now: Date
     let isDueClear: Bool
     var answer: (String, Bool) -> Void = { _, _ in }
+    var findPrompt: (PromptSearch) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -126,23 +128,12 @@ private struct AgentDetailBody: View {
                     Text(message).foregroundStyle(Color(white: 0.85))
                 }
             }
-            if !agent.recentTools.isEmpty {
-                block("Recent tools") {
-                    ForEach(agent.recentTools.reversed()) { call in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(call.line)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(
-                                    call.failed ? Agent.State.blocked.color : Color(white: call.isSubagent ? 0.55 : 0.8))
-                                .padding(.leading, call.isSubagent ? 10 : 0)
-                            Spacer(minLength: 4)
-                            Text(AgentTime.elapsed(now.timeIntervalSince(call.date)))
-                                .monospacedDigit()
-                                .fixedSize()
-                                .foregroundStyle(Color(white: 0.45))
+            if !agent.prompts.isEmpty {
+                block("Your prompts") {
+                    ForEach(Array(agent.prompts.enumerated()).reversed(), id: \.element.id) { index, prompt in
+                        PromptLine(prompt: prompt, now: now) {
+                            if let search = PromptSearch(prompts: agent.prompts, index: index) { findPrompt(search) }
                         }
-                        .help(call.line)
                     }
                 }
             }
@@ -236,6 +227,38 @@ private struct AgentDetailBody: View {
     }
 }
 
+/// One of the user's prompts. A click scrolls the pane to it.
+private struct PromptLine: View {
+    let prompt: Agent.Prompt
+    let now: Date
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        // A button: the detail view's text is selectable, and selectable
+        // text takes the click for itself.
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(prompt.text)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .foregroundStyle(Color(white: isHovered ? 0.95 : 0.8))
+                Spacer(minLength: 4)
+                Text(AgentTime.elapsed(now.timeIntervalSince(prompt.date)))
+                    .monospacedDigit()
+                    .fixedSize()
+                    .foregroundStyle(Color(white: 0.45))
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
+        .onHover { isHovered = $0 }
+        .help("Scroll to it in the pane")
+    }
+}
+
 /// A pull request in a line: its number, how it stands and how its checks
 /// do. A click opens it in the browser.
 private struct PullRequestLink: View {
@@ -269,23 +292,30 @@ private struct PullRequestLink: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
-            Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
-            if let checks {
-                Image(systemName: checks.symbol)
-                    .imageScale(.small)
-                    .foregroundStyle(checks.color)
-                    .help(checks.meaning)
-                    .accessibilityLabel(checks.meaning)
+        // A button, not a tap on text: the detail view's text is
+        // selectable, and selectable text takes the click for itself.
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
+                Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
+                if let checks {
+                    Image(systemName: checks.symbol)
+                        .imageScale(.small)
+                        .foregroundStyle(checks.color)
+                        .help(checks.meaning)
+                        .accessibilityLabel(checks.meaning)
+                }
             }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
         .onHover { isHovered = $0 }
-        .onTapGesture {
-            if let url = URL(string: pull.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
-        }
         .help(pull.title.isEmpty ? pull.url : pull.title)
         .accessibilityAddTraits(.isLink)
+    }
+
+    private func open() {
+        if let url = URL(string: pull.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
     }
 }

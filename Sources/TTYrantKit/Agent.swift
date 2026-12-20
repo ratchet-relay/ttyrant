@@ -163,6 +163,27 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var denied: String?
     /// What the user last asked of it.
     public var prompt: String?
+    /// Everything the user asked since the session started, oldest first.
+    public var prompts: [Prompt] = []
+    private var promptCount = 0
+
+    /// One thing the user asked.
+    public struct Prompt: Equatable, Identifiable, Sendable {
+        public let id: Int
+        public var text: String
+        public var date: Date
+    }
+
+    /// How many prompts an agent keeps.
+    static let promptHistory = 200
+
+    mutating func note(prompt text: String, at date: Date) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        promptCount += 1
+        prompts.append(Prompt(id: promptCount, text: trimmed, date: date))
+        if prompts.count > Self.promptHistory { prompts.removeFirst(prompts.count - Self.promptHistory) }
+    }
     /// Its latest tool calls, the newest last.
     public var recentTools: [ToolCall] = []
     public var subagents: [Subagent] = []
@@ -352,6 +373,7 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.lastMessage = nil
                 agent.contextPercent = event.contextPercent
                 agent.prompt = nil
+                agent.prompts = []
                 agent.recentTools = []
                 agent.sessionName = nil
             }
@@ -362,6 +384,7 @@ public struct AgentRoster: Equatable, Sendable {
             enter(.idle)
         case "UserPromptSubmit":
             agent.prompt = event.prompt ?? agent.prompt
+            if let prompt = event.prompt { agent.note(prompt: prompt, at: date) }
             agent.denied = nil
             agent.approvals = []
             agent.toolName = nil
