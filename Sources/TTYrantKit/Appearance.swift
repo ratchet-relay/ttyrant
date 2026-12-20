@@ -61,8 +61,32 @@ public struct Appearance: Equatable, Sendable {
     public var cursorHex: String? { cursor ?? theme.cursor }
     public var ansiHexes: [String] { palette ?? theme.palette }
     /// True when the file has a color of its own on top of the theme.
-    public var overridesThemeColors: Bool {
-        foreground != nil || background != nil || cursor != nil || palette != nil
+    public var overridesThemeColors: Bool { ownColors != OwnColors() }
+
+    /// The colors the file gives by itself, on top of the theme.
+    public struct OwnColors: Equatable, Sendable {
+        public var foreground: String?
+        public var background: String?
+        public var cursor: String?
+        public var palette: [String]?
+        public init() {}
+    }
+
+    public var ownColors: OwnColors {
+        get {
+            var colors = OwnColors()
+            colors.foreground = foreground
+            colors.background = background
+            colors.cursor = cursor
+            colors.palette = palette
+            return colors
+        }
+        set {
+            foreground = newValue.foreground
+            background = newValue.background
+            cursor = newValue.cursor
+            palette = newValue.palette
+        }
     }
 
     /// Switches to a theme and shows all of it: colors the file had of its

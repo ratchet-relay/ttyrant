@@ -165,7 +165,7 @@ struct AppearancePane: View {
             get: { appearance.theme.id },
             set: { id in
                 guard let theme = Theme.named(id) else { return }
-                store.edit { $0.use(theme) }
+                store.use(theme)
             })
     }
 
@@ -265,13 +265,18 @@ struct AppearancePane: View {
                     supportsOpacity: false)
                 if appearance.overridesThemeColors {
                     LabeledContent("Some colors are your own, not the theme's") {
-                        Button("Use the Theme's") { store.edit { $0.use($0.theme) } }
+                        Button("Use the Theme's") { store.use(appearance.theme) }
+                    }
+                }
+                if store.colorsSetAside != nil {
+                    LabeledContent("Your own colors were set aside") {
+                        Button("Put Mine Back") { store.putOwnColorsBack() }
                     }
                 }
             } header: {
                 Text("Colors")
             } footer: {
-                Text("Picking a theme replaces the text, background and cursor colors with its own.")
+                Text("Picking a theme replaces the text, background and cursor colors with its own. Yours can be put back until the app quits.")
             }
 
             Section {

@@ -49,6 +49,9 @@ final class AppearanceStore {
         .appendingPathComponent(".config/ttyrant/config.json")
 
     private(set) var appearance = Appearance()
+    /// The colors of the user's own that the last theme pick dropped, kept
+    /// until the app quits so the pick can be taken back.
+    private(set) var colorsSetAside: Appearance.OwnColors?
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored private var file: WatchedFile?
 
@@ -70,6 +73,20 @@ final class AppearanceStore {
         guard updated != appearance else { return }
         file?.write(updated.encoded())
         set(updated)
+    }
+
+    /// Switches to a theme. It shows whole, so colors the file had of its own
+    /// go; they are set aside for `putOwnColorsBack`.
+    func use(_ theme: Theme) {
+        if appearance.overridesThemeColors { colorsSetAside = appearance.ownColors }
+        edit { $0.use(theme) }
+    }
+
+    /// Puts back the colors the last theme pick dropped, over the theme in use now.
+    func putOwnColorsBack() {
+        guard let colors = colorsSetAside else { return }
+        colorsSetAside = nil
+        edit { $0.ownColors = colors }
     }
 
     private func set(_ updated: Appearance) {
