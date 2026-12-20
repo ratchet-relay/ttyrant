@@ -2,7 +2,7 @@ name: Release
 
 # Publishing a GitHub Release builds the app for Apple silicon and for Intel, each signed with
 # the Developer ID, in a disk image notarized and stapled, and attaches
-# TTYrant-<version>-arm64.dmg and TTYrant-<version>-x86_64.dmg to it. The release's tag must be the app's version with a v,
+# TTYrant-<version>-silicon.dmg and TTYrant-<version>-intel.dmg to it. The release's tag must be the app's version with a v,
 # as v0.1.0 for MARKETING_VERSION 0.1.0.
 #
 # The secrets live in the `release` environment, out of reach of pull request runs:
@@ -27,14 +27,14 @@ env:
 
 jobs:
   app:
-    name: app (${{ matrix.arch }})
+    name: app (${{ matrix.chip }})
     runs-on: xcode-27
     timeout-minutes: 45
     environment: release
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x86_64]
+        chip: [silicon, intel]
     steps:
       - name: Checkout the release's tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,13 +86,13 @@ jobs:
         run: |
           export TTYRANT_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$TTYRANT_NOTARY_KEY"
-          Tools/release.sh "${{ matrix.arch }}"
+          Tools/release.sh "${{ matrix.chip }}"
 
       - name: Attach the disk image to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/TTYrant-*-"${{ matrix.arch }}".dmg --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/TTYrant-*-"${{ matrix.chip }}".dmg --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Remove the keychain and the keys
         if: always()

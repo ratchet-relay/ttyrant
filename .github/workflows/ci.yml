@@ -61,5 +61,7 @@ jobs:
       - name: Check the app runs on Apple silicon and Intel, under the hardened runtime
         run: |
           binary=.build/xcode/Build/Products/Release/TTYrant.app/Contents/MacOS/TTYrant
-          lipo "$binary" -verify_arch arm64 x86_64
+          # lipo checks one architecture a call.
+          lipo "$binary" -verify_arch arm64
+          lipo "$binary" -verify_arch x86_64
           codesign -dv "$binary" 2>&1 | grep 'flags=.*runtime'

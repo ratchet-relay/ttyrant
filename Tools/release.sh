@@ -3,8 +3,8 @@
 # ticket to it, leaving a disk image in dist/ whose app opens without a Gatekeeper warning.
 #
 #   Tools/release.sh            one app for Apple silicon and Intel: TTYrant-<version>.dmg
-#   Tools/release.sh arm64      Apple silicon only: TTYrant-<version>-arm64.dmg
-#   Tools/release.sh x86_64     Intel only: TTYrant-<version>-x86_64.dmg
+#   Tools/release.sh silicon    Apple silicon only: TTYrant-<version>-silicon.dmg
+#   Tools/release.sh intel      Intel only: TTYrant-<version>-intel.dmg
 #
 # Needs, once per Mac:
 # - a "Developer ID Application" certificate, with its private key, in the login keychain
@@ -18,18 +18,19 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-arch=${1:-universal}
-case "$arch" in
+chip=${1:-universal}
+case "$chip" in
 universal) archs="arm64 x86_64"; suffix= ;;
-arm64 | x86_64) archs=$arch; suffix=-$arch ;;
-*) echo "usage: $0 [arm64 | x86_64]" >&2; exit 2 ;;
+silicon) archs=arm64; suffix=-silicon ;;
+intel) archs=x86_64; suffix=-intel ;;
+*) echo "usage: $0 [silicon | intel]" >&2; exit 2 ;;
 esac
 if [ -n "${TTYRANT_NOTARY_KEY:-}" ]; then
     set -- --key "$TTYRANT_NOTARY_KEY" --key-id "${TTYRANT_NOTARY_KEY_ID:?}" --issuer "${TTYRANT_NOTARY_ISSUER:?}"
 else
     set -- --keychain-profile "${TTYRANT_NOTARY_PROFILE:-ttyrant-notary}"
 fi
-derived=.build/release-$arch
+derived=.build/release-$chip
 app=$derived/Build/Products/Release/TTYrant.app
 
 # CI keeps the certificate in a keychain of its own, named here.
@@ -50,8 +51,11 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
 
-lipo "$app/Contents/MacOS/TTYrant" -verify_arch $archs ||
-    { echo "The app is built for $(lipo -archs "$app/Contents/MacOS/TTYrant"), not $archs." >&2; exit 1; }
+# lipo checks one architecture a call.
+for one in $archs; do
+    lipo "$app/Contents/MacOS/TTYrant" -verify_arch "$one" ||
+        { echo "The app is built for $(lipo -archs "$app/Contents/MacOS/TTYrant"), not $archs." >&2; exit 1; }
+done
 [ "$(lipo -archs "$app/Contents/MacOS/TTYrant" | wc -w)" -eq "$(echo $archs | wc -w)" ] ||
     { echo "The app has more than $archs in it." >&2; exit 1; }
 codesign --verify --strict --deep "$app"
