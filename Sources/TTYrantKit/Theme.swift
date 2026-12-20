@@ -16,6 +16,19 @@ public struct Theme: Equatable, Identifiable, Sendable {
 
     public static func named(_ id: String) -> Theme? { all.first { $0.id == id } }
 
+    /// Whether it is drawn dark on light: the window around it turns light too.
+    public var isLight: Bool { RGB(hex: background)?.isLight ?? false }
+
+    /// The light theme used with the system's light mode when nothing else
+    /// is picked: Soft, turned over.
+    public static let softLight = Theme(
+        id: "soft-light", name: "Soft Light",
+        foreground: "#2f333a", background: "#f7f7f5", cursor: nil,
+        palette: [
+            "#2f333a", "#b04f4f", "#4b8650", "#957f28", "#4a6ca8", "#8a5aa2", "#3b8790", "#b9bdc5",
+            "#5f6570", "#c46464", "#5c9a61", "#a9933a", "#5e81bd", "#9f70b7", "#4f9ca5", "#e4e6ea",
+        ])
+
     /// What a terminal gets when the file names no theme. Background, text
     /// and cyan were sampled from the terminal the app replaced; the rest is
     /// a soft set made to sit beside them.
@@ -27,8 +40,8 @@ public struct Theme: Equatable, Identifiable, Sendable {
             "#555b66", "#deb0b0", "#b0d6b2", "#ddd5a8", "#abbede", "#ceb5da", "#a5d0d5", "#eceef2",
         ])
 
-    /// All of them are dark: the bars take their shades from the background
-    /// (`ChromeShades`) but keep light text.
+    /// The dark ones, then the light. The bars take their shades from the
+    /// background (`ChromeShades`), and their text turns over with it.
     public static let all: [Theme] = [
         standard,
         Theme(
@@ -79,6 +92,21 @@ public struct Theme: Equatable, Identifiable, Sendable {
             palette: [
                 "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
                 "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+            ]),
+        softLight,
+        Theme(
+            id: "classic-light", name: "Classic Light",
+            foreground: "#000000", background: "#ffffff", cursor: nil,
+            palette: [
+                "#000000", "#b43c2a", "#00a600", "#999900", "#2744c7", "#b200b2", "#00a6b2", "#bfbfbf",
+                "#666666", "#e50000", "#00d900", "#b3b300", "#0000ff", "#e500e5", "#00b8c8", "#e5e5e5",
+            ]),
+        Theme(
+            id: "solarized-light", name: "Solarized Light",
+            foreground: "#657b83", background: "#fdf6e3", cursor: "#586e75",
+            palette: [
+                "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+                "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
             ]),
     ]
 }

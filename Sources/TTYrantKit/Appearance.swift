@@ -57,14 +57,28 @@ public struct Appearance: Equatable, Sendable {
     /// The 16 ANSI colors, when the file gives its own.
     public var palette: [String]?
 
+    /// Whether the theme follows the system's light and dark mode: `theme`
+    /// in dark mode, `lightTheme` in light mode.
+    public var matchesSystem = false
+    /// The theme for the system's light mode (`Theme.id`); nil is Soft Light.
+    public var lightThemeID: String?
+    /// Whether the system is in dark mode. Not saved: the app sets it.
+    public var systemIsDark = true
+
+    /// The theme the file names, the only one unless it follows the system.
+    public var chosenTheme: Theme { themeID.flatMap(Theme.named) ?? .standard }
+    /// The theme for the system's light mode.
+    public var lightTheme: Theme { lightThemeID.flatMap(Theme.named) ?? .softLight }
     /// The theme in use.
-    public var theme: Theme { themeID.flatMap(Theme.named) ?? .standard }
+    public var theme: Theme { matchesSystem && !systemIsDark ? lightTheme : chosenTheme }
+    /// The file's own colors are made for dark themes, and only used with one.
+    public var usesOwnColors: Bool { !theme.isLight }
     /// The colors a terminal is drawn in: the file's own, else the theme's.
-    public var textHex: String { foreground ?? theme.foreground }
-    public var backgroundHex: String { background ?? theme.background }
+    public var textHex: String { (usesOwnColors ? foreground : nil) ?? theme.foreground }
+    public var backgroundHex: String { (usesOwnColors ? background : nil) ?? theme.background }
     /// Nil leaves the cursor in the terminal's own color.
-    public var cursorHex: String? { cursor ?? theme.cursor }
-    public var ansiHexes: [String] { palette ?? theme.palette }
+    public var cursorHex: String? { (usesOwnColors ? cursor : nil) ?? theme.cursor }
+    public var ansiHexes: [String] { (usesOwnColors ? palette : nil) ?? theme.palette }
     /// True when the file has a color of its own on top of the theme.
     public var overridesThemeColors: Bool { ownColors != OwnColors() }
 
@@ -95,14 +109,21 @@ public struct Appearance: Equatable, Sendable {
     }
 
     /// Switches to a theme and shows all of it: colors the file had of its
-    /// own are dropped.
+    /// own are dropped, unless it is light, as they are not used with it.
     public mutating func use(_ theme: Theme) {
         themeID = theme == .standard ? nil : theme.id
+        guard !theme.isLight else { return }
         foreground = nil
         background = nil
         cursor = nil
         palette = nil
     }
+    /// Picks the theme for the system's light mode. The file's own colors
+    /// stay: they are not used with a light theme.
+    public mutating func useLight(_ theme: Theme) {
+        lightThemeID = theme == .softLight ? nil : theme.id
+    }
+
     /// Entries of the file that were skipped, in plain words.
     public private(set) var problems: [String] = []
 
@@ -170,6 +191,15 @@ public struct Appearance: Equatable, Sendable {
                     problems.append("colors.theme must be one of \(names).")
                 }
             }
+            if let match = colors["matchSystem"] as? Bool { matchesSystem = match }
+            if let light = colors["lightTheme"] {
+                if let known = (light as? String).flatMap(Theme.named), known.isLight {
+                    lightThemeID = known == .softLight ? nil : known.id
+                } else {
+                    let names = Theme.all.filter(\.isLight).map { "\"\($0.id)\"" }.joined(separator: ", ")
+                    problems.append("colors.lightTheme must be one of \(names).")
+                }
+            }
             foreground = color("foreground", in: colors)
             background = color("background", in: colors)
             cursor = color("cursor", in: colors)
@@ -216,6 +246,7 @@ public struct Appearance: Equatable, Sendable {
         copy.appFontSize = appFontSize
         copy.agentClearPercent = agentClearPercent
         copy.databaseIdleMinutes = databaseIdleMinutes
+        copy.systemIsDark = systemIsDark
         copy.problems = problems
         return copy
     }
@@ -226,6 +257,8 @@ public struct Appearance: Equatable, Sendable {
         if boldFont { font["bold"] = true }
         var colors: [String: Any] = [:]
         colors["theme"] = themeID
+        if matchesSystem { colors["matchSystem"] = true }
+        colors["lightTheme"] = lightThemeID
         colors["foreground"] = foreground
         colors["background"] = background
         colors["cursor"] = cursor
@@ -282,6 +315,11 @@ public struct RGB: Equatable, Sendable {
             let value = UInt32(digits, radix: 16)
         else { return nil }
         self.init(red: UInt8(value >> 16), green: UInt8(value >> 8 & 0xff), blue: UInt8(value & 0xff))
+    }
+
+    /// Light enough that dark text reads on it.
+    public var isLight: Bool {
+        (0.2126 * Double(red) + 0.7152 * Double(green) + 0.0722 * Double(blue)) / 255 > 0.5
     }
 
     public var hex: String {

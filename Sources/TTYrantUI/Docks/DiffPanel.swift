@@ -66,14 +66,14 @@ struct DiffPanelView: View {
             if let subject = model.subject {
                 Text((subject.file.path as NSString).lastPathComponent)
                     .font(font.weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
                     .help(subject.file.path)
                 Text(subject.staged ? "Staged" : "Working tree")
                     .font(font)
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .lineLimit(1)
                 if let diff = model.diff {
                     if diff.added > 0 {
@@ -91,7 +91,7 @@ struct DiffPanelView: View {
             } else {
                 Text("Diff")
                     .font(font.weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                 Spacer()
             }
             PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
@@ -107,7 +107,7 @@ struct DiffPanelView: View {
         Text(text)
             .font(font)
             .multilineTextAlignment(.center)
-            .foregroundStyle(Color(white: 0.5))
+            .foregroundStyle(Color.ink(0.5))
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -130,9 +130,9 @@ struct DiffPanelView: View {
 }
 
 enum DiffColors {
-    static let added = Color(red: 0.55, green: 0.76, blue: 0.56)
-    static let deleted = Color(red: 0.86, green: 0.50, blue: 0.50)
-    static let hunk = Color(red: 0.55, green: 0.70, blue: 0.90)
+    @MainActor static var added: Color { Color.hue(red: 0.55, green: 0.76, blue: 0.56) }
+    @MainActor static var deleted: Color { Color.hue(red: 0.86, green: 0.50, blue: 0.50) }
+    @MainActor static var hunk: Color { Color.hue(red: 0.55, green: 0.70, blue: 0.90) }
 }
 
 private struct DiffLineRow: View {
@@ -169,7 +169,7 @@ private struct DiffLineRow: View {
         case .note:
             Text(line.text)
                 .italic()
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(Color.ink(0.5))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -185,12 +185,12 @@ private struct DiffLineRow: View {
                 // A long line wraps: the dock is narrow, and scrolling
                 // sideways to read one line hides the rest.
                 Text(line.text.isEmpty ? " " : line.text)
-                    .foregroundStyle(Color(white: line.kind == .context ? 0.7 : 0.9))
+                    .foregroundStyle(Color.ink(line.kind == .context ? 0.7 : 0.9))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .foregroundStyle(Color(white: 0.4))
+            .foregroundStyle(Color.ink(0.4))
             .padding(.leading, 6)
             .padding(.trailing, 8)
             .padding(.vertical, 1)

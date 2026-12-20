@@ -40,7 +40,7 @@ enum TabList {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = false
-        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.appearance = NSAppearance(named: ChromeColors.shared.isLight ? .aqua : .darkAqua)
         let model = TabListModel(items: items, selected: selected)
         model.onPick = { [weak popover] id in
             popover?.performClose(nil)
@@ -117,7 +117,7 @@ private struct TabListView: View {
             .font(.system(size: 13))
             .padding(.horizontal, 12)
             .frame(height: TabList.searchHeight - 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.ink(1).opacity(0.07)))
             .padding(.horizontal, 6)
             .padding(.top, 6)
             .padding(.bottom, 2)
@@ -162,12 +162,12 @@ private struct TabListView: View {
             }
         }
         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-        .foregroundStyle(Color(white: isSelected || isHighlighted ? 0.93 : 0.72))
+        .foregroundStyle(Color.ink(isSelected || isHighlighted ? 0.93 : 0.72))
         .padding(.horizontal, 10)
         .frame(height: TabList.rowHeight)
         // The pointer and the arrows fill the row; the tab in view now is
         // marked by a bar of the accent color at its start.
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(isHighlighted ? 0.09 : 0)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1).opacity(isHighlighted ? 0.09 : 0)))
         .overlay(alignment: .leading) {
             if isSelected {
                 Capsule().fill(Color.accentColor).frame(width: 3, height: 14).padding(.leading, 2)
@@ -210,7 +210,7 @@ final class TabCountButton: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var label: NSAttributedString {
-        let color = NSColor(calibratedWhite: 0.9, alpha: 1)
+        let color = NSColor.ink(0.9, alpha: 1)
         let text = NSMutableAttributedString(
             string: "\(count)",
             attributes: [
@@ -238,7 +238,7 @@ final class TabCountButton: NSView {
         let pill = NSRect(
             x: (bounds.width - width) / 2, y: (bounds.height - Self.pillHeight) / 2, width: width,
             height: Self.pillHeight)
-        NSColor(calibratedWhite: 1, alpha: isPressed ? 0.22 : isHovered ? 0.17 : 0.11).setFill()
+        NSColor.ink(1, alpha: isPressed ? 0.22 : isHovered ? 0.17 : 0.11).setFill()
         NSBezierPath(roundedRect: pill, xRadius: Self.pillHeight / 2, yRadius: Self.pillHeight / 2).fill()
         let label = label
         let size = label.size()

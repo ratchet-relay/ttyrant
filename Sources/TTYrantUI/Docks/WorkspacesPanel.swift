@@ -57,7 +57,7 @@ struct WorkspacesPanelView: View {
             HStack {
                 Text("Workspaces")
                     .font(Font(model.font as CTFont).weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "plus", help: "New Workspace", action: model.onNew)
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
@@ -119,12 +119,12 @@ private struct WorkspaceRow: View {
                 }
                 Text("\(item.tabCount)")
                     .monospacedDigit()
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .help(item.tabCount == 1 ? "1 tab" : "\(item.tabCount) tabs")
             }
         }
         .font(Font(model.font as CTFont))
-        .foregroundStyle(Color(white: isSelected ? 0.95 : 0.78))
+        .foregroundStyle(Color.ink(isSelected ? 0.95 : 0.78))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .background(
