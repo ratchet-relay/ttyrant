@@ -1,0 +1,52 @@
+# Contributing to TTYrant
+
+Bug reports, fixes and ideas are welcome. TTYrant is a small project with one
+maintainer, so a short conversation before a big change saves everyone time.
+
+## Before you start
+
+- **Bugs:** open an issue with the steps that reproduce it, your TTYrant
+  version, your macOS version and your chip.
+- **Features:** open an issue describing the problem first, before any code.
+  Some features don't fit the design, and it's better to find that out before
+  you've built one.
+- **Security problems:** don't open an issue. See [SECURITY.md](SECURITY.md).
+
+## Building and testing
+
+See "Build from source" in the [README](README.md). Before you open a pull
+request:
+
+```sh
+swift build --build-tests
+swift test --skip-build
+```
+
+CI runs the same steps, and also builds the app with `xcodebuild`. Both checks
+must pass before a merge.
+
+## Pull requests
+
+- One change per pull request. Rebase it on `main` before you open it.
+- Add or update tests for what you changed. The app's logic lives in targets
+  with no AppKit (`TTYrantKit`, `TerminalEngine`, `DatabaseDriver`) so that it
+  can be tested.
+- Describe what changed and how you tested it. The template has both headings.
+- Commit messages are one imperative sentence that says what the change does,
+  such as "Fetch from the Git panel" or "Keep the connections file readable by
+  its owner only".
+- Write American English, in code and in prose.
+- Only `SwiftTermEngine` may import SwiftTerm, and only `PostgresDriver` may
+  import libpq. A change to the vendored SwiftTerm is marked `// TTYrant:` and
+  noted in `Vendor/SwiftTerm/VENDORED.md`.
+- A new dependency needs a reason, a license compatible with the GPL-3.0, and an
+  entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License of contributions
+
+TTYrant is licensed under the GPL-3.0 (see [LICENSE](LICENSE)). By opening a
+pull request you agree that your contribution is licensed under the same terms,
+and that you have the right to license it.
+
+The TTYrant name and icon are not covered by that license. See
+[TRADEMARKS.md](TRADEMARKS.md).
