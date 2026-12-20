@@ -3,15 +3,17 @@ import SwiftUI
 import TTYrantKit
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case keybindings
+    case general
     case appAppearance
     case shellAppearance
     case agents
+    case keybindings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .general: "General"
         case .keybindings: "Keyboard Shortcuts"
         case .appAppearance: "App Appearance"
         case .shellAppearance: "Shell Appearance"
@@ -21,12 +23,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
+        case .general:
+            "Settings for the whole app that are not about how it looks."
         case .keybindings:
             "Choose the keys that run each action, and keys that type text into the terminal. Changes apply as you make them."
         case .appAppearance:
-            "Set the font of the app's own text: tab titles and the status bar. Changes apply to open windows as you make them."
+            "Set the font of the app's own text: tab titles, panels and the status bar. The bars take their colors from the terminal's theme, set in Shell Appearance."
         case .shellAppearance:
-            "Set the font, cursor and colors of every terminal. Changes apply to open terminals as you make them."
+            "Set the font, colors, background and cursor of every terminal. Changes apply to open terminals as you make them."
         case .agents:
             "Choose what the Agents panel tells you about the Claude sessions in your panes."
         }
@@ -34,6 +38,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .general: "gearshape.fill"
         case .keybindings: "keyboard.fill"
         case .appAppearance: "macwindow"
         case .shellAppearance: "apple.terminal.fill"
@@ -43,6 +48,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
+        case .general: .gray
         case .keybindings: .gray
         case .appAppearance: .purple
         case .shellAppearance: .blue
@@ -219,7 +225,7 @@ struct SettingsView: View {
     let appearance: AppearanceStore
     let openFile: (URL) -> Void
 
-    @State private var section = SettingsSection.keybindings
+    @State private var section = SettingsSection.general
     @State private var query = ""
 
     var body: some View {
@@ -229,6 +235,7 @@ struct SettingsView: View {
             SettingsSidebar(section: $section, query: $query)
             Group {
                 switch section {
+                case .general: GeneralPane(store: appearance)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 case .appAppearance: AppAppearancePane(store: appearance, openFile: openFile)
                 case .shellAppearance: AppearancePane(store: appearance, openFile: openFile)
