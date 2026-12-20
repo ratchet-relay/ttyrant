@@ -163,4 +163,33 @@ import TerminalEngine
         #expect(bar.isHidden)
         #expect(window.firstResponder === engine.view)
     }
+
+    /// A click on the terminal takes the keyboard back from another view. The
+    /// click lands on the drawing layer, which cannot hold the keyboard.
+    @Test func aClickTakesTheKeyboardBack() throws {
+        let engine = SwiftTermEngine()
+        let other = NSTextField(frame: NSRect(x: 600, y: 0, width: 200, height: 24))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        engine.view.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        container.addSubview(engine.view)
+        container.addSubview(other)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        engine.viewDidAttach()
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        window.makeFirstResponder(other)
+        #expect((window.firstResponder as? NSView)?.isDescendant(of: engine.view) != true)
+
+        // A test's window is not the key one, so the window would take a click for
+        // itself; the click goes to the view it lands on, as it would in the app.
+        let point = NSPoint(x: 300, y: 200)
+        let hit = try #require(container.hitTest(point))
+        #expect(!hit.acceptsFirstResponder)
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        hit.mouseDown(with: down)
+        #expect(window.firstResponder === engine.view)
+    }
 }

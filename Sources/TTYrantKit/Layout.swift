@@ -148,6 +148,18 @@ public struct Dock: Equatable, Codable, Sendable {
     public init() {}
 
     /// Shows `panel`, or hides the dock when that panel is the one on show.
+    /// What a panel's shortcut does to a panel that can hold the keyboard:
+    /// show it with the keyboard, give it the keyboard where it is, or, when
+    /// it already has the keyboard, hide it.
+    public enum ShortcutStep: Equatable, Sendable {
+        case showWithKeyboard, takeKeyboard, hide
+    }
+
+    public func shortcutStep(for panel: String, panelHasKeyboard: Bool) -> ShortcutStep {
+        guard isVisible, selectedPanel == panel else { return .showWithKeyboard }
+        return panelHasKeyboard ? .hide : .takeKeyboard
+    }
+
     public mutating func toggle(_ panel: String) {
         guard panels.contains(panel) else { return }
         if isVisible && selectedPanel == panel {

@@ -176,6 +176,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
         gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
         gitModel.onCommit = { [weak self] in self?.commit(message: $0) }
+        gitModel.onDiscard = { [weak self] in self?.discard($0) }
+        gitModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
+        gitModel.onAmend = { [weak self] in self?.setAmending($0) }
         diffModel.onHide = { [weak self] in self?.hideRightDock() }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         git.onChange = { [weak self] in self?.showGitStatus() }
@@ -631,6 +634,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Shows a panel in the left dock, or hides the dock when that panel is
     /// the one on show.
     func toggleLeftDock(panel: String) {
+        if panel == Self.gitPanel, let dock = layout.docks[.left] {
+            switch dock.shortcutStep(for: panel, panelHasKeyboard: gitModel.hasKeyboard()) {
+            case .showWithKeyboard:
+                layout.docks[.left]?.toggle(panel)
+                area.show(leftDock)
+                gitModel.onTakeKeyboard()
+                return
+            case .takeKeyboard:
+                gitModel.onTakeKeyboard()
+                return
+            case .hide:
+                break
+            }
+        }
         layout.docks[.left]?.toggle(panel)
         area.show(leftDock)
         focusActivePane()
@@ -728,9 +745,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// refuses, with what it said shown in the panel.
     private func commit(message: String) {
         guard let root = git.status?.root, !gitModel.isCommitting else { return }
+        let amend = gitModel.isAmending
+        if amend, git.status?.canAmendLastCommit != true { return }
         gitModel.isCommitting = true
         Task.detached(priority: .userInitiated) { [weak self] in
-            let refusal = Git.commit(message: message, in: root)
+            let refusal = Git.commit(message: message, amend: amend, in: root)
             await self?.committed(message, refusal)
         }
     }
@@ -738,9 +757,61 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func committed(_ message: String, _ refusal: String?) {
         gitModel.isCommitting = false
         gitModel.problem = refusal
-        // What was typed while the hooks ran belongs to the next commit.
-        if refusal == nil, gitModel.message == message { gitModel.message = "" }
+        if refusal == nil {
+            gitModel.isAmending = false
+            amendedMessage = nil
+            // What was typed while the hooks ran belongs to the next commit.
+            if gitModel.message == message { gitModel.message = "" }
+        }
         git.refresh()
+    }
+
+    /// The last commit's message, as put in the box when amending was turned on.
+    private var amendedMessage: String?
+
+    /// Turns amending on or off. On, an empty box gets the last commit's
+    /// message to edit; off, that message goes again unless it was changed.
+    private func setAmending(_ on: Bool) {
+        gitModel.isAmending = on
+        guard let root = git.status?.root else { return }
+        if on {
+            guard gitModel.message.isEmpty else { return }
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let last = Git.lastCommitMessage(in: root)
+                await self?.fillAmendMessage(last)
+            }
+        } else {
+            if let amendedMessage, gitModel.message == amendedMessage { gitModel.message = "" }
+            amendedMessage = nil
+        }
+    }
+
+    private func fillAmendMessage(_ last: String?) {
+        guard gitModel.isAmending, gitModel.message.isEmpty, let last else { return }
+        gitModel.message = last
+        amendedMessage = last
+    }
+
+    /// Throws away files' changes in the working tree, once the user says so.
+    /// Tracked files go back to what is staged; untracked ones go to the Trash.
+    private func discard(_ files: [GitFile]) {
+        let files = files.filter { !$0.isConflicted && $0.unstaged != nil }
+        guard let root = git.status?.root, !files.isEmpty, !isHeldBySheet else { return }
+        let untracked = files.filter(\.isUntracked).count
+        let tracked = files.count - untracked
+        let title = files.count == 1
+            ? (untracked == 1 ? "Move “\(files[0].path)” to the Trash?" : "Discard the changes to “\(files[0].path)”?")
+            : "Discard the changes to \(files.count) files?"
+        var detail: [String] = []
+        if tracked > 0 { detail.append(tracked == 1 && files.count == 1 ? "The change can't be undone. What is staged stays." : "Changes to \(tracked) tracked \(tracked == 1 ? "file" : "files") can't be undone. What is staged stays.") }
+        if untracked == 1, files.count == 1 { detail.append("It can be put back from the Trash.") }
+        if untracked > 0, files.count > 1 { detail.append("\(untracked) untracked \(untracked == 1 ? "file goes" : "files go") to the Trash.") }
+        guard Confirm.ask(title, detail: detail.joined(separator: " "), button: untracked == files.count ? "Move to Trash" : "Discard") else { return }
+        gitModel.selection = []
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let refusal = Git.discard(files, in: root)
+            await self?.indexChanged(refusal)
+        }
     }
 
     /// Pushes the branch of the repository on show, off the main thread.

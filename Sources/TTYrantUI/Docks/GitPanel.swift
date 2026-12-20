@@ -29,6 +29,8 @@ final class GitPanelModel {
     /// panel turns to another repository.
     var message = ""
     var isCommitting = false
+    /// The commit box replaces the last commit instead of adding one.
+    var isAmending = false
     var isPushing = false
     var isFetching = false
 
@@ -37,6 +39,8 @@ final class GitPanelModel {
     var selection: Set<GitRow> = []
     /// Where a Shift-click's range starts: the row clicked last without Shift.
     @ObservationIgnored private var anchor: GitRow?
+    /// The row the keyboard is on: the one clicked or moved to last.
+    private(set) var cursor: GitRow?
 
     /// The file rows in the order the panel lists them.
     var rows: [GitRow] {
@@ -54,8 +58,10 @@ final class GitPanelModel {
         let rows = rows
         if shift, let anchor, let from = rows.firstIndex(of: anchor), let to = rows.firstIndex(of: row) {
             selection = Set(rows[min(from, to)...max(from, to)])
+            cursor = row
             return false
         }
+        cursor = row
         anchor = row
         if command {
             // Rows that are gone would only be counted by mistake.
@@ -65,6 +71,67 @@ final class GitPanelModel {
         }
         selection = [row]
         return true
+    }
+
+    /// An arrow key: the next row up or down becomes the one picked, and is
+    /// returned so its diff is shown. With Shift the picked range grows or
+    /// shrinks from where it started instead, and nil is returned.
+    func move(by offset: Int, extending: Bool) -> GitRow? {
+        let rows = rows
+        guard !rows.isEmpty else { return nil }
+        let index: Int
+        if let cursor, let at = rows.firstIndex(of: cursor) {
+            index = min(max(at + offset, 0), rows.count - 1)
+        } else {
+            index = offset > 0 ? 0 : rows.count - 1
+        }
+        let row = rows[index]
+        if extending, let anchor, let from = rows.firstIndex(of: anchor) {
+            selection = Set(rows[min(from, index)...max(from, index)])
+            cursor = row
+            return nil
+        }
+        _ = click(row, command: false, shift: false)
+        return row
+    }
+
+    /// The files the keyboard acts on: those picked on the cursor's side.
+    var filesAtCursor: (files: [GitFile], staged: Bool)? {
+        guard let cursor, rows.contains(cursor) else { return nil }
+        return (files(actedOnFrom: cursor), cursor.staged)
+    }
+
+    enum Key {
+        case up, down, space, delete, escape
+    }
+
+    /// A key pressed while the file list has the keyboard. Up and Down pick
+    /// the next row and show its diff (with Shift, grow the pick instead);
+    /// Space stages or unstages what is picked; Command-Delete discards it;
+    /// Escape gives the keyboard back to the terminal. Returns false for a
+    /// key it does nothing with.
+    func press(_ key: Key, shift: Bool = false, command: Bool = false) -> Bool {
+        switch key {
+        case .up, .down:
+            if let row = move(by: key == .up ? -1 : 1, extending: shift),
+                let file = status?.files.first(where: { $0.path == row.path })
+            {
+                onShowDiff(file, row.staged)
+            }
+            return true
+        case .space:
+            guard let (files, staged) = filesAtCursor else { return false }
+            selection = []
+            staged ? onUnstage(files) : onStage(files)
+            return true
+        case .delete:
+            guard command, let (files, staged) = filesAtCursor, !staged else { return false }
+            onDiscard(files)
+            return true
+        case .escape:
+            onReturnKeyboard()
+            return true
+        }
     }
 
     /// The files a row's stage or unstage button acts on: the row's own, or
@@ -80,9 +147,21 @@ final class GitPanelModel {
     @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
     @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
+    /// Called to throw away files' changes in the working tree, once confirmed.
+    @ObservationIgnored var onDiscard: ([GitFile]) -> Void = { _ in }
+    /// Called when a row is clicked, to give the file list the keyboard.
+    @ObservationIgnored var onTakeKeyboard: () -> Void = {}
+    /// Whether the panel holds the keyboard: its file list or its commit box.
+    @ObservationIgnored var hasKeyboard: () -> Bool = { false }
+    /// Called on Escape in the file list or the commit box, to give the
+    /// keyboard back to the active pane.
+    @ObservationIgnored var onReturnKeyboard: () -> Void = {}
+    /// Called when amending is turned on or off.
+    @ObservationIgnored var onAmend: (Bool) -> Void = { _ in }
     @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored var onPush: () -> Void = {}
-    /// Called to commit what is staged, with the message as written.
+    /// Called to commit what is staged, with the message as written; it amends
+    /// the last commit when `isAmending` is on.
     @ObservationIgnored var onCommit: (String) -> Void = { _ in }
     /// Called with a working tree's path when its row is clicked.
     @ObservationIgnored var onOpenWorktree: (String) -> Void = { _ in }
@@ -99,8 +178,16 @@ struct GitPanelView: View {
     /// The panel as an AppKit view, sized by the dock and not by its contents.
     @MainActor
     static func hosted(_ model: GitPanelModel) -> NSView {
-        let view = NSHostingView(rootView: GitPanelView(model: model))
+        let view = GitPanelHostingView(model: model)
         view.sizingOptions = []
+        model.onTakeKeyboard = { [weak view] in
+            guard let view, view.window?.firstResponder !== view else { return }
+            view.window?.makeFirstResponder(view)
+        }
+        model.hasKeyboard = { [weak view] in
+            guard let view, let responder = view.window?.firstResponder as? NSView else { return false }
+            return responder.isDescendant(of: view)
+        }
         return view
     }
 
@@ -163,7 +250,7 @@ struct GitPanelView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
                 }
-                if !status.stagedFiles.isEmpty || !model.message.isEmpty {
+                if !status.stagedFiles.isEmpty || !model.message.isEmpty || model.isAmending {
                     GitCommitBox(model: model, staged: status.stagedFiles.count, font: font)
                 }
             } else {
@@ -194,6 +281,7 @@ struct GitPanelView: View {
                     isSelected: model.selection.contains(row),
                     count: model.files(actedOnFrom: row).count,
                     show: {
+                        model.onTakeKeyboard()
                         let flags = NSEvent.modifierFlags
                         if model.click(row, command: flags.contains(.command), shift: flags.contains(.shift)) {
                             model.onShowDiff(file, staged)
@@ -203,7 +291,8 @@ struct GitPanelView: View {
                         let files = model.files(actedOnFrom: row)
                         model.selection = []
                         staged ? model.onUnstage(files) : model.onStage(files)
-                    })
+                    },
+                    discard: staged || file.isConflicted ? nil : { model.onDiscard(model.files(actedOnFrom: row)) })
             }
         }
     }
@@ -308,8 +397,17 @@ private struct GitCommitBox: View {
     let staged: Int
     let font: Font
 
+    private var canAmend: Bool { model.status?.canAmendLastCommit ?? false }
+
     private var canCommit: Bool {
-        staged > 0 && !model.isCommitting && !model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.isAmending ? canAmend : staged > 0) && !model.isCommitting
+            && !model.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var title: String {
+        if model.isCommitting { return model.isAmending ? "Amending…" : "Committing…" }
+        if model.isAmending { return "Amend Last Commit" }
+        return staged == 1 ? "Commit 1 File" : "Commit \(staged) Files"
     }
 
     private func commit() {
@@ -342,8 +440,27 @@ private struct GitCommitBox: View {
                     commit()
                     return .handled
                 }
+                // Back to the terminal; the message stays for later.
+                .onKeyPress(.escape) {
+                    model.onReturnKeyboard()
+                    return .handled
+                }
+                // Shift-Tab goes back up to the file list. AppKit may report it as
+                // Tab with Shift held or as the back-tab character.
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                    guard press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") else { return .ignored }
+                    model.onTakeKeyboard()
+                    return .handled
+                }
+            Toggle("Amend last commit", isOn: Binding(get: { model.isAmending }, set: { model.onAmend($0) }))
+                .toggleStyle(.checkbox)
+                .font(font)
+                .foregroundStyle(Color.ink(canAmend ? 0.72 : 0.4))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(model.isCommitting || (!canAmend && !model.isAmending))
+                .help(canAmend ? "Replace the last commit: new message, plus what is staged" : "The last commit is pushed already, or there is none")
             Button(action: commit) {
-                Text(model.isCommitting ? "Committing…" : staged == 1 ? "Commit 1 File" : "Commit \(staged) Files")
+                Text(title)
                     .font(font.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 26)
                     .foregroundStyle(Color.ink(canCommit ? 0.95 : 0.5))
@@ -354,7 +471,7 @@ private struct GitCommitBox: View {
             }
             .buttonStyle(.plain)
             .disabled(!canCommit)
-            .help("Commit what is staged (Command-Return)")
+            .help(model.isAmending ? "Amend the last commit (Command-Return)" : "Commit what is staged (Command-Return)")
         }
         .padding(8)
     }
@@ -465,6 +582,8 @@ private struct GitFileRow: View {
     var show: () -> Void = {}
     /// Stages the file's change, or unstages it.
     var toggle: () -> Void = {}
+    /// Throws away the change in the working tree; nil where there is none to throw away.
+    var discard: (() -> Void)?
     @State private var isHovered = false
 
     private var change: GitChange {
@@ -534,6 +653,10 @@ private struct GitFileRow: View {
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
             Button(action, action: toggle)
+            if let discard {
+                let what = count > 1 ? "\(count) Files" : file.isUntracked ? "File" : "Changes"
+                Button(file.isUntracked && count == 1 ? "Move to Trash…" : "Discard \(what)…", action: discard)
+            }
             Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .disabled(change == .deleted)
@@ -569,5 +692,53 @@ extension GitChange {
         case .conflicted: "Conflicted"
         case .untracked: "Untracked"
         }
+    }
+}
+
+/// The Git panel's view in AppKit. Once a row is clicked it holds the keyboard
+/// for the file list, until something else is clicked: asked for by AppKit
+/// once, not kept by SwiftUI, which would take it back from the terminal on
+/// every refresh. A text field in the panel takes its own keys first.
+final class GitPanelHostingView: NSHostingView<GitPanelView> {
+    private let model: GitPanelModel
+
+    init(model: GitPanelModel) {
+        self.model = model
+        super.init(rootView: GitPanelView(model: model))
+    }
+
+    @available(*, unavailable)
+    required init(rootView: GitPanelView) { fatalError("init(rootView:) is not used") }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    /// Command-Delete is also Delete Line's shortcut, which the menu would take
+    /// first; while the list has the keyboard it discards instead.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if window?.firstResponder === self, flags == .command, [51, 117].contains(event.keyCode),
+            model.press(.delete, command: true)
+        {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key: GitPanelModel.Key? =
+            switch event.keyCode {
+            case 126: .up
+            case 125: .down
+            case 49: .space
+            case 51, 117: .delete
+            case 53: .escape
+            default: nil
+            }
+        if let key, model.press(key, shift: flags.contains(.shift), command: flags.contains(.command)) { return }
+        super.keyDown(with: event)
     }
 }

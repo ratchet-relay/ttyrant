@@ -139,19 +139,58 @@ extension Git {
     /// Hooks and signing run as they would from a shell, with one
     /// difference: an app started from the Dock has only the system's
     /// `PATH`, so the usual places for installed tools are added to it.
-    public static func commit(message: String, in root: String) -> String? {
+    ///
+    /// With `amend`, the last commit is replaced by one with this message and
+    /// what is staged added to it; nothing need be staged, to only reword it.
+    public static func commit(message: String, amend: Bool = false, in root: String) -> String? {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return "Give the commit a message." }
-        guard run(["diff", "--cached", "--quiet"], in: root, accepting: [1]) != nil else {
-            return "Nothing is staged."
+        if amend {
+            guard run(["rev-parse", "--verify", "-q", "HEAD"], in: root) != nil else {
+                return "There is no commit to amend yet."
+            }
+        } else {
+            guard run(["diff", "--cached", "--quiet"], in: root, accepting: [1]) != nil else {
+                return "Nothing is staged."
+            }
         }
         // No editor is ever opened: the message is here.
         let result = change(
-            ["commit", "--quiet", "-m", message], in: root, limit: 300,
+            ["commit", "--quiet"] + (amend ? ["--amend"] : []) + ["-m", message], in: root, limit: 300,
             environment: ["PATH": toolPath, "GIT_EDITOR": "true"])
         guard result.status != 0 else { return nil }
         let said = result.errors.trimmingCharacters(in: .whitespacesAndNewlines)
         return said.isEmpty ? "git commit failed." : said
+    }
+
+    /// The full message of the last commit, for amending it. Nil before the first commit.
+    public static func lastCommitMessage(in root: String) -> String? {
+        run(["log", "-1", "--format=%B"], in: root).map {
+            String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Throws away files' changes in the working tree. A tracked file goes back
+    /// to what is in the index, so what is staged stays; an untracked one is
+    /// moved to the Trash, never deleted. Conflicted files are left alone.
+    /// Returns what went wrong, and nil when done.
+    /// `trash` moves a file to the Trash; tests give their own.
+    public static func discard(
+        _ files: [GitFile], in root: String,
+        trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) -> String? {
+        let files = files.filter { !$0.isConflicted && $0.unstaged != nil }
+        for file in files where file.isUntracked {
+            let url = URL(fileURLWithPath: root).appendingPathComponent(file.path)
+            do {
+                try trash(url)
+            } catch {
+                return "Could not move \(file.path) to the Trash: \(error.localizedDescription)"
+            }
+        }
+        let tracked = files.filter { !$0.isUntracked }.map(\.path)
+        guard !tracked.isEmpty else { return nil }
+        return change(["restore", "--worktree", "--"] + tracked, in: root)
     }
 
     /// Puts files' changes in the index: additions, edits and deletions.
