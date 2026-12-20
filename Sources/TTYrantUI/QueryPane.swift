@@ -64,6 +64,7 @@ final class QueryPane: NSObject, Pane {
     }
     var currentDirectory: String? { nil }
     var isBusy: Bool { running != nil }
+    var busyWith: String? { running != nil ? "a query" : nil }
     var savedKind: String? { Self.kind }
 
     var savedSettings: [String: String]? {

@@ -25,6 +25,24 @@ import Testing
         return (output.text, code)
     }
 
+    /// A shell with job control puts what it runs in a group of its own,
+    /// in the foreground: that program is named, and the shell alone is not.
+    @Test func namesTheProgramInTheForeground() async throws {
+        let launch = PTYProcess.Launch(
+            executable: "/bin/sh", arguments: ["-c", "set -m; sleep 2"],
+            environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"],
+            directory: nil, columns: 80, rows: 24)
+        let process = try PTYProcess(launch, callbackQueue: DispatchQueue(label: "pty-test"), onOutput: { _ in }, onExit: { _ in })
+        var name: String?
+        for _ in 0..<40 where name == nil {
+            try await Task.sleep(for: .milliseconds(25))
+            name = process.foregroundJobName
+        }
+        #expect(name == "sleep")
+        #expect(process.hasForegroundJob)
+        process.terminate()
+    }
+
     @Test func childGetsAControllingTerminalOfTheRequestedSize() async throws {
         let (text, code) = try await run("tty; stty size", columns: 132, rows: 43)
         #expect(code == 0)
