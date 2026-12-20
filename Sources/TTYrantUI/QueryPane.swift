@@ -703,13 +703,16 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         self.result = result
         for column in table.tableColumns { table.removeTableColumn(column) }
         let sample = result?.rows.prefix(200) ?? []
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let width = { (text: String) in (text as NSString).size(withAttributes: attributes).width }
+        let headerFont = GridHeaderCell.font(for: font)
+        let width = { (text: String, font: NSFont) in (text as NSString).size(withAttributes: [.font: font]).width }
         for (index, column) in (result?.columns ?? []).enumerated() {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
-            item.title = column.name
+            let header = GridHeaderCell(textCell: column.name)
+            header.titleFont = headerFont
+            header.titleColor = textColor
+            item.headerCell = header
             item.headerToolTip = column.typeName
-            let widest = sample.reduce(width(column.name)) { max($0, width(QueryText.cell($1[index] ?? "NULL"))) }
+            let widest = sample.reduce(width(column.name, headerFont)) { max($0, width(QueryText.cell($1[index] ?? "NULL"), font)) }
             item.width = min(max((widest + GridCell.padding.width * 2 + 2).rounded(.up), 48), 360)
             item.minWidth = 24
             table.addTableColumn(item)
@@ -792,6 +795,27 @@ final class GridCell: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+}
+
+/// A column header of the result grid: its title inset like the cells below it, in the grid's font.
+final class GridHeaderCell: NSTableHeaderCell {
+    var titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    var titleColor = NSColor.headerTextColor
+
+    static func font(for font: NSFont) -> NSFont {
+        NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let title = NSAttributedString(string: stringValue,
+                                       attributes: [.font: titleFont, .foregroundColor: titleColor, .paragraphStyle: style])
+        let lineHeight = GridCell.lineHeight(for: titleFont)
+        let rect = NSRect(x: cellFrame.minX + GridCell.padding.width, y: (cellFrame.midY - lineHeight / 2).rounded(),
+                          width: max(cellFrame.width - GridCell.padding.width * 2, 0), height: lineHeight)
+        title.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
 }
 
 /// A row of the result grid: its stripe, and a border under it and after each column.
