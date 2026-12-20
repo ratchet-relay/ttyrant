@@ -58,6 +58,13 @@ import TTYrantKit
         #expect(QueryText.cell(String(repeating: "x", count: 600)).count == 501)
         #expect(QueryText.tabSeparated([["a", nil], ["b\nc", "d"]]) == "a\t\nb\nc\td")
     }
+
+    @Test func aWaitIsCountedInWholeSeconds() {
+        #expect(QueryText.waited(.milliseconds(1_900)) == "1 s")
+        #expect(QueryText.waited(.seconds(59)) == "59 s")
+        #expect(QueryText.waited(.seconds(65)) == "1 min 5 s")
+        #expect(QueryText.waited(.seconds(3_600)) == "60 min 0 s")
+    }
 }
 
 @MainActor

@@ -390,6 +390,16 @@ private struct FakeDriver: DatabaseDriver {
 }
 
 @Suite struct CatalogIconTests {
+    /// A busy lamp breathes between full and a third, never out.
+    @Test func aBusyLampPulsesBetweenFullAndAThird() {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let samples = stride(from: 0.0, to: 1.2, by: 0.01).map { LampIcon.pulse(at: start + $0) }
+        #expect(abs(samples[0] - 1) < 0.001)
+        #expect(abs(LampIcon.pulse(at: start + 0.6) - 1.0 / 3) < 0.001)
+        #expect(samples.allSatisfy { $0 >= 1.0 / 3 - 0.001 && $0 <= 1.001 })
+        #expect(abs(LampIcon.pulse(at: start + 1.2) - LampIcon.pulse(at: start)) < 0.001)
+    }
+
     @Test func aColumnsIconFollowsWhatItHolds() {
         let kinds: [(String, CatalogIcon.ValueKind)] = [
             ("bigint", .number), ("int4", .number), ("integer", .number), ("numeric(10,2)", .number),

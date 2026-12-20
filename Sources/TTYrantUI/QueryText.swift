@@ -95,6 +95,13 @@ enum QueryText {
         return String(format: "%.2f s", seconds)
     }
 
+    /// How long something has been waited on, in whole seconds: `12 s`, `1 min 5 s`.
+    static func waited(_ elapsed: Duration) -> String {
+        let seconds = Int(elapsed.components.seconds)
+        if seconds < 60 { return "\(seconds) s" }
+        return "\(seconds / 60) min \(seconds % 60) s"
+    }
+
     /// A value as one line of a grid cell. The whole value is still what is copied.
     static func cell(_ value: String) -> String {
         let limit = 500

@@ -64,6 +64,12 @@ final class QueryPane: NSObject, Pane {
     private let resultPicker = NSPopUpButton()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
+    /// Turns while a run has gone on longer than a second.
+    private let spinner = NSProgressIndicator()
+    /// What a run is waiting on, `Connecting…` or `Running…`, and since when.
+    private var waiting: (label: String, since: ContinuousClock.Instant)?
+    /// Counts the seconds of a run in the footer, once it has taken one.
+    private var ticker: Task<Void, Never>?
     private let exportButton = ToolbarButton(title: "Export", symbol: "arrow.down.doc")
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
@@ -248,7 +254,7 @@ final class QueryPane: NSObject, Pane {
         }
         guard !Task.isCancelled else { return }
         querying = true
-        say("Running…")
+        wait(for: "Running…")
         let clock = ContinuousClock()
         let start = clock.now
         do {
@@ -318,6 +324,7 @@ final class QueryPane: NSObject, Pane {
         if let connection, connectedTo == key { return connection }
         dropConnection()
         sayStatus("Connecting…")
+        wait(for: "Connecting…")
         do {
             let opened = try await driver.connect(settings)
             connection = opened
@@ -420,6 +427,40 @@ final class QueryPane: NSObject, Pane {
         runButton.title = isRunning ? "Cancel" : "Run"
         runButton.keyEquivalent = ""
         connectionField.isEnabled = !isRunning || savedConnectionID != nil
+        ticker?.cancel()
+        ticker = nil
+        if isRunning {
+            // Nothing turns for a run that is over within the second.
+            ticker = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                while !Task.isCancelled {
+                    self?.tick()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        } else {
+            waiting = nil
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            relayoutBottom()
+        }
+    }
+
+    /// Says what the run waits on now, counted from now.
+    private func wait(for label: String) {
+        waiting = (label, ContinuousClock.now)
+        say(label)
+        if !spinner.isHidden { tick() }
+    }
+
+    private func tick() {
+        guard let waiting else { return }
+        if spinner.isHidden {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+        }
+        let elapsed = ContinuousClock.now - waiting.since
+        say(elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))")
     }
 
     // MARK: Building
@@ -493,7 +534,12 @@ final class QueryPane: NSObject, Pane {
         let toolbar = ToolbarStrip(RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6))
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
-        let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.isHidden = true
+        spinner.sizeToFit()
+        let bottom = RowView(leading: [resultPicker, spinner], flexible: footer, trailing: [statusLabel], spacing: 10)
 
         let table = StackedView(top: toolbar, bottom: nil, gap: 0, rest: grid.scrollView)
         // The grid runs to the pane's edges; the rows around it keep the padding.
