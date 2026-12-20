@@ -148,6 +148,8 @@ final class QueryPane: NSObject, Pane {
         editorScroll.backgroundColor = background
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
+        // The theme's text, as the status line has it, not the system accent.
+        exportButton.contentTintColor = text.withAlphaComponent(0.8)
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -474,7 +476,7 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export Results")?
+        exportButton.image = NSImage(systemSymbolName: "arrow.down.doc", accessibilityDescription: "Export Results")?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
         exportButton.bezelStyle = .toolbar
         exportButton.imagePosition = .imageOnly
@@ -487,7 +489,7 @@ final class QueryPane: NSObject, Pane {
         grid.onResultChange = { [weak self] hasRows in self?.exportButton.isEnabled = hasRows }
 
         // Above the grid: what can be done with the results shown.
-        let toolbar = ToolbarStrip(RowView(leading: [exportButton], flexible: NSView(), trailing: [], spacing: 6))
+        let toolbar = ToolbarStrip(RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6))
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
         let bottom = RowView(leading: [resultPicker], flexible: footer, trailing: [statusLabel], spacing: 10)
