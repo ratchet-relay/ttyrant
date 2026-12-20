@@ -1,0 +1,59 @@
+name: CI
+
+# Every pull request builds the Swift package and runs its tests, and builds the app the way
+# Tools/install.sh does. Both jobs are required checks on main. A new push to a pull request
+# cancels its run still in progress. Manual runs work on any branch.
+#
+# The runner image and the Xcode version are pinned, so a new image cannot change the toolchain
+# under a pull request: raise them here, in a pull request of their own.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  test:
+    name: test
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build the package and its tests
+        run: swift build --build-tests
+
+      - name: Run the tests
+        run: swift test --skip-build
+
+  app:
+    name: app
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the Release app
+        run: |
+          xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
+            -derivedDataPath .build/xcode -quiet build
+          test -d .build/xcode/Build/Products/Release/TTYrant.app
