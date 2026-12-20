@@ -65,6 +65,24 @@ final class ConnectionsPanelModel {
         collapse(under: "\(id)/\(database)")
     }
 
+    /// A query ran there: the connection, its database and the schema are
+    /// turned on and opened, whatever was off before.
+    func reveal(_ id: String, database: String?, schema: String?) {
+        guard store.saved.connection(id) != nil else { return }
+        switch store.state(id) {
+        case .disconnected, .failed:
+            openedCurrent.remove(id)
+            store.connect(id)
+        case .connecting, .connected:
+            break
+        }
+        if let database {
+            expanded.insert("\(id)/\(database)")
+            store.loadCatalog(id, database: database)
+        }
+        if let schema { expanded.insert([id, database ?? "", schema].joined(separator: "/")) }
+    }
+
     /// What a chevron does.
     func toggle(path: String) {
         if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }

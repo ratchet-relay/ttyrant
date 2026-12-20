@@ -45,6 +45,9 @@ final class QueryPane: NSObject, Pane {
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
     var onClose: (() -> Void)?
+    /// A run on a saved connection reached the database: the connection's
+    /// id, the database and the schema it ran in, when known.
+    var onRan: ((String, String?, String?) -> Void)?
 
     private let padded = PaddedView()
     private let connectionField = NSTextField()
@@ -243,6 +246,10 @@ final class QueryPane: NSObject, Pane {
         } catch {
             elapsed = clock.now - start
             show(error, sql: sql, offset: offset)
+        }
+        if let savedConnectionID {
+            let schema = await connection.currentSchema()
+            onRan?(savedConnectionID, reportedDatabase ?? nil, schema)
         }
     }
 

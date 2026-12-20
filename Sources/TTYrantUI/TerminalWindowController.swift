@@ -308,6 +308,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
         pane.onDirectoryChange = { [weak self] in self?.updateStatusBar() }
         pane.onClose = { [weak self] in self?.remove(id) }
+        if let query = pane as? QueryPane {
+            query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, schema: $2) }
+        }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
         // Back at a prompt, or gone: either way no Claude runs there now.

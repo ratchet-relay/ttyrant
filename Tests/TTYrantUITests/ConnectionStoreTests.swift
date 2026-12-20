@@ -207,6 +207,27 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.catalog("s", database: "postgres") == nil)
     }
 
+    /// A query run on a connection that was off turns it on and opens the
+    /// tab's database and schema, and reads that database's catalog.
+    @Test func aQueryRunOpensTheTreeToItsSchema() async {
+        let (store, _) = store(FakeDriver(hasDatabases: true))
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        let model = ConnectionsPanelModel(store: store)
+        model.reveal("s", database: "scratch", schema: "public")
+        #expect(model.expanded.isSuperset(of: ["s/scratch", "s/scratch/public"]))
+        await settle(store, "s", database: "app")
+        guard case .connected = store.state("s") else {
+            Issue.record("not turned on: \(store.state("s"))")
+            return
+        }
+        // Connected by now: the database is read at once.
+        model.reveal("s", database: "scratch", schema: "public")
+        await settle(store, "s", database: "scratch")
+        #expect(tables(store, "s", "scratch") == ["t_scratch"])
+        model.reveal("gone", database: "x", schema: "y")
+        #expect(!model.expanded.contains("gone/x"))
+    }
+
     /// The panel reads what it shows and lets every connection go.
     @Test func thePanelHoldsNoConnection() async {
         let driver = FakeDriver(hasDatabases: true)
