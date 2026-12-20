@@ -186,6 +186,26 @@ public struct AgentRoster: Equatable, Sendable {
     /// The panes whose agent needs the user and has not been looked at.
     public var needingAttention: Set<String> { Set(agents.filter(\.needsAttention).map(\.paneID)) }
 
+    /// The agent `offset` places from a pane's in the list, around the ends.
+    /// From a pane with no agent, forward lands on the first and back on the last.
+    public func neighbor(of paneID: String?, offset: Int) -> Agent? {
+        guard !agents.isEmpty, offset != 0 else { return nil }
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else {
+            return offset > 0 ? agents.first : agents.last
+        }
+        let count = agents.count
+        let next = agents[((index + offset) % count + count) % count]
+        return next.paneID == paneID ? nil : next
+    }
+
+    /// The next agent after a pane's that needs the user: one calling for
+    /// them, or failing that one blocked on an answer. Never the pane's own.
+    public func nextWaiting(after paneID: String?) -> Agent? {
+        let start = agents.firstIndex { $0.paneID == paneID }.map { $0 + 1 } ?? 0
+        let others = (agents[start...] + agents[..<start]).filter { $0.paneID != paneID }
+        return others.first(where: \.needsAttention) ?? others.first { $0.state == .blocked }
+    }
+
     /// The user has looked at a pane: its agent no longer calls for them.
     public mutating func markSeen(paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }

@@ -189,4 +189,42 @@ import Testing
         #expect(event.name == "Stop")
         #expect(event.lastMessage == "Hi.")
     }
+
+    @Test func stepsThroughTheAgentsAroundTheEnds() throws {
+        var roster = AgentRoster()
+        for pane in ["a", "b", "c"] {
+            roster.apply(try event(#"{"hook_event_name":"SessionStart","cwd":"/work"}"#, pane: pane))
+        }
+        #expect(roster.neighbor(of: "a", offset: 1)?.paneID == "b")
+        #expect(roster.neighbor(of: "c", offset: 1)?.paneID == "a")
+        #expect(roster.neighbor(of: "a", offset: -1)?.paneID == "c")
+        // A pane with no agent starts from the near end.
+        #expect(roster.neighbor(of: "shell", offset: 1)?.paneID == "a")
+        #expect(roster.neighbor(of: nil, offset: -1)?.paneID == "c")
+        roster.remove(paneID: "b")
+        roster.remove(paneID: "c")
+        #expect(roster.neighbor(of: "a", offset: 1) == nil)
+    }
+
+    @Test func findsTheNextAgentThatNeedsTheUser() throws {
+        var roster = AgentRoster()
+        for pane in ["a", "b", "c", "d"] {
+            roster.apply(try event(#"{"hook_event_name":"SessionStart","cwd":"/work"}"#, pane: pane))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#, pane: pane))
+        }
+        #expect(roster.nextWaiting(after: "a") == nil)
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#, pane: "a"))
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#, pane: "c"))
+        #expect(roster.nextWaiting(after: "a")?.paneID == "c")
+        #expect(roster.nextWaiting(after: "c")?.paneID == "a")
+        #expect(roster.nextWaiting(after: "shell")?.paneID == "a")
+        // Seen ones no longer call, but one blocked on an answer still counts.
+        roster.markSeen(paneID: "a")
+        roster.markSeen(paneID: "c")
+        #expect(roster.nextWaiting(after: "d") == nil)
+        roster.apply(try event(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#, pane: "b"))
+        roster.markSeen(paneID: "b")
+        #expect(roster.nextWaiting(after: "d")?.paneID == "b")
+        #expect(roster.nextWaiting(after: "b") == nil)
+    }
 }

@@ -17,6 +17,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleAgentsPanel = "panel.agents"
     case toggleAgentDetail = "panel.agentDetail"
     case newAgent = "agent.new"
+    case nextWaitingAgent = "agent.nextWaiting"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
     case closePane = "pane.close"
@@ -41,8 +42,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .nextTab: "Show Next Tab"
         case .previousTab: "Show Previous Tab"
         case .newWorkspace: "New Workspace"
-        case .nextWorkspace: "Show Next Workspace"
-        case .previousWorkspace: "Show Previous Workspace"
+        // Named for what they did first; they step through the side panel on show.
+        case .nextWorkspace: "Next in Side Panel"
+        case .previousWorkspace: "Previous in Side Panel"
         case .renameWorkspace: "Rename Workspace"
         case .closeWorkspace: "Close Workspace"
         case .toggleWorkspacesPanel: "Workspaces"
@@ -50,6 +52,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentsPanel: "Agents"
         case .toggleAgentDetail: "Agent Detail"
         case .newAgent: "New Agent…"
+        case .nextWaitingAgent: "Go to Next Agent That Needs You"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
         case .closePane: "Close Pane"
@@ -85,6 +88,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentsPanel: "cmd+3"
         case .toggleAgentDetail: "cmd+4"
         case .newAgent: "cmd+shift+a"
+        case .nextWaitingAgent: "cmd+opt+a"
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
         case .closePane: "cmd+w"
@@ -113,7 +117,7 @@ extension ActionID {
         ("Edit", [.copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleAgentDetail]),
-        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab]),
+        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
     ]
 }
 

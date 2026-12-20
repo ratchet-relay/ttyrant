@@ -399,6 +399,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
     }
 
+    /// Steps through what the left dock shows: agents or working trees when
+    /// their panel is up, workspaces otherwise.
+    func stepThroughPanel(offset: Int) {
+        switch leftDock.isVisible ? leftDock.selectedPanel : nil {
+        case Self.agentsPanel:
+            if let agent = app?.agents.roster.neighbor(of: activePaneName, offset: offset) {
+                app?.reveal(pane: agent.paneID)
+            }
+        case Self.gitPanel:
+            guard let paths = git.status?.worktrees.map(\.path), paths.count > 1 else { return }
+            let here = activePane?.currentDirectory.flatMap { GitWorktree.path(holding: $0, among: paths) }
+            let index = here.flatMap(paths.firstIndex(of:)) ?? (offset > 0 ? -1 : 0)
+            openWorktree(paths[((index + offset) % paths.count + paths.count) % paths.count])
+        default:
+            selectWorkspace(offset: offset)
+        }
+    }
+
     func renameWorkspace(_ id: WorkspaceID, to title: String) {
         layout.renameWorkspace(id, to: title)
         updateWorkspaces()

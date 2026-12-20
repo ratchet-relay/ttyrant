@@ -301,8 +301,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 openWindow()
             }
-        case .nextWorkspace: activeController?.selectWorkspace(offset: 1)
-        case .previousWorkspace: activeController?.selectWorkspace(offset: -1)
+        case .nextWorkspace: activeController?.stepThroughPanel(offset: 1)
+        case .previousWorkspace: activeController?.stepThroughPanel(offset: -1)
+        case .nextWaitingAgent:
+            if let agent = agents.roster.nextWaiting(after: activeController?.activePaneName) {
+                reveal(pane: agent.paneID)
+            } else {
+                NSSound.beep()
+            }
         case .renameWorkspace: activeController?.beginRenamingWorkspace()
         case .closeWorkspace: activeController?.closeSelectedWorkspace()
         case .toggleWorkspacesPanel:
@@ -411,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "Window",
             [
                 .focusNextPane, .focusPreviousPane, nil, .nextTab, .previousTab, nil,
-                .nextWorkspace, .previousWorkspace, nil, .renameWorkspace, .closeWorkspace,
+                .nextWorkspace, .previousWorkspace, .nextWaitingAgent, nil, .renameWorkspace, .closeWorkspace,
             ])
         main.addItem(window)
         NSApp.mainMenu = main
