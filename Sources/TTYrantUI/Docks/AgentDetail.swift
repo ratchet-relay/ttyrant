@@ -35,7 +35,8 @@ struct AgentDetailView: View {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
-                            isDueClear: model.isDueClear(agent))
+                            isDueClear: model.isDueClear(agent),
+                            answer: { model.store.answer(approval: $0, allow: $1) })
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -57,6 +58,7 @@ private struct AgentDetailBody: View {
     let git: AgentGit?
     let now: Date
     let isDueClear: Bool
+    var answer: (String, Bool) -> Void = { _, _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -89,7 +91,12 @@ private struct AgentDetailBody: View {
                     Text(denied).foregroundStyle(Agent.State.blocked.color)
                 }
             }
-            if agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
+            if !agent.approvals.isEmpty {
+                block("Asking to run") {
+                    ApprovalList(
+                        approvals: agent.approvals, answer: answer, lines: 12)
+                }
+            } else if agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
                 block(agent.state == .blocked ? "Asking to run" : "Running") {
                     Text(tool).foregroundStyle(Color(white: 0.85))
                 }

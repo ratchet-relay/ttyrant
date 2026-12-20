@@ -25,6 +25,9 @@ public struct AgentEvent: Equatable, Sendable {
     public var subagentType: String?
     /// What the user typed, on `UserPromptSubmit`.
     public var prompt: String?
+    /// Names a `PermissionRequest` whose hook waits for an answer. The
+    /// listener gives it; Claude's JSON has nothing of the kind.
+    public var requestID: String?
 
     public init(paneID: String, name: String) {
         self.paneID = paneID
@@ -108,6 +111,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var line: String { detail.map { "\(name): \($0)" } ?? name }
     }
 
+    /// A tool call Claude asks to make, whose hook waits for the user's
+    /// answer. Claude asks in its pane too; whichever answers first counts.
+    public struct Approval: Equatable, Identifiable, Sendable {
+        public let id: String
+        public var toolName: String
+        public var toolDetail: String?
+
+        public var line: String { toolDetail.map { "\(toolName): \($0)" } ?? toolName }
+    }
+
     /// A subagent that has started and not stopped.
     public struct Subagent: Equatable, Identifiable, Sendable {
         public let id: String
@@ -142,6 +155,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// Its latest tool calls, the newest last.
     public var recentTools: [ToolCall] = []
     public var subagents: [Subagent] = []
+    /// The permission requests that can still be answered from outside the pane.
+    public var approvals: [Approval] = []
     private var toolCount = 0
 
     mutating func note(tool event: AgentEvent, at date: Date) {
@@ -206,6 +221,20 @@ public struct AgentRoster: Equatable, Sendable {
         return others.first(where: \.needsAttention) ?? others.first { $0.state == .blocked }
     }
 
+    /// Every request that still waits for an answer, by its id.
+    public var approvals: Set<String> { Set(agents.flatMap { $0.approvals.map(\.id) }) }
+
+    /// The user answered a request from outside the pane. With none left the
+    /// agent is at work again, until its hooks say otherwise.
+    public mutating func resolve(approval id: String, at date: Date = Date()) {
+        guard let index = agents.firstIndex(where: { $0.approvals.contains { $0.id == id } }) else { return }
+        agents[index].approvals.removeAll { $0.id == id }
+        guard agents[index].approvals.isEmpty, agents[index].state == .blocked else { return }
+        agents[index].state = .working
+        agents[index].since = date
+        agents[index].needsAttention = false
+    }
+
     /// The user has looked at a pane: its agent no longer calls for them.
     public mutating func markSeen(paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
@@ -256,12 +285,14 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
             }
             agent.subagents = []
+            agent.approvals = []
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.idle)
         case "UserPromptSubmit":
             agent.prompt = event.prompt ?? agent.prompt
             agent.denied = nil
+            agent.approvals = []
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.working)
@@ -291,10 +322,20 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.toolName = nil
                 agent.toolDetail = nil
             }
-            enter(.working)
+            // The call ran, so its request was answered in the pane.
+            if let asked = agent.approvals.firstIndex(where: {
+                $0.toolName == event.toolName && $0.toolDetail == event.toolDetail
+            }) {
+                agent.approvals.remove(at: asked)
+            }
+            // Another call may still wait for its answer.
+            enter(agent.approvals.isEmpty ? .working : .blocked)
         case "PermissionRequest":
             agent.toolName = event.toolName
             agent.toolDetail = event.toolDetail
+            if let id = event.requestID, let name = event.toolName {
+                agent.approvals.append(Agent.Approval(id: id, toolName: name, toolDetail: event.toolDetail))
+            }
             enter(.blocked)
         case "PermissionDenied":
             agent.denied = [event.toolName, event.toolDetail].compactMap { $0 }.joined(separator: ": ")
@@ -307,6 +348,7 @@ public struct AgentRoster: Equatable, Sendable {
         case "Stop", "StopFailure", "Interrupt":
             // A subagent stopping is not the session stopping.
             guard event.subagentID == nil else { break }
+            agent.approvals = []
             agent.toolName = nil
             agent.toolDetail = nil
             agent.lastMessage = event.lastMessage ?? agent.lastMessage

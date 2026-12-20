@@ -34,6 +34,8 @@ final class AgentStore {
     @ObservationIgnored private var gitAsked: [String: Date] = [:]
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var listener: AgentListener?
+    /// The hooks waiting for an answer, by request id.
+    @ObservationIgnored private var replies: [String: AgentReply] = [:]
     /// Whether the user is looking at a pane right now. An agent that comes
     /// to need them there does not call for them.
     @ObservationIgnored var isWatched: (String) -> Bool = { _ in false }
@@ -46,15 +48,19 @@ final class AgentStore {
     /// work; the agent list only stays empty.
     func start(socket: URL) {
         do {
-            listener = try AgentListener(path: socket.path) { [weak self] event in
-                Task { @MainActor in self?.apply(event) }
+            listener = try AgentListener(path: socket.path) { [weak self] event, reply in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.apply(event, reply: reply)
+                }
             }
         } catch {
             NSLog("Could not listen for Claude's hooks at \(socket.path): \(error)")
         }
     }
 
-    func apply(_ event: AgentEvent, at date: Date = Date()) {
+    func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
+        if let id = event.requestID, let reply { replies[id] = reply }
         change { roster in
             let called = roster[event.paneID]?.needsAttention ?? false
             roster.apply(event, at: date)
@@ -91,6 +97,21 @@ final class AgentStore {
         if git[pane] != loaded { git[pane] = loaded }
     }
 
+    /// Answers a permission request from outside its pane.
+    func answer(approval id: String, allow: Bool) {
+        replies.removeValue(forKey: id)?.send(allow ? AgentReply.allow : AgentReply.deny)
+        change { $0.resolve(approval: id) }
+    }
+
+    /// Hangs up on the hooks whose request is no longer open: it was
+    /// answered in the pane, or the session moved on.
+    private func dropAnsweredRequests() {
+        let open = roster.approvals
+        for id in replies.keys where !open.contains(id) {
+            replies.removeValue(forKey: id)?.send(nil)
+        }
+    }
+
     /// The user is looking at a pane.
     func seen(pane: String) {
         guard roster[pane]?.needsAttention == true else { return }
@@ -100,6 +121,7 @@ final class AgentStore {
     private func change(_ body: (inout AgentRoster) -> Void) {
         var changed = roster
         body(&changed)
+        defer { dropAnsweredRequests() }
         guard changed != roster else { return }
         let calling = roster.needingAttention
         roster = changed

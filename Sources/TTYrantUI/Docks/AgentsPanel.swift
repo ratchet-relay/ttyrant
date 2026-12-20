@@ -97,7 +97,8 @@ struct AgentsPanelView: View {
                                     select: {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
-                                    })
+                                    },
+                                    answer: { model.store.answer(approval: $0, allow: $1) })
                             }
                         }
                         .font(font)
@@ -164,6 +165,35 @@ struct AgentGitLine: View {
     }
 }
 
+/// The tool calls an agent asks to make, each with its answer: the same
+/// yes or no Claude asks for in the pane.
+struct ApprovalList: View {
+    let approvals: [Agent.Approval]
+    let answer: (String, Bool) -> Void
+    /// How many lines of a call to show.
+    var lines = 2
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(approvals) { approval in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(approval.line)
+                        .lineLimit(lines)
+                        .truncationMode(.middle)
+                        .foregroundStyle(Color(white: 0.85))
+                    HStack(spacing: 6) {
+                        Button("Allow") { answer(approval.id, true) }
+                            .buttonStyle(.borderedProminent)
+                        Button("Deny") { answer(approval.id, false) }
+                            .buttonStyle(.bordered)
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+}
+
 /// The mark on an agent whose context is full enough to start over.
 struct ClearBadge: View {
     var body: some View {
@@ -186,6 +216,7 @@ private struct AgentRow: View {
     let isCurrent: Bool
     let isDueClear: Bool
     let select: () -> Void
+    var answer: (String, Bool) -> Void = { _, _ in }
     @State private var isHovered = false
 
     private var detail: String? {
@@ -236,7 +267,11 @@ private struct AgentRow: View {
                 AgentGitLine(git: git)
                     .padding(.leading, 14)
             }
-            if let detail, !detail.isEmpty {
+            if !agent.approvals.isEmpty {
+                ApprovalList(approvals: agent.approvals, answer: answer)
+                    .padding(.leading, 14)
+                    .padding(.top, 2)
+            } else if let detail, !detail.isEmpty {
                 Text(detail)
                     .lineLimit(agent.state == .done ? 3 : 1)
                     .truncationMode(agent.state == .done ? .tail : .middle)

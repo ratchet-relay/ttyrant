@@ -1,7 +1,46 @@
 import Foundation
 
-/// The socket Claude's hooks report to. Each hook call connects, sends one
-/// message (see `AgentEvent.init(message:)`) and is hung up on.
+/// The answer to a hook that waits for one: what the hook is to print, the
+/// JSON Claude reads as its decision. Hanging up with nothing leaves the
+/// decision to Claude's own prompt.
+public final class AgentReply: @unchecked Sendable {
+    public static let allow =
+        #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
+    public static let deny =
+        #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user denied this in TTYrant."}}}"#
+
+    private let lock = NSLock()
+    private var connection: Int32?
+
+    init(connection: Int32) {
+        self.connection = connection
+    }
+
+    /// Sends the answer, if any, and hangs up. Only the first call does anything.
+    public func send(_ text: String?) {
+        lock.lock()
+        let connection = self.connection
+        self.connection = nil
+        lock.unlock()
+        guard let connection else { return }
+        if let text {
+            let bytes = Array((text + "\n").utf8)
+            var sent = 0
+            while sent < bytes.count {
+                let count = bytes[sent...].withUnsafeBytes { write(connection, $0.baseAddress, $0.count) }
+                guard count > 0 else { break }
+                sent += count
+            }
+        }
+        close(connection)
+    }
+
+    deinit { send(nil) }
+}
+
+/// The socket Claude's hooks report to. Each hook call connects and sends one
+/// message (see `AgentEvent.init(message:)`). Most are hung up on at once; a
+/// `PermissionRequest` is kept on the line for its answer.
 public final class AgentListener: @unchecked Sendable {
     public enum Failure: Error {
         case pathTooLong
@@ -18,8 +57,9 @@ public final class AgentListener: @unchecked Sendable {
     private static let limit = 16 << 20
 
     /// Starts listening at `path`, replacing a socket an earlier run left.
-    /// `onEvent` is called off the main thread.
-    public init(path: String, onEvent: @escaping @Sendable (AgentEvent) -> Void) throws {
+    /// `onEvent` is called off the main thread, with the way to answer when
+    /// the hook waits for an answer.
+    public init(path: String, onEvent: @escaping @Sendable (AgentEvent, AgentReply?) -> Void) throws {
         self.path = path
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -57,8 +97,20 @@ public final class AgentListener: @unchecked Sendable {
             let connection = accept(descriptor, nil, nil)
             guard connection >= 0 else { return }
             DispatchQueue.global(qos: .utility).async {
-                if let event = Self.read(connection) { onEvent(event) }
-                close(connection)
+                guard var event = Self.read(connection) else {
+                    close(connection)
+                    return
+                }
+                guard event.name == "PermissionRequest" else {
+                    close(connection)
+                    onEvent(event, nil)
+                    return
+                }
+                // The hook may be gone by the time the answer is written.
+                var on: Int32 = 1
+                setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+                event.requestID = UUID().uuidString
+                onEvent(event, AgentReply(connection: connection))
             }
         }
         source.setCancelHandler {

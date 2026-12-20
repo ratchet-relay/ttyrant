@@ -76,6 +76,11 @@ public struct ShellIntegration: Sendable {
         for event in Self.agentEvents {
             hooks[event] = [["hooks": [hook(agentHook)]]]
         }
+        // This one waits for the user's answer, for as long as Claude's own
+        // prompt may stand.
+        var ask = hook(agentHook, "ask")
+        ask["timeout"] = 86400
+        hooks["PermissionRequest"] = [["hooks": [ask]]]
         hooks["SessionStart"]?.insert(["hooks": [hook(sessionHook, "start")]], at: 0)
         hooks["SessionEnd"]?.insert(["hooks": [hook(sessionHook, "end")]], at: 0)
         let settings: [String: Any] = ["hooks": hooks]
@@ -239,10 +244,18 @@ public struct ShellIntegration: Sendable {
         # pane's id and that JSON to the TTYrant that owns the pane, and prints
         # nothing: what some hooks print goes into Claude's context. With no app
         # listening it does nothing, and it never holds Claude up for long.
+        #
+        # With "ask" (a permission request) it stays on the line and prints what
+        # the app answers, which is Claude's decision JSON, or nothing when the
+        # app hangs up. Claude asks in the pane all the while.
 
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
         socket=$(cd "$(dirname "$0")/.." && pwd -P)/agent.sock
         [ -S "$socket" ] || exit 0
+        if [ "$1" = ask ]; then
+            { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null
+            exit 0
+        fi
         { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
         exit 0
 

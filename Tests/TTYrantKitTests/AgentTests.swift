@@ -177,7 +177,12 @@ import Testing
         #expect(try run(pane: "pane-1", input: json) == "")
 
         let (events, continuation) = AsyncStream.makeStream(of: AgentEvent.self)
-        let listener = try AgentListener(path: integration.agentSocket.path) { continuation.yield($0) }
+        let listener = try AgentListener(path: integration.agentSocket.path) { event, reply in
+            // A permission request is answered: allowed for a Bash call, left
+            // to Claude's own prompt for anything else.
+            reply?.send(event.toolName == "Bash" ? AgentReply.allow : nil)
+            continuation.yield(event)
+        }
         defer { listener.stop() }
 
         // Not a pane of ours: nothing is sent.
@@ -188,6 +193,69 @@ import Testing
         #expect(event.paneID == "pane-1")
         #expect(event.name == "Stop")
         #expect(event.lastMessage == "Hi.")
+
+        // The hook for a permission request waits, and prints the answer.
+        let ask = try #require(hooks["PermissionRequest"]?.first?["hooks"]?.first?["command"] as? String)
+        #expect(ask.hasSuffix(" ask"))
+        func asked(_ tool: String) throws -> String {
+            let process = Process()
+            let (output, stdin) = (Pipe(), Pipe())
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", ask]
+            process.environment = ["TTYRANT_PANE_ID": "pane-1", "PATH": "/usr/bin:/bin"]
+            process.standardInput = stdin
+            process.standardOutput = output
+            try process.run()
+            let request = #"{"hook_event_name":"PermissionRequest","tool_name":"\#(tool)","tool_input":{"command":"ls"}}"#
+            stdin.fileHandleForWriting.write(Data(request.utf8))
+            try stdin.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }
+        #expect(try asked("Bash") == AgentReply.allow + "\n")
+        let request = try #require(await iterator.next())
+        #expect(request.name == "PermissionRequest")
+        #expect(request.requestID != nil)
+        #expect(try asked("Write") == "")
+    }
+
+    @Test func keepsARequestUntilItIsAnsweredOrTheSessionMovesOn() throws {
+        var roster = AgentRoster()
+        func ask(_ id: String, _ command: String) throws {
+            var request = try event(
+                #"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"\#(command)"}}"#)
+            request.requestID = id
+            roster.apply(request)
+        }
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#))
+        try ask("r1", "make")
+        try ask("r2", "rm x")
+        #expect(roster["pane-1"]?.approvals.map(\.line) == ["Bash: make", "Bash: rm x"])
+        #expect(roster["pane-1"]?.state == .blocked)
+
+        // The first ran, so it was answered in the pane; the second still waits.
+        roster.apply(
+            try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"make"}}"#))
+        #expect(roster.approvals == ["r2"])
+        #expect(roster["pane-1"]?.state == .blocked)
+
+        // Answered from outside: the agent is at work again.
+        roster.resolve(approval: "r2")
+        #expect(roster.approvals.isEmpty)
+        #expect(roster["pane-1"]?.state == .working)
+        #expect(roster["pane-1"]?.needsAttention == false)
+
+        // The end of the turn drops whatever was never answered.
+        try ask("r3", "ls")
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        #expect(roster.approvals.isEmpty)
+
+        // A request with no id has no hook waiting: nothing to answer.
+        roster.apply(
+            try event(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}"#))
+        #expect(roster.approvals.isEmpty)
+        #expect(roster["pane-1"]?.state == .blocked)
     }
 
     @Test func stepsThroughTheAgentsAroundTheEnds() throws {

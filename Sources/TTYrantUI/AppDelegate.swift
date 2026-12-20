@@ -171,10 +171,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func announce(_ agent: Agent) {
         guard !NSApp.isActive else { return }
         NSApp.requestUserAttention(.informationalRequest)
-        AgentNotifier.shared.post(agent) { [weak self] pane in
-            NSApp.activate(ignoringOtherApps: true)
-            self?.reveal(pane: pane)
-        }
+        AgentNotifier.shared.post(
+            agent,
+            open: { [weak self] pane in
+                NSApp.activate(ignoringOtherApps: true)
+                self?.reveal(pane: pane)
+            },
+            answer: { [weak self] approval, allow in
+                self?.agents.answer(approval: approval, allow: allow)
+                AgentNotifier.shared.clear(pane: agent.paneID)
+            })
     }
 
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
