@@ -66,6 +66,13 @@ private final class TestServer: Sendable {
 nonisolated(unsafe) private var stopCommand: [String]?
 nonisolated(unsafe) private var cleanupDirectory: String?
 
+/// CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`, so a server that fails to start
+/// there fails the run instead of quietly skipping every test below.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_REQUIRED"] != nil))
+func aServerStartsWhereOneIsRequired() {
+    #expect(TestServer.shared != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but no PostgreSQL server started")
+}
+
 @Suite(.enabled(if: TestServer.shared != nil, "needs a PostgreSQL installation to start a server from"))
 struct PostgresDriverTests {
     private let driver = PostgresDriver()

@@ -81,6 +81,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install PostgreSQL for the driver tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install --quiet postgresql@18
+          echo "TTYRANT_TEST_POSTGRES_BIN=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_POSTGRES_REQUIRED=1" >> "$GITHUB_ENV"
+
       - name: Build the package and its tests
         run: swift build --build-tests
 
