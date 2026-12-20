@@ -162,11 +162,24 @@ struct AppearancePane: View {
 
     private var theme: Binding<String> {
         Binding(
-            get: { appearance.theme.id },
+            get: { appearance.chosenTheme.id },
             set: { id in
                 guard let theme = Theme.named(id) else { return }
                 store.use(theme)
             })
+    }
+
+    private var lightTheme: Binding<String> {
+        Binding(
+            get: { appearance.lightTheme.id },
+            set: { id in
+                guard let theme = Theme.named(id) else { return }
+                store.useLight(theme)
+            })
+    }
+
+    private var matchesSystem: Binding<Bool> {
+        Binding(get: { appearance.matchesSystem }, set: { match in store.edit { $0.matchesSystem = match } })
     }
 
     private func swiftColor(_ hex: String?, else fallback: NSColor = .gray) -> Color {
@@ -253,19 +266,40 @@ struct AppearancePane: View {
             }
 
             Section {
-                Picker("Theme", selection: theme) {
-                    ForEach(Theme.all) { theme in
-                        Text(theme.name).tag(theme.id)
+                Toggle("Match the system's light and dark mode", isOn: matchesSystem)
+                if appearance.matchesSystem {
+                    Picker("Dark", selection: theme) {
+                        ForEach(Theme.all.filter { !$0.isLight }) { theme in
+                            Text(theme.name).tag(theme.id)
+                        }
+                    }
+                    Picker("Light", selection: lightTheme) {
+                        ForEach(Theme.all.filter(\.isLight)) { theme in
+                            Text(theme.name).tag(theme.id)
+                        }
+                    }
+                } else {
+                    Picker("Theme", selection: theme) {
+                        ForEach(Theme.all) { theme in
+                            Text(theme.name).tag(theme.id)
+                        }
                     }
                 }
                 paletteSwatches
-                ColorPicker("Text", selection: color(\.foreground, shown: appearance.textHex), supportsOpacity: false)
-                ColorPicker(
-                    "Background", selection: color(\.background, shown: appearance.backgroundHex),
-                    supportsOpacity: false)
+                Group {
+                    ColorPicker("Text", selection: color(\.foreground, shown: appearance.textHex), supportsOpacity: false)
+                    ColorPicker(
+                        "Background", selection: color(\.background, shown: appearance.backgroundHex),
+                        supportsOpacity: false)
+                }
+                .disabled(!appearance.usesOwnColors)
                 if appearance.overridesThemeColors {
-                    LabeledContent("Some colors are your own, not the theme's") {
-                        Button("Use the Theme's") { store.use(appearance.theme) }
+                    if appearance.usesOwnColors {
+                        LabeledContent("Some colors are your own, not the theme's") {
+                            Button("Use the Theme's") { store.use(appearance.theme) }
+                        }
+                    } else {
+                        LabeledContent("Your own colors are kept for dark themes", value: "")
                     }
                 }
                 if store.colorsSetAside != nil {
@@ -276,7 +310,7 @@ struct AppearancePane: View {
             } header: {
                 Text("Colors")
             } footer: {
-                Text("Picking a theme replaces the text, background and cursor colors with its own. Yours can be put back until the app quits.")
+                Text("Picking a dark theme replaces the text, background and cursor colors with its own; yours can be put back until the app quits. Your own colors are not used with a light theme.")
             }
 
             Section {

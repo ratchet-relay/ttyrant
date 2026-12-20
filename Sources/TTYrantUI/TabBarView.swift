@@ -84,7 +84,9 @@ final class TabBarView: NSView {
     func paintChrome() {
         layer?.backgroundColor = ChromeColors.shared.bar.cgColor
         strip.layer?.backgroundColor = ChromeColors.shared.tab.cgColor
-        views.values.forEach { $0.needsDisplay = true }
+        addButton.contentTintColor = NSColor.ink(0.62, alpha: 1)
+        // Their text turns over with a light theme.
+        views.values.forEach { $0.refresh() }
         leadingFade.needsDisplay = true
         trailingFade.needsDisplay = true
     }
@@ -135,7 +137,7 @@ final class TabBarView: NSView {
         paintChrome()
 
         addButton.isBordered = false
-        addButton.contentTintColor = NSColor(calibratedWhite: 0.62, alpha: 1)
+        addButton.contentTintColor = NSColor.ink(0.62, alpha: 1)
         addButton.target = self
         addButton.action = #selector(addTab)
         addSubview(addButton)
@@ -663,13 +665,13 @@ private final class TabItemView: NSView {
     private static let cornerRadius: CGFloat = 10
     private static let topInset = TabBarView.topGap
 
-    private func refresh() {
+    func refresh() {
         // A tab that is not selected has no shape of its own: it is part of
         // the bar, and the pointer only brightens its text.
         let white: CGFloat = isSelected ? 0.93 : isHovered ? 0.82 : 0.62
-        label.textColor = NSColor(calibratedWhite: white, alpha: 1)
-        icon.contentTintColor = NSColor(calibratedWhite: white, alpha: 1)
-        closeButton.contentTintColor = NSColor(calibratedWhite: isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
+        label.textColor = NSColor.ink(white, alpha: 1)
+        icon.contentTintColor = NSColor.ink(white, alpha: 1)
+        closeButton.contentTintColor = NSColor.ink(isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
         needsDisplay = true
     }
 
@@ -712,7 +714,7 @@ private final class TabItemView: NSView {
             ChromeColors.shared.tab.setFill()
             path.fill()
         } else if showsSeparator {
-            NSColor(calibratedWhite: 0.3, alpha: 1).setFill()
+            NSColor.ink(0.3, alpha: 1).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
         }
     }

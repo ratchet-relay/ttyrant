@@ -10,12 +10,30 @@ public struct ChromeShades: Equatable, Sendable {
     /// islands and the status bar.
     public let tab: RGB
 
+    /// Whether the background is light: the shades are darker than it then,
+    /// and text on them dark.
+    public let isLight: Bool
+
     static let barLift = 0.03
     static let tabLift = 0.13
+    static let barDrop = 0.03
+    static let tabDrop = 0.09
 
     public init(background: RGB) {
-        bar = Self.lift(background, by: Self.barLift)
-        tab = Self.lift(background, by: Self.tabLift)
+        isLight = background.isLight
+        if isLight {
+            bar = Self.drop(background, by: Self.barDrop)
+            tab = Self.drop(background, by: Self.tabDrop)
+        } else {
+            bar = Self.lift(background, by: Self.barLift)
+            tab = Self.lift(background, by: Self.tabLift)
+        }
+    }
+
+    /// `color` moved `fraction` of the way to black.
+    static func drop(_ color: RGB, by fraction: Double) -> RGB {
+        func channel(_ value: UInt8) -> UInt8 { UInt8((Double(value) * (1 - fraction)).rounded()) }
+        return RGB(red: channel(color.red), green: channel(color.green), blue: channel(color.blue))
     }
 
     /// `color` moved `fraction` of the way to white.

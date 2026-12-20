@@ -230,7 +230,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         ChromeColors.shared.follow(appearance)
         tabBar.paintChrome()
         area.paintChrome()
-        statusBar.needsDisplay = true
+        statusBar.paintChrome()
+        // Menus, text fields and other system parts follow the theme too.
+        window?.appearance = NSAppearance(named: ChromeColors.shared.isLight ? .aqua : .darkAqua)
         frameCorners.forEach { $0.needsDisplay = true }
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont

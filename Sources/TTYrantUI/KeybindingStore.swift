@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import TTYrantKit
@@ -54,6 +55,13 @@ final class AppearanceStore {
     private(set) var colorsSetAside: Appearance.OwnColors?
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored private var file: WatchedFile?
+    @ObservationIgnored private var systemWatch: NSKeyValueObservation?
+
+    /// Whether the system is in dark mode now. The windows' own appearance
+    /// is set from the theme; the app's follows the system.
+    static var systemIsDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
 
     func start() {
         let file = WatchedFile(url: Self.fileURL) { [weak self] data in
@@ -61,6 +69,13 @@ final class AppearanceStore {
         }
         self.file = file
         file.start()
+        // Light and dark mode change at the user's word, or at sunset.
+        systemWatch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.set(self.appearance)
+            }
+        }
     }
 
     func ensureFileExists() {
@@ -78,8 +93,13 @@ final class AppearanceStore {
     /// Switches to a theme. It shows whole, so colors the file had of its own
     /// go; they are set aside for `putOwnColorsBack`.
     func use(_ theme: Theme) {
-        if appearance.overridesThemeColors { colorsSetAside = appearance.ownColors }
+        if appearance.overridesThemeColors, !theme.isLight { colorsSetAside = appearance.ownColors }
         edit { $0.use(theme) }
+    }
+
+    /// Picks the theme for the system's light mode.
+    func useLight(_ theme: Theme) {
+        edit { $0.useLight(theme) }
     }
 
     /// Puts back the colors the last theme pick dropped, over the theme in use now.
@@ -90,6 +110,8 @@ final class AppearanceStore {
     }
 
     private func set(_ updated: Appearance) {
+        var updated = updated
+        updated.systemIsDark = Self.systemIsDark
         guard updated != appearance else { return }
         appearance = updated
         onChange?()

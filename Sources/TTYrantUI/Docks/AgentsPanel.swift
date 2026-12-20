@@ -67,7 +67,7 @@ struct AgentsPanelView: View {
             HStack {
                 Text("Agents")
                     .font(font.weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "plus", help: "New Agent", action: model.onNew)
                 PanelHeaderButton(
@@ -83,7 +83,7 @@ struct AgentsPanelView: View {
                 Text("No agents.\nRun claude in a pane.")
                     .font(font)
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -127,12 +127,12 @@ extension Agent.State {
         }
     }
 
-    var color: Color {
+    @MainActor var color: Color {
         switch self {
-        case .idle: Color(white: 0.45)
-        case .working: Color(red: 0.36, green: 0.62, blue: 0.95)
-        case .blocked: Color(red: 0.93, green: 0.36, blue: 0.34)
-        case .done: Color(red: 0.95, green: 0.68, blue: 0.26)
+        case .idle: Color.ink(0.45)
+        case .working: Color.hue(red: 0.36, green: 0.62, blue: 0.95)
+        case .blocked: Color.hue(red: 0.93, green: 0.36, blue: 0.34)
+        case .done: Color.hue(red: 0.95, green: 0.68, blue: 0.26)
         }
     }
 }
@@ -159,14 +159,14 @@ struct AgentGitLine: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             if git.added > 0 {
-                Text("+\(git.added)").foregroundStyle(Color(red: 0.45, green: 0.78, blue: 0.5)).fixedSize()
+                Text("+\(git.added)").foregroundStyle(Color.hue(red: 0.45, green: 0.78, blue: 0.5)).fixedSize()
             }
             if git.deleted > 0 {
-                Text("-\(git.deleted)").foregroundStyle(Color(red: 0.93, green: 0.45, blue: 0.43)).fixedSize()
+                Text("-\(git.deleted)").foregroundStyle(Color.hue(red: 0.93, green: 0.45, blue: 0.43)).fixedSize()
             }
         }
         .monospacedDigit()
-        .foregroundStyle(Color(white: 0.5))
+        .foregroundStyle(Color.ink(0.5))
     }
 }
 
@@ -187,7 +187,7 @@ struct ApprovalList: View {
                     Text(approval.line)
                         .lineLimit(lines)
                         .truncationMode(.middle)
-                        .foregroundStyle(Color(white: 0.85))
+                        .foregroundStyle(Color.ink(0.85))
                     HStack(spacing: 6) {
                         Button("Allow") { answer(approval.id, true) }
                             .buttonStyle(.borderedProminent)
@@ -195,7 +195,7 @@ struct ApprovalList: View {
                             .buttonStyle(.bordered)
                         if more > 0, approval.id == approvals.last?.id {
                             Text("+\(more) more")
-                                .foregroundStyle(Color(white: 0.5))
+                                .foregroundStyle(Color.ink(0.5))
                         }
                     }
                     .controlSize(.small)
@@ -257,14 +257,14 @@ private struct AgentRow: View {
                     .fontWeight(.medium)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .foregroundStyle(Color(white: 0.92))
+                    .foregroundStyle(Color.ink(0.92))
                 Spacer(minLength: 4)
                 if isDueClear { ClearBadge() }
                 if let percent = agent.contextPercent {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
-                        .foregroundStyle(isDueClear ? Agent.State.done.color : Color(white: 0.5))
+                        .foregroundStyle(isDueClear ? Agent.State.done.color : Color.ink(0.5))
                         .help("Context used")
                 }
                 // Says which agent it is, and dances while it works.
@@ -277,10 +277,10 @@ private struct AgentRow: View {
             }
             HStack(spacing: 4) {
                 Text(agent.stateLabel)
-                    .foregroundStyle(agent.state == .idle || agent.state == .working ? Color(white: 0.6) : agent.state.color)
+                    .foregroundStyle(agent.state == .idle || agent.state == .working ? Color.ink(0.6) : agent.state.color)
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
             }
             .lineLimit(1)
             .padding(.leading, 14)
@@ -299,7 +299,7 @@ private struct AgentRow: View {
                         // Answered in the pane: its choices are Claude's to show.
                         Text(question)
                             .lineLimit(3)
-                            .foregroundStyle(Color(white: 0.85))
+                            .foregroundStyle(Color.ink(0.85))
                     } else {
                         preview(lines: agent.denied == nil ? 3 : 2)
                     }
@@ -347,7 +347,7 @@ extension AgentRow {
                 Text(tool)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .foregroundStyle(Color(white: 0.6))
+                    .foregroundStyle(Color.ink(0.6))
             }
             if let prompt {
                 Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
@@ -356,14 +356,14 @@ extension AgentRow {
             Text(message)
                 .lineLimit(lines)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(white: 0.6))
+                .foregroundStyle(Color.ink(0.6))
         case .prompt(let prompt):
             Self.asked(prompt, lines: lines)
         case .tools(let tools):
             Text(tools)
                 .lineLimit(lines)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(white: 0.45))
+                .foregroundStyle(Color.ink(0.45))
         case .nothing:
             EmptyView()
         }
@@ -373,7 +373,7 @@ extension AgentRow {
         Text("› \(prompt)")
             .lineLimit(lines)
             .truncationMode(.tail)
-            .foregroundStyle(Color(white: 0.45))
+            .foregroundStyle(Color.ink(0.45))
     }
 }
 

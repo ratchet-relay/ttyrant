@@ -141,7 +141,7 @@ private struct Chevron: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color(white: 0.55))
+        .foregroundStyle(Color.ink(0.55))
         .opacity(isShown ? 1 : 0)
         .disabled(!isShown)
         .accessibilityLabel(isOpen ? "Collapse" : "Expand")
@@ -168,7 +168,7 @@ struct ConnectionsPanelView: View {
             HStack {
                 Text("Connections")
                     .font(Font(model.font as CTFont).weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "plus", help: "New Connection", action: model.onNew)
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
@@ -180,7 +180,7 @@ struct ConnectionsPanelView: View {
             if model.store.saved.connections.isEmpty {
                 VStack(spacing: 10) {
                     Text("No saved connections")
-                        .foregroundStyle(Color(white: 0.55))
+                        .foregroundStyle(Color.ink(0.55))
                     Button("New Connection…", action: model.onNew)
                 }
                 .font(Font(model.font as CTFont))
@@ -240,7 +240,7 @@ private struct ConnectionRow: View {
             Spacer(minLength: 4)
             if driver == nil {
                 Text("unavailable")
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .help("This build of TTYrant has no driver for “\(connection.driver)”.")
             } else if isHovered {
                 Button {
@@ -249,11 +249,11 @@ private struct ConnectionRow: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color(white: 0.72))
+                .foregroundStyle(Color.ink(0.72))
                 .help("New Query Tab")
             }
         }
-        .foregroundStyle(Color(white: model.selected == connection.id ? 0.95 : 0.8))
+        .foregroundStyle(Color.ink(model.selected == connection.id ? 0.95 : 0.8))
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6).fill(rowFill(selected: model.selected == connection.id, hovered: isHovered)))
@@ -373,7 +373,7 @@ private struct DatabaseRow: View {
             Text(database)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(white: model.selected == path ? 0.97 : 0.8))
+                .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
             Spacer(minLength: 4)
             if isHovered {
                 Button {
@@ -382,7 +382,7 @@ private struct DatabaseRow: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color(white: 0.72))
+                .foregroundStyle(Color.ink(0.72))
                 .help("New Query Tab on \(database)")
             }
         }
@@ -443,7 +443,7 @@ private struct CatalogContents: View {
         case .loaded(let catalog)?:
             if catalog.isEmpty {
                 Text("Nothing here")
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .padding(.leading, indent(depth))
                     .frame(minHeight: 22)
             }
@@ -463,7 +463,7 @@ private struct LoadingRow: View {
     var body: some View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.mini)
-            Text(text).foregroundStyle(Color(white: 0.55))
+            Text(text).foregroundStyle(Color.ink(0.55))
         }
         .padding(.leading, indent(depth))
         .frame(minHeight: 22)
@@ -475,7 +475,7 @@ private struct FailureText: View {
 
     var body: some View {
         Text(message)
-            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.4))
+            .foregroundStyle(Color.hue(red: 1, green: 0.45, blue: 0.4))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -515,12 +515,12 @@ private struct CatalogRow: View {
             Text(node.name)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(white: model.selected == path ? 0.97 : 0.8))
+                .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
             if let detail = node.detail {
                 Text(detail)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
             }
             Spacer(minLength: 0)
         }
@@ -572,13 +572,13 @@ enum Lamp: Equatable {
     /// No driver for it in this build.
     case unavailable
 
-    var color: NSColor {
+    @MainActor var color: NSColor {
         switch self {
-        case .off: NSColor(white: 0.45, alpha: 1)
+        case .off: NSColor.ink(0.45, alpha: 1)
         case .busy: .systemYellow
         case .on: .systemGreen
         case .failed: .systemRed
-        case .unavailable: NSColor(white: 0.3, alpha: 1)
+        case .unavailable: NSColor.ink(0.3, alpha: 1)
         }
     }
 }

@@ -111,5 +111,5 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
 
 /// A split view whose divider can be seen against a terminal's background.
 private final class PaneSplitView: NSSplitView {
-    override var dividerColor: NSColor { NSColor(calibratedWhite: 0.5, alpha: 1) }
+    override var dividerColor: NSColor { NSColor.ink(0.5, alpha: 1) }
 }

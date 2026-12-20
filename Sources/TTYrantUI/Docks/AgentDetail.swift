@@ -22,7 +22,7 @@ struct AgentDetailView: View {
             HStack {
                 Text("Agent")
                     .font(font.weight(.semibold))
-                    .foregroundStyle(Color(white: 0.88))
+                    .foregroundStyle(Color.ink(0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onToggleDetail)
             }
@@ -45,7 +45,7 @@ struct AgentDetailView: View {
             } else {
                 Text("No agent to show.")
                     .font(font)
-                    .foregroundStyle(Color(white: 0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -68,17 +68,17 @@ private struct AgentDetailBody: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.title)
                         .fontWeight(.semibold)
-                        .foregroundStyle(Color(white: 0.95))
+                        .foregroundStyle(Color.ink(0.95))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     HStack(spacing: 4) {
                         Circle().fill(agent.state.color).frame(width: 7, height: 7)
                         Text(agent.stateLabel)
                             .foregroundStyle(
-                                agent.state == .idle || agent.state == .working ? Color(white: 0.65) : agent.state.color)
+                                agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.state.color)
                         Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                             .monospacedDigit()
-                            .foregroundStyle(Color(white: 0.5))
+                            .foregroundStyle(Color.ink(0.5))
                     }
                 }
                 Spacer(minLength: 0)
@@ -93,7 +93,7 @@ private struct AgentDetailBody: View {
             }
             if let question = agent.question {
                 block("Asking you") {
-                    Text(question).foregroundStyle(Color(white: 0.85))
+                    Text(question).foregroundStyle(Color.ink(0.85))
                 }
             }
             if !agent.approvals.isEmpty {
@@ -103,18 +103,18 @@ private struct AgentDetailBody: View {
                 }
             } else if agent.question == nil, agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
                 block(agent.state == .blocked ? "Asking to run" : "Running") {
-                    Text(tool).foregroundStyle(Color(white: 0.85))
+                    Text(tool).foregroundStyle(Color.ink(0.85))
                 }
             }
             if !agent.subagents.isEmpty {
                 block("Subagents") {
                     ForEach(agent.subagents) { subagent in
                         HStack {
-                            Text(subagent.type ?? "Subagent").foregroundStyle(Color(white: 0.85))
+                            Text(subagent.type ?? "Subagent").foregroundStyle(Color.ink(0.85))
                             Spacer()
                             Text(AgentTime.elapsed(now.timeIntervalSince(subagent.since)))
                                 .monospacedDigit()
-                                .foregroundStyle(Color(white: 0.5))
+                                .foregroundStyle(Color.ink(0.5))
                         }
                     }
                 }
@@ -123,7 +123,7 @@ private struct AgentDetailBody: View {
                 block("You asked") {
                     Text(prompt)
                         .lineLimit(8)
-                        .foregroundStyle(Color(white: 0.85))
+                        .foregroundStyle(Color.ink(0.85))
                 }
             }
             if !agent.prompts.isEmpty {
@@ -159,8 +159,8 @@ private struct AgentDetailBody: View {
                     } else {
                         HStack(spacing: 6) {
                             Text(git.files == 1 ? "1 file" : "\(git.files) files")
-                            Text("+\(git.added)").foregroundStyle(Color(red: 0.45, green: 0.78, blue: 0.5))
-                            Text("-\(git.deleted)").foregroundStyle(Color(red: 0.93, green: 0.45, blue: 0.43))
+                            Text("+\(git.added)").foregroundStyle(Color.hue(red: 0.45, green: 0.78, blue: 0.5))
+                            Text("-\(git.deleted)").foregroundStyle(Color.hue(red: 0.93, green: 0.45, blue: 0.43))
                         }
                         .monospacedDigit()
                     }
@@ -169,8 +169,8 @@ private struct AgentDetailBody: View {
                     fact("Commits") {
                         HStack(spacing: 6) {
                             Text("\(progress.commits) past \(progress.base)").lineLimit(1).truncationMode(.middle)
-                            Text("+\(progress.added)").foregroundStyle(Color(red: 0.45, green: 0.78, blue: 0.5))
-                            Text("-\(progress.deleted)").foregroundStyle(Color(red: 0.93, green: 0.45, blue: 0.43))
+                            Text("+\(progress.added)").foregroundStyle(Color.hue(red: 0.45, green: 0.78, blue: 0.5))
+                            Text("-\(progress.deleted)").foregroundStyle(Color.hue(red: 0.93, green: 0.45, blue: 0.43))
                         }
                         .monospacedDigit()
                         .help("What the branch has committed that \(progress.base) does not have, as known here")
@@ -188,7 +188,7 @@ private struct AgentDetailBody: View {
                     HStack(spacing: 6) {
                         Text("\(Int(percent.rounded()))% used")
                             .monospacedDigit()
-                            .foregroundStyle(isDueClear ? Agent.State.done.color : Color(white: 0.85))
+                            .foregroundStyle(isDueClear ? Agent.State.done.color : Color.ink(0.85))
                         if isDueClear { ClearBadge() }
                     }
                 }
@@ -200,13 +200,13 @@ private struct AgentDetailBody: View {
                 fact("Session") { Text(session).lineLimit(1).truncationMode(.middle) }
             }
         }
-        .foregroundStyle(Color(white: 0.85))
+        .foregroundStyle(Color.ink(0.85))
     }
 
     private func fact(_ name: String, @ViewBuilder _ value: () -> some View) -> some View {
         GridRow {
             Text(name)
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(Color.ink(0.5))
                 .gridColumnAlignment(.leading)
             value()
         }
@@ -216,7 +216,7 @@ private struct AgentDetailBody: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color(white: 0.45))
+                .foregroundStyle(Color.ink(0.45))
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,12 +233,12 @@ private struct PromptLine: View {
             Text(prompt.text)
                 .lineLimit(2)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(white: 0.8))
+                .foregroundStyle(Color.ink(0.8))
             Spacer(minLength: 4)
             Text(AgentTime.elapsed(now.timeIntervalSince(prompt.date)))
                 .monospacedDigit()
                 .fixedSize()
-                .foregroundStyle(Color(white: 0.45))
+                .foregroundStyle(Color.ink(0.45))
         }
         .padding(.vertical, 2)
     }
@@ -252,26 +252,26 @@ private struct PullRequestLink: View {
 
     private var standing: (text: String, color: Color) {
         switch pull.state {
-        case .merged: ("Merged", Color(red: 0.69, green: 0.55, blue: 0.95))
-        case .closed: ("Closed", Color(red: 0.93, green: 0.45, blue: 0.43))
+        case .merged: ("Merged", Color.hue(red: 0.69, green: 0.55, blue: 0.95))
+        case .closed: ("Closed", Color.hue(red: 0.93, green: 0.45, blue: 0.43))
         case .open:
             if pull.isDraft {
-                ("Draft", Color(white: 0.6))
+                ("Draft", Color.ink(0.6))
             } else if pull.review == "APPROVED" {
-                ("Approved", Color(red: 0.45, green: 0.78, blue: 0.5))
+                ("Approved", Color.hue(red: 0.45, green: 0.78, blue: 0.5))
             } else if pull.review == "CHANGES_REQUESTED" {
-                ("Changes requested", Color(red: 0.93, green: 0.45, blue: 0.43))
+                ("Changes requested", Color.hue(red: 0.93, green: 0.45, blue: 0.43))
             } else {
-                ("Open", Color(red: 0.45, green: 0.78, blue: 0.5))
+                ("Open", Color.hue(red: 0.45, green: 0.78, blue: 0.5))
             }
         }
     }
 
     private var checks: (symbol: String, color: Color, meaning: String)? {
         switch pull.checks {
-        case .passing: ("checkmark.circle.fill", Color(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
-        case .failing: ("xmark.circle.fill", Color(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
-        case .running: ("clock.fill", Color(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
+        case .passing: ("checkmark.circle.fill", Color.hue(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
+        case .failing: ("xmark.circle.fill", Color.hue(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
+        case .running: ("clock.fill", Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
         case nil: nil
         }
     }

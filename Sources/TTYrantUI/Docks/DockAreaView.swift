@@ -53,6 +53,7 @@ final class DockAreaView: NSView {
     /// Repaints the frame in the window's colors, which follow the theme.
     func paintChrome() {
         frameLayer.fillColor = ChromeColors.shared.tab.cgColor
+        buttons.values.forEach { $0.refresh() }
     }
 
     private func paint() {
@@ -306,11 +307,11 @@ private final class DockStripButton: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private func refresh() {
+    func refresh() {
         // Lit in the accent color while its panel is open, as IntelliJ does.
-        let hover = NSColor(calibratedWhite: 1, alpha: 0.09)
+        let hover = NSColor.ink(1, alpha: 0.09)
         layer?.backgroundColor = (isOn ? NSColor.controlAccentColor : isHovered ? hover : .clear).cgColor
-        icon.contentTintColor = isOn ? .white : NSColor(calibratedWhite: 0.72, alpha: 1)
+        icon.contentTintColor = isOn ? .white : NSColor.ink(0.72, alpha: 1)
     }
 
     override func layout() {

@@ -13,7 +13,7 @@ final class StatusBarView: NSView {
     static let leadingInset = DockAreaView.stripWidth
     private static let trailingInset: CGFloat = 10
     private static let spacing: CGFloat = 16
-    private static let textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
+    private static var textColor: NSColor { NSColor.ink(0.72, alpha: 1) }
 
     var onOpenDirectory: (() -> Void)?
     var onShowGit: (() -> Void)?
@@ -98,6 +98,16 @@ final class StatusBarView: NSView {
         guard let branch, branch != branchButton.title else { return }
         setTitle(branch, of: branchButton)
         branchButton.setAccessibilityLabel("Branch: \(branch)")
+    }
+
+    /// Colors the text again, as a light theme turns it dark.
+    func paintChrome() {
+        branchButton.contentTintColor = Self.textColor
+        agentLabel.textColor = Self.textColor
+        for button in [pathButton, branchButton] where !button.title.isEmpty {
+            setTitle(button.title, of: button)
+        }
+        needsDisplay = true
     }
 
     private func setTitle(_ text: String, of button: NSButton) {
