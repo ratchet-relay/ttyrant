@@ -30,6 +30,12 @@ public protocol TerminalEngine: AnyObject, Sendable {
     func setDrawsBoldText(_ drawsBold: Bool)
     /// Whether a selection made with the mouse is copied as soon as it is made.
     func setCopiesOnSelect(_ copies: Bool)
+    /// Scrolls to and selects a match in the scrollback, counting up from
+    /// the bottom and passing over `skipping` later ones. Each regular
+    /// expression in `patterns` is tried in turn, on whole lines. False when
+    /// none has enough matches.
+    @discardableResult
+    func revealMatch(of patterns: [String], skipping: Int) -> Bool
 }
 
 public struct TerminalCursor: Equatable, Sendable {
