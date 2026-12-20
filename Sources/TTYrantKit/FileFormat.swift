@@ -152,7 +152,13 @@ public struct FileFormat: Sendable {
 
 extension FileFormat {
     /// `~/.config/ttyrant/keybindings.json`: the user's bindings, by chord.
-    public static let keybindings = FileFormat(name: "keybindings")
+    public static let keybindings = FileFormat(
+        name: "keybindings",
+        migrations: [
+            // 1 to 2: entries may be {"run": ...}. The shape of the rest is unchanged; the
+            // version goes up so a build that does not know them will not save over them.
+            { _ in },
+        ])
     /// `~/.config/ttyrant/config.json`: the look and the settings.
     public static let config = FileFormat(name: "config")
     /// `~/.config/ttyrant/connections.json`: the saved database connections.

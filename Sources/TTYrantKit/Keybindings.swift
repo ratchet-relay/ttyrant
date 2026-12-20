@@ -39,6 +39,10 @@ public enum ActionID: String, CaseIterable, Sendable {
     case lineStart = "terminal.lineStart"
     case lineEnd = "terminal.lineEnd"
     case deleteLine = "terminal.deleteLine"
+    case find = "terminal.find"
+    case findNext = "terminal.findNext"
+    case findPrevious = "terminal.findPrevious"
+    case useSelectionForFind = "terminal.useSelectionForFind"
     case about = "app.about"
     case checkForUpdates = "app.checkForUpdates"
     case openSettings = "app.openSettings"
@@ -84,6 +88,10 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .lineStart: "Move to Beginning of Line"
         case .lineEnd: "Move to End of Line"
         case .deleteLine: "Delete Line"
+        case .find: "Find…"
+        case .findNext: "Find Next"
+        case .findPrevious: "Find Previous"
+        case .useSelectionForFind: "Use Selection for Find"
         case .about: "About TTYrant"
         case .checkForUpdates: "Check for Updates…"
         case .openSettings: "Settings…"
@@ -130,6 +138,10 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .lineStart: "cmd+left"
         case .lineEnd: "cmd+right"
         case .deleteLine: "cmd+delete"
+        case .find: "cmd+f"
+        case .findNext: "cmd+g"
+        case .findPrevious: "cmd+shift+g"
+        case .useSelectionForFind: "cmd+e"
         case .about: nil
         case .checkForUpdates: nil
         case .openSettings: "cmd+,"
@@ -144,7 +156,7 @@ extension ActionID {
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .fetch]),
-        ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine]),
+        ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
@@ -154,6 +166,7 @@ extension ActionID {
 public enum BindingTarget: Equatable, Sendable {
     case action(ActionID)
     case sendText(String)
+    case runCommand(ShellCommand)
 }
 
 /// One entry of the user's file: a chord bound to something, or taken away.
@@ -166,7 +179,10 @@ public enum UserBinding: Equatable, Sendable {
 ///
 /// The file is a JSON object from chord to target:
 /// `"cmd+k": "terminal.clear"` runs an action, `"cmd+shift+l": {"send": "ls -la\n"}`
-/// types text into the focused pane, and `"cmd+w": null` removes a binding.
+/// types text into the focused pane, `"cmd+shift+o": {"run": "open ."}` runs a
+/// shell command in the background (`"in": "tab"`, `"splitRight"` or `"splitDown"`
+/// runs it in a new pane instead; see `ShellCommand`), and `"cmd+w": null` removes
+/// a binding.
 public struct Keybindings: Equatable, Sendable {
     public static let defaults: [KeyChord: ActionID] = {
         var defaults: [KeyChord: ActionID] = [:]
@@ -206,8 +222,16 @@ public struct Keybindings: Equatable, Sendable {
                 }
             } else if let dictionary = value as? [String: Any], let send = dictionary["send"] as? String {
                 userEntries[chord] = .bind(.sendText(send))
+            } else if let dictionary = value as? [String: Any], let run = dictionary["run"] as? String {
+                let placeName = dictionary["in"] as? String ?? ShellCommand.Place.background.rawValue
+                if let place = ShellCommand.Place(rawValue: placeName) {
+                    userEntries[chord] = .bind(.runCommand(ShellCommand(run, in: place)))
+                } else {
+                    let places = ShellCommand.Place.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
+                    problems.append("\"\(text)\": \"in\" is \"\(placeName)\"; expected one of \(places).")
+                }
             } else {
-                problems.append("\"\(text)\": expected an action name, {\"send\": \"text\"} or null.")
+                problems.append("\"\(text)\": expected an action name, {\"send\": \"text\"}, {\"run\": \"command\"} or null.")
             }
         }
     }
@@ -244,6 +268,15 @@ public struct Keybindings: Equatable, Sendable {
             .sorted { $0.chord.description < $1.chord.description }
     }
 
+    /// The chords that run a shell command, in a stable order.
+    public var commandBindings: [(chord: KeyChord, command: ShellCommand)] {
+        bindings
+            .compactMap { chord, target in
+                if case .runCommand(let command) = target { (chord, command) } else { nil }
+            }
+            .sorted { $0.chord.description < $1.chord.description }
+    }
+
     public func isDefault(_ action: ActionID) -> Bool {
         chords(for: action) == [action.defaultChord.flatMap(KeyChord.init)].compactMap { $0 }
     }
@@ -267,6 +300,11 @@ public struct Keybindings: Equatable, Sendable {
 
     public mutating func setSendText(_ text: String, for chord: KeyChord) {
         put(.sendText(text), at: chord)
+        rebuild()
+    }
+
+    public mutating func setCommand(_ command: ShellCommand, for chord: KeyChord) {
+        put(.runCommand(command), at: chord)
         rebuild()
     }
 
@@ -300,6 +338,10 @@ public struct Keybindings: Equatable, Sendable {
             case .unbind: object[chord.description] = NSNull()
             case .bind(.action(let action)): object[chord.description] = action.rawValue
             case .bind(.sendText(let text)): object[chord.description] = ["send": text]
+            case .bind(.runCommand(let command)):
+                var entry: [String: String] = ["run": command.command]
+                if command.place != .background { entry["in"] = command.place.rawValue }
+                object[chord.description] = entry
             }
         }
         let data = try? JSONSerialization.data(

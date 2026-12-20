@@ -332,9 +332,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
     }
 
-    func split(_ axis: SplitAxis) {
+    func split(_ axis: SplitAxis, startupCommand: String? = nil) {
         guard let tab = layout.selected else { return }
-        let new = makePane(directory: activePane?.currentDirectory)
+        let new = makePane(directory: activePane?.currentDirectory, startupCommand: startupCommand)
         layout.update(tab.id) { $0.splitActivePane(along: axis, adding: new) }
         refresh()
     }

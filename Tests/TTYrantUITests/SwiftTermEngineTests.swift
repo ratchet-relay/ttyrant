@@ -134,4 +134,33 @@ import TerminalEngine
         engine.requestOpenLink(source: view, link: directory.absoluteString, params: [:])
         #expect(sink.directories == [directory.path])
     }
+
+    /// The find bar shows, a match is selected, find next works with the bar's
+    /// field holding the keyboard, and the bar hides again.
+    @Test func findShowsTheBarSelectsAndHides() throws {
+        let engine = SwiftTermEngine()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = engine.view
+        engine.viewDidAttach()
+        window.makeFirstResponder(engine.view)
+        engine.feed(Array("hello world\r\nhello again\r\nagain and again\r\n".utf8)[...])
+        let terminal = try #require(engine.view as? TerminalView)
+
+        engine.performFind(.showFindInterface)
+        let bar = try #require(engine.view.subviews.compactMap { $0 as? any TerminalFindBar }.first)
+        #expect(!bar.isHidden)
+        // The bar has the keyboard now, which is why find actions skip the responder chain.
+        #expect((window.firstResponder as? NSView)?.isDescendant(of: engine.view) == true)
+        #expect(window.firstResponder !== engine.view)
+        bar.searchText = "again"
+        terminal.findBar(bar, findNext: true)
+        #expect(terminal.getSelection() == "again")
+
+        engine.performFind(.nextMatch)
+        #expect(terminal.getSelection() == "again")
+
+        engine.performFind(.hideFindInterface)
+        #expect(bar.isHidden)
+        #expect(window.firstResponder === engine.view)
+    }
 }

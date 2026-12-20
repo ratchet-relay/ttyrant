@@ -462,6 +462,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editAction({ $0.send(text: "\u{05}") }, otherwise: #selector(NSResponder.moveToEndOfLine(_:)))
         case .deleteLine:
             editAction({ $0.send(text: "\u{15}") }, otherwise: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+        case .find: finderAction(.showFindInterface)
+        case .findNext: finderAction(.nextMatch)
+        case .findPrevious: finderAction(.previousMatch)
+        case .useSelectionForFind: finderAction(.setSearchString)
         case .about: AboutPanel.show()
         case .checkForUpdates: Updater.shared.checkNow()
         case .openSettings: settings.show()
@@ -479,6 +483,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
         } else {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Find goes to the terminal with the keyboard, even when its find bar has it;
+    /// anything else (the query editor) gets it through the responder chain.
+    private func finderAction(_ action: NSTextFinder.Action) {
+        if let pane = activePane {
+            pane.engine.performFind(action)
+            return
+        }
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
+    }
+
+    /// Runs a keybinding's shell command where it says, from the active pane's directory.
+    private func run(_ command: ShellCommand) {
+        guard !command.command.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let controller = activeController
+        let directory = controller?.activePane?.currentDirectory
+        switch command.place {
+        case .tab: controller?.newTab(directory: directory, startupCommand: command.command)
+        case .splitRight: controller?.split(.horizontal, startupCommand: command.command)
+        case .splitDown: controller?.split(.vertical, startupCommand: command.command)
+        case .background:
+            let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+            Task.detached {
+                let outcome = command.runInBackground(shell: shell, directory: directory)
+                guard !outcome.succeeded else { return }
+                await MainActor.run { self.report(command, outcome) }
+            }
+        }
+    }
+
+    private func report(_ command: ShellCommand, _ outcome: ShellCommand.Outcome) {
+        let alert = NSAlert.ttyrant()
+        alert.messageText = "“\(command.command)” failed"
+        let status = outcome.status < 0 ? "It did not start." : "It ended with status \(outcome.status)."
+        alert.informativeText = outcome.errorTail.isEmpty ? status : status + "\n\n" + outcome.errorTail
+        if let window = NSApp.keyWindow ?? controllers.first?.window {
+            alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
         }
     }
 
@@ -501,6 +548,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .sendText(let text):
             guard let pane = activePane else { return false }
             pane.send(text: text)
+            return true
+        case .runCommand(let command):
+            run(command)
             return true
         case .action(let action):
             // The chord shown in the menu is left to the menu, when the menu
@@ -535,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .fetch, nil, .closePane]))
-        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .clear]))
+        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",

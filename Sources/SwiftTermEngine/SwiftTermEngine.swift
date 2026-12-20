@@ -35,6 +35,8 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         // relative path is one in the shell's directory, not the app's.
         terminalView.linkHighlightMode = .hoverWithModifier
         terminalView.resolvesLinksAgainstShellDirectory = true
+        // Find (cmd+F) uses SwiftTerm's own find bar; every match on screen is marked, not only the current one.
+        terminalView.highlightsAllSearchMatches = true
         // SwiftTerm keeps OSC 133 marks for itself; this is a copy for the app.
         // It arrives on SwiftTerm's own queue, in the order it was parsed.
         shellEvents = terminalView.observeOscEvents(codes: [133]) { [weak self] osc in
@@ -93,6 +95,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.pasteText(text)
     }
     public func selectAll() { terminalView.selectAll() }
+
+    public func performFind(_ action: NSTextFinder.Action) {
+        // SwiftTerm takes find actions as menu items carrying the action as their tag.
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        terminalView.performTextFinderAction(item)
+    }
 
     public func transcript(maxLines: Int) -> String? { terminalView.ttyrantTranscript(maxLines: maxLines) }
 
