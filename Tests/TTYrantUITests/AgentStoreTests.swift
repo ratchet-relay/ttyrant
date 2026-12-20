@@ -72,4 +72,28 @@ import TTYrantKit
         store.apply(end)
         #expect(store.git["pane-1"] == nil)
     }
+
+    @Test func aResumedSessionShowsItsModelAndContextWithoutAPrompt() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let transcript = scratch.appendingPathComponent("t.jsonl")
+        let reply = #"{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":8,"cache_read_input_tokens":49990}}}"#
+        try Data((reply + "\n").utf8).write(to: transcript)
+        // What Claude gives a SessionStart hook on resume: no model, no window.
+        let payload = """
+            {"hook_event_name":"SessionStart","source":"resume","session_id":"s1","cwd":"\(scratch.path)",
+             "transcript_path":"\(transcript.path)","context_tokens":50000}
+            """
+        let store = AgentStore()
+        var changes = 0
+        store.onChange = { changes += 1 }
+        store.apply(try #require(AgentEvent(paneID: "p", payload: Data(payload.utf8))))
+        for _ in 0..<100 where store.roster["p"]?.model == nil {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(store.roster["p"]?.model == "Opus 5.5")
+        #expect(store.roster["p"]?.contextPercent == 25)
+        #expect(changes >= 2)
+    }
 }

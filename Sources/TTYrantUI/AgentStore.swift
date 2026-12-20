@@ -29,10 +29,20 @@ struct AgentGit: Equatable, Sendable {
 @Observable
 final class AgentStore {
     private(set) var roster = AgentRoster()
+    /// Where the models' context windows are kept between runs.
+    @ObservationIgnored private let defaults: UserDefaults?
+    private static let windowsKey = "agentContextWindows"
+
+    /// `defaults` remembers each model's context window; none in tests.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
+    }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
     private(set) var git: [String: AgentGit] = [:]
     @ObservationIgnored private var gitAsked: [String: Date] = [:]
     @ObservationIgnored private var gitLoading: Set<String> = []
+    @ObservationIgnored private var usageAsked: [String: Date] = [:]
     @ObservationIgnored private var listener: AgentListener?
     /// The hooks waiting for an answer, by request id.
     @ObservationIgnored private var replies: [String: AgentReply] = [:]
@@ -63,6 +73,11 @@ final class AgentStore {
 
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
         if let id = event.requestID, let reply { replies[id] = reply }
+        if event.name == "SessionStart" {
+            ShellIntegration.standard.log(
+                "agent start pane=\(event.paneID) source=\(event.reason ?? "none") model=\(event.model ?? "none") "
+                    + "tokens=\(event.contextTokens.map(String.init) ?? "none")")
+        }
         change { roster in
             let called = roster[event.paneID]?.needsAttention ?? false
             roster.apply(event, at: date)
@@ -73,9 +88,28 @@ final class AgentStore {
                 onNeedsUser(agent)
             }
         }
-        // Git is asked at the ends of a turn, and now and then during one.
+        // Git and the transcript are asked at the ends of a turn, and now
+        // and then during one.
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
+        loadUsage(pane: event.paneID, now: ends, at: date)
         loadGit(pane: event.paneID, now: ends, at: date)
+    }
+
+    /// Reads the transcript for the model and how full the context is, which
+    /// the hooks do not say. By itself, not behind git: a large repository
+    /// takes git a while, and a resumed session has nothing else to show.
+    private func loadUsage(pane: String, now: Bool, at date: Date) {
+        guard let transcript = roster[pane]?.transcriptPath else { return }
+        if !now, let asked = usageAsked[pane], date.timeIntervalSince(asked) < 15 { return }
+        usageAsked[pane] = date
+        Task.detached(priority: .utility) { [weak self] in
+            guard let usage = TranscriptUsage(path: transcript) else { return }
+            await self?.loadedUsage(pane, usage)
+        }
+    }
+
+    private func loadedUsage(_ pane: String, _ usage: TranscriptUsage) {
+        change { $0.note(usage, paneID: pane) }
     }
 
     private func loadGit(pane: String, now: Bool, at date: Date) {
@@ -87,21 +121,16 @@ final class AgentStore {
         guard !gitLoading.contains(pane) else { return }
         gitAsked[pane] = date
         gitLoading.insert(pane)
-        // The transcript is read on the same beat: it says how full the
-        // context is, which the hooks do not.
-        let transcript = roster[pane]?.transcriptPath
         Task.detached(priority: .utility) { [weak self] in
             let loaded = GitStatus.load(directory: directory).map(AgentGit.init)
-            let usage = transcript.flatMap(TranscriptUsage.init(path:))
-            await self?.loadedGit(pane, loaded, usage)
+            await self?.loadedGit(pane, loaded)
         }
     }
 
-    private func loadedGit(_ pane: String, _ loaded: AgentGit?, _ usage: TranscriptUsage?) {
+    private func loadedGit(_ pane: String, _ loaded: AgentGit?) {
         gitLoading.remove(pane)
         guard roster[pane] != nil else { return }
         if git[pane] != loaded { git[pane] = loaded }
-        if let usage { change { $0.note(usage, paneID: pane) } }
     }
 
     /// Answers a permission request from outside its pane.
@@ -131,6 +160,9 @@ final class AgentStore {
         defer { dropAnsweredRequests() }
         guard changed != roster else { return }
         let calling = roster.needingAttention
+        if changed.knownWindows != roster.knownWindows {
+            defaults?.set(changed.knownWindows, forKey: Self.windowsKey)
+        }
         roster = changed
         for pane in git.keys where changed[pane] == nil {
             git[pane] = nil
@@ -147,7 +179,12 @@ final class AgentStore {
 
     /// The pane's shell is back at a prompt, so no Claude runs in it.
     func forget(pane: PaneID) {
-        change { $0.remove(paneID: pane.rawValue.uuidString) }
+        let name = pane.rawValue.uuidString
+        if let agent = roster[name] {
+            // Worth a line: an agent dropped while its Claude still runs is a bug.
+            ShellIntegration.standard.log("agent dropped pane=\(name) state=\(agent.state.rawValue)")
+        }
+        change { $0.remove(paneID: name) }
     }
 
     /// Drops the agents of panes that are gone.

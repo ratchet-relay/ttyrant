@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = KeybindingStore()
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
-    let agents = AgentStore()
+    let agents = AgentStore(defaults: .standard)
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore,
         openFile: { [weak self] url in self?.openInTextEditor(url) })

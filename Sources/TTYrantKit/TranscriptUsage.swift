@@ -16,6 +16,7 @@ public struct TranscriptUsage: Equatable, Sendable {
 
     /// The window to assume for a session whose hooks did not give one.
     public static let defaultWindow = 200_000
+    public static let largeWindow = 1_000_000
 
     public init(model: String?, tokens: Int) {
         self.model = model
@@ -52,7 +53,9 @@ public struct TranscriptUsage: Equatable, Sendable {
 
     /// The share of a window the tokens fill, in percent.
     public func percent(ofWindow window: Int?) -> Double {
-        let window = window.flatMap { $0 > 0 ? $0 : nil } ?? Self.defaultWindow
+        // More than the usual window holds means the larger one is in use.
+        let assumed = tokens > Self.defaultWindow ? Self.largeWindow : Self.defaultWindow
+        let window = window.flatMap { $0 > 0 ? $0 : nil } ?? assumed
         return min(100, Double(tokens) / Double(window) * 100)
     }
 }

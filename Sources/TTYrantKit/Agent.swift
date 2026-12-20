@@ -29,6 +29,8 @@ public struct AgentEvent: Equatable, Sendable {
     public var transcriptPath: String?
     /// How many tokens the model's context holds.
     public var contextWindow: Int?
+    /// How many the context holds now, which a resumed session's start says.
+    public var contextTokens: Int?
     /// Names a `PermissionRequest` whose hook waits for an answer. The
     /// listener gives it; Claude's JSON has nothing of the kind.
     public var requestID: String?
@@ -74,6 +76,7 @@ public struct AgentEvent: Equatable, Sendable {
             contextPercent = (window["used_percentage"] as? NSNumber)?.doubleValue
             contextWindow = (window["context_window_size"] as? NSNumber)?.intValue
         }
+        contextTokens = (json["context_tokens"] as? NSNumber)?.intValue
     }
 
     /// One line out of a tool's input.
@@ -201,6 +204,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
 /// Every pane's agent, kept up to date by the hook events.
 public struct AgentRoster: Equatable, Sendable {
     public private(set) var agents: [Agent] = []
+    /// The context window each model was last seen with, by the model's
+    /// name. A resumed session's start names neither; its transcript names
+    /// the model, and this then gives the window.
+    public var knownWindows: [String: Int] = [:]
 
     public init() {}
 
@@ -234,7 +241,8 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func note(_ usage: TranscriptUsage, paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         if let model = usage.model { agents[index].model = ModelName.display(model) }
-        agents[index].contextPercent = usage.percent(ofWindow: agents[index].contextWindow)
+        let window = agents[index].contextWindow ?? agents[index].model.flatMap { knownWindows[$0] }
+        agents[index].contextPercent = usage.percent(ofWindow: window)
     }
 
     /// Every request that still waits for an answer, by its id.
@@ -285,6 +293,11 @@ public struct AgentRoster: Equatable, Sendable {
         agent.contextPercent = event.contextPercent ?? agent.contextPercent
         agent.transcriptPath = event.transcriptPath ?? agent.transcriptPath
         agent.contextWindow = event.contextWindow ?? agent.contextWindow
+        if let model = event.model, let window = event.contextWindow { knownWindows[model] = window }
+        if event.contextPercent == nil, let tokens = event.contextTokens {
+            let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
+            agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+        }
 
         func enter(_ state: Agent.State) {
             if agent.state != state {
