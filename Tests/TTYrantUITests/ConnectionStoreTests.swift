@@ -48,7 +48,10 @@ private final class FakeConnection: DatabaseConnection, @unchecked Sendable {
     func reasonToStayOpen() async -> String? { ledger.reason }
     /// A table named after the database it is in.
     func catalog() async throws -> [CatalogNode] {
-        [CatalogNode(name: "public", kind: "schema", children: [CatalogNode(name: "t_\(database ?? "")", kind: "table")])]
+        [
+            CatalogNode(name: "public", kind: "schema", children: [CatalogNode(name: "t_\(database ?? "")", kind: "table")]),
+            CatalogNode(name: "sales", kind: "schema"),
+        ]
     }
     func close() async {
         if lock.withLock({ () -> Bool in defer { isOpen = false }; return isOpen }) { ledger.closed() }
@@ -208,24 +211,33 @@ private struct FakeDriver: DatabaseDriver {
     }
 
     /// A query run on a connection that was off turns it on and opens the
-    /// tab's database and schema, and reads that database's catalog.
-    @Test func aQueryRunOpensTheTreeToItsSchema() async {
+    /// tab's database and the schemas the query named; aliases and table
+    /// names written before a dot are not schemas. Naming none opens the
+    /// current schema.
+    @Test func aQueryRunOpensTheTreeToItsSchemas() async {
         let (store, _) = store(FakeDriver(hasDatabases: true))
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         let model = ConnectionsPanelModel(store: store)
-        model.reveal("s", database: "scratch", schema: "public")
-        #expect(model.expanded.isSuperset(of: ["s/scratch", "s/scratch/public"]))
+        model.reveal("s", database: "scratch", named: ["c", "sales"], current: "public")
+        #expect(model.expanded.contains("s/scratch"))
+        await until { model.expanded.contains("s/scratch/sales") }
+        #expect(!model.expanded.contains("s/scratch/public") && !model.expanded.contains("s/scratch/c"))
+        model.reveal("s", database: "app", named: ["c"], current: "public")
+        await until { model.expanded.contains("s/app/public") }
+        #expect(!model.expanded.contains("s/app/c"))
+        // Done once: a later read of the same database opens nothing again.
+        model.expanded.remove("s/app/public")
+        store.refresh("s")
         await settle(store, "s", database: "app")
-        guard case .connected = store.state("s") else {
-            Issue.record("not turned on: \(store.state("s"))")
-            return
-        }
-        // Connected by now: the database is read at once.
-        model.reveal("s", database: "scratch", schema: "public")
-        await settle(store, "s", database: "scratch")
-        #expect(tables(store, "s", "scratch") == ["t_scratch"])
-        model.reveal("gone", database: "x", schema: "y")
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(!model.expanded.contains("s/app/public"))
+        model.reveal("gone", database: "x", named: ["y"], current: nil)
         #expect(!model.expanded.contains("gone/x"))
+    }
+
+    private func until(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
     }
 
     /// The panel reads what it shows and lets every connection go.

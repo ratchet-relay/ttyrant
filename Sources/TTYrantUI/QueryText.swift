@@ -124,6 +124,74 @@ extension QueryText {
         return "\(quote.open)\(doubled)\(quote.close)"
     }
 
+    /// The names written before a dot, as in `sales.orders` or
+    /// `"Sales".orders.id`, in order and once each: the schemas a query
+    /// names, along with table names and aliases that qualify columns.
+    /// Strings and comments are skipped. Unquoted names are lowercased,
+    /// as `identifier` takes a lowercase name to need no quotes.
+    static func qualifiers(in sql: String, dialect: SQLDialect) -> [String] {
+        var units = Array(sql.utf16)
+        for token in SQLTokenizer.tokens(in: sql, dialect: dialect) where token.kind != .quotedIdentifier && token.kind != .keyword {
+            for index in token.range.location..<min(token.range.location + token.range.length, units.count) {
+                units[index] = 0x20
+            }
+        }
+        let text = Array(String(decoding: units, as: UTF16.self))
+        var index = 0
+        func isWordStart(_ c: Character) -> Bool { c == "_" || c.isLetter }
+        func isWord(_ c: Character) -> Bool { c == "_" || c == "$" || c.isLetter || c.isNumber }
+        func skipSpace() { while index < text.count, text[index].isWhitespace { index += 1 } }
+        /// A name at `index`, read past; nil, and nothing read, when there is none.
+        func name() -> String? {
+            guard index < text.count else { return nil }
+            if let quote = dialect.identifierQuotes.first(where: { $0.open == text[index] }) {
+                var read = ""
+                var at = index + 1
+                while at < text.count {
+                    if text[at] == quote.close {
+                        if at + 1 < text.count, text[at + 1] == quote.close {
+                            read.append(quote.close)
+                            at += 2
+                            continue
+                        }
+                        index = at + 1
+                        return read
+                    }
+                    read.append(text[at])
+                    at += 1
+                }
+                return nil
+            }
+            guard isWordStart(text[index]) else { return nil }
+            let start = index
+            while index < text.count, isWord(text[index]) { index += 1 }
+            return String(text[start..<index]).lowercased()
+        }
+        var found: [String] = []
+        while index < text.count {
+            guard var current = name() else {
+                // Inside a word that starts with a digit, or anything else: step over it.
+                index += 1
+                while index < text.count, isWord(text[index]), index > 0, isWord(text[index - 1]) { index += 1 }
+                continue
+            }
+            while true {
+                let before = index
+                skipSpace()
+                guard index < text.count, text[index] == "." else {
+                    index = before
+                    break
+                }
+                index += 1
+                skipSpace()
+                if !found.contains(current) { found.append(current) }
+                guard let next = name() else { break }
+                current = next
+            }
+        }
+        return found
+    }
+
     /// What opening a table from the schema tree puts in a new query tab.
     static func preview(schema: String?, table: String, in dialect: SQLDialect) -> String {
         let name = [schema, table].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")

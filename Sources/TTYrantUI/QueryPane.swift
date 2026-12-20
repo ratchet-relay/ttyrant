@@ -46,8 +46,9 @@ final class QueryPane: NSObject, Pane {
     var onDirectoryChange: (() -> Void)?
     var onClose: (() -> Void)?
     /// A run on a saved connection reached the database: the connection's
-    /// id, the database and the schema it ran in, when known.
-    var onRan: ((String, String?, String?) -> Void)?
+    /// id, the database, the names the SQL wrote before a dot, and the
+    /// schema unqualified names land in, when known.
+    var onRan: ((String, String?, [String], String?) -> Void)?
 
     private let padded = PaddedView()
     private let connectionField = NSTextField()
@@ -249,7 +250,7 @@ final class QueryPane: NSObject, Pane {
         }
         if let savedConnectionID {
             let schema = await connection.currentSchema()
-            onRan?(savedConnectionID, reportedDatabase ?? nil, schema)
+            onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
     }
 
