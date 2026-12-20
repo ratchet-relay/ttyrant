@@ -442,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .splitDown: activeController?.split(.vertical)
         case .openInFinder: activeController?.openActiveDirectoryInFinder()
         case .push: activeController?.push()
+        case .pull: activeController?.pull()
         case .fetch: activeController?.fetch()
         case .closePane:
             if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }) {
@@ -595,7 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .fetch, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .pull, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(

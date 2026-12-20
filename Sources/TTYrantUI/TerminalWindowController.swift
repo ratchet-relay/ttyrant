@@ -181,6 +181,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
         gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
+        gitModel.onPull = { [weak self] in self?.pull() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -897,6 +898,34 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let problem = Git.push(in: root, publishingTo: remote)
             await self?.pushed(problem)
         }
+    }
+
+    /// Fetches, then fast-forwards the branch of the repository on show to
+    /// its upstream, off the main thread. Never merges or rebases: what
+    /// stands in the way is shown in the Git panel.
+    func pull() {
+        guard !isHeldBySheet, !gitModel.isPulling else { return }
+        guard let status = git.status, status.branch != nil else {
+            Confirm.tell("Nothing to pull.", detail: git.status == nil ? "This is not a git repository." : "HEAD is not on a branch.")
+            return
+        }
+        guard status.upstream != nil else {
+            Confirm.tell("\(status.headName) has no upstream.", detail: "Publish it first, or set one with git branch --set-upstream-to.")
+            return
+        }
+        let root = status.root
+        gitModel.isPulling = true
+        gitModel.problem = nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let problem = Git.pull(in: root)
+            await self?.pulled(problem)
+        }
+    }
+
+    private func pulled(_ problem: String?) {
+        gitModel.isPulling = false
+        gitModel.problem = problem
+        git.refresh()
     }
 
     /// Asks where a branch with no upstream goes. Nil when the user cancels
