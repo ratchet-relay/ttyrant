@@ -114,7 +114,10 @@ struct AgentsPanelView: View {
 
 extension Agent {
     /// The state as the user reads it: a question is not a permission.
-    var stateLabel: String { state == .blocked && question != nil && approvals.isEmpty ? "Has a question" : state.label }
+    var stateLabel: String {
+        guard state == .blocked, question != nil, approvals.isEmpty else { return state.label }
+        return reviewsPlan ? "Plan ready for review" : "Has a question"
+    }
 }
 
 extension Agent.State {
@@ -123,7 +126,7 @@ extension Agent.State {
         case .idle: "Idle"
         case .working: "Working"
         case .blocked: "Needs permission"
-        case .done: "Waiting on you"
+        case .done: "Your turn"
         }
     }
 
@@ -132,9 +135,35 @@ extension Agent.State {
         case .idle: Color.ink(0.45)
         case .working: Color.hue(red: 0.36, green: 0.62, blue: 0.95)
         case .blocked: Color.hue(red: 0.93, green: 0.36, blue: 0.34)
-        case .done: Color.hue(red: 0.95, green: 0.68, blue: 0.26)
+        case .done: Color.hue(red: 0.42, green: 0.78, blue: 0.48)
         }
     }
+}
+
+/// An agent's state as a dot in its color. A working agent's dot fades in
+/// and out, unless motion is to be kept down: then it is steady.
+struct StateDot: View {
+    let state: Agent.State
+    let size: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if state == .working, !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                dot.opacity(LampIcon.pulse(at: context.date))
+            }
+        } else {
+            dot
+        }
+    }
+
+    private var dot: some View { Circle().fill(state.color).frame(width: size, height: size) }
+}
+
+extension Agent {
+    /// The color of a warning, such as a context due a /clear.
+    @MainActor static var warningColor: Color { Color.hue(red: 0.95, green: 0.68, blue: 0.26) }
 }
 
 enum AgentTime {
@@ -230,7 +259,7 @@ struct ClearBadge: View {
             .foregroundStyle(.black)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
-            .background(Capsule().fill(Agent.State.done.color))
+            .background(Capsule().fill(Agent.warningColor))
             .fixedSize()
             .help("The context is nearly full: a /clear is due")
     }
@@ -250,9 +279,7 @@ private struct AgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(agent.state.color)
-                    .frame(width: 8, height: 8)
+                StateDot(state: agent.state, size: 8)
                 Text(agent.title)
                     .fontWeight(.medium)
                     .lineLimit(1)
@@ -264,7 +291,7 @@ private struct AgentRow: View {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
-                        .foregroundStyle(isDueClear ? Agent.State.done.color : Color.ink(0.5))
+                        .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.5))
                         .help("Context used")
                 }
                 // Says which agent it is, and dances while it works.
@@ -323,11 +350,15 @@ private struct AgentRow: View {
                         : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
         // Outlined in the badge's color while the panel's badge counts it:
-        // waiting on the user and not looked at yet.
+        // red while blocked on the user, orange while a finished turn is
+        // unread.
         .overlay(
             RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(Color(nsColor: TabBarView.attentionColor), lineWidth: 1.5)
-                .opacity(agent.needsAttention ? 1 : 0)
+                .strokeBorder(
+                    Color(nsColor: (agent.attention ?? .unread).color),
+                    lineWidth: agent.attention == .blocked ? 1.5 : 1
+                )
+                .opacity(agent.attention == nil ? 0 : 1)
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

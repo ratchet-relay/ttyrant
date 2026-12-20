@@ -139,6 +139,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// The tool Claude asks the user a multiple-choice question with. It comes
     /// as a permission request, but the answer is a choice made in the pane.
     public static let questionTool = "AskUserQuestion"
+    /// The tool Claude ends plan mode with. It too comes as a permission
+    /// request, but the answer is one of several choices made in the pane,
+    /// and Claude does not take a hook's plain yes for it.
+    public static let planTool = "ExitPlanMode"
 
     /// A subagent that has started and not stopped.
     public struct Subagent: Equatable, Identifiable, Sendable {
@@ -202,6 +206,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// What Claude asks the user to choose, while it waits for the answer in
     /// its pane. Not a permission: nothing to allow or deny.
     public var question: String?
+    /// Its plan waits for the user's review in its pane: `question` says so.
+    public var reviewsPlan = false
     private var toolCount = 0
 
     mutating func note(tool event: AgentEvent, at date: Date) {
@@ -215,6 +221,13 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// Set when it comes to need the user (done, or blocked) and cleared when
     /// the user has looked at its pane or it is working again.
     public var needsAttention = false
+
+    /// How it calls for the user: blocked for as long as it waits on an
+    /// answer, seen or not; else unread while a finished turn is unseen.
+    public var attention: Attention? {
+        if state == .blocked { return .blocked }
+        return needsAttention ? .unread : nil
+    }
 
     public init(paneID: String, since: Date) {
         self.paneID = paneID
@@ -272,6 +285,13 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Why an agent calls for the user, the more urgent last: a blocked agent
+/// outranks a finished turn not yet looked at.
+public enum Attention: Comparable, Sendable {
+    case unread
+    case blocked
+}
+
 /// Every pane's agent, kept up to date by the hook events.
 public struct AgentRoster: Equatable, Sendable {
     public private(set) var agents: [Agent] = []
@@ -302,6 +322,11 @@ public struct AgentRoster: Equatable, Sendable {
 
     /// The panes whose agent needs the user and has not been looked at.
     public var needingAttention: Set<String> { Set(agents.filter(\.needsAttention).map(\.paneID)) }
+
+    /// Every pane whose agent calls for the user, and why.
+    public var attention: [String: Attention] {
+        Dictionary(agents.compactMap { agent in agent.attention.map { (agent.paneID, $0) } }, uniquingKeysWith: max)
+    }
 
     /// The agent `offset` places from a pane's in the list, around the ends.
     /// From a pane with no agent, forward lands on the first and back on the last.
@@ -411,6 +436,7 @@ public struct AgentRoster: Equatable, Sendable {
             agent.subagents = []
             agent.approvals = []
             agent.question = nil
+            agent.reviewsPlan = false
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.idle)
@@ -420,6 +446,7 @@ public struct AgentRoster: Equatable, Sendable {
             agent.denied = nil
             agent.approvals = []
             agent.question = nil
+            agent.reviewsPlan = false
             agent.toolName = nil
             agent.toolDetail = nil
             enter(.working)
@@ -449,7 +476,10 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.toolName = nil
                 agent.toolDetail = nil
             }
-            if event.toolName == Agent.questionTool { agent.question = nil }
+            if event.toolName == Agent.questionTool || event.toolName == Agent.planTool {
+                agent.question = nil
+                agent.reviewsPlan = false
+            }
             // The call ran, so its request was answered in the pane.
             if let asked = agent.approvals.firstIndex(where: {
                 $0.toolName == event.toolName && $0.toolDetail == event.toolDetail
@@ -463,6 +493,9 @@ public struct AgentRoster: Equatable, Sendable {
             agent.toolDetail = event.toolDetail
             if event.toolName == Agent.questionTool {
                 agent.question = event.toolDetail ?? "Claude has a question."
+            } else if event.toolName == Agent.planTool {
+                agent.question = "Review the plan in the pane."
+                agent.reviewsPlan = true
             } else if let id = event.requestID, let name = event.toolName {
                 agent.approvals.append(Agent.Approval(id: id, toolName: name, toolDetail: event.toolDetail))
             }
@@ -480,6 +513,7 @@ public struct AgentRoster: Equatable, Sendable {
             guard event.subagentID == nil else { break }
             agent.approvals = []
             agent.question = nil
+            agent.reviewsPlan = false
             agent.toolName = nil
             agent.toolDetail = nil
             agent.lastMessage = event.lastMessage ?? agent.lastMessage

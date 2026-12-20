@@ -71,6 +71,47 @@ import Testing
         #expect(roster["pane-1"]?.since == start + 20)
     }
 
+    @Test func aBlockedAgentCallsUntilAnsweredAndOutranksAnUnreadOne() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#, pane: "done"))
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#, pane: "done"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#, pane: "stuck"))
+        roster.apply(
+            try event(
+                #"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+                pane: "stuck"))
+        #expect(roster.attention == ["done": .unread, "stuck": .blocked])
+        #expect(roster.attention.values.max() == .blocked)
+
+        // Looked at: the finished turn is read, the blocked one still calls.
+        roster.markSeen(paneID: "done")
+        roster.markSeen(paneID: "stuck")
+        #expect(roster.attention == ["stuck": .blocked])
+
+        // Answered in the pane: it works again and calls no more.
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#, pane: "stuck"))
+        #expect(roster.attention.isEmpty)
+    }
+
+    @Test func aPlanWaitsForReviewInThePaneWithNothingToApprove() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"plan it"}"#))
+        var request = try event(
+            #"{"hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{"plan":"Do it."}}"#)
+        request.requestID = "r1"
+        roster.apply(request)
+        #expect(roster["pane-1"]?.state == .blocked)
+        #expect(roster["pane-1"]?.reviewsPlan == true)
+        #expect(roster["pane-1"]?.approvals.isEmpty == true)
+        #expect(roster.approvals.isEmpty)
+
+        // Approved in the pane: the plan's call ran.
+        roster.apply(try event(#"{"hook_event_name":"PostToolUse","tool_name":"ExitPlanMode"}"#))
+        #expect(roster["pane-1"]?.state == .working)
+        #expect(roster["pane-1"]?.reviewsPlan == false)
+        #expect(roster["pane-1"]?.question == nil)
+    }
+
     @Test func aPermissionRequestBlocksUntilTheSessionMovesOn() throws {
         var roster = AgentRoster()
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit"}"#))

@@ -885,9 +885,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func updateTitles() {
-        let calling = app?.agents.roster.needingAttention ?? []
+        let attention = app?.agents.roster.attention ?? [:]
         tabBar.update(items: tabItems(), selected: layout.selectedTab)
-        area.setBadge(calling.count, panel: Self.agentsPanel)
+        area.setBadge(
+            attention.count, color: (attention.values.max() ?? .unread).color, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
         // Which pane types go to is marked only where there is a choice.
         if let tab = layout.selected {
@@ -899,24 +900,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func tabItems() -> [TabBarItem] {
         let roster = app?.agents.roster
-        let calling = roster?.needingAttention ?? []
-        func calls(_ tab: Tab) -> Bool { tab.panes.contains { calling.contains($0.rawValue.uuidString) } }
+        let attention = roster?.attention ?? [:]
+        func calls(_ tab: Tab) -> Attention? { tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max() }
         func kind(_ tab: Tab) -> TabBarItem.Kind {
             if roster?[tab.activePane.rawValue.uuidString] != nil { return .agent }
             return panes[tab.activePane] is QueryPane ? .query : .terminal
         }
         return layout.tabs.map {
             TabBarItem(
-                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind($0), needsAttention: calls($0))
+                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind($0), attention: calls($0))
         }
     }
 
     private func updateWorkspaces() {
-        let calling = app?.agents.roster.needingAttention ?? []
+        let attention = app?.agents.roster.attention ?? [:]
         let items = layout.workspaces.map {
             WorkspacesPanelModel.Item(
                 id: $0.id, title: $0.title, tabCount: $0.tabs.count,
-                needsAttention: $0.tabs.contains { $0.panes.contains { calling.contains($0.rawValue.uuidString) } })
+                attention: $0.tabs.flatMap(\.panes).compactMap { attention[$0.rawValue.uuidString] }.max())
         }
         if workspacesModel.items != items { workspacesModel.items = items }
         if workspacesModel.selected != layout.selectedWorkspace { workspacesModel.selected = layout.selectedWorkspace }

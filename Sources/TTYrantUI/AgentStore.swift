@@ -188,7 +188,7 @@ final class AgentStore {
         body(&changed)
         defer { dropAnsweredRequests() }
         guard changed != roster else { return }
-        let calling = roster.needingAttention
+        let calling = roster.attention
         if changed.knownWindows != roster.knownWindows {
             defaults?.set(changed.knownWindows, forKey: Self.windowsKey)
         }
@@ -198,7 +198,7 @@ final class AgentStore {
             gitAsked[pane] = nil
             pullAsked[pane] = nil
         }
-        if changed.needingAttention != calling { onAttentionChange() }
+        if changed.attention != calling { onAttentionChange() }
         onChange()
     }
 
