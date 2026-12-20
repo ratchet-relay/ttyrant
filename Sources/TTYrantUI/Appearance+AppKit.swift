@@ -19,7 +19,7 @@ extension Appearance {
     /// is not installed.
     /// The terminal's background, which the window's islands share.
     var backgroundColor: NSColor {
-        NSColor(hex: background ?? Appearance.defaultBackground) ?? .black
+        NSColor(hex: backgroundHex) ?? .black
     }
 
     var appFont: NSFont {

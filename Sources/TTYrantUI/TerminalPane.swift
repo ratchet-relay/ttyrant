@@ -114,13 +114,13 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
         func color(_ hex: String) -> NSColor { NSColor(hex: hex) ?? .gray }
         // The terminal paints its own default background, see-through when
         // asked; its text, and cells a program colors, stay solid.
-        let background = color(appearance.background ?? Appearance.defaultBackground)
+        let background = color(appearance.backgroundHex)
             .withAlphaComponent(appearance.backgroundOpacity)
         engine.setColors(
-            foreground: color(appearance.foreground ?? Appearance.defaultForeground),
+            foreground: color(appearance.textHex),
             background: background,
-            cursor: appearance.cursor.flatMap(NSColor.init(hex:)),
-            palette: (appearance.palette ?? Appearance.defaultPalette).map(color))
+            cursor: appearance.cursorHex.flatMap(NSColor.init(hex:)),
+            palette: appearance.ansiHexes.map(color))
         engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
         engine.setCopiesOnSelect(appearance.copyOnSelect)

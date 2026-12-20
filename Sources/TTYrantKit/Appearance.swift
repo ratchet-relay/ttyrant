@@ -6,7 +6,7 @@ import Foundation
 /// terminals), and a nil color is the default one below.
 ///
 /// The file is JSON:
-/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"theme": "nord", "foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -14,14 +14,6 @@ public struct Appearance: Equatable, Sendable {
     public static let defaultAppFontSize = 13.0
     /// Kept to what the tab bar and the status bar have room for.
     public static let appFontSizeRange = 10.0...16.0
-    public static let defaultForeground = "#d2d4da"
-    public static let defaultBackground = "#17191d"
-    /// The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan
-    /// and white, then the bright eight. Soft, to sit on the background above.
-    public static let defaultPalette = [
-        "#33373f", "#cf9a9a", "#9bc59d", "#cfc692", "#94aacf", "#bd9fcc", "#8cbdc3", "#d2d4da",
-        "#555b66", "#deb0b0", "#b0d6b2", "#ddd5a8", "#abbede", "#ceb5da", "#a5d0d5", "#eceef2",
-    ]
 
     /// The font of the app's own text.
     public var appFontFamily: String?
@@ -43,7 +35,9 @@ public struct Appearance: Equatable, Sendable {
     /// for its own cursor; this is what it gets otherwise.
     public var cursorBlinks = true
     public var cursorShape = CursorShape.block
-    /// Colors as `#rrggbb`.
+    /// The theme the file names (`Theme.id`); nil is the standard one.
+    public var themeID: String?
+    /// Colors as `#rrggbb`, each one the file's own in place of the theme's.
     public var foreground: String?
     public var background: String?
     public var cursor: String?
@@ -57,6 +51,29 @@ public struct Appearance: Equatable, Sendable {
     public var isTranslucent: Bool { backgroundOpacity < 1 }
     /// The 16 ANSI colors, when the file gives its own.
     public var palette: [String]?
+
+    /// The theme in use.
+    public var theme: Theme { themeID.flatMap(Theme.named) ?? .standard }
+    /// The colors a terminal is drawn in: the file's own, else the theme's.
+    public var textHex: String { foreground ?? theme.foreground }
+    public var backgroundHex: String { background ?? theme.background }
+    /// Nil leaves the cursor in the terminal's own color.
+    public var cursorHex: String? { cursor ?? theme.cursor }
+    public var ansiHexes: [String] { palette ?? theme.palette }
+    /// True when the file has a color of its own on top of the theme.
+    public var overridesThemeColors: Bool {
+        foreground != nil || background != nil || cursor != nil || palette != nil
+    }
+
+    /// Switches to a theme and shows all of it: colors the file had of its
+    /// own are dropped.
+    public mutating func use(_ theme: Theme) {
+        themeID = theme == .standard ? nil : theme.id
+        foreground = nil
+        background = nil
+        cursor = nil
+        palette = nil
+    }
     /// Entries of the file that were skipped, in plain words.
     public private(set) var problems: [String] = []
 
@@ -109,6 +126,14 @@ public struct Appearance: Equatable, Sendable {
             }
         }
         if let colors = object["colors"] as? [String: Any] {
+            if let theme = colors["theme"] {
+                if let known = (theme as? String).flatMap(Theme.named) {
+                    themeID = known == .standard ? nil : known.id
+                } else {
+                    let names = Theme.all.map { "\"\($0.id)\"" }.joined(separator: ", ")
+                    problems.append("colors.theme must be one of \(names).")
+                }
+            }
             foreground = color("foreground", in: colors)
             background = color("background", in: colors)
             cursor = color("cursor", in: colors)
@@ -163,6 +188,7 @@ public struct Appearance: Equatable, Sendable {
         font["family"] = fontFamily
         if boldFont { font["bold"] = true }
         var colors: [String: Any] = [:]
+        colors["theme"] = themeID
         colors["foreground"] = foreground
         colors["background"] = background
         colors["cursor"] = cursor

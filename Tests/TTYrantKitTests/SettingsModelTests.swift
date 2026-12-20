@@ -164,16 +164,62 @@ import Testing
         var appearance = Appearance()
         #expect(!appearance.boldFont)
         #expect(appearance.palette == nil)
-        #expect(Appearance.defaultPalette.count == 16)
-        #expect(Appearance.defaultPalette.allSatisfy { RGB(hex: $0) != nil })
 
         appearance.boldFont = true
-        appearance.palette = Appearance.defaultPalette.reversed()
+        appearance.palette = Theme.standard.palette.reversed()
         #expect(Appearance(json: appearance.encoded()) == appearance)
 
         let short = Appearance(json: Data(##"{"colors": {"ansi": ["#000000"]}}"##.utf8))
         #expect(short.palette == nil)
         #expect(short.problems.count == 1)
+    }
+
+    @Test func everyThemeIsWholeAndNamedOnce() {
+        #expect(Set(Theme.all.map(\.id)).count == Theme.all.count)
+        #expect(Set(Theme.all.map(\.name)).count == Theme.all.count)
+        for theme in Theme.all {
+            let colors = [theme.foreground, theme.background] + theme.palette + (theme.cursor.map { [$0] } ?? [])
+            #expect(theme.palette.count == 16, "\(theme.id)")
+            // Written as the file would write them, so equal colors compare equal.
+            #expect(colors.allSatisfy { RGB(hex: $0)?.hex == $0 }, "\(theme.id)")
+        }
+    }
+
+    @Test func theFileNamesAThemeAndItsOwnColorsWinOverIt() {
+        let plain = Appearance()
+        #expect(plain.theme == .standard)
+        #expect(plain.textHex == Theme.standard.foreground)
+        #expect(plain.ansiHexes == Theme.standard.palette)
+        #expect(plain.cursorHex == nil)
+
+        let nord = Appearance(json: Data(##"{"colors": {"theme": "nord", "foreground": "#ffffff"}}"##.utf8))
+        #expect(nord.problems.isEmpty)
+        #expect(nord.theme.id == "nord")
+        #expect(nord.textHex == "#ffffff")
+        #expect(nord.backgroundHex == "#2e3440")
+        #expect(nord.ansiHexes == Theme.named("nord")?.palette)
+        #expect(nord.overridesThemeColors)
+        #expect(Appearance(json: nord.encoded()) == nord)
+
+        let unknown = Appearance(json: Data(##"{"colors": {"theme": "beige"}}"##.utf8))
+        #expect(unknown.theme == .standard)
+        #expect(unknown.problems.count == 1)
+    }
+
+    @Test func pickingAThemeDropsTheColorsTheFileHadOfItsOwn() {
+        var appearance = Appearance(json: Data(##"{"colors": {"foreground": "#ffffff", "cursor": "#ff9f0a", "backgroundOpacity": 0.8}, "font": {"size": 14}}"##.utf8))
+        appearance.use(Theme.named("solarized-dark")!)
+        #expect(appearance.textHex == "#839496")
+        #expect(appearance.cursorHex == "#93a1a1")
+        #expect(!appearance.overridesThemeColors)
+        // The rest of the look is not the theme's to change.
+        #expect(appearance.backgroundOpacity == 0.8)
+        #expect(appearance.fontSize == 14)
+
+        // The standard theme is the absence of a name, so the file stays bare.
+        appearance.use(.standard)
+        #expect(appearance.themeID == nil)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("theme"))
     }
 
     @Test func copyingOnSelectIsOffUnlessTheFileSaysOtherwise() {

@@ -124,9 +124,6 @@ struct AppearancePane: View {
     let store: AppearanceStore
     let openFile: (URL) -> Void
 
-    private static let defaultForeground = NSColor(hex: Appearance.defaultForeground) ?? .textColor
-    private static let defaultBackground = NSColor(hex: Appearance.defaultBackground) ?? .textBackgroundColor
-
     private var appearance: Appearance { store.appearance }
 
     private var bold: Binding<Bool> {
@@ -163,17 +160,52 @@ struct AppearancePane: View {
         Binding(get: { appearance.backgroundBlur }, set: { blurs in store.edit { $0.backgroundBlur = blurs } })
     }
 
-    private func nsColor(_ path: KeyPath<Appearance, String?>, _ fallback: NSColor) -> NSColor {
-        appearance[keyPath: path].flatMap(NSColor.init(hex:)) ?? fallback
+    private var theme: Binding<String> {
+        Binding(
+            get: { appearance.theme.id },
+            set: { id in
+                guard let theme = Theme.named(id) else { return }
+                store.edit { $0.use(theme) }
+            })
     }
 
-    private func color(_ path: WritableKeyPath<Appearance, String?>, _ fallback: NSColor) -> Binding<Color> {
+    private func swiftColor(_ hex: String?, else fallback: NSColor = .gray) -> Color {
+        Color(nsColor: hex.flatMap(NSColor.init(hex:)) ?? fallback)
+    }
+
+    /// A color well showing `shown`, the color in use, and writing what is
+    /// picked to the file's own color at `path`.
+    private func color(
+        _ path: WritableKeyPath<Appearance, String?>, shown: String?, else fallback: NSColor = .gray
+    ) -> Binding<Color> {
         Binding(
-            get: { Color(nsColor: nsColor(path, fallback)) },
+            get: { swiftColor(shown, else: fallback) },
             set: { picked in
-                guard let hex = NSColor(picked).hex else { return }
+                // The well reports its color back as it opens; that is not a choice.
+                guard let hex = NSColor(picked).hex, hex != shown else { return }
                 store.edit { $0[keyPath: path] = hex }
             })
+    }
+
+    /// The 16 ANSI colors in two rows: the normal eight over the bright eight.
+    private var paletteSwatches: some View {
+        let colors = appearance.ansiHexes
+        return VStack(spacing: 3) {
+            ForEach(0..<2, id: \.self) { row in
+                HStack(spacing: 3) {
+                    ForEach(0..<8, id: \.self) { column in
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(swiftColor(colors[row * 8 + column]))
+                            // A theme's black is often its background.
+                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.white.opacity(0.12)))
+                            .frame(height: 16)
+                    }
+                }
+            }
+        }
+        .padding(6)
+        .background(swiftColor(appearance.backgroundHex), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel("The theme's 16 colors")
     }
 
     var body: some View {
@@ -183,13 +215,11 @@ struct AppearancePane: View {
             Section {
                 Text("ttyrant ~ % echo \"The quick brown fox\"")
                     .font(Font(appearance.font))
-                    .foregroundStyle(Color(nsColor: nsColor(\.foreground, Self.defaultForeground)))
+                    .foregroundStyle(swiftColor(appearance.textHex))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(
-                        Color(nsColor: nsColor(\.background, Self.defaultBackground)),
-                        in: RoundedRectangle(cornerRadius: 6))
+                    .background(swiftColor(appearance.backgroundHex), in: RoundedRectangle(cornerRadius: 6))
             }
 
             Section("Font") {
@@ -222,9 +252,26 @@ struct AppearancePane: View {
                 Text("Selecting text in the terminal replaces what is on the clipboard.")
             }
 
-            Section("Colors") {
-                ColorPicker("Text", selection: color(\.foreground, Self.defaultForeground), supportsOpacity: false)
-                ColorPicker("Background", selection: color(\.background, Self.defaultBackground), supportsOpacity: false)
+            Section {
+                Picker("Theme", selection: theme) {
+                    ForEach(Theme.all) { theme in
+                        Text(theme.name).tag(theme.id)
+                    }
+                }
+                paletteSwatches
+                ColorPicker("Text", selection: color(\.foreground, shown: appearance.textHex), supportsOpacity: false)
+                ColorPicker(
+                    "Background", selection: color(\.background, shown: appearance.backgroundHex),
+                    supportsOpacity: false)
+                if appearance.overridesThemeColors {
+                    LabeledContent("Some colors are your own, not the theme's") {
+                        Button("Use the Theme's") { store.edit { $0.use($0.theme) } }
+                    }
+                }
+            } header: {
+                Text("Colors")
+            } footer: {
+                Text("Picking a theme replaces the text, background and cursor colors with its own.")
             }
 
             Section {
@@ -256,7 +303,9 @@ struct AppearancePane: View {
                     Text("Solid").tag(false)
                 }
                 .pickerStyle(.segmented)
-                ColorPicker("Color", selection: color(\.cursor, .selectedControlColor), supportsOpacity: false)
+                ColorPicker(
+                    "Color", selection: color(\.cursor, shown: appearance.cursorHex, else: .selectedControlColor),
+                    supportsOpacity: false)
             } header: {
                 Text("Cursor")
             } footer: {
