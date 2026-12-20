@@ -8,7 +8,13 @@ import TTYrantKit
 /// terminal.
 @MainActor
 final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabBarDelegate {
-    private(set) var layout = WindowLayout()
+    private(set) var layout = WindowLayout() {
+        didSet {
+            if layout.panes != oldValue.panes { app?.panesMoved() }
+        }
+    }
+    /// This window's panes in order, by the names agents know them by.
+    var paneNames: [String] { layout.panes.map(\.rawValue.uuidString) }
     private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
     let tabBar = TabBarView(frame: .zero)

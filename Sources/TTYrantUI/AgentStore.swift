@@ -80,6 +80,11 @@ final class AgentStore {
         }
     }
 
+    /// Every window's panes in order; the agents follow it.
+    func setPaneOrder(_ order: [String]) {
+        change { $0.paneOrder = order }
+    }
+
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
         if let id = event.requestID, let reply { replies[id] = reply }
         if event.name == "SessionStart" {
