@@ -69,12 +69,18 @@ public protocol DatabaseConnection: Sendable {
     /// What the database holds, for the schema browser.
     func catalog() async throws -> [CatalogNode]
 
+    /// Why closing the connection now would lose something, in a few words
+    /// (`in a transaction`, `holds temporary tables`), or nil when a new
+    /// connection would serve as well.
+    func reasonToStayOpen() async -> String?
+
     func close() async
 }
 
 extension DatabaseConnection {
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
+    public func reasonToStayOpen() async -> String? { nil }
 }
 
 /// One part of what a connection is made of.

@@ -215,7 +215,7 @@ private struct ConnectionRow: View {
             if driver != nil {
                 Button("New Query Tab") { model.onOpenQuery(connection.id, nil) }
                 Divider()
-                if state == .disconnected {
+                if state == .disconnected, !model.store.isLive(connection.id) {
                     Button("Connect") { model.connect(connection.id) }
                 } else {
                     Button("Refresh") { model.store.refresh(connection.id) }
@@ -234,12 +234,14 @@ private struct ConnectionRow: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    /// On while the panel shows what it read, or a query tab is connected.
     private var lamp: Lamp {
+        let tabs = model.store.isLive(connection.id)
         switch state {
-        case .connected: .on
-        case .connecting: .busy
-        case .failed: .failed
-        case .disconnected: .off
+        case .connected: return .on
+        case .connecting: return .busy
+        case .failed: return tabs ? .on : .failed
+        case .disconnected: return tabs ? .on : .off
         }
     }
 
@@ -309,7 +311,7 @@ private struct DatabaseRow: View {
         case .loaded?: .on
         case .failed?: .failed
         case .loading?: .busy
-        case nil: .off
+        case nil: model.store.isLive(connection, database: database) ? .on : .off
         }
     }
 

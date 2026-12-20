@@ -215,6 +215,31 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         return schemas
     }
 
+    func reasonToStayOpen() async -> String? {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.reasonToStayOpenBlocking()) }
+        }
+    }
+
+    /// A transaction, or what the session was told or given: `SET` values
+    /// (not the ones the connection itself set, which are `client`) and
+    /// temporary tables. A new connection would have none of them.
+    private func reasonToStayOpenBlocking() -> String? {
+        guard let connection else { return nil }
+        switch PQtransactionStatus(connection) {
+        case PQTRANS_INTRANS, PQTRANS_INERROR, PQTRANS_ACTIVE: return "in a transaction"
+        default: break
+        }
+        let sql = """
+            select exists (select 1 from pg_catalog.pg_settings where source = 'session'),
+                   exists (select 1 from pg_catalog.pg_class where relnamespace = pg_catalog.pg_my_temp_schema())
+            """
+        guard let row = (try? runBlocking(sql, rowLimit: 1))?.first?.rows.first, row.count == 2 else { return nil }
+        if row[1] == "t" { return "holds temporary tables" }
+        if row[0] == "t" { return "has settings made with SET" }
+        return nil
+    }
+
     func databases() async throws -> [String] {
         let sql = "select datname from pg_catalog.pg_database where datallowconn and not datistemplate order by datname"
         return try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }

@@ -23,6 +23,11 @@ public struct Appearance: Equatable, Sendable {
     public var agentClearPercent = Appearance.defaultAgentClearPercent
     public static let defaultAgentClearPercent = 80.0
     public static let agentClearPercentRange = 50.0...95.0
+    /// Minutes a query tab's database connection may sit unused before it is
+    /// closed, to spare the server. Zero keeps it open.
+    public var databaseIdleMinutes = Appearance.defaultDatabaseIdleMinutes
+    public static let defaultDatabaseIdleMinutes = 5.0
+    public static let databaseIdleMinutesRange = 1.0...1440.0
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -114,6 +119,13 @@ public struct Appearance: Equatable, Sendable {
                 problems.append("agents.clearAt must be 0, or between 50 and 95.")
             }
         }
+        if let database = object["database"] as? [String: Any], let minutes = database["idleMinutes"] as? Double {
+            if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
+                databaseIdleMinutes = minutes
+            } else {
+                problems.append("database.idleMinutes must be 0, or between 1 and 1440.")
+            }
+        }
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
             copyOnSelect = copy
         }
@@ -203,6 +215,7 @@ public struct Appearance: Equatable, Sendable {
         copy.appFontFamily = appFontFamily
         copy.appFontSize = appFontSize
         copy.agentClearPercent = agentClearPercent
+        copy.databaseIdleMinutes = databaseIdleMinutes
         copy.problems = problems
         return copy
     }
@@ -225,6 +238,9 @@ public struct Appearance: Equatable, Sendable {
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
         if agentClearPercent != Self.defaultAgentClearPercent { object["agents"] = ["clearAt": agentClearPercent] }
+        if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes {
+            object["database"] = ["idleMinutes": databaseIdleMinutes]
+        }
         if copyOnSelect { object["selection"] = ["copy": true] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }

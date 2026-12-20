@@ -4,6 +4,16 @@ import Observation
 import Security
 import TTYrantKit
 
+/// A query tab on a saved connection, as the store sees it.
+@MainActor
+protocol SavedConnectionUser: AnyObject {
+    var savedConnectionID: String? { get }
+    /// The database its connection is on, while it has one.
+    var connectedDatabase: String? { get }
+    /// Closes its connection; the next run connects again.
+    func letGoOfConnection()
+}
+
 /// Where secrets are kept, by account name. The app uses the Keychain;
 /// tests use a dictionary.
 protocol SecretStore: AnyObject {
@@ -91,12 +101,18 @@ final class ConnectionStore {
     @ObservationIgnored private let secrets: SecretStore
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private var file: WatchedFile?
-    @ObservationIgnored private var open: [String: any DatabaseConnection] = [:]
-    /// Connections to a server's other databases, by connection id, then database.
-    @ObservationIgnored private var others: [String: [String: any DatabaseConnection]] = [:]
     /// Bumped by every connect and disconnect, so a connect that finishes
     /// after the user gave up on it is closed and not shown.
     @ObservationIgnored private var attempts: [String: Int] = [:]
+
+    /// Open query-tab connections, by saved connection id, then database
+    /// (`onlyDatabase` for a driver without databases): what lights a
+    /// connection or a database the panel has not turned on.
+    private(set) var live: [String: [String: Int]] = [:]
+    /// The tabs that run on saved connections, to tell them to let go.
+    @ObservationIgnored private let users = NSHashTable<AnyObject>.weakObjects()
+    /// How long a tab's connection may sit unused; nil keeps it.
+    var idleTimeout: Duration? = .seconds(Appearance.defaultDatabaseIdleMinutes * 60)
 
     /// `fileURL` nil keeps everything in memory, for tests.
     init(registry: DriverRegistry = Drivers.registry, secrets: SecretStore = KeychainSecrets(), fileURL: URL? = fileURL) {
@@ -178,20 +194,31 @@ final class ConnectionStore {
     }
 
     // MARK: Browsing
+    //
+    // The panel holds no connection: it connects, reads what it shows and
+    // closes. A connection or database stays "on" for as long as the panel
+    // shows what it read, or a query tab is connected to it.
 
     func catalog(_ id: String, database: String?) -> Catalog? {
         catalogs[id]?[database ?? Self.onlyDatabase]
     }
 
-    /// Connects, finds the server's databases, and reads the catalog of the
-    /// one it is on. Connecting again starts over.
+    /// A query tab is connected to it.
+    func isLive(_ id: String, database: String? = nil) -> Bool {
+        guard let databases = live[id] else { return false }
+        guard let database else { return databases.values.contains { $0 > 0 } }
+        return (databases[database] ?? 0) > 0
+    }
+
+    /// Finds the server's databases and reads the catalog of the one it
+    /// lands on, then lets the connection go. Connecting again starts over.
     func connect(_ id: String) {
         guard let connection = saved.connection(id), let driver = driver(of: connection),
             let settings = settings(for: id)
         else { return }
-        closeOpen(id)
         let attempt = (attempts[id] ?? 0) + 1
         attempts[id] = attempt
+        catalogs[id] = nil
         states[id] = .connecting
         Task { [weak self] in
             do {
@@ -200,11 +227,20 @@ final class ConnectionStore {
                 let databases: [String]? =
                     driver.databaseField == nil
                     ? nil : ((try? await opened.databases()) ?? [opened.database].compactMap { $0 })
-                guard let self, self.attempts[id] == attempt else { return await opened.close() }
-                self.open[id] = opened
                 let current = driver.databaseField == nil ? nil : opened.database
+                let key = current ?? Self.onlyDatabase
+                guard let self, self.attempts[id] == attempt else { return await opened.close() }
                 self.states[id] = .connected(summary: opened.summary, databases: databases, current: current)
-                self.loadCatalog(id, database: current)
+                self.catalogs[id, default: [:]][key] = .loading
+                let catalog: Catalog
+                do {
+                    catalog = .loaded(try await opened.catalog())
+                } catch {
+                    catalog = .failed(Self.describe(error))
+                }
+                await opened.close()
+                guard self.attempts[id] == attempt, self.catalogs[id]?[key] == .loading else { return }
+                self.catalogs[id, default: [:]][key] = catalog
             } catch {
                 guard let self, self.attempts[id] == attempt else { return }
                 self.states[id] = .failed(Self.describe(error))
@@ -212,39 +248,28 @@ final class ConnectionStore {
         }
     }
 
-    /// Reads a database's catalog, unless it is read or being read. For a
-    /// database other than the one connected to, it opens a connection of
-    /// its own.
+    /// Reads a database's catalog on a connection of its own, then closes
+    /// it, unless it is read or being read.
     func loadCatalog(_ id: String, database: String?) {
-        guard case .connected(_, _, let current) = state(id), let main = open[id] else { return }
+        guard case .connected = state(id), let connection = saved.connection(id),
+            let driver = driver(of: connection), var settings = settings(for: id)
+        else { return }
         let key = database ?? Self.onlyDatabase
         // A failed one is tried again; one read or being read is left alone.
         if let known = catalogs[id]?[key] {
             if case .failed = known {} else { return }
         }
+        if let field = driver.databaseField, let database { settings[field] = database }
         catalogs[id, default: [:]][key] = .loading
         let attempt = attempts[id] ?? 0
-        let isMain = database == nil || database == current
-        let existing = isMain ? main : others[id]?[key]
-        let driver = saved.connection(id).flatMap { self.driver(of: $0) }
-        var settings = settings(for: id)
-        if let field = driver?.databaseField, let database { settings?[field] = database }
         // Still wanted: not disconnected, and the database not closed since.
         let wanted = { @MainActor [weak self] in
             self?.attempts[id] == attempt && self?.catalogs[id]?[key] == .loading
         }
         Task { [weak self] in
             do {
-                let connection: any DatabaseConnection
-                if let existing {
-                    connection = existing
-                } else {
-                    guard let driver, let settings else { return }
-                    connection = try await driver.connect(settings)
-                    guard let self, wanted() else { return await connection.close() }
-                    self.others[id, default: [:]][key] = connection
-                }
-                let catalog = try await connection.catalog()
+                let opened = try await driver.connect(settings)
+                let catalog = try await Self.readCatalog(opened)
                 guard let self, wanted() else { return }
                 self.catalogs[id, default: [:]][key] = .loaded(catalog)
             } catch {
@@ -254,14 +279,10 @@ final class ConnectionStore {
         }
     }
 
-    /// Forgets a database's catalog and closes the connection made for it.
-    /// The one the connection is on stays connected: the server's list
-    /// comes through it.
+    /// Forgets a database's catalog, and has the tabs on it let go of it.
     func closeDatabase(_ id: String, _ database: String?) {
-        let key = database ?? Self.onlyDatabase
-        catalogs[id]?[key] = nil
-        guard let connection = others[id]?.removeValue(forKey: key) else { return }
-        Task { await connection.close() }
+        catalogs[id]?[database ?? Self.onlyDatabase] = nil
+        dropUsers(id, database: database)
     }
 
     /// Starts over: the list of databases and the catalogs are read again
@@ -270,10 +291,48 @@ final class ConnectionStore {
         connect(id)
     }
 
+    /// Turns it off: the panel forgets what it read, and tabs on it let go
+    /// of their connections. A tab connects again when it next runs.
     func disconnect(_ id: String) {
         attempts[id] = (attempts[id] ?? 0) + 1
-        closeOpen(id)
         states[id] = nil
+        catalogs[id] = nil
+        dropUsers(id, database: nil)
+    }
+
+    // MARK: Query tabs
+
+    /// A tab runs on a saved connection; it hears when to let go.
+    func register(_ user: SavedConnectionUser) {
+        users.add(user)
+    }
+
+    func sessionOpened(_ id: String, database: String?) {
+        live[id, default: [:]][database ?? Self.onlyDatabase, default: 0] += 1
+    }
+
+    func sessionClosed(_ id: String, database: String?) {
+        let key = database ?? Self.onlyDatabase
+        guard let count = live[id]?[key], count > 0 else { return }
+        live[id]?[key] = count == 1 ? nil : count - 1
+        if live[id]?.isEmpty == true { live[id] = nil }
+    }
+
+    private func dropUsers(_ id: String, database: String?) {
+        for case let user as SavedConnectionUser in users.allObjects where user.savedConnectionID == id {
+            if database == nil || user.connectedDatabase == database { user.letGoOfConnection() }
+        }
+    }
+
+    private static func readCatalog(_ opened: any DatabaseConnection) async throws -> [CatalogNode] {
+        do {
+            let catalog = try await opened.catalog()
+            await opened.close()
+            return catalog
+        } catch {
+            await opened.close()
+            throw error
+        }
     }
 
     /// Connects as the settings say; when they name no database and the
@@ -318,14 +377,6 @@ final class ConnectionStore {
     // MARK: Private
 
     private func account(_ id: String, _ field: String) -> String { "\(id).\(field)" }
-
-    private func closeOpen(_ id: String) {
-        let closing = [open.removeValue(forKey: id)].compactMap { $0 }
-            + Array((others.removeValue(forKey: id) ?? [:]).values)
-        catalogs[id] = nil
-        guard !closing.isEmpty else { return }
-        Task { for connection in closing { await connection.close() } }
-    }
 
     private func write() {
         file?.write(saved.encoded())

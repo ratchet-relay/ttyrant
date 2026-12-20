@@ -13,18 +13,46 @@ private final class MemorySecrets: SecretStore {
     }
 }
 
-private struct FakeConnection: DatabaseConnection {
+/// Counts the fake connections that are open, and says what keeps them so.
+private final class Ledger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var why: String?
+    var open: Int { lock.withLock { count } }
+    var reason: String? {
+        get { lock.withLock { why } }
+        set { lock.withLock { why = newValue } }
+    }
+    func opened() { lock.withLock { count += 1 } }
+    func closed() { lock.withLock { count -= 1 } }
+}
+
+private final class FakeConnection: DatabaseConnection, @unchecked Sendable {
     let summary: String
     let database: String?
-    var databases = ["app", "postgres", "scratch"]
-    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] { [] }
+    let ledger: Ledger
+    private let lock = NSLock()
+    private var isOpen = true
+    let databases = ["app", "postgres", "scratch"]
+
+    init(summary: String, database: String?, ledger: Ledger) {
+        self.summary = summary
+        self.database = database
+        self.ledger = ledger
+        ledger.opened()
+    }
+
+    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] { [QueryResult(status: "SELECT 0")] }
     func cancel() {}
     func databases() async throws -> [String] { databases }
+    func reasonToStayOpen() async -> String? { ledger.reason }
     /// A table named after the database it is in.
     func catalog() async throws -> [CatalogNode] {
         [CatalogNode(name: "public", kind: "schema", children: [CatalogNode(name: "t_\(database ?? "")", kind: "table")])]
     }
-    func close() async {}
+    func close() async {
+        if lock.withLock({ () -> Bool in defer { isOpen = false }; return isOpen }) { ledger.closed() }
+    }
 }
 
 /// Connects to anything but host `bad`, after `delay`. With `hasDatabases`
@@ -32,6 +60,7 @@ private struct FakeConnection: DatabaseConnection {
 private struct FakeDriver: DatabaseDriver {
     var delay: Duration = .zero
     var hasDatabases = false
+    var ledger = Ledger()
     let id = "fake"
     let name = "Fake"
     let dialect = SQLDialect(keywords: [])
@@ -48,7 +77,7 @@ private struct FakeDriver: DatabaseDriver {
         if hasDatabases, settings["db"] == nil { throw DatabaseError(kind: .connection, message: "database \"me\" does not exist") }
         return FakeConnection(
             summary: "\(settings["host"] ?? "?") with \(settings["password"] ?? "no password")",
-            database: hasDatabases ? settings["db"] : nil)
+            database: hasDatabases ? settings["db"] : nil, ledger: ledger)
     }
 }
 
@@ -176,6 +205,87 @@ private struct FakeDriver: DatabaseDriver {
         model.closeDatabase("s", "postgres")
         try? await Task.sleep(for: .milliseconds(50))
         #expect(store.catalog("s", database: "postgres") == nil)
+    }
+
+    /// The panel reads what it shows and lets every connection go.
+    @Test func thePanelHoldsNoConnection() async {
+        let driver = FakeDriver(hasDatabases: true)
+        let (store, _) = store(driver)
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        store.connect("s")
+        await settle(store, "s", database: "app")
+        store.loadCatalog("s", database: "scratch")
+        await settle(store, "s", database: "scratch")
+        #expect(tables(store, "s", "scratch") == ["t_scratch"])
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(driver.ledger.open == 0)
+    }
+
+    private func runAndWait(_ pane: QueryPane) async {
+        pane.run()
+        for _ in 0..<100 where pane.isBusy { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// A tab's connection lights the panel while it is open, and closes
+    /// once it has sat unused.
+    @Test func anUnusedTabLetsItsConnectionGo() async {
+        let driver = FakeDriver(hasDatabases: true)
+        let (store, _) = store(driver)
+        store.idleTimeout = .milliseconds(100)
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        let pane = QueryPane(settings: ["connection": "s", "text": "select 1"], appearance: Appearance(), connections: store)
+        await runAndWait(pane)
+        #expect(driver.ledger.open == 1)
+        #expect(store.isLive("s") && store.isLive("s", database: "app") && !store.isLive("s", database: "scratch"))
+        await waitFor { driver.ledger.open == 0 }
+        #expect(driver.ledger.open == 0)
+        #expect(!store.isLive("s"))
+        // The next run connects again.
+        await runAndWait(pane)
+        #expect(driver.ledger.open == 1)
+        pane.terminate()
+    }
+
+    /// Closing would lose a transaction, `SET` values or temporary tables:
+    /// it stays open until that is over.
+    @Test func aTabWithSomethingToLoseStaysOpen() async {
+        let driver = FakeDriver(hasDatabases: true)
+        let (store, _) = store(driver)
+        store.idleTimeout = .milliseconds(50)
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        let pane = QueryPane(settings: ["connection": "s", "text": "begin"], appearance: Appearance(), connections: store)
+        driver.ledger.reason = "in a transaction"
+        await runAndWait(pane)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(driver.ledger.open == 1)
+        driver.ledger.reason = nil
+        await waitFor { driver.ledger.open == 0 }
+        #expect(driver.ledger.open == 0)
+    }
+
+    /// Turned off in the panel: the tabs on it let go, the one on another
+    /// database only when its own is turned off.
+    @Test func turningOffInThePanelClosesTheTabsOnIt() async {
+        let driver = FakeDriver(hasDatabases: true)
+        let (store, _) = store(driver)
+        store.idleTimeout = nil
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        let onApp = QueryPane(settings: ["connection": "s", "text": "select 1"], appearance: Appearance(), connections: store)
+        let onScratch = QueryPane(
+            settings: ["connection": "s", "database": "scratch", "text": "select 1"], appearance: Appearance(), connections: store)
+        await runAndWait(onApp)
+        await runAndWait(onScratch)
+        #expect(driver.ledger.open == 2)
+        store.closeDatabase("s", "app")
+        await waitFor { driver.ledger.open == 1 }
+        #expect(store.isLive("s", database: "scratch") && !store.isLive("s", database: "app"))
+        store.disconnect("s")
+        await waitFor { driver.ledger.open == 0 }
+        #expect(driver.ledger.open == 0 && !store.isLive("s"))
     }
 
     /// No database named, and the default one is not there: browse from the

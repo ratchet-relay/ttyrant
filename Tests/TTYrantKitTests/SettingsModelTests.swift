@@ -293,3 +293,17 @@ import Testing
         #expect(RGB(hex: "#+a10ff") == nil)
     }
 }
+
+
+@Suite struct DatabaseIdleSettingTests {
+    @Test func theIdleTimeIsReadCheckedAndWrittenOnlyWhenChanged() {
+        #expect(Appearance().databaseIdleMinutes == 5)
+        #expect(Appearance(json: Data(#"{"database": {"idleMinutes": 0}}"#.utf8)).databaseIdleMinutes == 0)
+        let bad = Appearance(json: Data(#"{"database": {"idleMinutes": 9999}}"#.utf8))
+        #expect(bad.databaseIdleMinutes == 5 && !bad.problems.isEmpty)
+        var changed = Appearance()
+        changed.databaseIdleMinutes = 30
+        #expect(Appearance(json: changed.encoded()).databaseIdleMinutes == 30)
+        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("idleMinutes"))
+    }
+}
