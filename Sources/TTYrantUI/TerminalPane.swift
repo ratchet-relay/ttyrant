@@ -200,12 +200,38 @@ final class PaddedView: NSView {
 
     private let edge = CAShapeLayer()
 
+    /// Whether the pane is marked as the one the keyboard goes to: a line
+    /// around it, in the padding, clear of the text. For a tab with
+    /// several panes; one alone needs no telling apart.
+    var showsFocus = false {
+        didSet {
+            guard showsFocus != oldValue else { return }
+            focusRing.isHidden = !showsFocus
+        }
+    }
+
+    private let focusRing = CAShapeLayer()
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         edge.fillRule = .evenOdd
         edge.actions = ["path": NSNull(), "fillColor": NSNull()]
         layer?.addSublayer(edge)
+        focusRing.fillColor = nil
+        focusRing.strokeColor = NSColor.controlAccentColor.cgColor
+        focusRing.lineWidth = 1.5
+        focusRing.isHidden = true
+        // Over the terminal's own layer, whatever order they were added in.
+        focusRing.zPosition = 1
+        focusRing.actions = ["path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer?.addSublayer(focusRing)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // The accent color is the user's to change while the app runs.
+        focusRing.strokeColor = NSColor.controlAccentColor.cgColor
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -214,6 +240,12 @@ final class PaddedView: NSView {
         super.layout()
         content?.frame = bounds.insetBy(dx: min(Self.padding, bounds.width / 2), dy: min(Self.padding, bounds.height / 2))
         paintEdge()
+        // Rounded and held off the edge, so that the island's own rounded
+        // corners do not cut into it.
+        let line = bounds.insetBy(dx: 2.5, dy: 2.5)
+        focusRing.frame = bounds
+        focusRing.path = line.width > 12 && line.height > 12
+            ? CGPath(roundedRect: line, cornerWidth: 6, cornerHeight: 6, transform: nil) : nil
     }
 
     private func paintEdge() {

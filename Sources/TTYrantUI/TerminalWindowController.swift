@@ -685,6 +685,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.update(items: items, selected: layout.selectedTab)
         area.setBadge(calling.count, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
+        // Which pane types go to is marked only where there is a choice.
+        if let tab = layout.selected {
+            for id in tab.panes { panes[id]?.view.showsFocus = tab.panes.count > 1 && id == tab.activePane }
+        }
         updateStatusBar()
         updateWorkspaces()
     }
