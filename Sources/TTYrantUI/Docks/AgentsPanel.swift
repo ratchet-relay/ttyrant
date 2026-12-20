@@ -312,6 +312,13 @@ private struct AgentRow: View {
                         ? Color.accentColor.opacity(0.35)
                         : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
+        // Outlined in the badge's color while the panel's badge counts it:
+        // waiting on the user and not looked at yet.
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(Color(nsColor: TabBarView.attentionColor), lineWidth: 1.5)
+                .opacity(agent.needsAttention ? 1 : 0)
+        )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
