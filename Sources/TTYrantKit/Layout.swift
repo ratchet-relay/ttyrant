@@ -171,10 +171,25 @@ public struct Dock: Equatable, Codable, Sendable {
     }
 }
 
+/// The colors a workspace can be marked with, by name so that the file
+/// says what the user picked and the app decides the shade.
+public enum WorkspaceColor: String, Codable, Sendable, CaseIterable {
+    case red, orange, yellow, green, teal, blue, indigo, purple, pink, gray
+
+    public var title: String { rawValue.capitalized }
+}
+
 /// A titled group of tabs. The tab bar shows one workspace at a time.
 public struct Workspace: Equatable, Codable, Sendable, Identifiable {
     public let id: WorkspaceID
     public var title: String
+    /// Unset until the user picks one; files written before these existed
+    /// have none.
+    public var color: WorkspaceColor?
+    /// The name of an SF Symbol shown beside the title.
+    public var symbol: String?
+    /// Whether the Workspaces panel hides this workspace's tabs.
+    public var isCollapsed: Bool?
     public fileprivate(set) var tabs: [Tab] = []
     public fileprivate(set) var selectedTab: TabID?
 
@@ -274,6 +289,24 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         workspaces[holder].tabs.insert(tab, at: min(max(index, 0), workspaces[holder].tabs.count))
     }
 
+    /// Moves a tab into another workspace, at `index` or at its end, and
+    /// selects it there. The workspace in view stays in view, unless the
+    /// move empties it: then it goes and the one the tab went to is shown.
+    public mutating func move(_ id: TabID, toWorkspace target: WorkspaceID, at index: Int? = nil) {
+        guard let holder = self.index(holding: id), let destination = self.index(of: target) else { return }
+        if holder == destination {
+            if let index { move(id, to: index) }
+            return
+        }
+        guard let tab = workspaces[holder].remove(id) else { return }
+        workspaces[destination].insert(tab, at: index ?? workspaces[destination].tabs.count)
+        if workspaces[holder].tabs.isEmpty {
+            let emptied = workspaces[holder].id
+            selectedWorkspace = target
+            removeWorkspace(emptied)
+        }
+    }
+
     /// Changes one tab in place. Does nothing when there is no such tab.
     public mutating func update(_ id: TabID, _ change: (inout Tab) -> Void) {
         guard let holder = index(holding: id),
@@ -318,6 +351,28 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let index = index(of: id), !trimmed.isEmpty else { return }
         workspaces[index].title = trimmed
+    }
+
+    /// Moves a workspace so that it ends up at `index`.
+    public mutating func moveWorkspace(_ id: WorkspaceID, to index: Int) {
+        guard let from = self.index(of: id) else { return }
+        let workspace = workspaces.remove(at: from)
+        workspaces.insert(workspace, at: min(max(index, 0), workspaces.count))
+    }
+
+    /// Changes a workspace's color, symbol or folding. The title goes
+    /// through `renameWorkspace`, which refuses a blank one.
+    public mutating func updateWorkspace(_ id: WorkspaceID, _ change: (inout Workspace) -> Void) {
+        guard let index = index(of: id) else { return }
+        let title = workspaces[index].title
+        change(&workspaces[index])
+        workspaces[index].title = title
+    }
+
+    /// Selects the workspace at a position in the list, if there is one.
+    public mutating func selectWorkspace(at position: Int) {
+        guard workspaces.indices.contains(position) else { return }
+        selectedWorkspace = workspaces[position].id
     }
 
     /// Removes a workspace with its tabs and returns it. A neighbor becomes

@@ -14,6 +14,15 @@ public enum ActionID: String, CaseIterable, Sendable {
     case previousWorkspace = "workspace.previous"
     case renameWorkspace = "workspace.rename"
     case closeWorkspace = "workspace.close"
+    case showWorkspace1 = "workspace.show1"
+    case showWorkspace2 = "workspace.show2"
+    case showWorkspace3 = "workspace.show3"
+    case showWorkspace4 = "workspace.show4"
+    case showWorkspace5 = "workspace.show5"
+    case showWorkspace6 = "workspace.show6"
+    case showWorkspace7 = "workspace.show7"
+    case showWorkspace8 = "workspace.show8"
+    case showWorkspace9 = "workspace.show9"
     case toggleWorkspacesPanel = "panel.workspaces"
     case toggleGitPanel = "panel.git"
     case toggleAgentsPanel = "panel.agents"
@@ -63,6 +72,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .previousWorkspace: "Previous in Side Panel"
         case .renameWorkspace: "Rename Workspace"
         case .closeWorkspace: "Close Workspace"
+        case .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
+            .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
+            "Show Workspace \(workspacePosition! + 1)"
         case .toggleWorkspacesPanel: "Workspaces"
         case .toggleGitPanel: "Git"
         case .toggleAgentsPanel: "Agents"
@@ -113,6 +125,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .previousWorkspace: "cmd+opt+["
         case .renameWorkspace: nil
         case .closeWorkspace: nil
+        case .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
+            .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
+            "ctrl+\(workspacePosition! + 1)"
         case .toggleWorkspacesPanel: "cmd+1"
         case .toggleGitPanel: "cmd+2"
         case .toggleAgentsPanel: "cmd+3"
@@ -152,12 +167,21 @@ public enum ActionID: String, CaseIterable, Sendable {
 }
 
 extension ActionID {
+    /// The actions that show a workspace by its place in the list, first to ninth.
+    public static let showWorkspace: [ActionID] = [
+        .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
+        .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9,
+    ]
+
+    /// For the actions that show a workspace by place, that place, from 0.
+    public var workspacePosition: Int? { Self.showWorkspace.firstIndex(of: self) }
+
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind]),
-        ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace]),
+        ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
     ]

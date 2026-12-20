@@ -44,6 +44,15 @@ protocol TabBarDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint)
     /// The tab was dropped on another window's tab bar.
     func tabBar(_ bar: TabBarView, give id: TabID, to target: TabBarView, at index: Int)
+    /// What a right click on a tab offers.
+    func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu?
+    /// A tab dragged off the bar is over this point, or nil once it is
+    /// back on a bar or let go: somewhere outside the bar may want to show
+    /// it would take the tab.
+    func tabBar(_ bar: TabBarView, hoverOutsideAt screenPoint: NSPoint?)
+    /// A tab was let go off every bar. True when something there took it;
+    /// otherwise it tears off into a window of its own.
+    func tabBar(_ bar: TabBarView, drop id: TabID, outsideAt screenPoint: NSPoint) -> Bool
 }
 
 /// The window's tab strip. A tab follows the pointer while it is dragged:
@@ -76,6 +85,14 @@ final class TabBarView: NSView {
     private static let slack: CGFloat = 14
 
     weak var delegate: TabBarDelegate?
+    /// The color of the line along the top of the selected tab, if any:
+    /// the workspace in view's own color.
+    var accent: NSColor? {
+        didSet {
+            guard accent != oldValue else { return }
+            views.values.forEach { $0.accent = accent }
+        }
+    }
 
     private static let bars = NSHashTable<TabBarView>.weakObjects()
 
@@ -113,6 +130,8 @@ final class TabBarView: NSView {
     private var revealSelected = false
     private var dropIndex: Int?
     private var drag: Drag?
+    /// The tab being dragged, if one is.
+    var draggedTab: TabID? { drag?.id }
     private var pendingUpdate: (items: [TabBarItem], selected: TabID?)?
 
     private struct Drag {
@@ -230,6 +249,7 @@ final class TabBarView: NSView {
             view.kind = item.kind
             view.attention = item.attention
             view.isSelected = item.id == selected
+            view.accent = accent
         }
         updateSeparators()
         layoutTabs(animated: false)
@@ -469,6 +489,7 @@ final class TabBarView: NSView {
             }
             setTarget(nil, for: &drag, at: screenPoint)
             self.drag = drag
+            delegate?.tabBar(self, hoverOutsideAt: nil)
             // In the row's coordinates, kept to the part of it in view.
             let point = clip.convert(location, from: nil)
             let width = view.frame.width
@@ -503,6 +524,7 @@ final class TabBarView: NSView {
                 NSPoint(x: screenPoint.x - drag.grabOffset, y: screenPoint.y - ghost.frame.height / 2))
         }
         setTarget(over, for: &drag, at: screenPoint)
+        delegate?.tabBar(self, hoverOutsideAt: over == nil ? screenPoint : nil)
     }
 
     /// Marks where the tab would land in another window's bar.
@@ -528,6 +550,7 @@ final class TabBarView: NSView {
         drag.ghost?.orderOut(nil)
         views[id]?.isHidden = false
         self.drag = nil
+        delegate?.tabBar(self, hoverOutsideAt: nil)
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
@@ -541,6 +564,7 @@ final class TabBarView: NSView {
                 delegate?.tabBar(self, give: id, to: target, at: targetIndex)
                 return
             } else if drag.isDetached {
+                if delegate?.tabBar(self, drop: id, outsideAt: screenPoint) == true { return }
                 delegate?.tabBar(self, tearOff: id, at: screenPoint)
                 return
             } else if let index = items.firstIndex(where: { $0.id == id }), index != drag.originalIndex {
@@ -550,6 +574,10 @@ final class TabBarView: NSView {
         }
         // Nothing moved, so the delegate has no reason to send the tabs again.
         if let pending { update(items: pending.items, selected: pending.selected) }
+    }
+
+    fileprivate func itemMenu(_ id: TabID) -> NSMenu? {
+        delegate?.tabBar(self, menuFor: id)
     }
 
     fileprivate func itemClose(_ id: TabID) {
@@ -607,6 +635,8 @@ private final class TabItemView: NSView {
     }
 
     var isSelected = false { didSet { refresh() } }
+    /// Drawn along the top of the tab while it is the selected one.
+    var accent: NSColor? { didSet { if accent != oldValue { needsDisplay = true } } }
     /// Shows a dot before the title, in the attention's color.
     var attention: Attention? {
         didSet {
@@ -653,6 +683,7 @@ private final class TabItemView: NSView {
     // A press on a tab drags the tab, not the window.
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func menu(for event: NSEvent) -> NSMenu? { bar?.itemMenu(id) }
 
     // The label must not take the press that selects or drags the tab.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -716,6 +747,11 @@ private final class TabItemView: NSView {
             path.close()
             ChromeColors.shared.tab.setFill()
             path.fill()
+            if let accent {
+                accent.setFill()
+                let line = NSRect(x: flare + radius, y: top - 2, width: bounds.width - 2 * (flare + radius), height: 2)
+                NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
+            }
         } else if showsSeparator {
             NSColor.ink(0.3, alpha: 1).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
@@ -732,7 +768,14 @@ private final class TabItemView: NSView {
     override func mouseEntered(with event: NSEvent) { isHovered = true }
     override func mouseExited(with event: NSEvent) { isHovered = false }
 
-    override func mouseDown(with event: NSEvent) { bar?.itemMouseDown(id, event) }
+    override func mouseDown(with event: NSEvent) {
+        // A control-click is a right click, not the start of a drag.
+        if event.modifierFlags.contains(.control), let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        bar?.itemMouseDown(id, event)
+    }
 
     // A middle click closes the tab.
     override func otherMouseUp(with event: NSEvent) {
@@ -784,4 +827,21 @@ extension Attention {
         case .blocked: TabBarView.blockedColor
         }
     }
+}
+
+/// A menu item that runs a closure.
+@MainActor
+final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func run() { handler() }
 }
