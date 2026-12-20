@@ -186,6 +186,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
         gitModel.onPull = { [weak self] in self?.pull() }
+        gitModel.onRebase = { [weak self] in self?.rebase() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
@@ -909,6 +910,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         let root = status.root
+        if status.upstreamIsRebasedAway {
+            guard confirmForcePush(branch: branch, upstream: status.upstream ?? "its upstream") else { return }
+            gitModel.isPushing = true
+            gitModel.problem = nil
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let problem = Git.forcePush(in: root)
+                await self?.pushed(problem)
+            }
+            return
+        }
         var remote: String?
         if status.upstream == nil {
             guard let chosen = publishRemote(for: branch, in: root) else { return }
@@ -923,6 +934,54 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let problem = Git.push(in: root, publishingTo: remote)
             await self?.pushed(problem)
         }
+    }
+
+    private static let forcePushConfirmedKey = "git.forcePushConfirmed"
+
+    /// Asks before the first forced push, until the user says not to ask again.
+    private func confirmForcePush(branch: String, upstream: String) -> Bool {
+        if UserDefaults.standard.bool(forKey: Self.forcePushConfirmedKey) { return true }
+        let alert = NSAlert.ttyrant()
+        alert.messageText = "Force push \(branch)?"
+        alert.informativeText =
+            "It was rebased, so it replaces what \(upstream) has. That loses nothing: every commit there is in the branch as an equal change. If someone pushes to it before this does, the push is refused."
+        alert.addButton(withTitle: "Force Push")
+        alert.addButton(withTitle: "Cancel")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Do not ask again"
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        if alert.suppressionButton?.state == .on {
+            UserDefaults.standard.set(true, forKey: Self.forcePushConfirmedKey)
+        }
+        return true
+    }
+
+    /// Fetches, then rebases the branch of the repository on show onto the
+    /// remote's main branch, off the main thread. Never stashes; a conflict
+    /// is undone and named in the Git panel.
+    func rebase() {
+        guard !isHeldBySheet, !gitModel.isRebasing else { return }
+        guard let status = git.status, status.branch != nil else {
+            Confirm.tell("Nothing to rebase.", detail: git.status == nil ? "This is not a git repository." : "HEAD is not on a branch.")
+            return
+        }
+        guard let base = status.base else {
+            Confirm.tell("Nothing to rebase onto.", detail: "This is the main branch, or the remote has no default branch (origin/HEAD).")
+            return
+        }
+        let root = status.root
+        gitModel.isRebasing = true
+        gitModel.problem = nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let problem = Git.rebase(in: root, onto: base)
+            await self?.rebased(problem)
+        }
+    }
+
+    private func rebased(_ problem: String?) {
+        gitModel.isRebasing = false
+        gitModel.problem = problem
+        git.refresh()
     }
 
     /// Fetches, then fast-forwards the branch of the repository on show to

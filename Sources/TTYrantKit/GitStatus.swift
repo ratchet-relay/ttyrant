@@ -111,6 +111,15 @@ public struct GitStatus: Equatable, Sendable {
     public var ahead = 0
     public var behind = 0
     public var stashes = 0
+    /// The remote's default branch (`origin/main`), when the repository has
+    /// one and another branch is checked out: what a rebase goes onto.
+    public var base: String?
+    /// Commits on `base` that the branch does not have.
+    public var behindBase = 0
+    /// The upstream and the branch have both moved, and every commit only
+    /// the upstream has is in the branch as an equal change: they differ
+    /// only by a rebase, so pushing over the upstream loses nothing.
+    public var upstreamIsRebasedAway = false
     public var files: [GitFile] = []
     /// Every working tree of the repository that has files, the main one first.
     public var worktrees: [GitWorktree] = []
@@ -258,6 +267,7 @@ extension GitStatus {
         if let listed = Git.run(["worktree", "list", "--porcelain", "-z"], in: root) {
             status.worktrees = GitWorktree.list(listed).filter { !$0.isBare }
         }
+        status.loadBase()
         return status
     }
 }
@@ -298,9 +308,28 @@ public enum Git {
 
 extension GitStatus {
     /// Whether the last commit can be amended without rewriting a commit that
-    /// was pushed: there is one, and it is not on the upstream yet. TTYrant
-    /// never force-pushes, so a pushed commit stays as it is.
+    /// was pushed: there is one, and it is not on the upstream yet. Only a
+    /// rebase leads to a forced push; an amend leaves a pushed commit alone.
     public var canAmendLastCommit: Bool {
         commit != nil && !(upstream != nil && ahead == 0)
+    }
+}
+
+extension GitStatus {
+    /// Fills `base`, `behindBase` and `upstreamIsRebasedAway`. Blocking.
+    mutating func loadBase() {
+        guard let branch else { return }
+        let base = NewWorktree.base(in: root)
+        if base != "HEAD", base.split(separator: "/").dropFirst().joined(separator: "/") != branch {
+            self.base = base
+            behindBase = Git.run(["rev-list", "--count", "HEAD..\(base)"], in: root)
+                .flatMap { Int(String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        }
+        if upstream != nil, ahead > 0, behind > 0,
+            let cherry = Git.run(["cherry", "HEAD", "@{upstream}"], in: root)
+        {
+            let lines = String(decoding: cherry, as: UTF8.self).split(separator: "\n")
+            upstreamIsRebasedAway = !lines.isEmpty && lines.allSatisfy { $0.hasPrefix("-") }
+        }
     }
 }

@@ -37,6 +37,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case openInFinder = "pane.openInFinder"
     case push = "git.push"
     case pull = "git.pull"
+    case rebase = "git.rebase"
     case fetch = "git.fetch"
     case focusNextPane = "pane.focusNext"
     case focusPreviousPane = "pane.focusPrevious"
@@ -90,6 +91,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .openInFinder: "Open in Finder"
         case .push: "Push Branch"
         case .pull: "Pull"
+        case .rebase: "Rebase onto Main Branch"
         case .fetch: "Fetch"
         case .focusNextPane: "Select Next Pane"
         case .focusPreviousPane: "Select Previous Pane"
@@ -144,6 +146,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .openInFinder: nil
         case .push: "cmd+shift+p"
         case .pull: nil
+        case .rebase: nil
         case .fetch: nil
         case .focusNextPane: "cmd+]"
         case .focusPreviousPane: "cmd+["
@@ -182,7 +185,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .pull, .fetch]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
