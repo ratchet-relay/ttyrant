@@ -47,14 +47,26 @@ public final class PTYProcess: @unchecked Sendable {
     private var pending: [UInt8] = []
     private var drainScheduled = false
     private let callbackQueue: DispatchQueue
+    private let outputQueue: DispatchQueue
     private let writeQueue = DispatchQueue(label: "ttyrant.pty.write")
-    private let onOutput: @Sendable (ArraySlice<UInt8>) -> Void
+    private var output: Output?
     private var exitSource: DispatchSourceProcess?
 
-    /// Starts the program. `onOutput` and `onExit` are called on `callbackQueue`.
+    private final class Output: Sendable {
+        let call: @Sendable (ArraySlice<UInt8>) -> Void
+        init(_ call: @escaping @Sendable (ArraySlice<UInt8>) -> Void) { self.call = call }
+    }
+
+    /// Starts the program. `onExit` is called on `callbackQueue`, and so is
+    /// `onOutput` unless `outputQueue` names another serial queue for it. On
+    /// its own queue, output still being read when the program exits can
+    /// reach `onOutput` after `onExit`. Either way `onOutput` is let go of on
+    /// `callbackQueue`, so what it holds (a view, say) is never freed on the
+    /// reader's thread.
     public init(
         _ launch: Launch,
         callbackQueue: DispatchQueue = .main,
+        outputQueue: DispatchQueue? = nil,
         onOutput: @escaping @Sendable (ArraySlice<UInt8>) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void
     ) throws {
@@ -133,7 +145,8 @@ public final class PTYProcess: @unchecked Sendable {
         self.pid = pid
         self.master = master
         self.callbackQueue = callbackQueue
-        self.onOutput = onOutput
+        self.outputQueue = outputQueue ?? callbackQueue
+        self.output = Output(onOutput)
 
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
         source.setEventHandler { [weak self] in
@@ -171,7 +184,7 @@ public final class PTYProcess: @unchecked Sendable {
                 return true
             }
             if schedule {
-                callbackQueue.async { [weak self] in self?.drain() }
+                outputQueue.async { [weak self] in self?.drain() }
             }
         }
         // Only the reader closes the descriptor, so its number is never reused under a blocked read.
@@ -185,7 +198,18 @@ public final class PTYProcess: @unchecked Sendable {
             pending.removeAll(keepingCapacity: true)
             return taken
         }
-        if !bytes.isEmpty { onOutput(bytes[...]) }
+        if !bytes.isEmpty { output?.call(bytes[...]) }
+    }
+
+    deinit {
+        // The last reference to this object can go on the reader's thread or
+        // the output queue. Hand the closure over as the only reference left,
+        // so it is certain to be freed on the callback queue.
+        // No local strong reference here: it would be dropped on this thread,
+        // perhaps after the callback queue had already dropped its own.
+        guard let held = output.map({ Unmanaged.passRetained($0) }) else { return }
+        output = nil
+        callbackQueue.async { held.release() }
     }
 
     public var isRunning: Bool { lock.withLock { !exited } }

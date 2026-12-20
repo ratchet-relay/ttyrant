@@ -41,6 +41,46 @@ import Testing
         #expect(text.contains("ttys"), "output was: \(text)")
     }
 
+    /// The app parses output off the main queue, and what the output closure
+    /// holds is a view, which must not be freed there.
+    @Test func outputGetsItsOwnQueueAndIsLetGoOfOnTheCallbackQueue() async throws {
+        final class Witness: @unchecked Sendable {
+            let freed: @Sendable () -> Void
+            init(freed: @escaping @Sendable () -> Void) { self.freed = freed }
+            deinit { freed() }
+        }
+        let callbacks = DispatchQueue(label: "pty-test.callbacks")
+        let outputs = DispatchQueue(label: "pty-test.output")
+        let key = DispatchSpecificKey<String>()
+        callbacks.setSpecific(key: key, value: "callbacks")
+        outputs.setSpecific(key: key, value: "output")
+        let seen = OutputBox()
+        let launch = PTYProcess.Launch(
+            executable: "/bin/sh", arguments: ["-c", "echo hello"],
+            environment: ["PATH": "/usr/bin:/bin"])
+
+        let freedOn: String = try await withCheckedThrowingContinuation { freed in
+            let witness = Witness { freed.resume(returning: DispatchQueue.getSpecific(key: key) ?? "elsewhere") }
+            do {
+                // Nothing keeps the process but its own reader, so it goes
+                // once the program has exited and the terminal is closed.
+                _ = try PTYProcess(
+                    launch, callbackQueue: callbacks, outputQueue: outputs,
+                    onOutput: { bytes in
+                        _ = witness
+                        seen.append(Array((DispatchQueue.getSpecific(key: key) ?? "elsewhere").utf8)[...])
+                        seen.append(bytes)
+                    },
+                    onExit: { _ in })
+            } catch {
+                freed.resume(throwing: error)
+            }
+        }
+        #expect(freedOn == "callbacks")
+        #expect(seen.text.hasPrefix("output"), "output was: \(seen.text)")
+        #expect(seen.text.contains("hello"))
+    }
+
     @Test func resizingSignalsTheChild() async throws {
         let queue = DispatchQueue(label: "pty-test")
         let output = OutputBox()

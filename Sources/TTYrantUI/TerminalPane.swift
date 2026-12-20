@@ -75,11 +75,12 @@ final class TerminalPane: NSObject, TerminalEngineDelegate {
             environment: environment,
             directory: Self.existing(directory) ?? NSHomeDirectory())
         do {
+            // Output is parsed on its own queue: on the main one a flood (a
+            // big `cat`, a busy agent) stalled typing and drawing in every pane.
             process = try PTYProcess(
                 launch,
-                onOutput: { [weak self] bytes in
-                    MainActor.assumeIsolated { self?.engine.feed(bytes) }
-                },
+                outputQueue: DispatchQueue(label: "ttyrant.pty.output", qos: .userInitiated),
+                onOutput: { [engine] bytes in engine.feed(bytes) },
                 onExit: { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }

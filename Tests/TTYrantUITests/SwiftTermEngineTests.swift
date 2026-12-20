@@ -10,14 +10,41 @@ import TerminalEngine
     private final class Sink: TerminalEngineDelegate {
         var sent: [UInt8] = []
         var directories: [String] = []
-        func terminalEngine(_ engine: any TerminalEngine, send bytes: ArraySlice<UInt8>) { sent += bytes }
+        var titles: [String] = []
+        var bells = 0
+        var calledOffTheMainThread = false
+        private func note() { if !Thread.isMainThread { calledOffTheMainThread = true } }
+        func terminalEngine(_ engine: any TerminalEngine, send bytes: ArraySlice<UInt8>) { note(); sent += bytes }
         func terminalEngine(_ engine: any TerminalEngine, didResizeTo columns: Int, rows: Int) {}
-        func terminalEngine(_ engine: any TerminalEngine, didChangeTitle title: String) {}
+        func terminalEngine(_ engine: any TerminalEngine, didChangeTitle title: String) { note(); titles.append(title) }
         func terminalEngine(_ engine: any TerminalEngine, didChangeDirectory directory: String?) {}
         func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String) {}
         func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {}
-        func terminalEngineDidRingBell(_ engine: any TerminalEngine) {}
+        func terminalEngineDidRingBell(_ engine: any TerminalEngine) { note(); bells += 1 }
         func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String) { directories.append(path) }
+    }
+
+    /// A pane's output is parsed on its own queue, so a flood does not hold
+    /// up the main thread. What the engine reports must still arrive on it.
+    @Test func outputFedOffTheMainThreadIsReportedOnIt() async throws {
+        let engine = SwiftTermEngine()
+        let sink = Sink()
+        engine.delegate = sink
+        // A title, a bell, and a question the terminal answers (where is the cursor).
+        let output = Array("\u{1b}]0;from afar\u{07}\u{07}\u{1b}[6n".utf8)
+        await withCheckedContinuation { fed in
+            DispatchQueue(label: "engine-test.output").async {
+                engine.feed(output[...])
+                fed.resume()
+            }
+        }
+        for _ in 0..<200 where sink.titles.isEmpty || sink.bells == 0 || sink.sent.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(sink.titles == ["from afar"])
+        #expect(sink.bells == 1)
+        #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[1;1R")
+        #expect(!sink.calledOffTheMainThread)
     }
 
     /// With nothing selected, copy must leave the pasteboard alone: a program

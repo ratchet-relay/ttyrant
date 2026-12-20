@@ -46,7 +46,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         }
     }
 
-    public func feed(_ bytes: ArraySlice<UInt8>) {
+    public nonisolated func feed(_ bytes: ArraySlice<UInt8>) {
         terminalView.feed(byteArray: bytes)
     }
 

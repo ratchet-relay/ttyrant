@@ -4,12 +4,13 @@ import AppKit
 /// what a program writes and reports what the user types. The app never
 /// imports a concrete emulator; it talks to this protocol.
 @MainActor
-public protocol TerminalEngine: AnyObject {
+public protocol TerminalEngine: AnyObject, Sendable {
     var view: NSView { get }
     var delegate: (any TerminalEngineDelegate)? { get set }
 
-    /// Bytes the program wrote to the terminal.
-    func feed(_ bytes: ArraySlice<UInt8>)
+    /// Bytes the program wrote to the terminal. Callable from any thread, so
+    /// a flood of output is parsed without holding up the main one.
+    nonisolated func feed(_ bytes: ArraySlice<UInt8>)
     /// Call each time `view` has been put into a window.
     func viewDidAttach()
     /// Erase the screen and the scrollback.
