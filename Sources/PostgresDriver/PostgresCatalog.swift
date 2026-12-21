@@ -13,10 +13,11 @@ extension PostgresConnection {
     }
 
     /// A table comes with the sequences its columns own and the functions
-    /// its triggers run, without which it could not be made. What else it
-    /// refers to (its schema, types, other tables) must be there. Owners,
-    /// privileges, row security policies and extended statistics are not
-    /// written.
+    /// its triggers run, without which it could not be made, and with its row
+    /// security, without which it would show more than it should. What else
+    /// it refers to (its schema, types, other tables, the roles its policies
+    /// name) must be there. Owners, privileges and extended statistics are
+    /// not written.
     func ddl(for object: CatalogObject) async throws -> String {
         try await reading {
             if object.kind.isRoutine {
@@ -160,6 +161,12 @@ extension PostgresConnection {
             var function: String?
             var comment: String?
         }
+        struct Policy {
+            var name: String
+            /// What follows the table's name in `CREATE POLICY`.
+            var rules: String
+            var comment: String?
+        }
         struct Sequence {
             var name: String
             var column: String
@@ -187,6 +194,9 @@ extension PostgresConnection {
         var constraints: [Constraint] = []
         var indexes: [Index] = []
         var triggers: [Trigger] = []
+        /// `ENABLE` and `FORCE`, as far as each is on.
+        var rowSecurity: [String] = []
+        var policies: [Policy] = []
         var sequences: [Sequence] = []
         var description = TableDescription(columns: [])
     }
@@ -237,6 +247,7 @@ extension PostgresConnection {
         try readConstraints(&parts)
         try readIndexes(&parts)
         try readTriggers(&parts)
+        try readRowSecurity(&parts)
         try readSequences(&parts)
         return parts
     }
@@ -413,6 +424,30 @@ extension PostgresConnection {
         }
     }
 
+    /// Policies are kept, and written, while row security is off too.
+    private func readRowSecurity(_ parts: inout Parts) throws {
+        let state = try rows(
+            "select relrowsecurity, relforcerowsecurity from pg_class where oid = \(parts.oid)").first ?? []
+        parts.rowSecurity = zip(["ENABLE", "FORCE"], state).filter { $0.1 == "t" }.map(\.0)
+        // Role 0 is everyone.
+        let rows = try rows(
+            """
+            select quote_ident(p.polname),
+                   'AS ' || case when p.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end
+                     || ' FOR ' || case p.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE'
+                                                 when 'd' then 'DELETE' else 'ALL' end
+                     || ' TO ' || (select string_agg(case when r.role = 0 then 'PUBLIC'
+                                                          else quote_ident(pg_get_userbyid(r.role)) end,
+                                                     ', ' order by r.place)
+                                   from unnest(p.polroles) with ordinality r(role, place))
+                     || coalesce(' USING (' || pg_get_expr(p.polqual, p.polrelid) || ')', '')
+                     || coalesce(' WITH CHECK (' || pg_get_expr(p.polwithcheck, p.polrelid) || ')', ''),
+                   obj_description(p.oid, 'pg_policy')
+            from pg_policy p where p.polrelid = \(parts.oid) order by p.polname
+            """)
+        parts.policies = rows.map { .init(name: $0[0] ?? "", rules: $0[1] ?? "", comment: $0[2]) }
+    }
+
     /// The sequences behind the columns: `serial` ones, which the table owns
     /// but a statement of their own makes, and identity ones.
     private func readSequences(_ parts: inout Parts) throws {
@@ -503,6 +538,8 @@ extension PostgresConnection {
         statements += constraints.filter { !$0.isValid }.map { "\(alter) ADD CONSTRAINT \($0.name) \($0.definition)" }
         statements += table.indexes.filter { !$0.isForConstraint }.map(\.definition)
         statements += triggerDDL(table)
+        statements += table.policies.map { "CREATE POLICY \($0.name) ON \(table.name) \($0.rules)" }
+        statements += table.rowSecurity.map { "\(alter) \($0) ROW LEVEL SECURITY" }
         statements += commentDDL(table)
         if let (parent, bounds) = table.partitionOf {
             statements.append("ALTER TABLE ONLY \(parent) ATTACH PARTITION \(table.name) \(bounds)")
@@ -562,6 +599,7 @@ extension PostgresConnection {
         }
         for constraint in parts.constraints { add("CONSTRAINT \(constraint.name) ON \(parts.name)", constraint.comment) }
         for index in parts.indexes { add("INDEX \(index.name)", index.comment) }
+        for policy in parts.policies { add("POLICY \(policy.name) ON \(parts.name)", policy.comment) }
         for trigger in parts.triggers { add("TRIGGER \(trigger.name) ON \(parts.name)", trigger.comment) }
         return comments
     }

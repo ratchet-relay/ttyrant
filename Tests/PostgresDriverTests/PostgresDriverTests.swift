@@ -486,6 +486,56 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// A copy that showed every row would be worse than none.
+    @Test func aTablesRowSecurityIsMadeAgain() async throws {
+        let connection = try await freshDatabase("ddl_policies")
+        // Roles are the whole server's, so they are there for the copy too.
+        _ = try await connection.run(
+            #"""
+            create role "Row Reader"; create role row_writer;
+            create table notes (id int, author name, body text);
+            create policy "Own Notes" on notes using (author = current_user);
+            create policy reading on notes as restrictive for select to "Row Reader", row_writer using (id > 0);
+            create policy adding on notes for insert to row_writer with check (body <> 'it''s');
+            create policy changing on notes for update using (id > 1) with check (id > 2);
+            create policy removing on notes for delete using (false);
+            comment on policy reading on notes is 'who reads';
+            alter table notes enable row level security, force row level security;
+            create table resting (id int); create policy later on resting using (id = 1);
+            create table forced (id int); alter table forced force row level security
+            """#, rowLimit: 1)
+        func table(_ name: String) -> CatalogObject { CatalogObject(kind: .table, schema: "public", name: name) }
+        let ddl = try await expectSame(table("notes"), on: connection, in: "ddl_policies_copy", needs: "")
+        for expected in [
+            #"CREATE POLICY "Own Notes" ON public.notes AS PERMISSIVE FOR ALL TO PUBLIC USING ("#,
+            #"CREATE POLICY reading ON public.notes AS RESTRICTIVE FOR SELECT TO "Row Reader", row_writer USING ((id > 0));"#,
+            "CREATE POLICY adding ON public.notes AS PERMISSIVE FOR INSERT TO row_writer WITH CHECK (",
+            "FOR UPDATE TO PUBLIC USING ((id > 1)) WITH CHECK ((id > 2));",
+            "FOR DELETE TO PUBLIC USING (false);",
+            "ALTER TABLE ONLY public.notes ENABLE ROW LEVEL SECURITY;",
+            "ALTER TABLE ONLY public.notes FORCE ROW LEVEL SECURITY;",
+            "COMMENT ON POLICY reading ON public.notes IS 'who reads';",
+        ] { #expect(ddl.contains(expected), "\(expected)\n\(ddl)") }
+
+        // Off is written as off, with the policies that wait for it.
+        let resting = try await expectSame(table("resting"), on: connection, in: "ddl_policies_copy", needs: "")
+        #expect(resting.contains("CREATE POLICY later") && !resting.contains("ROW LEVEL SECURITY"))
+        let forced = try await expectSame(table("forced"), on: connection, in: "ddl_policies_copy", needs: "")
+        #expect(forced.contains("FORCE ROW LEVEL") && !forced.contains("ENABLE ROW LEVEL"))
+
+        // The copy hides what the original hides.
+        let copy = try await freshDatabase("ddl_policies_copy")
+        _ = try await copy.run(ddl, rowLimit: 1)
+        let seen = try await copy.run(
+            """
+            insert into notes values (1, 'Row Reader', 'mine'), (2, 'row_writer', 'not mine');
+            grant select on notes to "Row Reader"; set role "Row Reader"; select body from notes
+            """, rowLimit: 10)
+        #expect(seen.last?.rows == [["mine"]])
+        await copy.close()
+        await connection.close()
+    }
+
     @Test func partitionsAndInheritedTablesAreMadeAgain() async throws {
         let parents = """
             create table events (id int not null, at date not null, kind text, primary key (id, at)) partition by range (at);
