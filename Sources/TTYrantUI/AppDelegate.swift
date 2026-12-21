@@ -667,10 +667,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: NSMenuItemValidation {
-    /// Every item stays enabled, as before; the broadcast item is checked while the selected tab's bar is open.
+    /// Every item stays enabled but Check for Updates…, which a build that
+    /// does not update itself turns off; the broadcast item is checked while
+    /// the selected tab's bar is open.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.representedObject as? String == ActionID.broadcastInput.rawValue {
+        switch item.representedObject as? String {
+        case ActionID.broadcastInput.rawValue:
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
+        case ActionID.checkForUpdates.rawValue:
+            return Updater.shared.isRunning
+        default:
+            break
         }
         return true
     }

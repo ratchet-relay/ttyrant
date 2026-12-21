@@ -63,13 +63,11 @@ final class Updater: NSObject {
     }
 
     /// Checks now and shows what it finds, or brings forward an update
-    /// already found.
+    /// already found. A build that does not update itself turns its menu
+    /// item and buttons off; a key binding that skips the menu gets a beep.
     func checkNow() {
         guard let controller else {
-            let alert = NSAlert.ttyrant()
-            alert.messageText = "This copy of TTYrant does not update itself"
-            alert.informativeText = "Only a released copy does. Build this one again to bring it up to date."
-            alert.runModal()
+            NSSound.beep()
             return
         }
         NSApp.activate()
