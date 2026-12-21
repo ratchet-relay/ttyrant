@@ -19,6 +19,22 @@ struct PanelsPane: View {
             set: { on in store.edit { $0.agentClearPercent = on ? Appearance.defaultAgentClearPercent : 0 } })
     }
 
+    /// A color well for one of the usage colors.
+    private func usageWell(_ name: String, _ path: WritableKeyPath<UsageColors, RGB>) -> some View {
+        let shown = appearance.agentUsageColors[keyPath: path].hex
+        return ColorPicker(
+            selection: Binding(
+                get: { Color(nsColor: NSColor(hex: shown) ?? .gray) },
+                set: { picked in
+                    // The well reports its color back as it opens; that is not a choice.
+                    guard let hex = NSColor(picked).hex, hex != shown, let rgb = RGB(hex: hex) else { return }
+                    store.edit { $0.agentUsageColors[keyPath: path] = rgb }
+                }),
+            supportsOpacity: false
+        ) { Text(name) }
+        .help(name)
+    }
+
     var body: some View {
         SettingsPage(section: .panels) {
             AppearanceProblems(problems: appearance.problems)
@@ -85,16 +101,49 @@ struct PanelsPane: View {
             Toggle("Submit review comments when sending them to Claude", isOn: setting(\.agentSubmitsReview))
             Toggle("Mark an agent that is due a /clear", isOn: marksClear)
             if appearance.agentClearPercent > 0 {
-                LabeledContent("When its context is") {
-                    Stepper(value: setting(\.agentClearPercent), in: Appearance.agentClearPercentRange, step: 5) {
-                        Text("\(Int(appearance.agentClearPercent))% full").monospacedDigit()
+                Picker("Go by", selection: setting(\.agentClearByTokens)) {
+                    Text("Share of the window").tag(false)
+                    Text("Tokens held").tag(true)
+                }
+                if appearance.agentClearByTokens {
+                    LabeledContent("When its context holds") {
+                        Stepper(value: setting(\.agentClearTokens), in: Appearance.agentClearTokensRange, step: 10_000) {
+                            Text("\(appearance.agentClearTokens / 1000)k tokens").monospacedDigit()
+                        }
+                    }
+                } else {
+                    LabeledContent("When its context is") {
+                        Stepper(value: setting(\.agentClearPercent), in: Appearance.agentClearPercentRange, step: 5) {
+                            Text("\(Int(appearance.agentClearPercent))% full").monospacedDigit()
+                        }
+                    }
+                }
+                Toggle("Show each agent's usage as a bar", isOn: setting(\.agentUsageBar))
+                Toggle("Draw the selected agent's usage around the terminals", isOn: setting(\.agentUsageBorder))
+                if appearance.agentUsageBorder {
+                    LabeledContent("Line width") {
+                        Stepper(value: setting(\.agentUsageBorderWidth), in: Appearance.agentUsageBorderWidthRange, step: 0.25) {
+                            // Always two decimals, in a set width: the buttons stay put.
+                            Text(String(format: "%.2f pt", appearance.agentUsageBorderWidth))
+                                .monospacedDigit()
+                                .frame(width: 56, alignment: .trailing)
+                        }
+                    }
+                }
+                if appearance.agentUsageBar || appearance.agentUsageBorder {
+                    LabeledContent("Usage colors") {
+                        HStack(spacing: 10) {
+                            usageWell("With room", \.start)
+                            usageWell("Halfway", \.middle)
+                            usageWell("At the mark", \.full)
+                        }
                     }
                 }
             }
         } header: {
             Text("Agents")
         } footer: {
-            Text("A session near the end of its context works worse and costs more. The mark is a hint; nothing is cleared for you.")
+            Text("A session near the end of its context works worse and costs more. The mark is a hint; nothing is cleared for you. A count of tokens means the same on every window size.")
         }
     }
 

@@ -294,7 +294,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.opensCurrentDatabase = appearance.connectionsOpenCurrentDatabase
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
-        agentsModel.clearPercent = appearance.agentClearPercent
+        agentsModel.clearMark = appearance.agentClearMark
+        agentsModel.showsUsageBar = appearance.agentUsageBar
+        agentsModel.usageColors = appearance.agentUsageColors
+        area.usageRing.colors = appearance.agentUsageColors
+        area.usageRing.width = appearance.agentUsageBorderWidth
+        usageBorderMark = appearance.agentUsageBorder ? appearance.agentClearMark : nil
+        showPaneUsage()
         area.islandColor = appearance.backgroundColor
         // A window lets what is behind it through only when it says it is
         // not solid; one that is solid is cheaper to draw, so it stays so
@@ -1515,6 +1521,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }
         statusBar.show(agent: parts.isEmpty ? nil : parts.joined(separator: " · "))
+        showPaneUsage()
+    }
+
+    /// The mark the line around an agent's pane runs toward; nil while
+    /// that line is turned off.
+    private var usageBorderMark: ClearMark?
+
+    /// Draws the selected pane's agent's usage around the terminals.
+    private func showPaneUsage() {
+        let agent = activePaneName.flatMap { app?.agents.roster[$0] }
+        area.usageRing.usage = agent.flatMap { agent in usageBorderMark.flatMap { $0.progress(agent) } }
     }
 
     private func showGitStatus() {

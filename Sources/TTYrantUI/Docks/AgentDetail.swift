@@ -62,7 +62,8 @@ struct AgentDetailView: View {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
                             pulls: agent.pullRequests.compactMap { model.store.pulls[$0] }, now: timeline.date,
-                            isDueClear: model.isDueClear(agent),
+                            dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
+                            meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
@@ -91,7 +92,11 @@ private struct AgentDetailBody: View {
     /// The pull requests the session has worked on, oldest first.
     var pulls: [PullRequest] = []
     let now: Date
-    let isDueClear: Bool
+    let dueClear: String?
+    /// How far its context has come toward the `/clear` mark.
+    var meter: Double?
+    var meterLabel = ""
+    var usageColors = Appearance.defaultAgentUsageColors
     /// Asks GitHub again how the pull requests stand, when it has not lately.
     var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
@@ -238,9 +243,9 @@ private struct AgentDetailBody: View {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
-                        .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.85))
+                        .foregroundStyle(dueClear != nil ? Agent.warningColor : Color.ink(0.85))
                         .help("Context used")
-                    if isDueClear { ClearBadge() }
+                    if let dueClear { ClearBadge(threshold: dueClear) }
                 }
                 if let mode = agent.permissionMode {
                     separator
@@ -278,6 +283,10 @@ private struct AgentDetailBody: View {
                         PullRequestLink(pull: pull).fixedSize()
                     }
                 }
+            }
+            if let meter {
+                ContextMeter(fill: meter, colors: usageColors, label: meterLabel)
+                    .padding(.top, 4)
             }
         }
         .foregroundStyle(Color.ink(0.85))

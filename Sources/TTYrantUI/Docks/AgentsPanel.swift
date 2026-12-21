@@ -12,8 +12,11 @@ final class AgentsPanelModel {
     /// The id of this window's active pane.
     var activePane: String?
     var font = NSFont.systemFont(ofSize: 13)
-    /// The context use from which an agent is marked as due a `/clear`; zero never.
-    var clearPercent = Appearance.defaultAgentClearPercent
+    /// When an agent is marked as due a `/clear`.
+    var clearMark = Appearance().agentClearMark
+    /// Whether rows and the detail show a bar of usage toward that mark.
+    var showsUsageBar = true
+    var usageColors = Appearance.defaultAgentUsageColors
     /// How many lines of what an agent is doing its row shows.
     var activityLines = Appearance.defaultAgentActivityLines
     /// Whether a row says how many of its turns are left to review.
@@ -42,9 +45,21 @@ final class AgentsPanelModel {
         pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
-    func isDueClear(_ agent: Agent) -> Bool {
-        guard clearPercent > 0, let percent = agent.contextPercent else { return false }
-        return percent >= clearPercent
+    /// How far an agent's context has come toward the `/clear` mark, 0 to 1;
+    /// nil when the bar is off.
+    func clearProgress(_ agent: Agent) -> Double? { showsUsageBar ? clearMark.progress(agent) : nil }
+
+    /// What its bar says beside it: how much is held, of how much.
+    func meterLabel(_ agent: Agent) -> String {
+        if let tokens = clearMark.tokens {
+            return agent.contextTokens.map { "\(UsageColor.short($0)) of \(UsageColor.short(tokens))" } ?? ""
+        }
+        return agent.contextPercent.map { "\(Int($0.rounded()))% of \(Int(clearMark.percent))%" } ?? ""
+    }
+
+    /// The mark's threshold when an agent has reached it, else nil.
+    func dueClear(_ agent: Agent) -> String? {
+        clearMark.isDue(agent) ? clearMark.threshold : nil
     }
 
     /// Called with an agent's pane, one of its turns, and the file clicked
@@ -113,7 +128,9 @@ struct AgentsPanelView: View {
                             ForEach(agents) { agent in
                                 AgentRow(
                                     agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
-                                    isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
+                                    isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
+                                    meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
+                                    usageColors: model.usageColors,
                                     activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
                                     textFont: model.font,
                                     select: {
@@ -293,8 +310,55 @@ private struct Reserved<Content: View>: View {
     }
 }
 
+/// The color of usage toward the `/clear` mark, from the settings' three.
+enum UsageColor {
+    static func at(_ fill: Double, in colors: UsageColors) -> NSColor {
+        NSColor(hex: colors.at(fill).hex) ?? .gray
+    }
+
+    /// A count of tokens in a few characters, such as `12k`.
+    static func short(_ tokens: Int) -> String {
+        tokens >= 1000 ? "\(tokens / 1000)k" : "\(tokens)"
+    }
+}
+
+/// A bar of how far an agent's context has come toward its `/clear` mark,
+/// under a "Usage" label, colored from green through yellow to red.
+struct ContextMeter: View {
+    /// From 0 to 1.
+    let fill: Double
+    let colors: UsageColors
+    /// How much is held, of how much, such as `12k of 180k`.
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("Usage").foregroundStyle(Color.ink(0.5))
+                Spacer(minLength: 4)
+                Text(label).monospacedDigit().foregroundStyle(Color(nsColor: UsageColor.at(fill, in: colors)))
+            }
+            .font(.system(size: 10, weight: .medium))
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.ink(0.1))
+                    Capsule()
+                        .fill(Color(nsColor: UsageColor.at(fill, in: colors)))
+                        .frame(width: max(6, geometry.size.width * fill))
+                }
+            }
+            .frame(height: 6)
+        }
+        .padding(.trailing, 8)
+        .animation(.easeOut(duration: 0.3), value: fill)
+    }
+}
+
 /// The mark on an agent whose context is full enough to start over.
 struct ClearBadge: View {
+    /// The threshold it passed, such as `180k tokens`.
+    let threshold: String
+
     var body: some View {
         Text("/clear")
             .font(.system(size: 10, weight: .semibold))
@@ -303,7 +367,7 @@ struct ClearBadge: View {
             .padding(.vertical, 1)
             .background(Capsule().fill(Agent.warningColor))
             .fixedSize()
-            .help("The context is nearly full: a /clear is due")
+            .help("The context is past \(threshold): a /clear is due")
     }
 }
 
@@ -313,7 +377,11 @@ private struct AgentRow: View {
     let now: Date
     /// Whether it runs in the pane that has the keyboard.
     let isCurrent: Bool
-    let isDueClear: Bool
+    let dueClear: String?
+    /// How far its context has come toward the `/clear` mark.
+    let meter: Double?
+    let meterLabel: String
+    var usageColors = Appearance.defaultAgentUsageColors
     /// The lines kept for what it is doing.
     let activityLines: Int
     /// Whether it says how many of its turns are left to review.
@@ -335,12 +403,12 @@ private struct AgentRow: View {
                     .truncationMode(.middle)
                     .foregroundStyle(Color.ink(0.92))
                 Spacer(minLength: 4)
-                if isDueClear { ClearBadge() }
+                if let dueClear { ClearBadge(threshold: dueClear) }
                 if let percent = agent.contextPercent {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
-                        .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.5))
+                        .foregroundStyle(dueClear != nil ? Agent.warningColor : Color.ink(0.5))
                         .help("Context used")
                 }
                 // Says which agent it is, and dances while it works.
@@ -375,6 +443,11 @@ private struct AgentRow: View {
                 if let git { AgentGitLine(git: git) }
             }
             .padding(.leading, 14)
+            if let meter {
+                ContextMeter(fill: meter, colors: usageColors, label: meterLabel)
+                    .padding(.leading, 14)
+                    .padding(.top, 2)
+            }
             // A denial takes the last of the lines.
             Reserved(lines: activityLines) {
                 VStack(alignment: .leading, spacing: 0) {
