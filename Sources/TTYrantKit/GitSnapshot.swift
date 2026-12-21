@@ -179,6 +179,57 @@ public enum GitSnapshot {
         return Git.run(arguments + [before, after, "--", path], in: root).map(GitDiff.init)
     }
 
+    /// Which of `paths` differ between two snapshots: in content, in mode,
+    /// or by being in one and not the other. Nil when git could not tell.
+    public static func differing(_ paths: [String], between first: String, and second: String, in root: String) -> Set<String>? {
+        guard !paths.isEmpty, first != second else { return [] }
+        guard
+            let output = Git.run(
+                ["diff", "--name-only", "-z", "--no-renames", first, second, "--"] + paths, in: root,
+                environment: ["GIT_LITERAL_PATHSPECS": "1"])
+        else { return nil }
+        return Set(output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
+    }
+
+    /// Writes `paths` in the working tree under `root` as they are in
+    /// `tree`, with their modes, and deletes those it does not hold along
+    /// with any folder that leaves empty. Goes through a scratch index, so
+    /// the user's index is never touched. False when git could not.
+    public static func restore(_ paths: [String], from tree: String, in root: String) -> Bool {
+        guard !paths.isEmpty else { return true }
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-restore-\(UUID().uuidString).index")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let environment = ["GIT_INDEX_FILE": scratch.path, "GIT_LITERAL_PATHSPECS": "1"]
+        guard Git.run(["read-tree", tree], in: root, environment: environment) != nil,
+            let listed = Git.run(["ls-files", "-z", "--"] + paths, in: root, environment: environment)
+        else { return false }
+        let held = Set(listed.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
+        // Deletions first: a file may stand where the tree has a folder.
+        for path in paths where !held.contains(path) {
+            let url = URL(fileURLWithPath: root).appendingPathComponent(path)
+            // Not following a link: a link is deleted, not what it points at.
+            if (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil {
+                guard (try? FileManager.default.removeItem(at: url)) != nil else { return false }
+            }
+            removeEmptyFolders(above: url, upTo: root)
+        }
+        let written = paths.filter(held.contains)
+        guard !written.isEmpty else { return true }
+        return Git.run(["checkout-index", "--force", "--"] + written, in: root, environment: environment) != nil
+    }
+
+    private static func removeEmptyFolders(above file: URL, upTo root: String) {
+        let top = URL(fileURLWithPath: root).standardizedFileURL.path
+        var folder = file.deletingLastPathComponent().standardizedFileURL
+        while folder.path.hasPrefix(top + "/"),
+            let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path), contents.isEmpty
+        {
+            guard (try? FileManager.default.removeItem(at: folder)) != nil else { return }
+            folder = folder.deletingLastPathComponent()
+        }
+    }
+
     private static func line(_ data: Data) -> String? {
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text

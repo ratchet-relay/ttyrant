@@ -343,6 +343,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
             public var after: String?
             /// The files changed between `before` and `after`; nil until known.
             public var files: [GitSnapshot.File]?
+            /// The files the user has put back as they were in `before`.
+            /// Nil when none are, and in turns saved before they could be.
+            public var reverted: [String]?
 
             public init(root: String, before: String) {
                 self.root = root
@@ -388,6 +391,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     mutating func begin(turn text: String, at date: Date) {
         turnCount += 1
+        settleTyped(by: text, at: date)
         // Any turn left open ended without a word from Claude.
         if let last = turns.indices.last, turns[last].ended == nil {
             turns[last].ended = date
@@ -398,6 +402,21 @@ public struct Agent: Equatable, Identifiable, Sendable {
                 id: turnCount, prompt: text.trimmingCharacters(in: .whitespacesAndNewlines), sessionID: sessionID,
                 started: date))
         if turns.count > Self.turnHistory { turns.removeFirst(turns.count - Self.turnHistory) }
+    }
+
+    /// Comments typed into Claude's prompt are sent if the prompt the user
+    /// submitted holds them, and wait to be sent again if not.
+    mutating func settleTyped(by prompt: String, at date: Date) {
+        for index in turns.indices {
+            guard var comments = turns[index].comments, comments.contains(where: { $0.typed != nil && $0.sent == nil }) else {
+                continue
+            }
+            for item in comments.indices where comments[item].typed != nil && comments[item].sent == nil {
+                if comments[item].isIn(prompt: prompt) { comments[item].sent = date }
+                comments[item].typed = nil
+            }
+            turns[index].comments = comments
+        }
     }
 
     mutating func restore(_ archive: TurnArchive) {
@@ -713,6 +732,15 @@ public struct AgentRoster: Equatable, Sendable {
             !agents[agent].turns[index].isRunning
         else { return nil }
         return agents[agent].turns.remove(at: index)
+    }
+
+    /// The files of a turn's repository the user has reverted, as they are now.
+    public mutating func set(reverted: [String], root: String, turn: Int, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
+            let part = agents[agent].turns[index].snapshots.firstIndex(where: { $0.root == root })
+        else { return }
+        agents[agent].turns[index].snapshots[part].reverted = reverted.isEmpty ? nil : reverted
     }
 
     /// The app has looked for the repositories a turn began in.

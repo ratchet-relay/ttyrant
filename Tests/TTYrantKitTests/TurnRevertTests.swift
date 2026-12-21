@@ -1,0 +1,161 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct TurnRevertTests {
+    private func repository() throws -> String {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-revert-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        for setting in [["user.name", "T"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]] {
+            try #require(Git.run(["config"] + setting, in: repo.path) != nil)
+        }
+        return repo.path
+    }
+
+    private func write(_ text: String, _ name: String, in root: String) throws {
+        let url = URL(fileURLWithPath: root).appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    private func read(_ name: String, in root: String) -> String? {
+        (try? Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent(name))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private func exists(_ name: String, in root: String) -> Bool {
+        FileManager.default.fileExists(atPath: (root as NSString).appendingPathComponent(name))
+    }
+
+    /// A turn's part: the tree before, what `work` does, the tree after.
+    private func turn(in root: String, _ work: () throws -> Void) throws -> Agent.Turn.Part {
+        var part = Agent.Turn.Part(root: root, before: try #require(GitSnapshot.take(in: root)))
+        try work()
+        let after = try #require(GitSnapshot.take(in: root))
+        part.after = after
+        part.files = try #require(GitSnapshot.changes(from: part.before, to: after, in: root))
+        return part
+    }
+
+    private func later(_ name: String, _ part: Agent.Turn.Part, started: Date) -> TurnRevert.Later {
+        var turn = Agent.Turn(id: 2, prompt: "", started: started)
+        turn.ended = started
+        turn.snapshots = [part]
+        turn.touched = [part.root]
+        return TurnRevert.Later(name: name, turn: turn)
+    }
+
+    @Test func revertingPutsEditsCreationsAndDeletionsBackAndPuttingBackUndoesItWithoutTouchingTheIndex() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try write("one\n", "edited.txt", in: root)
+        try write("gone\n", "deleted.txt", in: root)
+        try #require(Git.run(["add", "."], in: root) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: root) != nil)
+        try #require(Git.run(["add", "edited.txt"], in: root) != nil)
+        let index = Git.run(["ls-files", "--stage"], in: root)
+
+        let part = try turn(in: root) {
+            try write("one\ntwo\n", "edited.txt", in: root)
+            try write("new\n", "new/deep/made.txt", in: root)
+            try FileManager.default.removeItem(atPath: (root as NSString).appendingPathComponent("deleted.txt"))
+        }
+        let paths = part.files?.map(\.path).sorted()
+        #expect(paths == ["deleted.txt", "edited.txt", "new/deep/made.txt"])
+        #expect(TurnRevert.states(of: part, running: false, later: []).values.allSatisfy { $0 == .ready })
+        #expect(TurnRevert.states(of: part, running: true, later: []).values.allSatisfy { $0 == .locked(.running) })
+
+        var reverted = part
+        reverted.reverted = try #require(TurnRevert.revert(paths ?? [], in: part, later: []))
+        #expect(reverted.reverted?.sorted() == paths)
+        #expect(read("edited.txt", in: root) == "one\n")
+        #expect(read("deleted.txt", in: root) == "gone\n")
+        #expect(!exists("new/deep/made.txt", in: root))
+        // The folders the turn made went with the file.
+        #expect(!exists("new", in: root))
+        #expect(Git.run(["ls-files", "--stage"], in: root) == index)
+        #expect(TurnRevert.states(of: reverted, running: false, later: []).values.allSatisfy { $0 == .reverted(nil) })
+
+        let back = try #require(TurnRevert.putBack(["edited.txt", "new/deep/made.txt"], in: reverted, later: []))
+        #expect(back == ["deleted.txt"])
+        #expect(read("edited.txt", in: root) == "one\ntwo\n")
+        #expect(read("new/deep/made.txt", in: root) == "new\n")
+        #expect(read("deleted.txt", in: root) == "gone\n")
+        #expect(Git.run(["ls-files", "--stage"], in: root) == index)
+    }
+
+    @Test func aFileChangedSinceTheTurnIsLockedAndLeftAlone() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let part = try turn(in: root) {
+            try write("turn\n", "a.txt", in: root)
+            try write("turn\n", "b.txt", in: root)
+        }
+        try write("turn\nthen mine\n", "a.txt", in: root)
+
+        let states = TurnRevert.states(of: part, running: false, later: [])
+        #expect(states["a.txt"] == .locked(.changedSince))
+        #expect(states["b.txt"] == .ready)
+        let reverted = try #require(TurnRevert.revert(["a.txt", "b.txt"], in: part, later: []))
+        #expect(reverted == ["b.txt"])
+        #expect(read("a.txt", in: root) == "turn\nthen mine\n")
+        #expect(!exists("b.txt", in: root))
+    }
+
+    @Test func aFileALaterTurnChangedRevertsOnlyOnceThatTurnHasRevertedIt() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try write("base\n", "f.txt", in: root)
+        let first = try turn(in: root) { try write("base\nfirst\n", "f.txt", in: root) }
+        var second = try turn(in: root) { try write("base\nfirst\nsecond\n", "f.txt", in: root) }
+        let start = Date()
+
+        let held = [later("turn 2", second, started: start)]
+        #expect(TurnRevert.states(of: first, running: false, later: held)["f.txt"] == .locked(.laterTurn("turn 2")))
+        #expect(TurnRevert.revert(["f.txt"], in: first, later: held) == [])
+        #expect(read("f.txt", in: root) == "base\nfirst\nsecond\n")
+
+        // Unwinding the stack: the later turn first, then the earlier one.
+        second.reverted = try #require(TurnRevert.revert(["f.txt"], in: second, later: []))
+        #expect(read("f.txt", in: root) == "base\nfirst\n")
+        let released = [later("turn 2", second, started: start)]
+        #expect(TurnRevert.states(of: first, running: false, later: released)["f.txt"] == .ready)
+        #expect(TurnRevert.revert(["f.txt"], in: first, later: released) == ["f.txt"])
+        #expect(read("f.txt", in: root) == "base\n")
+    }
+
+    @Test func aRevertedFileChangedSinceCannotBePutBack() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        var part = try turn(in: root) { try write("turn\n", "a.txt", in: root) }
+        part.reverted = try #require(TurnRevert.revert(["a.txt"], in: part, later: []))
+        try write("mine\n", "a.txt", in: root)
+
+        #expect(TurnRevert.states(of: part, running: false, later: [])["a.txt"] == .reverted(.changedSince))
+        #expect(TurnRevert.putBack(["a.txt"], in: part, later: []) == ["a.txt"])
+        #expect(read("a.txt", in: root) == "mine\n")
+    }
+
+    @Test func aTooLargeFileOrAPrunedSnapshotCannotBeReverted() throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        var part = try turn(in: root) { try write("turn\n", "a.txt", in: root) }
+        part.files?.append(GitSnapshot.File(path: "huge.bin", added: nil, deleted: nil, isTooLarge: true))
+        #expect(TurnRevert.states(of: part, running: false, later: [])["huge.bin"] == .locked(.tooLarge))
+
+        part.before = String(repeating: "0", count: 40)
+        #expect(TurnRevert.states(of: part, running: false, later: [])["a.txt"] == .locked(.snapshotGone))
+    }
+
+    @Test func revertNotesComeBeforeLineComments() {
+        let comment = ReviewComment(root: "/r", path: "c.txt", line: 3, oldLine: nil, code: "x", sign: "+", text: "why?")
+        let prompt = ReviewComment.prompt([
+            comment, .note(.reverted, root: "/r", path: "a.txt"), .note(.putBack, root: "/r", path: "b.txt"),
+        ])
+        #expect(prompt.hasPrefix("I reverted your changes to these files"))
+        #expect(prompt.contains(":\n- a.txt\n\nI put back your changes to these files, which I had reverted:\n- b.txt\n\n"))
+        #expect(prompt.hasSuffix("I reviewed your changes and left a comment on a line:\n\nc.txt:3\n> +x\nwhy?"))
+        #expect(ReviewComment.note(.reverted, root: "/r", path: "a.txt").isOn(line: nil, old: 1) == false)
+    }
+}
