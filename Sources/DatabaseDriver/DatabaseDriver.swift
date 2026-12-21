@@ -32,6 +32,9 @@ public protocol DatabaseDriver: Sendable {
     /// system tables, which the schema browser hides unless asked.
     func isSystemSchema(_ name: String) -> Bool
 
+    /// What its statements can do that not every database's can.
+    var capabilities: DriverCapabilities { get }
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -44,6 +47,7 @@ extension DatabaseDriver {
     public var databaseField: String? { nil }
     public var serverDatabase: String? { nil }
     public func isSystemSchema(_ name: String) -> Bool { false }
+    public var capabilities: DriverCapabilities { DriverCapabilities() }
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.
@@ -78,6 +82,14 @@ public protocol DatabaseConnection: Sendable {
 
     /// What the database holds, for the schema browser.
     func catalog() async throws -> [CatalogNode]
+
+    /// What a table is made of. A view answers too, with what it has of it.
+    func describe(_ table: CatalogObject) async throws -> TableDescription
+
+    /// The statements that make an object as it is now, each ended with a
+    /// semicolon: for a table, its indexes, constraints, triggers and
+    /// comments as well.
+    func ddl(for object: CatalogObject) async throws -> String
 
     /// Why closing the connection now would lose something, in a few words
     /// (`in a transaction`, `holds temporary tables`), or nil when a new
@@ -248,16 +260,23 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
 /// business; the browser shows the tree.
 public struct CatalogNode: Equatable, Sendable {
     public var name: String
-    /// What it is, in a word the user reads: `schema`, `table`, `view`, `column`.
+    /// What it is, in a word the user reads: `schema`, `column`, or one of
+    /// `CatalogObject.Kind`.
     public var kind: String
-    /// More about it, such as a column's type.
+    /// More about it, such as a column's type or what a function returns.
     public var detail: String?
+    /// The arguments of a function or a procedure, empty for one that takes
+    /// none; nil for anything else.
+    public var signature: String?
     public var children: [CatalogNode]
 
-    public init(name: String, kind: String, detail: String? = nil, children: [CatalogNode] = []) {
+    public init(
+        name: String, kind: String, detail: String? = nil, signature: String? = nil, children: [CatalogNode] = []
+    ) {
         self.name = name
         self.kind = kind
         self.detail = detail
+        self.signature = signature
         self.children = children
     }
 }

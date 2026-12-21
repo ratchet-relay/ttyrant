@@ -23,8 +23,15 @@ final class ConnectionsPanelModel {
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
 
-    /// What of a catalog is listed: all of it, or what is not the server's own.
+    /// What of a catalog is listed: all of it, or what is not the server's
+    /// own. Functions and procedures wait for folders of their own (issue 138).
     func listed(_ catalog: [CatalogNode], on id: String) -> [CatalogNode] {
+        func isRoutine(_ node: CatalogNode) -> Bool { CatalogObject(node)?.kind.isRoutine == true }
+        let catalog = catalog.filter { !isRoutine($0) }.map { node in
+            var node = node
+            node.children.removeAll(where: isRoutine)
+            return node
+        }
         guard !showsSystemSchemas, let saved = store.saved.connection(id), let driver = store.driver(of: saved) else {
             return catalog
         }
