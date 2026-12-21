@@ -16,7 +16,13 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.turns = turns
     }
 
-    public static let format = FileFormat(name: "agent turns")
+    public static let format = FileFormat(
+        name: "agent turns",
+        migrations: [
+            // 1 to 2: a turn may hold `comments`. The shape of the rest is unchanged; the
+            // version goes up so a build that does not know them will not save over them.
+            { _ in },
+        ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.
     public static let maxAge: TimeInterval = 60 * 24 * 3600
@@ -29,11 +35,17 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         return directory.appendingPathComponent("\(sessionID).json")
     }
 
-    /// A session's saved turns, or nil when there are none this build can read.
+    /// A session's saved turns, or nil when there are none this build can
+    /// read. A file at an older version is saved at the current one, its
+    /// original kept beside it.
     public static func load(sessionID: String, from directory: URL = standardDirectory) -> TurnArchive? {
         guard let url = url(for: sessionID, in: directory) else { return nil }
-        let read = format.read(try? Data(contentsOf: url))
-        guard read.status == .current, let body = read.body else { return nil }
+        let read = (try? format.upgradeInPlace(at: url)) ?? format.read(try? Data(contentsOf: url))
+        switch read.status {
+        case .current, .upgraded: break
+        default: return nil
+        }
+        guard let body = read.body else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(TurnArchive.self, from: body)

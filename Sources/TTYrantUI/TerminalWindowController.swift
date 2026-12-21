@@ -391,6 +391,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
         }
+        if let review = pane as? ReviewPane {
+            let agentPane = review.model.agentPane
+            review.model.send = { [weak self] text, submits in
+                self?.app?.paste(text, intoPane: agentPane, submitting: submits) ?? false
+            }
+        }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
         pane.onNotification = { [weak self, weak pane] title, body in
@@ -1636,6 +1642,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         window?.endSheet(sheet)
         // Should the window have lost track of it, it still goes.
         if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    /// The terminal pane by its name, when it is in this window.
+    func terminalPane(named name: String) -> TerminalPane? {
+        panes.first { $0.key.rawValue.uuidString == name }?.value as? TerminalPane
     }
 
     /// Shows a pane and gives it the keyboard. False when it is not in this window.

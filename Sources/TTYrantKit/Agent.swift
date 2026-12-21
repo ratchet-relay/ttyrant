@@ -354,6 +354,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
         /// Set when the user has looked the turn's changes over.
         public var reviewed = false
+        /// What the user wrote on its lines in the review, sent or not. Nil
+        /// in turns saved before there were comments.
+        public var comments: [ReviewComment]?
 
         /// Whether the turn is over, changed files, and is not yet reviewed.
         public var needsReview: Bool {
@@ -678,6 +681,14 @@ public struct AgentRoster: Equatable, Sendable {
             let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
         else { return }
         agents[agent].turns[index].reviewed = reviewed
+    }
+
+    /// The user's comments on a turn's lines, as they are now.
+    public mutating func set(comments: [ReviewComment], turn: Int, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
+        else { return }
+        agents[agent].turns[index].comments = comments.isEmpty ? nil : comments
     }
 
     /// The user has looked over every turn of an agent's that waits for review.

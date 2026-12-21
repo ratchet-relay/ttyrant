@@ -35,9 +35,25 @@ final class ReviewModel {
     var colorsSyntax = true
     var background = Color.black
 
+    /// The comment being written: on a line, or in place of one written before.
+    var draft: Draft?
+    var draftText = ""
+    struct Draft: Equatable {
+        var root: String
+        var path: String
+        var line: GitDiff.Line
+        /// The comment being changed; nil for a new one.
+        var editing: UUID?
+    }
+    /// Whether sending comments to Claude also submits them.
+    var submitsComments = false
+
     @ObservationIgnored private weak var store: AgentStore?
     /// Called once the user has removed the turn from the Agents panel.
     @ObservationIgnored var onRemoved: () -> Void = {}
+    /// Pastes text into the agent's pane, pressing Return after it when
+    /// asked to; false when the pane is gone.
+    @ObservationIgnored var send: (_ text: String, _ submits: Bool) -> Bool = { _, _ in false }
     /// The working tree each repository's diffs were read against.
     @ObservationIgnored private var loadedAfter: [String: String] = [:]
     @ObservationIgnored private var loading = 0
@@ -99,6 +115,111 @@ final class ReviewModel {
         } else if let session = turn.sessionID {
             // Its agent is gone: the turn is marked where it is saved.
             store?.markSaved(session: session, turn: turn.started, reviewed: reviewed)
+        }
+    }
+
+    // MARK: Comments
+
+    /// Every comment on the turn's lines, sent or not, oldest first.
+    var comments: [ReviewComment] { turn.comments ?? [] }
+    /// The comments not yet sent to Claude.
+    var unsent: [ReviewComment] { comments.filter { $0.sent == nil } }
+
+    func comments(root: String, path: String) -> [ReviewComment] {
+        comments.filter { $0.root == root && $0.path == path }
+    }
+
+    /// Opens a box to write a comment on a line, in place of any open one.
+    func startComment(root: String, path: String, on line: GitDiff.Line) {
+        draft = Draft(root: root, path: path, line: line)
+        draftText = ""
+    }
+
+    /// Opens a comment written before to change it.
+    func edit(_ comment: ReviewComment, on line: GitDiff.Line) {
+        draft = Draft(root: comment.root, path: comment.path, line: line, editing: comment.id)
+        draftText = comment.text
+    }
+
+    func cancelDraft() {
+        draft = nil
+        draftText = ""
+    }
+
+    /// Keeps the comment written; an emptied one is removed. A changed
+    /// comment waits to be sent again.
+    func saveDraft() {
+        guard let draft else { return }
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = comments
+        if let id = draft.editing, let index = changed.firstIndex(where: { $0.id == id }) {
+            if text.isEmpty {
+                changed.remove(at: index)
+            } else if changed[index].text != text {
+                changed[index].text = text
+                changed[index].sent = nil
+            }
+        } else if !text.isEmpty {
+            let line = draft.line
+            let sign = line.kind == .added ? "+" : line.kind == .deleted ? "-" : " "
+            changed.append(
+                ReviewComment(
+                    root: draft.root, path: draft.path, line: line.kind == .deleted ? nil : line.new,
+                    oldLine: line.kind == .added ? nil : line.old, code: line.text, sign: sign, text: text))
+        }
+        cancelDraft()
+        update(changed)
+    }
+
+    func remove(_ comment: ReviewComment) {
+        if draft?.editing == comment.id { cancelDraft() }
+        update(comments.filter { $0.id != comment.id })
+    }
+
+    /// Whether the comments can go to Claude now.
+    enum SendState: Equatable {
+        case ready
+        /// No Claude runs in the agent's pane any longer.
+        case gone
+        /// Claude is working, or asking for a permission.
+        case busy
+    }
+
+    var sendState: SendState {
+        guard let agent = store?.roster[agentPane] else { return .gone }
+        return agent.state == .working || agent.state == .blocked ? .busy : .ready
+    }
+
+    /// Types every unsent comment into the agent's pane as one prompt, and
+    /// marks them sent.
+    func sendComments() {
+        let waiting = unsent
+        guard !waiting.isEmpty, sendState == .ready, send(ReviewComment.prompt(waiting), submitsComments) else { return }
+        let now = Date()
+        let ids = Set(waiting.map(\.id))
+        update(comments.map { comment in
+            var comment = comment
+            if ids.contains(comment.id) { comment.sent = now }
+            return comment
+        })
+    }
+
+    /// Puts the unsent comments on the clipboard as the prompt Send types,
+    /// leaving them unsent.
+    func copyComments() {
+        let waiting = unsent
+        guard !waiting.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ReviewComment.prompt(waiting), forType: .string)
+    }
+
+    private func update(_ changed: [ReviewComment]) {
+        turn.comments = changed.isEmpty ? nil : changed
+        if live != nil {
+            store?.set(comments: changed, turn: turnID, paneID: agentPane)
+        } else if let session = turn.sessionID {
+            // Its agent is gone: the comments are kept where the turn is saved.
+            store?.saveComments(changed, session: session, turn: turn.started)
         }
     }
 
@@ -196,12 +317,14 @@ final class ReviewModel {
         var ended: Date?
         var reviewed: Bool
         var parts: [Agent.Turn.Part]
+        var comments: [ReviewComment]?
     }
 
     var saved: Saved {
         Saved(
             agentPane: agentPane, agentTitle: agentTitle, session: turn.sessionID, number: turn.id, prompt: turn.prompt, message: turn.message,
-            started: turn.started, ended: turn.ended, reviewed: turn.reviewed, parts: turn.parts)
+            started: turn.started, ended: turn.ended, reviewed: turn.reviewed, parts: turn.parts,
+            comments: turn.comments)
     }
 
     convenience init?(saved: Saved, store: AgentStore?) {
@@ -211,6 +334,7 @@ final class ReviewModel {
         turn.ended = saved.ended ?? saved.started
         turn.end = .finished
         turn.reviewed = saved.reviewed
+        turn.comments = saved.comments
         turn.snapshots = saved.parts
         turn.touched = Set(saved.parts.map(\.root))
         turn.looked = true
@@ -284,6 +408,7 @@ final class ReviewPane: NSObject, Pane {
             model.load(force: true)
         }
         model.background = Color(nsColor: appearance.backgroundColor)
+        model.submitsComments = appearance.agentSubmitsReview
     }
 
     func viewDidAttach() {}
@@ -360,10 +485,12 @@ struct ReviewView: View {
         .focused($focused)
         .onAppear { focused = true }
         .onKeyPress("]") {
+            guard model.draft == nil else { return .ignored }
             model.step(1)
             return .handled
         }
         .onKeyPress("[") {
+            guard model.draft == nil else { return .ignored }
             model.step(-1)
             return .handled
         }
@@ -425,7 +552,7 @@ struct ReviewView: View {
                         .foregroundStyle(Color.ink(0.45))
                         .padding(.horizontal, 10)
                 } else if let diff = model.diffs[key] {
-                    lines(diff, key: key)
+                    lines(diff, part: part, file: file)
                 } else {
                     Text("Loading…").foregroundStyle(Color.ink(0.45)).padding(.horizontal, 10)
                 }
@@ -464,7 +591,11 @@ struct ReviewView: View {
         }
     }
 
-    private func lines(_ diff: GitDiff, key: String) -> some View {
+    private func lines(_ diff: GitDiff, part: Agent.Turn.Part, file: GitSnapshot.File) -> some View {
+        let key = ReviewModel.key(root: part.root, path: file.path)
+        let comments = model.comments(root: part.root, path: file.path)
+        // Comments on lines the diff no longer shows, as a running turn moves on.
+        let stray = comments.filter { comment in !diff.lines.contains { $0.kind != .hunk && comment.isOn(line: $0.new, old: $0.old) } }
         let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
         let digits = CGFloat(max(2, String(largest).count))
         let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
@@ -475,7 +606,17 @@ struct ReviewView: View {
                 Text("No change left in this file.").foregroundStyle(Color.ink(0.45)).padding(10)
             }
             ForEach(diff.lines) { line in
-                DiffLineRow(line: line, tokens: tokens?[line.id], colors: model.codeColors, numberWidth: numberWidth, wraps: true)
+                let on = line.kind == .hunk ? [] : comments.filter { $0.isOn(line: line.new, old: line.old) }
+                ReviewLineRow(model: model, root: part.root, path: file.path, line: line, comments: on) {
+                    DiffLineRow(line: line, tokens: tokens?[line.id], colors: model.codeColors, numberWidth: numberWidth, wraps: true)
+                }
+            }
+            if !stray.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    caption("On lines no longer in this diff")
+                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil) }
+                }
+                .padding(10)
             }
         }
         .font(codeFont)
@@ -501,21 +642,182 @@ struct ReviewView: View {
         }
         .foregroundStyle(Color.ink(0.6))
         .overlay(alignment: .trailing) {
-            Button { model.toggleReviewed() } label: {
-                Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", systemImage: turn.reviewed ? "checkmark.circle.fill" : "checkmark")
-            }
-            .buttonStyle(ReviewButtonStyle(reviewed: turn.reviewed))
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(turn.isRunning)
+            HStack(spacing: 10) {
+                sendButtons
+                Button { model.toggleReviewed() } label: {
+                    Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", systemImage: turn.reviewed ? "checkmark.circle.fill" : "checkmark")
+                }
+                .buttonStyle(ReviewButtonStyle(reviewed: turn.reviewed))
+                // While a comment is written, Command-Return keeps it instead.
+                .keyboardShortcut(model.draft == nil ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .disabled(turn.isRunning)
             .help(
                 turn.isRunning
                     ? "The turn is still running"
                     : turn.reviewed ? "Click to mark it not reviewed (Command-Return)" : "Command-Return")
+            }
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
         .background(Color.ink(1, opacity: 0.04))
         .overlay(alignment: .top) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
+    }
+}
+
+extension ReviewView {
+    /// Copy and Send for the comments not yet sent; nothing when there are none.
+    @ViewBuilder fileprivate var sendButtons: some View {
+        let count = model.unsent.count
+        if count > 0 {
+            Button { model.copyComments() } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.ink(0.75))
+                .help("Copy the comments as the prompt Send would type")
+            let state = model.sendState
+            Button { model.sendComments() } label: {
+                Label(count == 1 ? "Send 1 Comment" : "Send \(count) Comments", systemImage: "paperplane")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(state == .ready ? Color.accentColor : Color.ink(0.4))
+            .disabled(state != .ready)
+            .help(sendHelp(state))
+        }
+    }
+
+    private func sendHelp(_ state: ReviewModel.SendState) -> String {
+        switch state {
+        case .ready:
+            model.submitsComments
+                ? "Send the comments to Claude as one prompt"
+                : "Type the comments into Claude's prompt as one message, for you to send"
+        case .gone: "Claude is no longer running in the agent's pane: copy the comments instead"
+        case .busy: "Claude is busy: send them once it is done, or copy them"
+        }
+    }
+}
+
+/// One line of a review's diff: a button to comment on it under the
+/// pointer, its comments under it, and the box to write one.
+private struct ReviewLineRow<Row: View>: View {
+    let model: ReviewModel
+    let root: String
+    let path: String
+    let line: GitDiff.Line
+    let comments: [ReviewComment]
+    @ViewBuilder let row: () -> Row
+    @State private var isHovered = false
+
+    private var isDrafting: Bool {
+        guard let draft = model.draft, draft.editing == nil else { return false }
+        return draft.root == root && draft.path == path && draft.line.id == line.id
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row()
+                .overlay(alignment: .leading) {
+                    if isHovered, line.kind != .hunk, !isDrafting {
+                        Button { model.startComment(root: root, path: path, on: line) } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .frame(width: 15, height: 15)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.leading, 2)
+                        .help("Comment on this line")
+                    }
+                }
+                .onHover { isHovered = $0 }
+            if !comments.isEmpty || isDrafting {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(comments) { CommentCard(model: model, comment: $0, line: line) }
+                    if isDrafting { CommentComposer(model: model) }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+}
+
+/// A comment as written, or the box to change it while it is open.
+private struct CommentCard: View {
+    let model: ReviewModel
+    let comment: ReviewComment
+    /// The diff line it sits on; nil when the diff no longer shows it.
+    let line: GitDiff.Line?
+
+    var body: some View {
+        if model.draft?.editing == comment.id {
+            CommentComposer(model: model)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if line == nil {
+                        Text(comment.location(showingRoot: false))
+                            .font(Font(model.codeFont as CTFont))
+                            .foregroundStyle(Color.ink(0.5))
+                    }
+                    if let sent = comment.sent {
+                        Label("Sent \(sent.formatted(date: .omitted, time: .shortened))", systemImage: "paperplane")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.ink(0.45))
+                    }
+                    Spacer(minLength: 4)
+                    if let line {
+                        Button { model.edit(comment, on: line) } label: { Image(systemName: "pencil") }
+                            .buttonStyle(.plain)
+                            .help("Change the comment")
+                    }
+                    Button { model.remove(comment) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.plain)
+                        .help("Remove the comment")
+                }
+                .foregroundStyle(Color.ink(0.55))
+                Text(comment.text)
+                    .font(Font(model.font as CTFont))
+                    .foregroundStyle(Color.ink(0.9))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: 0.06)))
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color.accentColor.opacity(comment.sent == nil ? 0.8 : 0.3)).frame(width: 2)
+            }
+            .opacity(comment.sent == nil ? 1 : 0.6)
+        }
+    }
+}
+
+/// The box a comment is written in: Command-Return keeps it, Escape drops it.
+private struct CommentComposer: View {
+    @Bindable var model: ReviewModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            TextEditor(text: $model.draftText)
+                .font(Font(model.font as CTFont))
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 54, maxHeight: 160)
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: 0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(focused ? 0.7 : 0.3)))
+                .focused($focused)
+            HStack(spacing: 10) {
+                Button("Cancel") { model.cancelDraft() }
+                    .keyboardShortcut(.cancelAction)
+                Button(model.draft?.editing == nil ? "Comment" : "Save") { model.saveDraft() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(model.draft?.editing == nil && model.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .controlSize(.small)
+        }
+        .onAppear { focused = true }
     }
 }
 
