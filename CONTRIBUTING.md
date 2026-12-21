@@ -36,8 +36,9 @@ must pass before a merge.
   such as "Fetch from the Git panel" or "Keep the connections file readable by
   its owner only".
 - Write American English, in code and in prose.
-- Only `SwiftTermEngine` may import SwiftTerm, and only `PostgresDriver` may
-  import libpq. A change to the vendored SwiftTerm is marked `// TTYrant:` and
+- Only `SwiftTermEngine` may import SwiftTerm, only `PostgresDriver` may
+  import libpq, and only `MySQLDriver` may import MariaDB Connector/C, using
+  only the `mysql_*` calls Oracle's libmysqlclient has as well. A change to the vendored SwiftTerm is marked `// TTYrant:` and
   noted in `Vendor/SwiftTerm/VENDORED.md`.
 - A new dependency needs a reason, a license compatible with the GPL-3.0, and an
   entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), whose last paragraph

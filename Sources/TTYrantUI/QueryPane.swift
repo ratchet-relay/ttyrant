@@ -1,12 +1,14 @@
 import AppKit
 import DatabaseDriver
+import MySQLDriver
 import PostgresDriver
 import TTYrantKit
 
 /// The databases this build can talk to.
 enum Drivers {
-    static let registry = DriverRegistry([PostgresDriver()])
-    /// What a new query tab uses.
+    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver()])
+    /// What a new query tab uses, and one whose connection line is no
+    /// other driver's URL.
     static let standard = "postgres"
 }
 
@@ -19,8 +21,9 @@ final class QueryPane: NSObject, Pane {
     /// No result holds more rows than this.
     static let rowLimit = 1_000
 
-    private let driverID: String
-    private let driver: (any DatabaseDriver)?
+    /// For a tab on no saved connection, they follow its connection line.
+    private var driverID: String
+    private var driver: (any DatabaseDriver)?
     /// The saved connection it runs on, by id, or nil when the connection
     /// line says where.
     let savedConnectionID: String?
@@ -96,8 +99,11 @@ final class QueryPane: NSObject, Pane {
         }
         var connection = ConnectionSettings()
         connection["url"] = connectionField.stringValue
-        let kept = driver?.savable(connection) ?? connection
-        var settings = ["driver": driverID, "text": editor.string]
+        // The driver the line is for, which may not have run yet: its own
+        // scrubbing knows where its URLs keep a password.
+        let saving = lineDriver()
+        let kept = saving?.savable(connection) ?? connection
+        var settings = ["driver": saving?.id ?? driverID, "text": editor.string]
         if let url = kept["url"] { settings["url"] = url }
         return settings
     }
@@ -125,6 +131,7 @@ final class QueryPane: NSObject, Pane {
             connectionField.stringValue = settings["url"] ?? ""
         }
         editor.string = settings["text"] ?? ""
+        followConnectionLine()
         editor.dialect = driver?.dialect
         apply(appearance)
         if let driver {
@@ -227,6 +234,7 @@ final class QueryPane: NSObject, Pane {
 
     func run() {
         guard running == nil else { return NSSound.beep() }
+        followConnectionLine()
         guard let driver else { return NSSound.beep() }
         guard let (sql, offset) = QueryText.toRun(editor.string, selection: editor.selectedRange()) else {
             return NSSound.beep()
@@ -467,7 +475,7 @@ final class QueryPane: NSObject, Pane {
 
     private func build() {
         connectionField.placeholderString =
-            "postgresql://user@host:5432/database, a connection string, or blank for PG* and ~/.pgpass"
+            "postgresql://user@host/database, mysql://user@host/database, or blank for PG* and ~/.pgpass"
         connectionField.isBordered = false
         connectionField.isBezeled = true
         connectionField.bezelStyle = .roundedBezel
@@ -559,8 +567,28 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// Return in the connection line: connect now, to see that it works.
+    /// The driver for what the connection line says: the one whose URL it
+    /// is, `mysql://` being MySQL's, or for text that is no driver's URL
+    /// (blank, a `key=value` string), the tab's own.
+    private func lineDriver() -> (any DatabaseDriver)? {
+        guard savedConnectionID == nil else { return driver }
+        return (connections?.registry ?? Drivers.registry).driver(forURL: connectionField.stringValue) ?? driver
+    }
+
+    /// A tab on no saved connection talks to whichever database its
+    /// connection line is for.
+    private func followConnectionLine() {
+        guard let chosen = lineDriver(), chosen.id != driverID else { return }
+        dropConnection()
+        driverID = chosen.id
+        driver = chosen
+        editor.dialect = chosen.dialect
+    }
+
     @objc private func connectionEntered() {
-        guard running == nil, let driver else { return }
+        guard running == nil else { return }
+        followConnectionLine()
+        guard let driver else { return }
         running = Task { [weak self] in
             guard let self else { return }
             defer {

@@ -80,6 +80,17 @@ import TTYrantKit
         #expect(!pane.isBusy)
     }
 
+    /// The connection line's URL picks the driver, and that driver takes
+    /// the password out of it before it is saved.
+    @Test func aMySQLURLMakesAMySQLTab() {
+        let pane = QueryPane(
+            settings: ["url": "mysql://me:secret@db/app", "text": "select 1"], appearance: Appearance())
+        #expect(pane.savedSettings == ["driver": "mysql", "url": "mysql://me@db/app", "text": "select 1"])
+        // Blank, a MySQL tab stays one: the local socket and ~/.my.cnf.
+        let blank = QueryPane(settings: ["driver": "mysql", "url": "", "text": ""], appearance: Appearance())
+        #expect(blank.savedSettings == ["driver": "mysql", "text": ""])
+    }
+
     /// Saved by a build that had a driver this one lacks: kept, not dropped.
     @Test func aTabForAnUnknownDriverKeepsWhatItHad() {
         let pane = QueryPane(settings: ["driver": "oracle", "url": "x", "text": "t"], appearance: Appearance())

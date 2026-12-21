@@ -14,7 +14,8 @@ import Testing
         "License-TTYrant": "LICENSE",
         "License-SwiftTerm": "Vendor/SwiftTerm/LICENSE",
         "License-PostgreSQL": "Vendor/libpq/LICENSE-PostgreSQL.txt",
-        "License-OpenSSL": "Vendor/libpq/LICENSE-OpenSSL.txt",
+        "License-OpenSSL": "Vendor/openssl/LICENSE-OpenSSL.txt",
+        "License-MariaDB-Connector-C": "Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt",
     ]
 
     @Test func everyNoticeShipsItsLicenseText() throws {

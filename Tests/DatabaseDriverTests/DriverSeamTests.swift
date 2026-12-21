@@ -9,6 +9,7 @@ private struct MemoryDriver: DatabaseDriver {
     let tables: [String: [[String?]]]
 
     var id: String { "memory" }
+    var urlSchemes: [String] { ["memory"] }
     var name: String { "In Memory" }
     var connectionFields: [ConnectionField] { [ConnectionField(id: "name", label: "Name")] }
     var dialect: SQLDialect {
@@ -82,6 +83,15 @@ private struct MemoryDriver: DatabaseDriver {
         }
         #expect(error?.kind == .query)
         #expect(error?.position == 13)
+    }
+
+    /// A query tab's connection line picks the driver whose URLs it starts like.
+    @Test func aURLsSchemeNamesItsDriver() {
+        let registry = DriverRegistry([MemoryDriver(tables: [:])])
+        #expect(registry.driver(forURL: "  MEMORY://somewhere")?.id == "memory")
+        #expect(registry.driver(forURL: "other://somewhere") == nil)
+        #expect(registry.driver(forURL: "host=db user=me") == nil)
+        #expect(registry.driver(forURL: "") == nil)
     }
 
     @Test func anEmptyConnectionFieldIsTheSameAsAMissingOne() async {

@@ -4,8 +4,8 @@ import PostgresDriver
 import Testing
 
 /// A PostgreSQL server of the tests' own: a new data directory in the
-/// temporary folder, reached over a socket there and listening on no
-/// network port. Started for the first test that needs it and stopped when
+/// temporary folder, reached over a socket there, and over TLS on
+/// 127.0.0.1 with a certificate made for the run. Started for the first test that needs it and stopped when
 /// the tests exit. Nil where no PostgreSQL is installed; the tests are then
 /// skipped. `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
 /// `initdb` and `pg_ctl` when it is not one of the usual ones.
@@ -33,11 +33,20 @@ private final class TestServer: Sendable {
         try? FileManager.default.removeItem(atPath: directory)
         guard (try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)) != nil,
             Self.run(bin + "/initdb", ["-D", directory + "/data", "-U", "tester", "--auth=trust", "-E", "UTF8", "--no-sync"]),
+            // macOS's own openssl, so the certificate owes nothing to the libpq under test.
+            Self.run(
+                "/usr/bin/openssl",
+                [
+                    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                    "-keyout", directory + "/data/server.key", "-out", directory + "/data/server.crt",
+                ]),
+            (try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil,
             Self.run(
                 bin + "/pg_ctl",
                 [
                     "-D", directory + "/data", "-l", directory + "/log", "-w",
-                    "-o", "-c listen_addresses='' -c fsync=off -k \(directory) -p \(port)", "start",
+                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c fsync=off -k \(directory) -p \(port)", "start",
                 ])
         else { return nil }
 
@@ -93,6 +102,20 @@ struct PostgresDriverTests {
         let url = "postgresql://tester@\(host):\(server.port)/postgres"
         let connection = try await driver.connect(ConnectionSettings(["url": url]))
         #expect(try await connection.run("select 1", rowLimit: 10).first?.rows == [["1"]])
+        await connection.close()
+    }
+
+    /// libpq links the OpenSSL in Vendor/openssl, not a copy of its own:
+    /// this is the test that its TLS still works.
+    @Test func connectsOverTLS() async throws {
+        let server = try #require(TestServer.shared)
+        let url = "postgresql://tester@127.0.0.1:\(server.port)/postgres?sslmode=require"
+        let connection = try await driver.connect(ConnectionSettings(["url": url]))
+        let row = try await connection.run(
+            "select ssl, version from pg_catalog.pg_stat_ssl where pid = pg_catalog.pg_backend_pid()", rowLimit: 1
+        ).first?.rows.first
+        #expect(row?.first == "t")
+        #expect(row?.last??.hasPrefix("TLSv1.") == true)
         await connection.close()
     }
 
