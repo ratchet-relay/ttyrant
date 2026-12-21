@@ -1,0 +1,143 @@
+import Foundation
+
+/// A working tree as it stood at one moment, kept as a git tree object:
+/// tracked files with their edits, and untracked files git does not ignore.
+/// Taken through a copy of the index, so the user's own index, stash and
+/// refs are never touched. An agent's turn is the change between two of them.
+public enum GitSnapshot {
+    /// The repository a directory is in: its working tree's top folder.
+    /// A path not there yet, such as a file about to be written in a new
+    /// folder, is looked up from its nearest folder that is.
+    public static func root(of directory: String) -> String? {
+        var folder = directory
+        var isFolder: ObjCBool = false
+        while !(FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder) && isFolder.boolValue) {
+            let parent = (folder as NSString).deletingLastPathComponent
+            guard !parent.isEmpty, parent != folder else { return nil }
+            folder = parent
+        }
+        return Git.run(["rev-parse", "--show-toplevel"], in: folder).flatMap(line)
+    }
+
+    /// The tree of the commit checked out, or the empty tree when there is
+    /// none: what a turn is measured from in a repository it comes to only
+    /// partway through. By then its first edit there may already have
+    /// landed, and a fresh worktree has no work of its own to tell apart.
+    public static func head(in root: String) -> String? {
+        Git.run(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], in: root).flatMap(line)
+            ?? Git.run(["mktree"], in: root).flatMap(line)
+    }
+
+    /// Every working tree of the repository `root` is in, the main one
+    /// first, that is still on disk.
+    public static func worktrees(of root: String) -> [String] {
+        guard let output = Git.run(["worktree", "list", "--porcelain"], in: root) else { return [] }
+        return String(decoding: output, as: UTF8.self)
+            .split(separator: "\n")
+            .filter { $0.hasPrefix("worktree ") }
+            .map { String($0.dropFirst("worktree ".count)) }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// The tree of the commit a working tree was made at: the oldest its
+    /// HEAD's reflog remembers, so commits made in it since still count as
+    /// change. The commit checked out when there is no reflog.
+    public static func creation(of worktree: String) -> String? {
+        if let log = Git.run(["reflog", "--format=%H", "HEAD"], in: worktree),
+            let first = String(decoding: log, as: UTF8.self).split(separator: "\n").last,
+            let tree = Git.run(["rev-parse", "--verify", "--quiet", "\(first)^{tree}"], in: worktree).flatMap(line)
+        {
+            return tree
+        }
+        return head(in: worktree)
+    }
+
+    /// Whether a command or path names a working tree: its whole path, or
+    /// its folder's name standing alone, as in `git -C ../name` or
+    /// `cd name`, and not as part of a longer name like `name-2`.
+    public static func names(_ root: String, in text: String) -> Bool {
+        if text.contains(root) { return true }
+        let name = (root as NSString).lastPathComponent
+        guard !name.isEmpty else { return false }
+        let joining = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        var searched = text.startIndex..<text.endIndex
+        while let found = text.range(of: name, range: searched) {
+            let before = found.lowerBound == text.startIndex ? nil : text[text.index(before: found.lowerBound)]
+            let after = found.upperBound == text.endIndex ? nil : text[found.upperBound]
+            let standsAlone = [before, after].allSatisfy { character in
+                character.map { !$0.unicodeScalars.allSatisfy(joining.contains) } ?? true
+            }
+            if standsAlone { return true }
+            searched = found.upperBound..<text.endIndex
+        }
+        return false
+    }
+
+    /// Whether a snapshot is still in the repository: git prunes trees no
+    /// commit holds, as these are, once they are a couple of weeks old.
+    public static func exists(_ tree: String, in root: String) -> Bool {
+        Git.run(["cat-file", "-e", "\(tree)^{tree}"], in: root) != nil
+    }
+
+    /// Writes the working tree under `root` as a tree and gives its id. Nil
+    /// when git could not. Blocking: it reads every changed file.
+    public static func take(in root: String) -> String? {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-snapshot-\(UUID().uuidString).index")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        // A copy of the real index keeps what git knows of each file's
+        // timestamps, so only files changed since are read again.
+        if let index = Git.run(["rev-parse", "--path-format=absolute", "--git-path", "index"], in: root).flatMap(line),
+            FileManager.default.fileExists(atPath: index)
+        {
+            try? FileManager.default.copyItem(atPath: index, toPath: scratch.path)
+        }
+        let environment = ["GIT_INDEX_FILE": scratch.path]
+        guard Git.run(["add", "--all", "--", "."], in: root, environment: environment) != nil else { return nil }
+        return Git.run(["write-tree"], in: root, environment: environment).flatMap(line)
+    }
+
+    /// One file's change between two snapshots.
+    public struct File: Codable, Equatable, Identifiable, Sendable {
+        public var id: String { path }
+        public var path: String
+        /// Nil for a binary file.
+        public var added: Int?
+        public var deleted: Int?
+
+        public init(path: String, added: Int?, deleted: Int?) {
+            self.path = path
+            self.added = added
+            self.deleted = deleted
+        }
+    }
+
+    /// The files that differ between two snapshots, by path.
+    public static func changes(from before: String, to after: String, in root: String) -> [File]? {
+        guard before != after else { return [] }
+        guard let output = Git.run(["diff", "--numstat", "-z", "--no-renames", before, after], in: root) else {
+            return nil
+        }
+        // Each record is `added<TAB>deleted<TAB>path` ended by a NUL; a
+        // binary file has `-` for both counts.
+        return output.split(separator: 0).compactMap { record in
+            let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 2)
+            guard fields.count == 3 else { return nil }
+            return File(path: String(fields[2]), added: Int(fields[0]), deleted: Int(fields[1]))
+        }
+    }
+
+    /// One file's change between two snapshots, as the Diff panel draws it.
+    public static func diff(
+        of path: String, from before: String, to after: String, options: GitDiff.Options = GitDiff.Options(), in root: String
+    ) -> GitDiff? {
+        var arguments = ["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U\(max(0, options.contextLines))"]
+        if options.ignoresWhitespace { arguments.append("-w") }
+        return Git.run(arguments + [before, after, "--", path], in: root).map(GitDiff.init)
+    }
+
+    private static func line(_ data: Data) -> String? {
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+}

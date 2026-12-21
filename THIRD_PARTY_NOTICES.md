@@ -9,6 +9,8 @@ license, and all of them are compatible with the GPL-3.0.
 | [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.11.0 | MIT, with notices for its bundled parts | Swift package, embedded as `Sparkle.framework` | [LICENSE at 2.11.0](https://github.com/sparkle-project/Sparkle/blob/2.11.0/LICENSE) |
 | [PostgreSQL](https://www.postgresql.org) (libpq) | 18.4 | PostgreSQL License | `Vendor/libpq`, linked statically | [`Vendor/libpq/LICENSE-PostgreSQL.txt`](Vendor/libpq/LICENSE-PostgreSQL.txt) |
 | [OpenSSL](https://www.openssl.org) | 3.6.2 | Apache License 2.0 | `Vendor/libpq`, linked statically | [`Vendor/libpq/LICENSE-OpenSSL.txt`](Vendor/libpq/LICENSE-OpenSSL.txt) |
+| [Swift Markdown](https://github.com/swiftlang/swift-markdown) | 0.9.0 | Apache License 2.0, with its NOTICE | Swift package, compiled into the app | [LICENSE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/LICENSE.txt) and [NOTICE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/NOTICE.txt) at 0.9.0 |
+| [cmark-gfm](https://github.com/swiftlang/swift-cmark) (swift-cmark) | 0.9.0 | BSD 2-Clause, with MIT parts | Swift package Swift Markdown uses, compiled into the app | [COPYING at 0.9.0](https://github.com/swiftlang/swift-cmark/blob/0.9.0/COPYING) |
 
 How SwiftTerm differs from upstream is described in
 [`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). The versions of

@@ -33,6 +33,10 @@ final class AgentsPanelModel {
         return percent >= clearPercent
     }
 
+    /// Called with an agent's pane, one of its turns, and the file clicked
+    /// if any, to review the turn.
+    @ObservationIgnored var onReview: (String, Int, String?) -> Void = { _, _, _ in }
+
     /// Called by the header's button that shows or hides the detail.
     @ObservationIgnored var onToggleDetail: () -> Void = {}
 
@@ -96,7 +100,7 @@ struct AgentsPanelView: View {
                                 AgentRow(
                                     agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                                     isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
-                                    activityLines: model.activityLines,
+                                    activityLines: model.activityLines, textFont: model.font,
                                     select: {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
@@ -277,6 +281,8 @@ private struct AgentRow: View {
     let isDueClear: Bool
     /// The lines kept for what it is doing.
     let activityLines: Int
+    /// The panel's font, which Claude's Markdown is set in.
+    var textFont = NSFont.systemFont(ofSize: 13)
     let select: () -> Void
     var answer: (String, Bool) -> Void = { _, _ in }
     @State private var isHovered = false
@@ -313,6 +319,14 @@ private struct AgentRow: View {
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
                     .foregroundStyle(Color.ink(0.5))
+                let toReview = agent.turns.filter(\.needsReview).count
+                if toReview > 0 {
+                    Spacer(minLength: 4)
+                    Text("\(toReview) to review")
+                        .monospacedDigit()
+                        .foregroundStyle(TurnCard.reviewColor)
+                        .help("Turns that changed files and are not yet reviewed")
+                }
             }
             .lineLimit(1)
             .padding(.leading, 14)
@@ -390,7 +404,7 @@ extension AgentRow {
                 Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
             }
         case .message(let message):
-            Text(message)
+            MarkdownView.preview(message, font: textFont, codeFont: .monospacedSystemFont(ofSize: textFont.pointSize - 1, weight: .regular))
                 .lineLimit(lines)
                 .truncationMode(.tail)
                 .foregroundStyle(Color.ink(0.6))

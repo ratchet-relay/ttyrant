@@ -1,0 +1,236 @@
+import AppKit
+import SwiftUI
+import TTYrantKit
+
+/// One turn of an agent's: the prompt, how it went, the files it changed
+/// and the commands that failed. A click reviews the turn in a tab of its
+/// own; a click on a file goes straight to that file's change there.
+struct TurnCard: View {
+    let turn: Agent.Turn
+    let now: Date
+    /// The panel's font, which Claude's Markdown is set in.
+    var font = NSFont.systemFont(ofSize: 13)
+    /// Reviews the turn, at a file when one was clicked.
+    var review: (String?) -> Void = { _ in }
+
+    /// How many files a card lists before it folds the rest away.
+    static let shownFiles = 8
+
+    @State private var showsAllFiles = false
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(turn.prompt.isEmpty ? "(no text)" : turn.prompt)
+                .lineLimit(3)
+                .foregroundStyle(Color.ink(turn.prompt.isEmpty ? 0.5 : 0.92))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            standing
+            if turn.isRunning, let call = turn.tools.last {
+                // The latest call, kept until the next: steady, where the
+                // call in progress would flash on and off.
+                Text(call.line)
+                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(Color.ink(0.6))
+                    .help(call.line)
+            }
+            files
+            failures
+            if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                MarkdownView.preview(message, font: font, codeFont: .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular))
+                    .lineLimit(3)
+                    .foregroundStyle(Color.ink(0.6))
+                    .help(message)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: isHovered ? 0.08 : turn.isRunning ? 0.06 : 0.035)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(
+                    turn.isRunning
+                        ? Agent.State.working.color.opacity(0.5)
+                        : turn.needsReview ? Self.reviewColor.opacity(0.45) : Color.ink(1, opacity: 0.08)))
+        .contentShape(Rectangle())
+        .textSelection(.disabled)
+        .onTapGesture { review(nil) }
+        .onHover { isHovered = $0 }
+        .help("Review this turn")
+    }
+
+    /// What marks a turn that waits for review.
+    @MainActor static var reviewColor: Color { Color.hue(red: 0.9, green: 0.75, blue: 0.4) }
+
+    /// How it went: running or how it ended, how long, how many tool calls.
+    private var standing: some View {
+        HStack(spacing: 6) {
+            let (label, color) = Self.label(turn)
+            Text(label).foregroundStyle(color)
+            Text(AgentTime.elapsed((turn.ended ?? now).timeIntervalSince(turn.started)))
+                .monospacedDigit()
+            if turn.toolCount > 0 {
+                Text("·")
+                Text(turn.toolCount == 1 ? "1 tool call" : "\(turn.toolCount) tool calls").monospacedDigit()
+            }
+            Spacer(minLength: 0)
+            if turn.reviewed {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(DiffColors.added)
+                    .help("Reviewed")
+            } else if turn.needsReview {
+                Text("To review").foregroundStyle(Self.reviewColor)
+            }
+        }
+        .foregroundStyle(Color.ink(0.5))
+        .lineLimit(1)
+    }
+
+    static func label(_ turn: Agent.Turn) -> (String, Color) {
+        switch turn.end {
+        case nil: ("Working", Agent.State.working.color)
+        case .finished: ("Finished", Color.ink(0.6))
+        case .interrupted: ("Interrupted", Agent.warningColor)
+        case .failed: ("Failed", Agent.State.blocked.color)
+        }
+    }
+
+    /// The repositories worth a line: every one that has changes, else
+    /// the first, to say there were none.
+    private var shownParts: [Agent.Turn.Part] {
+        let changed = turn.parts.filter { $0.files?.isEmpty == false }
+        return changed.isEmpty ? Array(turn.parts.prefix(1)) : changed
+    }
+
+    @ViewBuilder
+    private var files: some View {
+        let parts = shownParts
+        if parts.isEmpty {
+            Text(turn.looked ? "Not in a git repository" : "Looking at changes…").foregroundStyle(Color.ink(0.45))
+        } else {
+            // The repository is named when the turn moved into another one.
+            let names = turn.parts.count > 1
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(parts) { part in
+                    if names {
+                        Label((part.root as NSString).lastPathComponent, systemImage: "arrow.triangle.branch")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.ink(0.55))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()))
+                            .padding(.top, part.id == parts.first?.id ? 0 : 4)
+                    }
+                    partFiles(part)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func partFiles(_ part: Agent.Turn.Part) -> some View {
+        if let files = part.files {
+            if files.isEmpty {
+                Text("No files changed").foregroundStyle(Color.ink(0.45))
+            } else {
+                let shown = showsAllFiles ? files : Array(files.prefix(Self.shownFiles))
+                ForEach(shown) { file in
+                    TurnFileRow(file: file) { review(file.path) }
+                }
+                if files.count > Self.shownFiles {
+                    Button(showsAllFiles ? "Show fewer" : "\(files.count - Self.shownFiles) more files") {
+                        showsAllFiles.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.ink(0.55))
+                    .padding(.top, 2)
+                }
+            }
+        } else {
+            Text("Looking at changes…").foregroundStyle(Color.ink(0.45))
+        }
+    }
+
+    @ViewBuilder
+    private var failures: some View {
+        let failed = turn.failedCommands
+        if !failed.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(failed.suffix(3)) { call in
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: "xmark.circle.fill")
+                            .imageScale(.small)
+                            .foregroundStyle(Agent.State.blocked.color)
+                        Text(call.detail ?? call.name)
+                            .font(.system(size: 11, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(Color.ink(0.75))
+                            .help(call.detail ?? call.name)
+                    }
+                }
+                if failed.count > 3 {
+                    Text("\(failed.count - 3) more failed").foregroundStyle(Color.ink(0.45))
+                }
+            }
+        }
+    }
+}
+
+/// A file a turn changed: its name, its folder, and its line counts.
+private struct TurnFileRow: View {
+    let file: GitSnapshot.File
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        // A button, not a tap on text: the detail view's text is
+        // selectable, and selectable text takes the click for itself.
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text((file.path as NSString).lastPathComponent)
+                    .foregroundStyle(Color.ink(0.88))
+                    .underline(isHovered)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                let folder = (file.path as NSString).deletingLastPathComponent
+                if !folder.isEmpty {
+                    Text(folder)
+                        .foregroundStyle(Color.ink(0.4))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                Spacer(minLength: 4)
+                if let added = file.added, let deleted = file.deleted {
+                    if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added).fixedSize() }
+                    if deleted > 0 { Text("−\(deleted)").foregroundStyle(DiffColors.deleted).fixedSize() }
+                } else {
+                    Text("binary").foregroundStyle(Color.ink(0.4)).fixedSize()
+                }
+            }
+            .monospacedDigit()
+            .padding(.vertical, 2)
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: 4).fill(isHovered ? Color.ink(1, opacity: 0.08) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
+        .onHover { isHovered = $0 }
+        .help("Review this turn at \(file.path)")
+    }
+}
+
+/// Where a `/clear` started a new session between two turns.
+struct SessionDivider: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Rectangle().fill(Color.ink(1, opacity: 0.12)).frame(height: 1)
+            Text("cleared").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.ink(0.4)).fixedSize()
+            Rectangle().fill(Color.ink(1, opacity: 0.12)).frame(height: 1)
+        }
+        .padding(.vertical, 2)
+    }
+}

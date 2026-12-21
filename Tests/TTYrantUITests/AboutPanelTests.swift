@@ -39,6 +39,15 @@ import Testing
         #expect(text.contains("Andy Matuschak"))
     }
 
+    @Test func theMarkdownPackagesTextsNameThemAndKeepTheNotice() throws {
+        let markdown = try #require(AboutPanel.thirdParty.first { $0.resource == "License-SwiftMarkdown" })
+        let text = try String(contentsOf: #require(AboutPanel.url(of: markdown)), encoding: .utf8)
+        #expect(text.contains("Apache License"))
+        #expect(text.contains("The Swift Markdown Project"))
+        let cmark = try #require(AboutPanel.thirdParty.first { $0.resource == "License-cmark" })
+        #expect(try String(contentsOf: #require(AboutPanel.url(of: cmark)), encoding: .utf8).contains("John MacFarlane"))
+    }
+
     @Test func creditsLinkEveryLicense() {
         let credits = AboutPanel.credits()
         var links: [URL] = []

@@ -7,6 +7,7 @@ struct TabBarItem: Equatable {
         case terminal
         case agent
         case query
+        case review
     }
 
     let id: TabID
@@ -28,6 +29,8 @@ extension TabBarItem.Kind {
             image = NSImage(systemSymbolName: "cylinder.split.1x2", accessibilityDescription: "Query")
         case .agent:
             image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Agent")
+        case .review:
+            image = NSImage(systemSymbolName: "checklist", accessibilityDescription: "Review")
         }
         image?.size = NSSize(width: size, height: size)
         return image

@@ -41,9 +41,20 @@ final class AgentStore {
     @ObservationIgnored private let defaults: UserDefaults?
     private static let windowsKey = "agentContextWindows"
 
-    /// `defaults` remembers each model's context window; none in tests.
-    init(defaults: UserDefaults? = nil) {
+    /// Where each session's turns are saved; none in tests unless given.
+    @ObservationIgnored private let archive: URL?
+    /// The sessions whose saved turns each pane has been given.
+    @ObservationIgnored private var restored: [String: Set<String>] = [:]
+    /// The panes whose turns changed since they were last saved.
+    @ObservationIgnored private var unsaved: Set<String> = []
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var sweeping: Task<Void, Never>?
+
+    /// `defaults` remembers each model's context window, and `archive` is
+    /// where turns are saved; neither in tests unless given.
+    init(defaults: UserDefaults? = nil, archive: URL? = nil) {
         self.defaults = defaults
+        self.archive = archive
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
     }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
@@ -52,6 +63,14 @@ final class AgentStore {
     @ObservationIgnored private var pullAsked: [String: Date] = [:]
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
+    /// Each pane's git snapshots, one after another, so a turn's end is never
+    /// taken before its start.
+    @ObservationIgnored private var snapshots: [String: Task<Void, Never>] = [:]
+    /// When a running turn's changes were last looked at, by pane.
+    @ObservationIgnored private var snapshotAsked: [String: Date] = [:]
+    /// The folders the running turn has been seen working in, by pane, so
+    /// each is looked up in git once a turn.
+    @ObservationIgnored private var seenFolders: [String: Set<String>] = [:]
     @ObservationIgnored private var listener: AgentListener?
     /// The hooks waiting for an answer, by request id.
     @ObservationIgnored private var replies: [String: AgentReply] = [:]
@@ -68,6 +87,7 @@ final class AgentStore {
     /// Starts taking the hooks' reports. Without the socket the panes still
     /// work; the agent list only stays empty.
     func start(socket: URL) {
+        startSweeping()
         do {
             listener = try AgentListener(path: socket.path) { [weak self] event, reply in
                 Task { @MainActor in
@@ -107,6 +127,181 @@ final class AgentStore {
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
         loadGit(pane: event.paneID, now: ends, at: date)
+        snapshot(after: event, at: date)
+    }
+
+    /// The least time between two looks at a running turn's changes.
+    static let snapshotInterval: TimeInterval = 5
+    /// A look at a running turn's changes put off until the interval is up, by pane.
+    @ObservationIgnored private var catchUps: [String: Task<Void, Never>] = [:]
+
+    /// The tools that can change files, after which a running turn's
+    /// changes are looked at again.
+    private static let changingTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"]
+    /// The tools whose detail is the path of the file they write.
+    private static let fileTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
+
+    /// Takes the git snapshots a turn's changes are told from: when it
+    /// begins, when it comes to another repository, now and then while it
+    /// runs, and when it ends.
+    private func snapshot(after event: AgentEvent, at date: Date) {
+        let pane = event.paneID
+        guard let agent = roster[pane], let turn = agent.turns.last else { return }
+        if event.name == "UserPromptSubmit" {
+            // A turn left open, which this prompt has closed.
+            if let previous = agent.turns.dropLast().last, previous.ended == date {
+                enqueueChanges(pane: pane, turn: previous.id)
+            }
+            beginSnapshots(pane: pane, turn: turn.id, directory: agent.directory, known: agent.roots, at: date)
+            return
+        }
+        guard turn.isRunning || turn.ended == date else { return }
+        // Where the work goes: the session's folder, and the file a tool writes.
+        var folders = [event.directory].compactMap { $0 }
+        if let tool = event.toolName, Self.fileTools.contains(tool), let path = event.toolDetail, path.hasPrefix("/") {
+            folders.append((path as NSString).deletingLastPathComponent)
+        }
+        for folder in folders where seenFolders[pane, default: []].insert(folder).inserted {
+            enqueueSnapshot(pane: pane) { [weak self] in
+                guard let root = GitSnapshot.root(of: folder),
+                    let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id })
+                else { return nil }
+                // A tree first come to now is measured from its commit: the
+                // write that brought the turn here may have landed already.
+                let before = known.snapshots.contains { $0.root == root } ? nil : GitSnapshot.head(in: root)
+                return { roster in
+                    if let before { roster.note(root: root, before: before, turn: turn.id, paneID: pane) }
+                    roster.touch(root: root, turn: turn.id, paneID: pane)
+                }
+            }
+        }
+        // A command that names a working tree works in it, whatever folder
+        // the session is in.
+        if turn.isRunning, let input = event.toolInput {
+            enqueueSnapshot(pane: pane) { [weak self] in
+                guard let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id }) else { return nil }
+                let named = known.snapshots.map(\.root).filter { !known.touched.contains($0) && GitSnapshot.names($0, in: input) }
+                guard !named.isEmpty else { return nil }
+                return { roster in for root in named { roster.touch(root: root, turn: turn.id, paneID: pane) } }
+            }
+        }
+        switch event.name {
+        case "PostToolUse", "PostToolUseFailure":
+            guard turn.isRunning, event.toolName.map(Self.changingTools.contains) == true else { return }
+            if let asked = snapshotAsked[pane], date.timeIntervalSince(asked) < Self.snapshotInterval {
+                // Too soon: look once the interval is up, so the last of a
+                // burst of edits shows even if the turn then goes quiet.
+                guard catchUps[pane] == nil else { return }
+                let wait = Self.snapshotInterval - date.timeIntervalSince(asked)
+                catchUps[pane] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard let self, !Task.isCancelled else { return }
+                    self.catchUps[pane] = nil
+                    guard self.roster[pane]?.turns.last.map({ $0.id == turn.id && $0.isRunning }) == true else { return }
+                    self.snapshotAsked[pane] = Date()
+                    self.enqueueChanges(pane: pane, turn: turn.id)
+                }
+                return
+            }
+            snapshotAsked[pane] = date
+            enqueueChanges(pane: pane, turn: turn.id)
+        case "Stop", "StopFailure", "Interrupt", "SessionStart":
+            // Only when this event is what ended the turn.
+            guard turn.ended == date else { return }
+            enqueueChanges(pane: pane, turn: turn.id)
+        default:
+            break
+        }
+    }
+
+    /// The most working trees a turn snapshots as it begins.
+    nonisolated static let worktreeLimit = 12
+
+    /// Snapshots, as a turn begins, the repository its session is in, every
+    /// one the agent's earlier turns worked in, and every other working tree
+    /// of theirs: a shell command can change any of them without the
+    /// session ever going there.
+    private func beginSnapshots(pane: String, turn: Int, directory: String?, known: [String], at date: Date) {
+        snapshotAsked[pane] = date
+        seenFolders[pane] = Set([directory].compactMap { $0 })
+        enqueueSnapshot(pane: pane) {
+            var roots = [directory.flatMap(GitSnapshot.root)].compactMap { $0 }
+            for root in known.reversed() where !roots.contains(root) && FileManager.default.fileExists(atPath: root) {
+                roots.append(root)
+            }
+            var worktrees = Set<String>()
+            for root in roots {
+                for tree in GitSnapshot.worktrees(of: root) {
+                    worktrees.insert(tree)
+                    if !roots.contains(tree) { roots.append(tree) }
+                }
+            }
+            let taken = roots.prefix(Self.worktreeLimit).compactMap { root in GitSnapshot.take(in: root).map { (root, $0) } }
+            let seen = worktrees
+            let here = roots.first
+            return { roster in
+                for (root, before) in taken { roster.note(root: root, before: before, turn: turn, paneID: pane) }
+                if let here { roster.touch(root: here, turn: turn, paneID: pane) }
+                roster.noteLooked(turn: turn, worktrees: seen, paneID: pane)
+            }
+        }
+    }
+
+    /// Looks at what a turn has changed in each of its repositories, and in
+    /// any working tree made since it began.
+    private func enqueueChanges(pane: String, turn: Int) {
+        enqueueSnapshot(pane: pane) { [weak self] in
+            // The turn's parts are known by now: the snapshots run in order.
+            guard let started = await self?.roster[pane]?.turns.first(where: { $0.id == turn }) else { return nil }
+            var parts = started.parts
+            var made: [Agent.Turn.Part] = []
+            if started.looked {
+                var listed = Set(started.snapshots.map(\.root))
+                for part in started.snapshots {
+                    for tree in GitSnapshot.worktrees(of: part.root)
+                    where !started.worktrees.contains(tree) && listed.insert(tree).inserted {
+                        guard let before = GitSnapshot.creation(of: tree) else { continue }
+                        made.append(Agent.Turn.Part(root: tree, before: before))
+                    }
+                }
+                parts += made
+            }
+            let found = parts.compactMap { part -> (String, String, [GitSnapshot.File])? in
+                // A working tree removed since shows no change of its own.
+                guard FileManager.default.fileExists(atPath: part.root) else { return (part.root, part.before, []) }
+                guard let after = GitSnapshot.take(in: part.root),
+                    let files = GitSnapshot.changes(from: part.before, to: after, in: part.root)
+                else { return nil }
+                return (part.root, after, files)
+            }
+            let added = made
+            return { roster in
+                for part in added {
+                    roster.note(root: part.root, before: part.before, turn: turn, paneID: pane)
+                    roster.touch(root: part.root, turn: turn, paneID: pane)
+                }
+                for (root, after, files) in found {
+                    roster.note(after: after, files: files, root: root, turn: turn, paneID: pane)
+                }
+            }
+        }
+    }
+
+    /// Runs `work` off the main thread after the pane's earlier snapshots,
+    /// then applies what it gives to the roster.
+    private func enqueueSnapshot(
+        pane: String, _ work: @escaping @Sendable () async -> (@Sendable (inout AgentRoster) -> Void)?
+    ) {
+        let previous = snapshots[pane]
+        snapshots[pane] = Task.detached(priority: .utility) { [weak self] in
+            await previous?.value
+            guard let apply = await work() else { return }
+            await self?.applySnapshot(apply)
+        }
+    }
+
+    private func applySnapshot(_ apply: (inout AgentRoster) -> Void) {
+        change(apply)
     }
 
     /// Reads the transcript for the model and how full the context is, which
@@ -177,6 +372,11 @@ final class AgentStore {
         }
     }
 
+    /// The user has looked a turn over, or takes that back.
+    func mark(turn: Int, reviewed: Bool, paneID: String) {
+        change { $0.mark(turn: turn, reviewed: reviewed, paneID: paneID) }
+    }
+
     /// The user is looking at a pane.
     func seen(pane: String) {
         guard roster[pane]?.needsAttention == true else { return }
@@ -192,11 +392,25 @@ final class AgentStore {
         if changed.knownWindows != roster.knownWindows {
             defaults?.set(changed.knownWindows, forKey: Self.windowsKey)
         }
+        let before = roster
         roster = changed
+        for agent in changed.agents {
+            if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
+                restore(session: session, pane: agent.paneID)
+            }
+            if agent.turns != before[agent.paneID]?.turns { scheduleSave(agent.paneID) }
+        }
+        for pane in restored.keys where changed[pane] == nil { restored[pane] = nil }
         for pane in git.keys where changed[pane] == nil {
             git[pane] = nil
             gitAsked[pane] = nil
             pullAsked[pane] = nil
+        }
+        for pane in snapshots.keys where changed[pane] == nil {
+            snapshots[pane] = nil
+            snapshotAsked[pane] = nil
+            seenFolders[pane] = nil
+            catchUps.removeValue(forKey: pane)?.cancel()
         }
         if changed.attention != calling { onAttentionChange() }
         onChange()
@@ -205,6 +419,84 @@ final class AgentStore {
     func stop() {
         listener?.stop()
         listener = nil
+        sweeping?.cancel()
+        saveNow(synchronously: true)
+    }
+
+    // MARK: Saved turns
+
+    /// Gives a pane's agent the turns saved for a session it has come to.
+    private func restore(session: String, pane: String) {
+        guard let archive else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let saved = TurnArchive.load(sessionID: session, from: archive), !saved.turns.isEmpty else { return }
+            await self?.restored(saved, pane: pane)
+        }
+    }
+
+    private func restored(_ saved: TurnArchive, pane: String) {
+        change { $0.restore(saved, paneID: pane) }
+    }
+
+    private func scheduleSave(_ pane: String) {
+        guard archive != nil else { return }
+        unsaved.insert(pane)
+        guard saving == nil else { return }
+        saving = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.saveNow()
+        }
+    }
+
+    /// Writes each changed agent's turns, one file per session: in the
+    /// background, or before returning when the app is quitting.
+    func saveNow(synchronously: Bool = false) {
+        saving?.cancel()
+        saving = nil
+        guard let archive else { return }
+        let archives = unsaved.compactMap { roster[$0] }.flatMap(Self.archives)
+        unsaved = []
+        guard !archives.isEmpty else { return }
+        let write: @Sendable () -> Void = {
+            for saved in archives {
+                do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
+            }
+        }
+        if synchronously { write() } else { Task.detached(priority: .utility, operation: write) }
+    }
+
+    /// An agent's turns by the session they were asked in.
+    nonisolated static func archives(of agent: Agent) -> [TurnArchive] {
+        let sessions = Dictionary(grouping: agent.turns.filter { $0.sessionID != nil }) { $0.sessionID! }
+        return sessions.map { session, turns in
+            TurnArchive(sessionID: session, transcriptPath: agent.transcripts[session], turns: turns)
+        }
+    }
+
+    /// Deletes saved turns whose transcript Claude has deleted, at once and
+    /// then once a day.
+    private func startSweeping() {
+        guard let archive, sweeping == nil else { return }
+        sweeping = Task.detached(priority: .background) {
+            while !Task.isCancelled {
+                let removed = TurnArchive.sweep(in: archive)
+                if !removed.isEmpty { ShellIntegration.standard.log("turns swept count=\(removed.count)") }
+                try? await Task.sleep(for: .seconds(24 * 3600))
+            }
+        }
+    }
+
+    /// Marks a saved turn reviewed when no agent holds it any longer, as
+    /// from a review tab opened again after its agent is gone.
+    func markSaved(session: String, turn started: Date, reviewed: Bool) {
+        guard let archive else { return }
+        Task.detached(priority: .utility) {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.turns.firstIndex(where: { $0.started == started })
+            else { return }
+            saved.turns[index].reviewed = reviewed
+            try? saved.save(in: archive)
+        }
     }
 
     /// The pane's shell is back at a prompt, so no Claude runs in it.
@@ -227,3 +519,4 @@ final class AgentStore {
         }
     }
 }
+

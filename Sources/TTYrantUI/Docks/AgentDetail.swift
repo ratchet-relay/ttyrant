@@ -36,7 +36,8 @@ struct AgentDetailView: View {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                             isDueClear: model.isDueClear(agent),
-                            answer: { model.store.answer(approval: $0, allow: $1) })
+                            answer: { model.store.answer(approval: $0, allow: $1) },
+                            review: { model.onReview(agent.paneID, $0, $1) }, font: model.font)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -59,6 +60,10 @@ private struct AgentDetailBody: View {
     let now: Date
     let isDueClear: Bool
     var answer: (String, Bool) -> Void = { _, _ in }
+    /// Reviews a turn, by its number, at a file if one was clicked.
+    var review: (Int, String?) -> Void = { _, _ in }
+    /// The panel's font, which Claude's Markdown is set in.
+    var font = NSFont.systemFont(ofSize: 13)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -101,8 +106,10 @@ private struct AgentDetailBody: View {
                     ApprovalList(
                         approvals: agent.approvals, answer: answer, lines: 12)
                 }
-            } else if agent.question == nil, agent.state == .working || agent.state == .blocked, let tool = agent.toolLine {
-                block(agent.state == .blocked ? "Asking to run" : "Running") {
+            } else if agent.question == nil, agent.state == .blocked, let tool = agent.toolLine {
+                // At work, the running turn's card names the latest call:
+                // a block here came and went with every call.
+                block("Asking to run") {
                     Text(tool).foregroundStyle(Color.ink(0.85))
                 }
             }
@@ -119,17 +126,17 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
-            if let prompt = agent.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
-                block("You asked") {
-                    Text(prompt)
-                        .lineLimit(8)
-                        .foregroundStyle(Color.ink(0.85))
-                }
-            }
-            if !agent.prompts.isEmpty {
-                block("Your prompts") {
-                    ForEach(agent.prompts.reversed()) { prompt in
-                        PromptLine(prompt: prompt, now: now)
+            if !agent.turns.isEmpty {
+                block("Turns") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let turns = Array(agent.turns.reversed())
+                        ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                            TurnCard(turn: turn, now: now, font: font, review: { review(turn.id, $0) })
+                            // The turn below was asked in a session `/clear` ended.
+                            if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
+                                SessionDivider()
+                            }
+                        }
                     }
                 }
             }
@@ -220,27 +227,6 @@ private struct AgentDetailBody: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// One of the user's prompts, with how long ago it was.
-private struct PromptLine: View {
-    let prompt: Agent.Prompt
-    let now: Date
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(prompt.text)
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .foregroundStyle(Color.ink(0.8))
-            Spacer(minLength: 4)
-            Text(AgentTime.elapsed(now.timeIntervalSince(prompt.date)))
-                .monospacedDigit()
-                .fixedSize()
-                .foregroundStyle(Color.ink(0.45))
-        }
-        .padding(.vertical, 2)
     }
 }
 

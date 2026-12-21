@@ -1,0 +1,80 @@
+import Foundation
+
+/// One Claude session's turns as saved between runs: a file each in the
+/// app's `turns` folder, named after the session. A file lasts as long as
+/// Claude keeps the session's transcript, and never longer than `maxAge`
+/// since it was last written.
+public struct TurnArchive: Codable, Equatable, Sendable {
+    public var sessionID: String
+    /// Claude's transcript of the session: once it is gone, so is the file.
+    public var transcriptPath: String?
+    public var turns: [Agent.Turn]
+
+    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn]) {
+        self.sessionID = sessionID
+        self.transcriptPath = transcriptPath
+        self.turns = turns
+    }
+
+    public static let format = FileFormat(name: "agent turns")
+    public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
+    /// How long a file is kept since it was last written, whatever its transcript.
+    public static let maxAge: TimeInterval = 60 * 24 * 3600
+
+    /// The file a session's turns are saved in; nil for an id that is not
+    /// safe in a file name.
+    public static func url(for sessionID: String, in directory: URL = standardDirectory) -> URL? {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        guard !sessionID.isEmpty, sessionID.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return directory.appendingPathComponent("\(sessionID).json")
+    }
+
+    /// A session's saved turns, or nil when there are none this build can read.
+    public static func load(sessionID: String, from directory: URL = standardDirectory) -> TurnArchive? {
+        guard let url = url(for: sessionID, in: directory) else { return nil }
+        let read = format.read(try? Data(contentsOf: url))
+        guard read.status == .current, let body = read.body else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(TurnArchive.self, from: body)
+    }
+
+    /// Saves the turns, or deletes the file when there are none. A file a
+    /// newer build wrote is left alone.
+    public func save(in directory: URL = standardDirectory) throws {
+        guard let url = Self.url(for: sessionID, in: directory) else { return }
+        guard Self.format.allowsWriting(over: try? Data(contentsOf: url)) else { return }
+        if turns.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        try Self.format.stamped(encoder.encode(self)).write(to: url, options: .atomic)
+    }
+
+    /// Deletes the files whose session's transcript is gone, and every file
+    /// not written in `maxAge`. Gives the names of the files deleted.
+    @discardableResult
+    public static func sweep(in directory: URL = standardDirectory, now: Date = Date(), maxAge: TimeInterval = maxAge)
+        -> [String]
+    {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var removed: [String] = []
+        for name in names where name.hasSuffix(".json") || name.hasSuffix(".bak") {
+            let url = directory.appendingPathComponent(name)
+            let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            var stale = modified.map { now.timeIntervalSince($0) > maxAge } ?? false
+            if !stale, name.hasSuffix(".json"),
+                let object = (try? Data(contentsOf: url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+                let transcript = object["transcriptPath"] as? String
+            {
+                stale = !FileManager.default.fileExists(atPath: transcript)
+            }
+            if stale, (try? FileManager.default.removeItem(at: url)) != nil { removed.append(name) }
+        }
+        return removed
+    }
+}
