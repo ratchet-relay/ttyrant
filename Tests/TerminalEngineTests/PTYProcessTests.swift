@@ -69,6 +69,21 @@ import Testing
             init(freed: @escaping @Sendable () -> Void) { self.freed = freed }
             deinit { freed() }
         }
+        /// Resumes the continuation the first time only. When the launch
+        /// throws, the witness is freed too, and a second resume would crash
+        /// the run and hide the error.
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<String, any Error>?
+            init(_ continuation: CheckedContinuation<String, any Error>) { self.continuation = continuation }
+            func resume(with result: Result<String, any Error>) {
+                let continuation = lock.withLock {
+                    defer { self.continuation = nil }
+                    return self.continuation
+                }
+                continuation?.resume(with: result)
+            }
+        }
         let callbacks = DispatchQueue(label: "pty-test.callbacks")
         let outputs = DispatchQueue(label: "pty-test.output")
         let key = DispatchSpecificKey<String>()
@@ -79,8 +94,9 @@ import Testing
             executable: "/bin/sh", arguments: ["-c", "echo hello"],
             environment: ["PATH": "/usr/bin:/bin"])
 
-        let freedOn: String = try await withCheckedThrowingContinuation { freed in
-            let witness = Witness { freed.resume(returning: DispatchQueue.getSpecific(key: key) ?? "elsewhere") }
+        let freedOn: String = try await withCheckedThrowingContinuation { continuation in
+            let freed = Once(continuation)
+            let witness = Witness { freed.resume(with: .success(DispatchQueue.getSpecific(key: key) ?? "elsewhere")) }
             do {
                 // Nothing keeps the process but its own reader, so it goes
                 // once the program has exited and the terminal is closed.
@@ -93,7 +109,7 @@ import Testing
                     },
                     onExit: { _ in })
             } catch {
-                freed.resume(throwing: error)
+                freed.resume(with: .failure(error))
             }
         }
         #expect(freedOn == "callbacks")
