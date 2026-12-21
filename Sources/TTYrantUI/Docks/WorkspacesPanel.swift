@@ -28,6 +28,8 @@ final class WorkspacesPanelModel {
         var tabs: [TabRow] = []
         /// The programs its shells run, by name, each once.
         var programs: [String] = []
+        /// The hosts its shells' `ssh` connects to, each once.
+        var hosts: [String] = []
         var working = 0
         var blocked = 0
         var done = 0
@@ -478,6 +480,11 @@ struct Summary: View {
             let shown = item.programs.prefix(3).joined(separator: ", ")
             let more = item.programs.count > 3 ? " +\(item.programs.count - 3)" : ""
             parts.append(("running \(shown)\(more)", nil))
+        }
+        if !item.hosts.isEmpty {
+            let shown = item.hosts.prefix(3).joined(separator: ", ")
+            let more = item.hosts.count > 3 ? " +\(item.hosts.count - 3)" : ""
+            parts.append(("ssh \(shown)\(more)", nil))
         }
         guard !parts.isEmpty else {
             // One line per workspace, the same each time.

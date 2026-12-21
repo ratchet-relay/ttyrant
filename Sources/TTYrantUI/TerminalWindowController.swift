@@ -1272,7 +1272,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             item.blocked = agents.filter { $0.state == .blocked }.count
             item.done = agents.filter { $0.state == .done }.count
             item.attention = workspace.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
-            item.programs = programs(in: workspace)
+            (item.programs, item.hosts) = programs(in: workspace)
             if position < ActionID.showWorkspace.count {
                 item.shortcut = keybindings?.chord(for: ActionID.showWorkspace[position])?.displayString
             }
@@ -1285,16 +1285,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// The programs a workspace's shells run, by name, each once, in tab
-    /// order. Claude is told apart as an agent, not listed here.
-    private func programs(in workspace: Workspace) -> [String] {
+    /// order, and the hosts its `ssh` connects to. Claude is told apart as an
+    /// agent, not listed here. An `ssh` whose host cannot be read is a program.
+    private func programs(in workspace: Workspace) -> (names: [String], hosts: [String]) {
         var names: [String] = []
+        var hosts: [String] = []
         for id in workspace.panes where app?.agents.roster[id.rawValue.uuidString] == nil {
-            guard let pane = panes[id] as? TerminalPane, pane.isBusy, let name = pane.busyWith, !name.isEmpty,
-                !names.contains(name)
+            guard let pane = panes[id] as? TerminalPane, pane.isBusy, let name = pane.busyWith, !name.isEmpty
             else { continue }
-            names.append(name)
+            if name == "ssh", let host = pane.sshHost {
+                if !hosts.contains(host) { hosts.append(host) }
+            } else if !names.contains(name) {
+                names.append(name)
+            }
         }
-        return names
+        return (names, hosts)
     }
 
     /// A tab as the Workspaces panel lists it. A shell is its folder, from
