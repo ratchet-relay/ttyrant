@@ -13,6 +13,8 @@ final class WorkspacesPanelModel {
         var title: String
         var kind: TabBarItem.Kind
         var attention: Attention?
+        /// How a command ended in the tab while it was out of view.
+        var command: CommandOutcome?
         /// The tab its workspace shows.
         var isSelected: Bool
     }
@@ -483,9 +485,9 @@ private struct TabRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 2)
-            if let attention = tab.attention {
+            if let dot = tab.attention?.color ?? tab.command?.color {
                 Circle()
-                    .fill(Color(nsColor: attention.color))
+                    .fill(Color(nsColor: dot))
                     .frame(width: 6, height: 6)
             }
         }

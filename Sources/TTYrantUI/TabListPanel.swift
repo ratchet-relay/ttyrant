@@ -157,8 +157,8 @@ private struct TabListView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
-            if let attention = item.attention {
-                Circle().fill(Color(nsColor: attention.color)).frame(width: 7, height: 7)
+            if let dot = item.dotColor {
+                Circle().fill(Color(nsColor: dot)).frame(width: 7, height: 7)
             }
         }
         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))

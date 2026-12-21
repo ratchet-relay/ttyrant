@@ -9,9 +9,9 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     let engine: any TerminalEngine
     private var process: PTYProcess?
     private var reportedDirectory: String?
-    /// The last thing the shell said about its prompt, or nil when it has no
-    /// shell integration and so says nothing.
-    private(set) var lastShellEvent: ShellEvent?
+    /// What the shell is running, from its shell integration's marks. Idle
+    /// for good in a shell without the integration, which sends none.
+    private(set) var command = CommandStatus()
 
     private(set) var title = "Shell"
     var onTitleChange: (() -> Void)?
@@ -24,6 +24,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     var onPromptStarted: (() -> Void)?
     /// The pane is closing.
     var onTerminate: (() -> Void)?
+    /// A command started or ended.
+    var onCommandChange: (() -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
     private let padded = PaddedView()
@@ -47,6 +49,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onOpenDirectory = nil
         onPromptStarted = nil
         onTerminate = nil
+        onCommandChange = nil
     }
 
     /// Typed at the shell's first prompt, then forgotten.
@@ -200,10 +203,16 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
 
     func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {
-        lastShellEvent = event
-        if event == .promptStarted {
+        switch event {
+        case .promptStarted:
             onPromptStarted?()
             runStartupCommand()
+        case .commandStarted:
+            command.commandStarted(at: Date())
+            onCommandChange?()
+        case .commandFinished(let exitCode):
+            command.commandFinished(exitCode: exitCode, at: Date())
+            onCommandChange?()
         }
     }
 

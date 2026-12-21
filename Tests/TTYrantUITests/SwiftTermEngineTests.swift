@@ -81,6 +81,46 @@ import TerminalEngine
         #expect(last == "\u{1b}[0m界 wide\u{1b}[0m\r\n")
     }
 
+    /// Three commands, each with a prompt mark and more output than fits:
+    /// the view steps back through the prompts, then forward to the bottom.
+    @Test func theViewStepsBetweenPrompts() {
+        let engine = SwiftTermEngine()
+        var output = ""
+        for command in 1...3 {
+            output += "\u{1b}]133;A\u{07}$ run \(command)\r\n\u{1b}]133;C\u{07}"
+            for line in 1...60 { output += "output \(command).\(line)\r\n" }
+            output += "\u{1b}]133;D;0\u{07}"
+        }
+        output += "\u{1b}]133;A\u{07}$ "
+        engine.feed(ArraySlice(output.utf8))
+        let bottom = engine.topRow
+        #expect(bottom > 0)
+
+        // Each command took 61 rows: its prompt line and its output.
+        #expect(engine.scrollToPrompt(forward: false))
+        #expect(engine.topRow == 122)
+        #expect(engine.scrollToPrompt(forward: false))
+        #expect(engine.topRow == 61)
+        #expect(engine.scrollToPrompt(forward: false))
+        #expect(engine.topRow == 0)
+        #expect(!engine.scrollToPrompt(forward: false))
+
+        #expect(engine.scrollToPrompt(forward: true))
+        #expect(engine.topRow == 61)
+        #expect(engine.scrollToPrompt(forward: true))
+        #expect(engine.scrollToPrompt(forward: true))
+        #expect(engine.topRow == bottom)
+        #expect(!engine.scrollToPrompt(forward: true))
+    }
+
+    /// A shell without the integration leaves no marks: nowhere to go.
+    @Test func noMarksMeansNoPromptToStepTo() {
+        let engine = SwiftTermEngine()
+        engine.feed(ArraySlice(String(repeating: "line\r\n", count: 200).utf8))
+        #expect(!engine.scrollToPrompt(forward: false))
+        #expect(!engine.scrollToPrompt(forward: true))
+    }
+
     @Test func aFinishedSelectionIsCopiedOnlyWhenTheSettingIsOn() {
         // The test writes the real clipboard; put back what was there.
         let pasteboard = NSPasteboard.general
