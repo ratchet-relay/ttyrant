@@ -12,6 +12,8 @@ struct TurnCard: View {
     var font = NSFont.systemFont(ofSize: 13)
     /// Reviews the turn, at a file when one was clicked.
     var review: (String?) -> Void = { _ in }
+    /// Marks the turn reviewed, or not, without opening its review.
+    var markReviewed: (Bool) -> Void = { _ in }
 
     /// How many files a card lists before it folds the rest away.
     static let shownFiles = 8
@@ -25,6 +27,8 @@ struct TurnCard: View {
                 .lineLimit(3)
                 .foregroundStyle(Color.ink(turn.prompt.isEmpty ? 0.5 : 0.92))
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Clear of the review mark in the corner.
+                .padding(.trailing, showsReviewMark ? ReviewMark.size + 4 : 0)
             standing
             if turn.isRunning, let call = turn.tools.last {
                 // The latest call, kept until the next: steady, where the
@@ -54,12 +58,21 @@ struct TurnCard: View {
                     turn.isRunning
                         ? Agent.State.working.color.opacity(0.5)
                         : turn.needsReview ? Self.reviewColor.opacity(0.45) : Color.ink(1, opacity: 0.08)))
+        .overlay(alignment: .topTrailing) {
+            if showsReviewMark {
+                ReviewMark(reviewed: turn.reviewed) { markReviewed(!turn.reviewed) }
+                    .padding(7)
+            }
+        }
         .contentShape(Rectangle())
         .textSelection(.disabled)
         .onTapGesture { review(nil) }
         .onHover { isHovered = $0 }
         .help("Review this turn")
     }
+
+    /// Whether the card has the button that marks it reviewed or takes that back.
+    private var showsReviewMark: Bool { turn.reviewed || turn.needsReview }
 
     /// What marks a turn that waits for review.
     @MainActor static var reviewColor: Color { Color.hue(red: 0.9, green: 0.75, blue: 0.4) }
@@ -76,13 +89,6 @@ struct TurnCard: View {
                 Text(turn.toolCount == 1 ? "1 tool call" : "\(turn.toolCount) tool calls").monospacedDigit()
             }
             Spacer(minLength: 0)
-            if turn.reviewed {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DiffColors.added)
-                    .help("Reviewed")
-            } else if turn.needsReview {
-                Text("To review").foregroundStyle(Self.reviewColor)
-            }
         }
         .foregroundStyle(Color.ink(0.5))
         .lineLimit(1)
@@ -176,6 +182,38 @@ struct TurnCard: View {
                 }
             }
         }
+    }
+}
+
+/// The button in a card's corner that marks the turn reviewed: a ringed
+/// check in the review color until then, a filled green check after, which
+/// takes the mark back. A button, so its click is not the card's.
+private struct ReviewMark: View {
+    static let size: CGFloat = 22
+    let reviewed: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if reviewed {
+                    Circle().fill(DiffColors.added.opacity(isHovered ? 0.3 : 0.18))
+                } else {
+                    Circle().fill(TurnCard.reviewColor.opacity(isHovered ? 0.3 : 0.12))
+                    Circle().strokeBorder(TurnCard.reviewColor.opacity(isHovered ? 1 : 0.8), lineWidth: 1.25)
+                }
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(reviewed ? DiffColors.added : TurnCard.reviewColor)
+            }
+            .frame(width: Self.size, height: Self.size)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(reviewed ? "Reviewed: click to mark it not reviewed" : "Mark Reviewed")
+        .accessibilityLabel(reviewed ? "Mark Not Reviewed" : "Mark Reviewed")
     }
 }
 

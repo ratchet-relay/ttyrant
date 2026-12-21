@@ -419,6 +419,12 @@ final class AgentStore {
         change { $0.mark(turn: turn, reviewed: reviewed, paneID: paneID) }
     }
 
+    /// The user has looked over every turn of an agent's that waits for review.
+    func markAllReviewed(paneID: String) {
+        guard roster[paneID]?.toReview ?? 0 > 0 else { return }
+        change { $0.markAllReviewed(paneID: paneID) }
+    }
+
     /// The user is looking at a pane.
     func seen(pane: String) {
         guard roster[pane]?.needsAttention == true else { return }

@@ -115,6 +115,33 @@ import Testing
         #expect(roster["p"]?.turns.last?.needsReview == false)
     }
 
+    @Test func markAllReviewedMarksOnlyTurnsThatWaitForReview() throws {
+        var roster = AgentRoster()
+        var ids: [Int] = []
+        for (index, files) in [[GitSnapshot.File(path: "a", added: 1, deleted: 0)], [], [GitSnapshot.File(path: "b", added: 2, deleted: 0)]].enumerated() {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"p\#(index)"}"#))
+            let id = try #require(roster["p"]?.turns.last?.id)
+            roster.note(root: "/r", before: "t\(index)", turn: id, paneID: "p")
+            roster.touch(root: "/r", turn: id, paneID: "p")
+            roster.note(after: "t\(index + 1)", files: files, root: "/r", turn: id, paneID: "p")
+            roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+            ids.append(id)
+        }
+        // One still running is not marked: it has nothing to review yet.
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"running"}"#))
+        #expect(roster["p"]?.toReview == 2)
+
+        roster.markAllReviewed(paneID: "p")
+        #expect(roster["p"]?.toReview == 0)
+        let reviewed = roster["p"]?.turns.map(\.reviewed)
+        // The turn that changed nothing stays unmarked, as does the running one.
+        #expect(reviewed == [true, false, true, false])
+
+        // A single turn can be taken back.
+        roster.mark(turn: ids[0], reviewed: false, paneID: "p")
+        #expect(roster["p"]?.toReview == 1)
+    }
+
     @Test func turnsAreCapped() throws {
         var roster = AgentRoster()
         for index in 0..<(Agent.turnHistory + 5) {
