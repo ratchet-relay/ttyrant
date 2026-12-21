@@ -39,9 +39,9 @@ import TTYrantKit
 @Suite struct TerminalWindowControllerTests {
     private let app = AppDelegate()
 
-    /// A window with the left dock closed, unless one is handed over.
+    /// A window with the docks closed, unless a left one is handed over.
     private func makeWindow(leftDock: Dock = Dock()) -> TerminalWindowController {
-        let controller = TerminalWindowController(app: app, leftDock: leftDock)
+        let controller = TerminalWindowController(app: app, docks: [.left: leftDock])
         controller.newTab(directory: nil)
         return controller
     }
@@ -106,7 +106,7 @@ import TTYrantKit
 
         controller.closeActivePane()
         #expect(controller.activePane === first)
-        #expect(first.view.frame.width == 900 - DockAreaView.stripWidth - DockAreaView.gap, "survivor \(first.view.frame)")
+        #expect(first.view.frame.width == 900 - 2 * DockAreaView.stripWidth, "survivor \(first.view.frame)")
         close(controller)
     }
 
@@ -179,25 +179,25 @@ import TTYrantKit
     }
 
     @Test func theLeftDockTakesItsWidthFromTheCenter() throws {
-        var dock = TerminalWindowController.defaultLeftDock
+        var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 240
         let controller = makeWindow(leftDock: dock)
         let pane = try #require(controller.activePane)
-        let open = 900 - DockAreaView.stripWidth - 240 - 2 * DockAreaView.gap
+        let open = 900 - 2 * DockAreaView.stripWidth - 240 - DockAreaView.gap
         #expect(pane.view.frame.width == open, "pane beside the dock \(pane.view.frame)")
 
-        controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
+        controller.togglePanel(TerminalWindowController.workspacesPanel)
         #expect(controller.layout.docks[.left]?.isVisible == false)
-        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth - DockAreaView.gap, "pane alone \(pane.view.frame)")
+        #expect(pane.view.frame.width == 900 - 2 * DockAreaView.stripWidth, "pane alone \(pane.view.frame)")
 
-        controller.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
+        controller.togglePanel(TerminalWindowController.workspacesPanel)
         #expect(pane.view.frame.width == open)
         #expect(controller.layout.docks[.left]?.length == 240)
         close(controller)
     }
 
     @Test func draggingTheGapBesideTheDockResizesIt() throws {
-        var dock = TerminalWindowController.defaultLeftDock
+        var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 240
         let controller = makeWindow(leftDock: dock)
         let window = try #require(controller.window)
@@ -219,12 +219,12 @@ import TTYrantKit
         hit.mouseUp(with: try event(.leftMouseUp, x: start.x + 60))
 
         #expect(controller.layout.docks[.left]?.length == 300, "hit \(hit)")
-        #expect(pane.view.frame.width == 900 - DockAreaView.stripWidth - 300 - 2 * DockAreaView.gap, "pane \(pane.view.frame)")
+        #expect(pane.view.frame.width == 900 - 2 * DockAreaView.stripWidth - 300 - DockAreaView.gap, "pane \(pane.view.frame)")
         close(controller)
     }
 
     @Test func aSavedWindowComesBackWithItsLayoutAndDirectories() throws {
-        var dock = TerminalWindowController.defaultLeftDock
+        var dock = try #require(TerminalWindowController.defaultDocks[.left])
         dock.length = 312
         let source = makeWindow(leftDock: dock)
         source.split(.horizontal)
@@ -234,6 +234,8 @@ import TTYrantKit
         source.selectWorkspace(offset: -1)
         source.selectTab(offset: -1)
         source.window?.setFrame(NSRect(x: 120, y: 140, width: 1000, height: 700), display: false)
+        source.movePanel(TerminalWindowController.gitPanel, to: DockPlace(.bottom), at: 0)
+        source.movePanel(TerminalWindowController.agentsPanel, to: DockPlace(.right, .lower), at: 0)
 
         let saved = try #require(source.snapshot())
         #expect(saved.frame == .init(x: 120, y: 140, width: 1000, height: 700))
@@ -246,6 +248,8 @@ import TTYrantKit
         #expect(copy.restore(reread))
         #expect(copy.layout == source.layout)
         #expect(copy.layout.docks[.left]?.length == 312)
+        #expect(copy.layout.place(of: TerminalWindowController.gitPanel) == DockPlace(.bottom))
+        #expect(copy.layout.place(of: TerminalWindowController.agentsPanel) == DockPlace(.right, .lower))
         #expect(copy.layout.workspaces.map(\.title) == ["Workspace 1", "api"])
         #expect(copy.layout.tabs.count == 2)
         let active = try #require(copy.activePane)
@@ -260,6 +264,99 @@ import TTYrantKit
         #expect(!copy.restore(reread))
         #expect(TerminalWindowController(app: app).snapshot() == nil)
         close(source, copy)
+    }
+
+    @Test func aPanelAtTheBottomTakesItsHeightFromTheCenter() throws {
+        let controller = makeWindow()
+        let pane = try #require(controller.activePane)
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        let full = pane.view.convert(pane.view.bounds, to: nil)
+
+        controller.movePanel(TerminalWindowController.agentsPanel, to: DockPlace(.bottom), at: 0)
+        controller.togglePanel(TerminalWindowController.agentsPanel)
+        #expect(controller.layout.isShowing(TerminalWindowController.agentsPanel))
+        let above = pane.view.convert(pane.view.bounds, to: nil)
+        #expect(above.minY == full.minY + 220 + DockAreaView.gap, "pane over the bottom dock \(above)")
+        #expect(above.width == full.width)
+
+        controller.togglePanel(TerminalWindowController.agentsPanel)
+        #expect(pane.view.convert(pane.view.bounds, to: nil) == full)
+        close(controller)
+    }
+
+    @Test func bothSlotsOfASideShowAtOnceBesideTheCenter() throws {
+        let controller = makeWindow()
+        controller.movePanel(TerminalWindowController.gitPanel, to: DockPlace(.left, .lower), at: 0)
+        controller.togglePanel(TerminalWindowController.workspacesPanel)
+        controller.togglePanel(TerminalWindowController.gitPanel)
+        #expect(controller.layout.shownPanels == [
+            DockPlace(.left): TerminalWindowController.workspacesPanel,
+            DockPlace(.left, .lower): TerminalWindowController.gitPanel,
+        ])
+        let pane = try #require(controller.activePane)
+        // One column for both, as wide as the dock.
+        #expect(pane.view.frame.width == 900 - 2 * DockAreaView.stripWidth - 260 - DockAreaView.gap)
+        close(controller)
+    }
+
+    @Test func draggingAStripButtonToTheOtherStripMovesItsPanel() throws {
+        let controller = makeWindow()
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        let content = try #require(window.contentView)
+        // The left strip's first button, Workspaces, just under the strip's top.
+        let top = content.bounds.height - TabBarView.height - max(0, DockAreaView.gap - TabBarView.stripHeight)
+        let start = NSPoint(x: DockAreaView.stripWidth / 2, y: top - 4 - DockAreaView.buttonSize / 2)
+        let hit = try #require(content.hitTest(start))
+        #expect(hit.accessibilityLabel() == "Workspaces", "the press went to \(hit)")
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        // Over the right strip, above its first button.
+        let end = NSPoint(x: 900 - DockAreaView.stripWidth / 2, y: top - 2)
+        hit.mouseDown(with: try event(.leftMouseDown, start))
+        hit.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: start.x + 20, y: start.y)))
+        hit.mouseDragged(with: try event(.leftMouseDragged, end))
+        hit.mouseUp(with: try event(.leftMouseUp, end))
+
+        #expect(controller.layout.docks[.right]?.panels.first == TerminalWindowController.workspacesPanel)
+        #expect(controller.layout.docks[.left]?.panels.contains(TerminalWindowController.workspacesPanel) == false)
+        // A drag is not a click: nothing opened.
+        #expect(!controller.layout.isShowing(TerminalWindowController.workspacesPanel))
+        close(controller)
+    }
+
+    @Test func draggingAStripButtonAlongTheWindowsFootPutsItInTheBottomDock() throws {
+        let controller = makeWindow()
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        let content = try #require(window.contentView)
+        let top = content.bounds.height - TabBarView.height - max(0, DockAreaView.gap - TabBarView.stripHeight)
+        // Git, the left strip's second button.
+        let start = NSPoint(
+            x: DockAreaView.stripWidth / 2,
+            y: top - 4 - DockAreaView.buttonSize - DockAreaView.buttonSpacing - DockAreaView.buttonSize / 2)
+        let hit = try #require(content.hitTest(start))
+        #expect(hit.accessibilityLabel() == "Git", "the press went to \(hit)")
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        // The middle of the window, just above the status bar.
+        let end = NSPoint(x: 450, y: StatusBarView.height + 30)
+        hit.mouseDown(with: try event(.leftMouseDown, start))
+        hit.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: start.x + 20, y: start.y)))
+        hit.mouseDragged(with: try event(.leftMouseDragged, end))
+        hit.mouseUp(with: try event(.leftMouseUp, end))
+
+        #expect(controller.layout.place(of: TerminalWindowController.gitPanel) == DockPlace(.bottom))
+        close(controller)
     }
 
     @Test func aPressInTheTitleBarStripReachesTheTab() throws {

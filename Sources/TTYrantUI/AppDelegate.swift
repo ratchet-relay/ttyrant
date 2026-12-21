@@ -30,8 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
-    /// The left dock of the window closed last, for the next window when none is open.
-    private var lastLeftDock: Dock?
+    /// The docks of the window closed last, for the next window when none is open.
+    private var lastDocks: [DockEdge: Dock]?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? marked.save()
         }
         ShellIntegration.standard.forgetClaudeSessions()
-        lastLeftDock = state?.leftDock
+        lastDocks = state?.lastDocks
         let restored = (state?.windows ?? []).filter { restoreWindow($0) }
         if restored.isEmpty { openWindow() }
         // From here on the state is kept while running, so that a crash or
@@ -207,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let rest = controllers.filter { controller in !ordered.contains { $0 === controller } }
         let state = SavedState(
             windows: (rest + ordered).compactMap { $0.snapshot(logging: quitting) },
-            leftDock: activeController?.leftDockState ?? lastLeftDock,
+            docks: activeController?.docksState ?? lastDocks,
             endedCleanly: quitting)
         guard state != savedState else { return }
         do {
@@ -244,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: aside)
         try? FileManager.default.copyItem(at: url, to: aside)
         ShellIntegration.standard.log("restore declined, state kept at \(aside.path)")
-        return SavedState(windows: [], leftDock: state.leftDock)
+        return SavedState(windows: [], docks: state.lastDocks)
     }
 
     // MARK: Windows
@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A new window opens with the dock as the last one had it.
         let controller = TerminalWindowController(
             app: self,
-            leftDock: activeController?.leftDockState ?? lastLeftDock ?? TerminalWindowController.defaultLeftDock)
+            docks: activeController?.docksState ?? lastDocks ?? TerminalWindowController.defaultDocks)
         controllers.append(controller)
         panesMoved()
         guard let window = controller.window else { return controller }
@@ -378,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func windowClosed(_ controller: TerminalWindowController) {
-        lastLeftDock = controller.leftDockState
+        lastDocks = controller.docksState
         controllers.removeAll { $0 === controller }
         panesMoved()
     }
@@ -434,13 +434,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
             activeController?.showWorkspace(at: action.workspacePosition!)
         case .toggleWorkspacesPanel:
-            activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
-        case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
-        case .toggleAgentsPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.agentsPanel)
+            activeController?.togglePanel(TerminalWindowController.workspacesPanel)
+        case .toggleGitPanel: activeController?.togglePanel(TerminalWindowController.gitPanel)
+        case .toggleAgentsPanel: activeController?.togglePanel(TerminalWindowController.agentsPanel)
         case .toggleConnectionsPanel:
-            activeController?.toggleLeftDock(panel: TerminalWindowController.connectionsPanel)
+            activeController?.togglePanel(TerminalWindowController.connectionsPanel)
         case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
-        case .toggleAgentDetail: activeController?.toggleAgentDetail()
+        case .toggleAgentDetail: activeController?.togglePanel(TerminalWindowController.agentDetailPanel)
         case .newAgent: activeController?.newAgent()
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
