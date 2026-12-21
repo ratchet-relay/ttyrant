@@ -1,20 +1,22 @@
 name: Release
 
-# Pushing a tag vX.Y.Z releases the commit it names, which must be on main. The tag is the
+# Pushing a tag vX.Y.Z releases the commit it names, which must be on main for vX.Y.0 and on
+# the branch release/X.Y for a patch (RELEASING.md says how to make each). The tag is the
 # version: the build gets MARKETING_VERSION X.Y.Z from it (and the build number, which Sparkle
 # compares, follows MARKETING_VERSION), so no commit sets the version. The project's own
 # MARKETING_VERSION is 0.0.0 and marks a build that is not a release. Only repository admins
 # may create v* tags (ruleset "Release Tags").
 #
-#   git tag -a v0.1.0 -m "TTYrant 0.1.0" origin/main && git push origin v0.1.0
+#   git tag -a v0.4.0 -m "TTYrant 0.4.0" origin/main && git push origin v0.4.0
+#   git tag -a v0.4.1 -m "TTYrant 0.4.1" origin/release/0.4 && git push origin v0.4.1
 #
 # 1. `check` stops a tag that is not vX.Y.Z, is not above every earlier v* tag, or names a
-#    commit not on main.
+#    commit not on the branch its version is released from.
 # 2. `test` builds the package and runs every test on the tagged commit, as CI's `test` job
-#    does. CI tests each pull request against the main it last saw, and squash merges make
-#    a commit on main that CI never ran, so the commit a tag names is tested here. A failure
+#    does. CI tests each pull request against the branch it last saw, and squash merges make
+#    a commit there that CI never ran, so the commit a tag names is tested here. A failure
 #    stops the release before anything is drafted or sent to Apple: delete the tag, fix
-#    main, and tag again.
+#    the branch, and tag again.
 # 3. `draft` makes a draft release for the tag, with notes generated from the merged pull
 #    requests, and attaches the exact source of MariaDB Connector/C the app is linked with
 #    (Vendor/mariadb), which its license, the LGPL, asks to be offered with the binaries.
@@ -63,7 +65,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the tag is a new version, on main
+      - name: Check the tag is a new version, on its branch
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -76,8 +78,17 @@ jobs:
             echo "::error::The tag $TAG is not above the latest version, $highest."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::The tag $TAG names a commit that is not on main."
+          # vX.Y.0 comes from main, which holds the next minor version; a patch from release/X.Y.
+          case "$TAG" in
+          *.0) branch=main ;;
+          *) minor=${TAG#v}; branch=release/${minor%.*} ;;
+          esac
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$branch" > /dev/null; then
+            echo "::error::The tag $TAG is released from $branch, which does not exist."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$branch"; then
+            echo "::error::The tag $TAG names a commit that is not on $branch."
             exit 1
           fi
 

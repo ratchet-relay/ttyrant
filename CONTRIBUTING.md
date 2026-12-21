@@ -27,7 +27,9 @@ must pass before a merge.
 
 ## Pull requests
 
-- One change per pull request. Rebase it on `main` before you open it.
+- One change per pull request. Rebase it on `main` before you open it. Fixes go to
+  `main` too, even those meant for a patch release: [RELEASING.md](RELEASING.md)
+  says how they get there.
 - Add or update tests for what you changed. The app's logic lives in targets
   with no AppKit (`TTYrantKit`, `TerminalEngine`, `DatabaseDriver`) so that it
   can be tested.
