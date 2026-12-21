@@ -74,6 +74,8 @@ final class AgentStore {
     private(set) var pulls: [String: PullRequest] = [:]
     @ObservationIgnored private var pullsAsked: [String: Date] = [:]
     @ObservationIgnored private var pullsLoading: Set<String> = []
+    /// The panes to ask again once the search running for them ends.
+    @ObservationIgnored private var pullsAgain: Set<String> = []
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
     /// Each pane's git snapshots, one after another, so a turn's end is never
@@ -432,7 +434,10 @@ final class AgentStore {
     func loadPulls(pane: String, now: Bool, at date: Date = Date()) {
         guard let agent = roster[pane] else { return }
         if !now, let asked = pullsAsked[pane], date.timeIntervalSince(asked) < 60 { return }
-        guard !pullsLoading.contains(pane) else { return }
+        guard !pullsLoading.contains(pane) else {
+            if now { pullsAgain.insert(pane) }
+            return
+        }
         pullsAsked[pane] = date
         pullsLoading.insert(pane)
         let roots = agent.sessionRoots
@@ -458,6 +463,7 @@ final class AgentStore {
 
     private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest]) {
         pullsLoading.remove(pane)
+        defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
         // A `/clear` since starts the list over without these.
         guard let agent = roster[pane], agent.sessionID == session else { return }
         change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
@@ -524,7 +530,9 @@ final class AgentStore {
             if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
                 restore(session: session, pane: agent.paneID)
             }
-            if agent.turns != before[agent.paneID]?.turns { scheduleSave(agent.paneID) }
+            if agent.turns != before[agent.paneID]?.turns || agent.pullRequests != before[agent.paneID]?.pullRequests {
+                scheduleSave(agent.paneID)
+            }
         }
         for pane in restored.keys where changed[pane] == nil { restored[pane] = nil }
         for pane in git.keys where changed[pane] == nil {
@@ -566,6 +574,9 @@ final class AgentStore {
 
     private func restored(_ saved: TurnArchive, pane: String) {
         change { $0.restore(saved, paneID: pane) }
+        // Asked at the session's start, before its turns were back to tell
+        // which branches it worked in.
+        loadPulls(pane: pane, now: true)
     }
 
     private func scheduleSave(_ pane: String) {
@@ -604,7 +615,9 @@ final class AgentStore {
     nonisolated static func archives(of agent: Agent) -> [TurnArchive] {
         let sessions = Dictionary(grouping: agent.turns.filter { $0.sessionID != nil }) { $0.sessionID! }
         return sessions.map { session, turns in
-            TurnArchive(sessionID: session, transcriptPath: agent.transcripts[session], turns: turns)
+            TurnArchive(
+                sessionID: session, transcriptPath: agent.transcripts[session], turns: turns,
+                pullRequests: session == agent.sessionID && !agent.pullRequests.isEmpty ? agent.pullRequests : nil)
         }
     }
 

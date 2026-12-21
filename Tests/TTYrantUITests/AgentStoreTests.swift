@@ -9,6 +9,21 @@ import TTYrantKit
         AgentEvent(paneID: pane, name: name)
     }
 
+    /// The pull requests are saved with the session they belong to, not
+    /// with the turns of a session before a `/clear`.
+    @Test func theSessionsPullRequestsAreSavedWithItsTurns() throws {
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s0"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"zero","session_id":"s0"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s1"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","session_id":"s1"}"#))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/7"], paneID: "p")
+        let archives = AgentStore.archives(of: try #require(roster["p"]))
+        #expect(archives.first { $0.sessionID == "s1" }?.pullRequests == ["https://github.com/o/r/pull/7"])
+        #expect(archives.first { $0.sessionID == "s0" }?.pullRequests == nil)
+    }
+
     @Test func anAgentCallsForTheUserUnlessTheyAreLooking() {
         let store = AgentStore()
         var called: [String] = []

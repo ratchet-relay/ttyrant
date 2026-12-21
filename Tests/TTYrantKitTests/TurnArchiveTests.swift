@@ -150,6 +150,30 @@ import Testing
         #expect(Set(left) == ["kept.json", "unknown.json"])
     }
 
+    /// A resumed session's pull requests come back with its turns, those it
+    /// found since after them; another session's stay where they are saved.
+    @Test func aSessionsPullRequestsAreSavedAndComeBack() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pr = "https://github.com/o/r/pull/7"
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [turn(1, "one", at: 100)], pullRequests: [pr]).save(in: dir)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.pullRequests == [pr])
+        // Files saved before pull requests were kept still load.
+        try TurnArchive(sessionID: "s2", transcriptPath: nil, turns: [turn(1, "one", session: "s2", at: 100)]).save(in: dir)
+        #expect(try #require(TurnArchive.load(sessionID: "s2", from: dir)).pullRequests == nil)
+
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s1"}"#))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/9", pr], paneID: "p")
+        roster.restore(saved, paneID: "p")
+        #expect(roster["p"]?.pullRequests == [pr, "https://github.com/o/r/pull/9"])
+        roster.restore(
+            TurnArchive(sessionID: "s0", transcriptPath: nil, turns: [], pullRequests: ["https://github.com/o/r/pull/1"]), paneID: "p")
+        #expect(roster["p"]?.pullRequests == [pr, "https://github.com/o/r/pull/9"])
+    }
+
     @Test func restoredTurnsGoFirstKeepTheirNumbersAndEndIfTheyRan() throws {
         var roster = AgentRoster()
         func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }

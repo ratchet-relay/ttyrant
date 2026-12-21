@@ -404,6 +404,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
         if let transcript = archive.transcriptPath, transcripts[archive.sessionID] == nil {
             transcripts[archive.sessionID] = transcript
         }
+        // The session's pull requests come back with it: those it found
+        // since, after them.
+        if archive.sessionID == sessionID, let saved = archive.pullRequests, !saved.isEmpty {
+            pullRequests = saved + pullRequests.filter { !saved.contains($0) }
+        }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
         var restored: [Turn] = []
