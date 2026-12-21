@@ -664,12 +664,18 @@ enum CatalogIcon {
     }
 
     static let schemaColor = NSColor.systemTeal
+    /// A quiet violet: the system's purple outshines the rest of the tree.
+    static let viewColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.72, green: 0.62, blue: 0.86, alpha: 1)
+            : NSColor(srgbRed: 0.48, green: 0.36, blue: 0.66, alpha: 1)
+    }
 
     static func style(_ node: CatalogNode) -> Style {
         switch node.kind {
         case "schema": Style(icon: .cube, color: schemaColor)
         case "table": Style(icon: .table, color: .systemBlue)
-        case "view": Style(icon: .eye, color: .systemPurple)
+        case "view": Style(icon: .pictureInPicture, color: viewColor)
         case "materialized view": Style(icon: .layers, color: .systemIndigo)
         case "foreign table": Style(icon: .link, color: .systemOrange)
         case "column": style(valueKind(node.detail ?? ""))
