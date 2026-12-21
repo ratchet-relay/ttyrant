@@ -85,6 +85,8 @@ public final class AgentListener: @unchecked Sendable {
         }
         // Only the user's own processes may report.
         chmod(path, 0o600)
+        // Which file is ours: another instance may later take the path.
+        let identity = Self.identity(at: path)
         guard listen(descriptor, 64) == 0 else {
             let code = errno
             close(descriptor)
@@ -115,9 +117,27 @@ public final class AgentListener: @unchecked Sendable {
         }
         source.setCancelHandler {
             close(descriptor)
-            unlink(path)
+            // Another instance sharing the state folder may have taken the
+            // path since: removing its socket would leave it deaf.
+            if let identity, Self.identity(at: path) == identity { unlink(path) }
         }
         source.resume()
+    }
+
+    /// A file's device and inode, which tell one socket file from another at the same path.
+    struct FileIdentity: Equatable {
+        var device: dev_t
+        var inode: ino_t
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+        }
+    }
+
+    static func identity(at path: String) -> FileIdentity? {
+        var info = stat()
+        return stat(path, &info) == 0 ? FileIdentity(info) : nil
     }
 
     public func stop() {
