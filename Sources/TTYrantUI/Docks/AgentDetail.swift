@@ -240,11 +240,9 @@ private struct AgentDetailBody: View {
                 }
                 if let percent = agent.contextPercent {
                     separator
-                    Text("\(Int(percent.rounded()))%")
-                        .monospacedDigit()
-                        .fixedSize()
-                        .foregroundStyle(dueClear != nil ? Agent.warningColor : Color.ink(0.85))
-                        .help("Context used")
+                    ContextPercent(
+                        percent: percent, context: agent.context,
+                        color: dueClear != nil ? Agent.warningColor : Color.ink(0.85))
                     if let dueClear { ClearBadge(threshold: dueClear) }
                 }
                 if let mode = agent.permissionMode {
@@ -315,6 +313,95 @@ private struct AgentDetailBody: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// How full an agent's context is. With a breakdown from its transcript,
+/// a click shows what fills it.
+private struct ContextPercent: View {
+    let percent: Double
+    let context: ContextBreakdown?
+    let color: Color
+    @State private var isShowing = false
+    @State private var isHovered = false
+
+    var body: some View {
+        let label = Text("\(Int(percent.rounded()))%").monospacedDigit().foregroundStyle(color)
+        if let context {
+            Button { isShowing.toggle() } label: {
+                HStack(spacing: 3) {
+                    label
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.ink(isHovered ? 0.85 : 0.5))
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.ink(isHovered ? 0.12 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { isHovered = $0 }
+            .help("Context used: click to see what fills it")
+            .popover(isPresented: $isShowing, arrowEdge: .bottom) {
+                ContextBreakdownView(context: context)
+            }
+        } else {
+            label.fixedSize().help("Context used")
+        }
+    }
+}
+
+/// What fills an agent's context, the largest kinds first, each with a bar
+/// of its share.
+private struct ContextBreakdownView: View {
+    let context: ContextBreakdown
+
+    var body: some View {
+        let total = max(1, context.parts.reduce(0) { $0 + $1.tokens })
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Context").font(.system(size: 13, weight: .semibold))
+                Text(
+                    "\(context.total.formatted()) tokens: \(context.start.formatted()) "
+                        + (context.compacted ? "after compacting" : "at the start")
+                        + ", \(context.added.formatted()) added since"
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                    ForEach(context.parts, id: \.kind) { part in
+                        GridRow {
+                            Text(part.kind).lineLimit(1).fixedSize()
+                            GeometryReader { geometry in
+                                Capsule()
+                                    .fill(Color.accentColor.opacity(0.7))
+                                    .frame(width: max(2, geometry.size.width * Double(part.tokens) / Double(total)))
+                                    .frame(maxHeight: .infinity)
+                            }
+                            .frame(minWidth: 60, maxWidth: .infinity)
+                            .frame(height: 5)
+                            Text(part.tokens.formatted())
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .gridColumnAlignment(.trailing)
+                        }
+                    }
+                }
+                .font(.system(size: 12))
+            }
+            .frame(maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
+            Text("Estimated: each reply's tokens are shared among what came before it, by size.")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 360)
     }
 }
 
