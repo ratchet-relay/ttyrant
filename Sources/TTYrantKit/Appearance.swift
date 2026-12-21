@@ -54,6 +54,9 @@ public struct Appearance: Equatable, Sendable {
     /// Whether each agent's row in the Agents panel says how many of its
     /// turns are left to review.
     public var agentShowsReviewCount = true
+    /// Whether sending a review's comments to Claude also submits them,
+    /// rather than leaving them typed in for the user to send.
+    public var agentSubmitsReview = false
 
     /// Whether the Workspaces panel shows the line under each workspace's title.
     public var workspaceSummary = true
@@ -189,6 +192,7 @@ public struct Appearance: Equatable, Sendable {
                 agentActivityLines = lines
             }
             if let count = agents["reviewCount"] as? Bool { agentShowsReviewCount = count }
+            if let submits = agents["submitsReview"] as? Bool { agentSubmitsReview = submits }
         }
         if let database = object["database"] as? [String: Any], let minutes = database["idleMinutes"] as? Double {
             if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
@@ -369,6 +373,7 @@ public struct Appearance: Equatable, Sendable {
         copy.agentClearPercent = defaults.agentClearPercent
         copy.agentActivityLines = defaults.agentActivityLines
         copy.agentShowsReviewCount = defaults.agentShowsReviewCount
+        copy.agentSubmitsReview = defaults.agentSubmitsReview
         copy.workspaceSummary = defaults.workspaceSummary
         copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
         copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
@@ -421,6 +426,7 @@ public struct Appearance: Equatable, Sendable {
         if agentClearPercent != defaults.agentClearPercent { agents["clearAt"] = agentClearPercent }
         if agentActivityLines != defaults.agentActivityLines { agents["activityLines"] = agentActivityLines }
         if agentShowsReviewCount != defaults.agentShowsReviewCount { agents["reviewCount"] = agentShowsReviewCount }
+        if agentSubmitsReview != defaults.agentSubmitsReview { agents["submitsReview"] = agentSubmitsReview }
         if !agents.isEmpty { object["agents"] = agents }
         if workspaceSummary != defaults.workspaceSummary { object["workspaces"] = ["summary": workspaceSummary] }
         var connections: [String: Any] = [:]

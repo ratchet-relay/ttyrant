@@ -394,18 +394,20 @@ import Testing
         changed.gitMessageGuide = true
         changed.agentActivityLines = 5
         changed.agentShowsReviewCount = false
+        changed.agentSubmitsReview = true
         changed.workspaceSummary = false
         changed.connectionsShowSystemSchemas = true
         changed.connectionsOpenCurrentDatabase = true
         #expect(Appearance(json: changed.encoded()) == changed)
         #expect(changed.withDefaultPanels == plain)
 
-        let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false}, "git": {"untracked": false}}"#
+        let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false, "submitsReview": true}, "git": {"untracked": false}}"#
         let read = Appearance(json: Data(file.utf8))
         #expect(read.diffContextLines == 3)
         #expect(read.agentActivityLines == 3)
         #expect(read.agentClearPercent == 60)
         #expect(!read.agentShowsReviewCount)
+        #expect(read.agentSubmitsReview)
         #expect(!read.gitShowsUntracked)
         #expect(read.problems.count == 2)
     }

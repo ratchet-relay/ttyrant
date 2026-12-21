@@ -42,7 +42,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 1)
+        #expect(raw?["version"] as? Int == 2)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -54,6 +54,70 @@ import Testing
         #expect(TurnArchive.url(for: "0b1c-AF_9") != nil)
         #expect(TurnArchive.url(for: "../escape") == nil)
         #expect(TurnArchive.url(for: "") == nil)
+    }
+
+    /// Version 1, as 0.2.1 wrote it (saved by the release/0.3.0 base, d7013a4):
+    /// frozen, never to be edited.
+    static let version1 = #"""
+        {
+          "sessionID" : "s1",
+          "transcriptPath" : "/t.jsonl",
+          "turns" : [
+            {
+              "end" : "finished",
+              "ended" : "1970-01-01T00:01:50Z",
+              "id" : 1,
+              "looked" : false,
+              "prompt" : "one",
+              "reviewed" : true,
+              "sessionID" : "s1",
+              "snapshots" : [
+                {
+                  "after" : "t2",
+                  "before" : "t1",
+                  "files" : [
+                    {
+                      "added" : 1,
+                      "path" : "a"
+                    }
+                  ],
+                  "root" : "/r"
+                }
+              ],
+              "started" : "1970-01-01T00:01:40Z",
+              "toolCount" : 0,
+              "tools" : [
+
+              ],
+              "touched" : [
+                "/r"
+              ],
+              "worktrees" : [
+
+              ]
+            }
+          ],
+          "version" : 1
+        }
+        """#
+
+    /// A version 1 file loads, is saved at version 2 so an older build
+    /// leaves the comments alone, and its original is kept.
+    @Test func aVersion1FileIsUpgraded() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(TurnArchive.format.currentVersion == 2)
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version1.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.turns.count == 1)
+        #expect(saved.turns[0].prompt == "one")
+        #expect(saved.turns[0].reviewed)
+        #expect(saved.turns[0].comments == nil)
+        #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["version"] as? Int == 2)
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
     @Test func aFileANewerBuildWroteIsLeftAlone() throws {

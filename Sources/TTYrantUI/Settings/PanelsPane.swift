@@ -82,6 +82,7 @@ struct PanelsPane: View {
                 }
             }
             Toggle("Show how many turns are left to review", isOn: setting(\.agentShowsReviewCount))
+            Toggle("Submit review comments when sending them to Claude", isOn: setting(\.agentSubmitsReview))
             Toggle("Mark an agent that is due a /clear", isOn: marksClear)
             if appearance.agentClearPercent > 0 {
                 LabeledContent("When its context is") {

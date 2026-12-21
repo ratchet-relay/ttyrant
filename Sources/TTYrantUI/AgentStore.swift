@@ -474,6 +474,11 @@ final class AgentStore {
         change { $0.mark(turn: turn, reviewed: reviewed, paneID: paneID) }
     }
 
+    /// The user's comments on a turn's lines, as they are now.
+    func set(comments: [ReviewComment], turn: Int, paneID: String) {
+        change { $0.set(comments: comments, turn: turn, paneID: paneID) }
+    }
+
     /// The user has looked over every turn of an agent's that waits for review.
     func markAllReviewed(paneID: String) {
         guard roster[paneID]?.toReview ?? 0 > 0 else { return }
@@ -606,6 +611,18 @@ final class AgentStore {
                 let index = saved.index(ofTurnStarted: started)
             else { return }
             saved.turns[index].reviewed = reviewed
+            try? saved.save(in: archive)
+        }
+    }
+
+    /// Saves a turn's comments when no agent holds it any longer.
+    func saveComments(_ comments: [ReviewComment], session: String, turn started: Date) {
+        guard let archive else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: started)
+            else { return }
+            saved.turns[index].comments = comments.isEmpty ? nil : comments
             try? saved.save(in: archive)
         }
     }

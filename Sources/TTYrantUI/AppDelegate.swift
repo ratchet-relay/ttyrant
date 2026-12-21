@@ -288,6 +288,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers where controller.reveal(pane: id) { return }
     }
 
+    /// Pastes text into a pane, in whatever window, and brings it forward;
+    /// with `submitting`, presses Return after it. False when the pane is gone.
+    func paste(_ text: String, intoPane id: String, submitting: Bool) -> Bool {
+        guard let pane = controllers.lazy.compactMap({ $0.terminalPane(named: id) }).first else { return false }
+        pane.engine.paste(text: text)
+        if submitting {
+            // A Return in the same write as the paste's end can be taken as
+            // part of the paste; a moment later it sends it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send(text: "\r") }
+        }
+        reveal(pane: id)
+        return true
+    }
+
     private var activeController: TerminalWindowController? {
         controllers.first { $0.window === NSApp.keyWindow } ?? controllers.first { $0.window === NSApp.mainWindow }
     }
