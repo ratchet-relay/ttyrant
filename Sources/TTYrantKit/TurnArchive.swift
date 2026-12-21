@@ -26,6 +26,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // 1 to 2: a turn may hold `comments`, and the file `pullRequests`. The shape of the rest is unchanged; the
             // version goes up so a build that does not know them will not save over them.
             { _ in },
+            // 2 to 3: a turn's part may hold `reverted`, and a comment `action`. Nothing else changes.
+            { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.

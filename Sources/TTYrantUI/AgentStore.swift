@@ -505,6 +505,11 @@ final class AgentStore {
         change { $0.set(comments: comments, turn: turn, paneID: paneID) }
     }
 
+    /// The files of a turn's repository the user has reverted, as they are now.
+    func set(reverted: [String], root: String, turn: Int, paneID: String) {
+        change { $0.set(reverted: reverted, root: root, turn: turn, paneID: paneID) }
+    }
+
     /// The user has looked over every turn of an agent's that waits for review.
     func markAllReviewed(paneID: String) {
         guard roster[paneID]?.toReview ?? 0 > 0 else { return }
@@ -657,6 +662,20 @@ final class AgentStore {
                 let index = saved.index(ofTurnStarted: started)
             else { return }
             saved.turns[index].comments = comments.isEmpty ? nil : comments
+            try? saved.save(in: archive)
+        }
+    }
+
+    /// Saves which files of a turn's repository are reverted when no agent
+    /// holds the turn any longer.
+    func saveReverted(_ reverted: [String], root: String, session: String, turn started: Date) {
+        guard let archive else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: started),
+                let part = saved.turns[index].snapshots.firstIndex(where: { $0.root == root })
+            else { return }
+            saved.turns[index].snapshots[part].reverted = reverted.isEmpty ? nil : reverted
             try? saved.save(in: archive)
         }
     }
