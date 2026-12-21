@@ -1,4 +1,4 @@
 Built by Tools/build-libpq.sh. Do not edit by hand.
 PostgreSQL (libpq) 18.4
-OpenSSL 3.6.2
+linked with OpenSSL 3.6.2 from Vendor/openssl
 macOS 14.0 and later, arm64 and x86_64

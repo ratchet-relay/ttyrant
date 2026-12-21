@@ -17,6 +17,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var paneNames: [String] { layout.panes.map(\.rawValue.uuidString) }
     private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
+    /// Each tab's broadcast bar, while the app runs: never saved.
+    private var broadcasts: [TabID: Broadcast] = [:]
+    private lazy var broadcastBar = makeBroadcastBar()
     /// How commands ended in tabs out of view, by pane, until their tab is shown.
     private var unseenCommands: [PaneID: CommandOutcome] = [:]
     /// Ticks once a second while the active pane runs a command, to count it up in the status bar.
@@ -51,35 +54,41 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
 
-    /// The right dock with its panels, keeping only whether a saved one was
-    /// open and how wide. It opens on the agent: a diff needs a file clicked.
-    private static func withDetailPanel(_ saved: Dock?) -> Dock {
-        var dock = saved ?? Dock()
-        if saved == nil { dock.length = 320 }
-        dock.panels = [agentDetailPanel, diffPanel]
-        dock.selectedPanel = agentDetailPanel
-        return dock
+    /// Where each panel starts, in strip order, until it is moved.
+    static let panelHomes: [(id: String, home: DockPlace)] = [
+        (workspacesPanel, DockPlace(.left)), (gitPanel, DockPlace(.left)), (agentsPanel, DockPlace(.left)),
+        (connectionsPanel, DockPlace(.left)), (agentDetailPanel, DockPlace(.right)), (diffPanel, DockPlace(.right)),
+    ]
+
+    /// The docks a first window opens with: the Workspaces panel on show.
+    static var defaultDocks: [DockEdge: Dock] {
+        var left = Dock()
+        left.selectedPanel = workspacesPanel
+        left.isVisible = true
+        left.length = 300
+        return [.left: left]
     }
 
-    /// A dock with the panels this window has, whatever it was handed or
-    /// saved with: it says only what is open and how wide.
-    private static func withOurPanels(_ dock: Dock) -> Dock {
-        var dock = dock
-        dock.panels = [workspacesPanel, gitPanel, agentsPanel, connectionsPanel]
-        if !dock.panels.contains(dock.selectedPanel ?? "") { dock.selectedPanel = workspacesPanel }
-        return dock
+    /// Docks holding exactly this window's panels, whatever they were handed
+    /// or saved with. A diff needs a file clicked, so a slot showing it shows
+    /// the agent's detail when that lives there too, and nothing otherwise.
+    private static func arranged(_ docks: [DockEdge: Dock]) -> [DockEdge: Dock] {
+        var layout = WindowLayout()
+        layout.docks = docks
+        if docks[.right] == nil { layout.docks[.right] = Dock(length: 320) }
+        if docks[.bottom] == nil { layout.docks[.bottom] = Dock(length: 220) }
+        layout.arrangePanels(panelHomes)
+        if layout.isShowing(diffPanel), let place = layout.place(of: diffPanel) {
+            if layout.place(of: agentDetailPanel) == place {
+                layout.showPanel(agentDetailPanel)
+            } else {
+                layout.hidePanel(diffPanel)
+            }
+        }
+        return layout.docks
     }
 
-    /// The left dock a first window opens with.
-    static var defaultLeftDock: Dock {
-        var dock = Dock()
-        dock.selectedPanel = workspacesPanel
-        dock.isVisible = true
-        dock.length = 300
-        return dock
-    }
-
-    init(app: AppDelegate, leftDock: Dock = TerminalWindowController.defaultLeftDock) {
+    init(app: AppDelegate, docks: [DockEdge: Dock] = TerminalWindowController.defaultDocks) {
         self.app = app
         agentsModel = AgentsPanelModel(store: app.agents)
         connectionsModel = ConnectionsPanelModel(store: app.connections)
@@ -99,10 +108,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 DockPanel(
                     id: Self.connectionsPanel, title: "Connections", symbol: "cylinder.split.1x2",
                     view: ConnectionsPanelView.hosted(connectionsModel)),
-            ],
-            rightPanels: [
-                Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
-                Self.diffPanel: DiffPanelView.hosted(diffModel),
+                DockPanel(
+                    id: Self.agentDetailPanel, title: "Agent Detail", symbol: "text.below.photo",
+                    view: AgentDetailView.hosted(agentsModel)),
+                DockPanel(
+                    id: Self.diffPanel, title: "Diff", symbol: "plusminus",
+                    view: DiffPanelView.hosted(diffModel)),
             ])
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
@@ -131,18 +142,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.autoresizingMask = [.width, .maxYMargin]
         statusBar.onOpenDirectory = { [weak self] in self?.openActiveDirectoryInFinder() }
         area.autoresizingMask = [.width, .height]
-        area.onToggle = { [weak self] in self?.toggleLeftDock(panel: $0) }
-        area.onResize = { [weak self] width in
+        area.onToggle = { [weak self] in self?.togglePanel($0) }
+        area.onMove = { [weak self] in self?.movePanel($0, to: $1, at: $2) }
+        area.onResize = { [weak self] edge, length in
             guard let self else { return }
-            layout.docks[.left]?.length = width
-            // `self.`: a bare `leftDock` here is the initializer's argument,
-            // the dock as it was when the window opened.
-            area.show(self.leftDock)
+            layout.docks[edge]?.length = length
+            area.show(layout.docks)
         }
-        area.onResizeRight = { [weak self] width in
+        area.onResizeShare = { [weak self] edge, share in
             guard let self else { return }
-            layout.docks[.right]?.length = width
-            area.showRight(rightDock)
+            layout.docks[edge]?.upperShare = share
+            area.show(layout.docks)
         }
         content.addSubview(area)
         content.addSubview(statusBar)
@@ -159,10 +169,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         window.contentView = content
 
-        let dock = Self.withOurPanels(leftDock)
-        layout.docks[.left] = dock
-        area.show(dock)
-        layout.docks[.right] = Self.withDetailPanel(nil)
+        layout.docks = Self.arranged(docks)
+        area.show(layout.docks)
 
         workspacesModel.onSelect = { [weak self] in self?.selectWorkspace($0) }
         workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
@@ -177,10 +185,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             self?.changeWorkspace(id) { $0.isCollapsed = collapsed ? true : nil }
         }
         workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
-        workspacesModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.workspacesPanel) }
-        gitModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
-        agentsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.agentsPanel) }
-        connectionsModel.onHide = { [weak self] in self?.toggleLeftDock(panel: Self.connectionsPanel) }
+        workspacesModel.onHide = { [weak self] in self?.hidePanel(Self.workspacesPanel) }
+        gitModel.onHide = { [weak self] in self?.hidePanel(Self.gitPanel) }
+        agentsModel.onHide = { [weak self] in self?.hidePanel(Self.agentsPanel) }
+        connectionsModel.onHide = { [weak self] in self?.hidePanel(Self.connectionsPanel) }
         connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
         connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
@@ -188,14 +196,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
-        agentsModel.onToggleDetail = { [weak self] in self?.toggleAgentDetail() }
+        agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
+        agentsModel.onClearFinishedOf = { [weak self] pane in
+            self?.clearFinishedTurns(of: self?.app?.agents.roster[pane])
+        }
+        agentsModel.onToggleDetail = { [weak self] in self?.togglePanel(Self.agentDetailPanel) }
         gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
         gitModel.onPull = { [weak self] in self?.pull() }
         gitModel.onRebase = { [weak self] in self?.rebase() }
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
-        statusBar.onShowGit = { [weak self] in self?.toggleLeftDock(panel: Self.gitPanel) }
+        statusBar.onShowGit = { [weak self] in self?.togglePanel(Self.gitPanel) }
         gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1) }
         gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
         gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
@@ -203,7 +215,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onDiscard = { [weak self] in self?.discard($0) }
         gitModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
-        diffModel.onHide = { [weak self] in self?.hideRightDock() }
+        diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         git.onChange = { [weak self] in self?.showGitStatus() }
@@ -286,7 +298,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.opensCurrentDatabase = appearance.connectionsOpenCurrentDatabase
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
-        agentsModel.clearPercent = appearance.agentClearPercent
+        agentsModel.clearMark = appearance.agentClearMark
+        agentsModel.showsUsageBar = appearance.agentUsageBar
+        agentsModel.usageColors = appearance.agentUsageColors
+        area.usageRing.colors = appearance.agentUsageColors
+        area.usageRing.width = appearance.agentUsageBorderWidth
+        usageBorderMark = appearance.agentUsageBorder ? appearance.agentClearMark : nil
+        showPaneUsage()
         area.islandColor = appearance.backgroundColor
         // A window lets what is behind it through only when it says it is
         // not solid; one that is solid is cheaper to draw, so it stays so
@@ -388,6 +406,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
         }
+        if let review = pane as? ReviewPane {
+            let agentPane = review.model.agentPane
+            review.model.send = { [weak self] text, submits in
+                self?.app?.paste(text, intoPane: agentPane, submitting: submits) ?? false
+            }
+        }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
         pane.onNotification = { [weak self, weak pane] title, body in
@@ -413,6 +437,127 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             guard let self, let pane else { return }
             commandChanged(in: id, pane)
         }
+    }
+
+    // MARK: Broadcast
+
+    private func makeBroadcastBar() -> BroadcastBar {
+        let bar = BroadcastBar(frame: .zero)
+        bar.onSend = { [weak self] line in self?.broadcastLine(line) }
+        bar.onControl = { [weak self] byte in
+            self?.eachTarget { $0.send(text: String(UnicodeScalar(byte))) }
+        }
+        bar.onKey = { [weak self] event in self?.eachTarget { $0.engine.type(event) } }
+        bar.onToggle = { [weak self] id in self?.toggleTarget(id) }
+        bar.onLiveChange = { [weak self] live in self?.updateBroadcast { $0.isLive = live } }
+        bar.onClose = { [weak self] in self?.closeBroadcastBar() }
+        bar.onOlder = { [weak self] draft in
+            var line: String?
+            self?.updateBroadcast { line = $0.older(than: draft) }
+            return line
+        }
+        bar.onNewer = { [weak self] in
+            var line: String?
+            self?.updateBroadcast { line = $0.newer() }
+            return line
+        }
+        return bar
+    }
+
+    /// Changes the selected tab's broadcast, without drawing it again.
+    private func updateBroadcast(_ change: (inout Broadcast) -> Void) {
+        guard let id = layout.selectedTab else { return }
+        var broadcast = broadcasts[id] ?? Broadcast()
+        change(&broadcast)
+        broadcasts[id] = broadcast
+        showBroadcast()
+    }
+
+    /// The selected tab's terminal panes, in order.
+    private func terminalPanes(of tab: Tab) -> [(id: PaneID, pane: TerminalPane)] {
+        tab.panes.compactMap { id in (panes[id] as? TerminalPane).map { (id, $0) } }
+    }
+
+    /// The bar and the panes' chips, as the selected tab's broadcast says.
+    private func showBroadcast() {
+        guard let tab = layout.selected else { return }
+        let terminals = terminalPanes(of: tab)
+        guard var broadcast = broadcasts[tab.id], broadcast.isOpen else {
+            terminals.forEach { $0.pane.broadcastChip = nil }
+            return
+        }
+        broadcast.keep(only: terminals.map(\.id))
+        broadcasts[tab.id] = broadcast
+        var shown: [BroadcastBar.Pane] = []
+        for (index, terminal) in terminals.enumerated() {
+            let isTarget = broadcast.isTarget(terminal.id)
+            terminal.pane.broadcastChip = (index + 1, isTarget)
+            terminal.pane.onBroadcastChipClick = { [weak self] in self?.toggleTarget(terminal.id) }
+            shown.append(.init(id: terminal.id, number: index + 1, title: terminal.pane.title, isTarget: isTarget))
+        }
+        broadcastBar.show(shown, live: broadcast.isLive)
+    }
+
+    private func toggleTarget(_ id: PaneID) {
+        updateBroadcast { $0.toggle(id) }
+    }
+
+    /// Runs `body` on each pane the selected tab's bar sends to; a beep when there is none.
+    private func eachTarget(_ body: (TerminalPane) -> Void) {
+        guard let tab = layout.selected, let broadcast = broadcasts[tab.id] else { return }
+        let targets = terminalPanes(of: tab).filter { broadcast.isTarget($0.id) }
+        guard !targets.isEmpty else { return NSSound.beep() }
+        targets.forEach { body($0.pane) }
+    }
+
+    private func broadcastLine(_ line: String) {
+        updateBroadcast { $0.sent(line) }
+        eachTarget { $0.send(text: line + "\r") }
+    }
+
+    /// Opens the selected tab's broadcast bar and gives it the keyboard; a
+    /// second time, while the bar has it, closes the bar.
+    func toggleBroadcastBar() {
+        guard let tab = layout.selected, !isHeldBySheet else { return }
+        if broadcasts[tab.id]?.isOpen == true {
+            if broadcastBar.hasKeyboard {
+                closeBroadcastBar()
+            } else {
+                broadcastBar.takeKeyboard()
+            }
+            return
+        }
+        broadcasts[tab.id, default: Broadcast()].isOpen = true
+        refresh()
+        broadcastBar.takeKeyboard()
+    }
+
+    private func closeBroadcastBar() {
+        guard let id = layout.selectedTab else { return }
+        broadcasts[id]?.isOpen = false
+        refresh()
+    }
+
+    /// Whether the selected tab's broadcast bar is open.
+    var isBroadcastBarOpen: Bool { layout.selectedTab.flatMap { broadcasts[$0]?.isOpen } ?? false }
+
+    /// Clears the panes the bar sends to, when the bar has the keyboard.
+    func clearBroadcastTargets() -> Bool {
+        guard broadcastBar.hasKeyboard else { return false }
+        eachTarget { $0.clear() }
+        return true
+    }
+
+    /// Pastes into the panes the bar sends to, when the bar has the
+    /// keyboard in live mode. In line mode the field takes the paste.
+    func pasteToBroadcastTargets() -> Bool {
+        guard broadcastBar.hasKeyboard, let id = layout.selectedTab, broadcasts[id]?.isLive == true else {
+            return false
+        }
+        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            eachTarget { $0.engine.paste(text: text) }
+        }
+        return true
     }
 
     /// A command started or ended. One that ended in a tab out of view
@@ -506,6 +651,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Follows the keyboard: the pane that takes it becomes its tab's active pane.
     private func responderChanged() {
+        // The broadcast bar may have taken the keyboard, or given it back.
+        showFocusRings()
         guard let responder = window?.firstResponder as? NSView, let tab = layout.selected,
             let id = tab.panes.first(where: { panes[$0].map { responder.isDescendant(of: $0.view) } ?? false }),
             id != tab.activePane
@@ -537,6 +684,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func removeTab(_ id: TabID, remember: Bool = false) {
         if remember, let closed = closedTab(id) { app?.remember(closed) }
         guard let tab = layout.remove(id) else { return }
+        broadcasts[id] = nil
         tab.panes.forEach {
             panes.removeValue(forKey: $0)?.terminate()
             unseenCommands[$0] = nil
@@ -666,11 +814,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func restore(_ saved: SavedState.Window) -> Bool {
         guard panes.isEmpty, !saved.layout.allTabs.isEmpty else { return false }
         var restored = saved.layout
-        let dock = Self.withOurPanels(restored.docks[.left] ?? leftDock)
-        restored.docks[.left] = dock
-        restored.docks[.right] = Self.withDetailPanel(restored.docks[.right])
+        // An edge the saved window has no dock for keeps this window's.
+        for (edge, dock) in layout.docks where restored.docks[edge] == nil { restored.docks[edge] = dock }
+        restored.docks = Self.arranged(restored.docks)
         layout = restored
-        showRightDock()
+        showDocks()
 
         for id in layout.panes {
             let was = saved.pane(id)
@@ -683,7 +831,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if let was, was.claudeSession != nil { resuming[id] = was }
         }
         resumeDeadline = Date().addingTimeInterval(60)
-        area.show(dock)
         refresh()
         return true
     }
@@ -747,11 +894,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         updateTitles()
     }
 
-    /// Steps through what the left dock shows: agents, changed files (the
+    /// Steps through what a panel on show lists: agents, changed files (the
     /// Git panel taking the keyboard) or the tabs listed under the
-    /// workspaces when their panel is up, workspaces otherwise.
+    /// workspaces when their panel is up, workspaces otherwise. With more
+    /// than one of those on show, the first in reading order: left dock,
+    /// right dock, bottom.
     func stepThroughPanel(offset: Int) {
-        switch leftDock.isVisible ? leftDock.selectedPanel : nil {
+        let order = [
+            DockPlace(.left), DockPlace(.left, .lower), DockPlace(.right), DockPlace(.right, .lower), DockPlace(.bottom),
+        ]
+        let shown = layout.shownPanels
+        let stepping = [Self.agentsPanel, Self.gitPanel, Self.workspacesPanel]
+        switch order.compactMap({ shown[$0] }).first(where: stepping.contains) {
         case Self.agentsPanel:
             if let agent = app?.agents.roster.neighbor(of: activePaneName, offset: offset) {
                 app?.reveal(pane: agent.paneID)
@@ -777,9 +931,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Opens the Workspaces panel with the selected workspace's title ready
     /// to type over.
     func beginRenamingWorkspace() {
-        if !(leftDock.isVisible && leftDock.selectedPanel == Self.workspacesPanel) {
-            toggleLeftDock(panel: Self.workspacesPanel)
-        }
+        if !layout.isShowing(Self.workspacesPanel) { togglePanel(Self.workspacesPanel) }
         workspacesModel.editing = layout.selectedWorkspace
     }
 
@@ -806,16 +958,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Docks
 
-    private var leftDock: Dock { layout.docks[.left] ?? Dock() }
-
-    /// Shows a panel in the left dock, or hides the dock when that panel is
-    /// the one on show.
-    func toggleLeftDock(panel: String) {
-        if panel == Self.gitPanel, let dock = layout.docks[.left] {
+    /// Shows a panel where it lives, or hides it when it is on show. The Git
+    /// panel's shortcut gives it the keyboard before it hides it.
+    func togglePanel(_ panel: String) {
+        if panel == Self.gitPanel, let place = layout.place(of: panel), let dock = layout.docks[place.edge] {
             switch dock.shortcutStep(for: panel, panelHasKeyboard: gitModel.hasKeyboard()) {
             case .showWithKeyboard:
-                layout.docks[.left]?.toggle(panel)
-                area.show(leftDock)
+                layout.togglePanel(panel)
+                showDocks()
                 gitModel.onTakeKeyboard()
                 return
             case .takeKeyboard:
@@ -825,33 +975,30 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 break
             }
         }
-        layout.docks[.left]?.toggle(panel)
-        area.show(leftDock)
+        layout.togglePanel(panel)
+        showDocks()
         focusActivePane()
     }
 
-    private var rightDock: Dock { layout.docks[.right] ?? Dock() }
-
-    /// Shows or hides the agent's detail, the right dock's panel.
-    func toggleAgentDetail() {
-        layout.docks[.right]?.toggle(Self.agentDetailPanel)
-        showRightDock()
+    func hidePanel(_ panel: String) {
+        layout.hidePanel(panel)
+        showDocks()
         focusActivePane()
     }
 
-    /// Draws the right dock as the model has it, and tells the panels that
-    /// mark what is on show there.
-    private func showRightDock() {
-        area.showRight(rightDock)
-        agentsModel.showsDetail = rightDock.isVisible && rightDock.selectedPanel == Self.agentDetailPanel
-        let showsDiff = rightDock.isVisible && rightDock.selectedPanel == Self.diffPanel
+    /// Moves a panel to another place, as dragging its button does.
+    func movePanel(_ panel: String, to place: DockPlace, at index: Int) {
+        layout.movePanel(panel, to: place, at: index)
+        showDocks()
+    }
+
+    /// Draws the docks as the model has them, and tells the panels that
+    /// mark what is on show.
+    private func showDocks() {
+        area.show(layout.docks)
+        agentsModel.showsDetail = layout.isShowing(Self.agentDetailPanel)
+        let showsDiff = layout.isShowing(Self.diffPanel)
         gitModel.shown = showsDiff ? diffModel.subject.map { ($0.file.path, $0.staged) } : nil
-    }
-
-    private func hideRightDock() {
-        layout.docks[.right]?.isVisible = false
-        showRightDock()
-        focusActivePane()
     }
 
     // MARK: Diffs and the index
@@ -865,9 +1012,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             diffModel.subject = subject
             diffModel.diff = nil
         }
-        layout.docks[.right]?.selectedPanel = Self.diffPanel
-        layout.docks[.right]?.isVisible = true
-        showRightDock()
+        layout.showPanel(Self.diffPanel)
+        showDocks()
         loadDiff()
     }
 
@@ -898,7 +1044,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if !subject.staged, !has.unstaged, has.staged { subject.staged = true }
         }
         diffModel.subject = subject
-        if rightDock.isVisible, rightDock.selectedPanel == Self.diffPanel {
+        if layout.isShowing(Self.diffPanel) {
             gitModel.shown = (subject.file.path, subject.staged)
             loadDiff()
         }
@@ -1164,16 +1310,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// The left dock as it is now, for a new window to start with.
-    var leftDockState: Dock { leftDock }
+    var docksState: [DockEdge: Dock] { layout.docks }
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
     func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane])? {
         guard let tab = layout.remove(id) else { return nil }
+        // A tab moved to another window leaves its broadcast bar behind.
+        broadcasts[id] = nil
         var moved: [PaneID: any Pane] = [:]
         for paneID in tab.panes {
             guard let pane = panes.removeValue(forKey: paneID) else { continue }
             pane.releaseOwner()
+            (pane as? TerminalPane)?.broadcastChip = nil
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
@@ -1203,14 +1352,38 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let tree = treeViews[tab.id] ?? makeTreeView(for: tab.id)
         tree.render(tab.root) { [panes] in panes[$0]?.view }
 
-        if tree.superview !== center {
-            center.subviews.forEach { $0.removeFromSuperview() }
-            tree.frame = center.bounds
-            center.addSubview(tree)
-        }
+        placeInCenter(tree, bar: broadcasts[tab.id]?.isOpen == true)
         tab.panes.forEach { panes[$0]?.viewDidAttach() }
         focusActivePane()
         updateTitles()
+    }
+
+    /// Which pane typing goes to, marked only where there is a choice, and
+    /// on none while the broadcast bar has the keyboard: typing goes to the
+    /// panes the bar picks then, not to the one used last.
+    private func showFocusRings() {
+        guard let tab = layout.selected else { return }
+        let barHasKeyboard = broadcasts[tab.id]?.isOpen == true && broadcastBar.hasKeyboard
+        for id in tab.panes {
+            panes[id]?.showsFocus = tab.panes.count > 1 && id == tab.activePane && !barHasKeyboard
+        }
+    }
+
+    /// The selected tab's panes, over its broadcast bar when that is open.
+    private func placeInCenter(_ tree: SplitTreeView, bar showsBar: Bool) {
+        let wanted: [NSView] = showsBar ? [tree, broadcastBar] : [tree]
+        center.subviews.filter { !wanted.contains($0) }.forEach { $0.removeFromSuperview() }
+        let barHeight = showsBar ? BroadcastBar.height : 0
+        let treeFrame = NSRect(
+            x: 0, y: barHeight, width: center.bounds.width, height: max(center.bounds.height - barHeight, 0))
+        if tree.superview !== center || tree.frame != treeFrame {
+            tree.frame = treeFrame
+            if tree.superview !== center { center.addSubview(tree) }
+        }
+        guard showsBar else { return }
+        broadcastBar.frame = NSRect(x: 0, y: 0, width: center.bounds.width, height: barHeight)
+        broadcastBar.autoresizingMask = [.width, .maxYMargin]
+        if broadcastBar.superview !== center { center.addSubview(broadcastBar) }
     }
 
     private func makeTreeView(for id: TabID) -> SplitTreeView {
@@ -1231,9 +1404,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             attention.count, color: (attention.values.max() ?? .unread).color, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
         // Which pane types go to is marked only where there is a choice.
-        if let tab = layout.selected {
-            for id in tab.panes { panes[id]?.showsFocus = tab.panes.count > 1 && id == tab.activePane }
-        }
+        showFocusRings()
+        showBroadcast()
         updateStatusBar()
         updateWorkspaces()
     }
@@ -1353,6 +1525,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }
         statusBar.show(agent: parts.isEmpty ? nil : parts.joined(separator: " · "))
+        showPaneUsage()
+    }
+
+    /// The mark the line around an agent's pane runs toward; nil while
+    /// that line is turned off.
+    private var usageBorderMark: ClearMark?
+
+    /// Draws the selected pane's agent's usage around the terminals.
+    private func showPaneUsage() {
+        let agent = activePaneName.flatMap { app?.agents.roster[$0] }
+        area.usageRing.usage = agent.flatMap { agent in usageBorderMark.flatMap { $0.progress(agent) } }
     }
 
     private func showGitStatus() {
@@ -1411,6 +1594,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// A sheet holds the window still: its tabs, panes and panels stay as
     /// they are until it is answered.
     var isHeldBySheet: Bool { window?.attachedSheet != nil }
+
+    /// Removes the finished turns of the agent in the active pane, the row
+    /// the Agents panel marks, or of every agent when that pane has none.
+    /// It asks first: unlike one turn, it is a lot to lose by a slip.
+    func clearFinishedTurns() {
+        clearFinishedTurns(of: activePaneName.flatMap { app?.agents.roster[$0] })
+    }
+
+    /// Removes an agent's finished turns, or every agent's when it is nil,
+    /// once the user says so.
+    func clearFinishedTurns(of agent: Agent?) {
+        guard let store = app?.agents else { return }
+        let count = store.roster.finishedTurnCount(paneID: agent?.paneID)
+        guard count > 0 else {
+            NSSound.beep()
+            return
+        }
+        let turns = count == 1 ? "1 finished turn" : "\(count) finished turns"
+        let scope = agent.map { "“\($0.title)”" } ?? "all sessions"
+        guard
+            Confirm.ask(
+                "Remove \(turns) from \(scope)?", detail: "Running turns stay. This cannot be undone.",
+                button: "Remove")
+        else { return }
+        store.removeFinishedTurns(paneID: agent?.paneID)
+    }
 
     func newAgent() {
         guard let window, window.attachedSheet == nil else { return }
@@ -1483,6 +1692,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         window?.endSheet(sheet)
         // Should the window have lost track of it, it still goes.
         if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    /// The terminal pane by its name, when it is in this window.
+    func terminalPane(named name: String) -> TerminalPane? {
+        panes.first { $0.key.rawValue.uuidString == name }?.value as? TerminalPane
     }
 
     /// Shows a pane and gives it the keyboard. False when it is not in this window.
@@ -1637,7 +1851,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The workspace under a point on the screen in this window's
     /// Workspaces panel, when the panel is on show.
     private func workspace(atScreenPoint screenPoint: NSPoint) -> WorkspaceID? {
-        guard let window, leftDock.isVisible, leftDock.selectedPanel == Self.workspacesPanel,
+        guard let window, layout.isShowing(Self.workspacesPanel),
             workspacesView.window === window, window.frame.contains(screenPoint)
         else { return nil }
         var point = workspacesView.convert(window.convertPoint(fromScreen: screenPoint), from: nil)

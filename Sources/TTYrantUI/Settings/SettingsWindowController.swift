@@ -6,7 +6,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case general
     case appearance
     case terminal
-    case panels
+    case workspaces
+    case git
+    case agents
     case databases
     case keybindings
 
@@ -17,7 +19,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "General"
         case .appearance: "Appearance"
         case .terminal: "Terminal"
-        case .panels: "Panels"
+        case .workspaces: "Workspaces"
+        case .git: "Git"
+        case .agents: "Agents"
         case .databases: "Databases"
         case .keybindings: "Keyboard Shortcuts"
         }
@@ -31,10 +35,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "Choose the theme, which colors the whole window, and the font of the app's own text: tab titles, panels and the status bar."
         case .terminal:
             "Set the font, colors, background, cursor and selection of every terminal. Changes apply to open terminals as you make them."
-        case .panels:
-            "Choose what the side panels show you."
+        case .workspaces:
+            "Choose what the Workspaces panel shows under each workspace."
+        case .git:
+            "Choose what the Git panel lists and asks, and how it shows a diff."
+        case .agents:
+            "Choose what the Agents panel shows of each agent, and when to mark one due a /clear."
         case .databases:
-            "Choose how query tabs use their connections."
+            "Choose how query tabs use their connections and what the Connections panel lists."
         case .keybindings:
             "Choose the keys that run each action; an action can have several. Custom shortcuts type text into the terminal or run a command. Changes apply as you make them."
         }
@@ -45,7 +53,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: "gearshape.fill"
         case .appearance: "paintpalette.fill"
         case .terminal: "apple.terminal.fill"
-        case .panels: "sidebar.right"
+        case .workspaces: "square.stack.3d.up.fill"
+        case .git: "arrow.triangle.branch"
+        case .agents: "sparkles"
         case .databases: "cylinder.split.1x2.fill"
         case .keybindings: "keyboard.fill"
         }
@@ -56,7 +66,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: .gray
         case .appearance: .purple
         case .terminal: .blue
-        case .panels: .teal
+        case .workspaces: .indigo
+        case .git: .orange
+        case .agents: .teal
         case .databases: .green
         case .keybindings: .gray
         }
@@ -254,6 +266,7 @@ struct SettingsView: View {
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
+    let agents: AgentStore
     let openFile: (URL) -> Void
 
     @State private var section = SettingsSection.general
@@ -269,7 +282,9 @@ struct SettingsView: View {
                 case .general: GeneralPane()
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
-                case .panels: PanelsPane(store: appearance, openFile: openFile)
+                case .workspaces: WorkspacesPane(store: appearance, openFile: openFile)
+                case .git: GitPane(store: appearance, openFile: openFile)
+                case .agents: AgentsPane(store: appearance, agents: agents, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
@@ -285,14 +300,14 @@ struct SettingsView: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    init(keybindings: KeybindingStore, appearance: AppearanceStore, openFile: @escaping (URL) -> Void) {
+    init(keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, openFile: @escaping (URL) -> Void) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 715, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         let host = NSHostingController(
-            rootView: SettingsView(keybindings: keybindings, appearance: appearance, openFile: openFile))
+            rootView: SettingsView(keybindings: keybindings, appearance: appearance, agents: agents, openFile: openFile))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden
@@ -321,6 +336,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.titleVisibility = .hidden
+    }
+
+    /// Ends editing in whatever field has focus, so a value typed and not
+    /// yet entered is taken rather than lost with the window.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.makeFirstResponder(nil)
+        return true
     }
 
     func windowDidResignKey(_ notification: Notification) {

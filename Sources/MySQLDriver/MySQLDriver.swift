@@ -1,0 +1,704 @@
+import CMariaDB
+import DatabaseDriver
+import Foundation
+
+/// MySQL, and MariaDB, through MariaDB Connector/C. This module is the only
+/// one that imports it, and it uses only the `mysql_*` calls Oracle's own
+/// client library has too, so either library could stand behind it.
+///
+/// A connection is made the way the mysql command makes one: what the
+/// settings leave out comes from the `[client]` group of `~/.my.cnf` and the
+/// other option files, which the library reads by itself, and no host means
+/// the local server's socket.
+public struct MySQLDriver: DatabaseDriver {
+    public init() {}
+
+    public var id: String { "mysql" }
+    public var name: String { "MySQL" }
+
+    public var connectionFields: [ConnectionField] {
+        [
+            // `connect` also takes a `url` setting, `mysql://user@host:port/database`,
+            // for the query tab's connection line; the form does not show it.
+            ConnectionField(id: "host", label: "Host", placeholder: "localhost"),
+            ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "3306"),
+            ConnectionField(id: "database", label: "Database", placeholder: "none"),
+            ConnectionField(id: "user", label: "User", placeholder: NSUserName()),
+            ConnectionField(id: "password", label: "Password", kind: .secret, placeholder: "from ~/.my.cnf"),
+        ]
+    }
+
+    public var dialect: SQLDialect { .mysql }
+    public var urlSchemes: [String] { ["mysql", "mariadb"] }
+    public var databaseField: String? { "database" }
+
+    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
+        var kept = settings
+        kept.values["password"] = nil
+        if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
+        return kept
+    }
+
+    /// `mysql://user:secret@host/db?password=secret` loses both.
+    static func withoutPassword(_ url: String) -> String {
+        guard var parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+            ["mysql", "mariadb"].contains(parts.scheme?.lowercased())
+        else { return url }
+        parts.password = nil
+        parts.queryItems = parts.queryItems?.filter { $0.name.lowercased() != "password" }
+        if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
+        return parts.string ?? url
+    }
+
+    public func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        let endpoint = try Endpoint(settings)
+        return try await withCheckedThrowingContinuation { continuation in
+            // Connecting blocks, on the network and on name lookup.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try MySQLConnection(endpoint) as any DatabaseConnection })
+            }
+        }
+    }
+}
+
+/// Where and how to connect, from the settings: a URL first, then the
+/// fields, which win.
+struct Endpoint: Sendable {
+    /// How hard to insist on TLS, as the mysql command's `--ssl-mode` says it.
+    enum TLS: String, Sendable {
+        /// Plain text.
+        case disabled
+        /// TLS when the server offers it, its certificate not checked: what
+        /// psql does by default. The default here too.
+        case preferred
+        /// TLS or no connection, its certificate not checked.
+        case required
+        /// TLS with a certificate a trusted authority signed, for the host
+        /// named. The library checks both together, so the two modes are one.
+        case verifyCA = "verify_ca"
+        case verifyIdentity = "verify_identity"
+    }
+
+    var host: String?
+    var port: UInt32 = 0
+    var socket: String?
+    var user: String?
+    var password: String?
+    var database: String?
+    var tls: TLS = .preferred
+    /// A file of authorities to trust, for the verifying modes.
+    var certificateAuthority: String?
+
+    init(_ settings: ConnectionSettings) throws {
+        var values: [String: String] = [:]
+        if let url = settings["url"] { values = try Self.values(fromURL: url) }
+        for key in ["host", "port", "database", "user", "password"] {
+            if let value = settings[key] { values[key] = value }
+        }
+        if let host = values["host"] {
+            // A path is a socket, as libpq takes one.
+            if host.hasPrefix("/") { socket = host } else { self.host = host }
+        }
+        if let port = values["port"] {
+            guard let number = UInt32(port), number > 0, number < 65536 else {
+                throw DatabaseError(kind: .connection, message: "The port \(port) is not a port number.")
+            }
+            self.port = number
+        }
+        user = values["user"]
+        password = values["password"]
+        database = values["database"]
+        if let mode = values["ssl-mode"] {
+            guard let tls = TLS(rawValue: mode.lowercased()) else {
+                throw DatabaseError(
+                    kind: .connection,
+                    message: "ssl-mode \(mode) is not one of DISABLED, PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY.")
+            }
+            self.tls = tls
+        }
+        certificateAuthority = values["ssl-ca"]
+    }
+
+    /// `mysql://user:password@host:port/database?ssl-mode=required&ssl-ca=/path`.
+    private static func values(fromURL url: String) throws -> [String: String] {
+        guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+            ["mysql", "mariadb"].contains(parts.scheme?.lowercased())
+        else {
+            throw DatabaseError(
+                kind: .connection, message: "Not a MySQL URL. Write it as mysql://user@host:port/database.")
+        }
+        var values: [String: String] = [:]
+        values["host"] = parts.host.flatMap { $0.isEmpty ? nil : $0 }
+        values["port"] = parts.port.map(String.init)
+        values["user"] = parts.user
+        values["password"] = parts.password
+        let path = parts.path.drop { $0 == "/" }
+        values["database"] = path.isEmpty ? nil : String(path)
+        for item in parts.queryItems ?? [] {
+            guard let value = item.value, !value.isEmpty else { continue }
+            switch item.name.lowercased().replacingOccurrences(of: "_", with: "-") {
+            case "ssl-mode": values["ssl-mode"] = value
+            case "ssl-ca": values["ssl-ca"] = value
+            case "password": values["password"] = value
+            case "socket": values["host"] = value
+            default: break
+            }
+        }
+        return values
+    }
+
+    /// Whether it reaches the local server through its socket: no host, or
+    /// `localhost`, and no port; or a socket's path for a host.
+    var usesSocket: Bool { socket != nil || (!usesTCPToLocalhost && (host == nil || host == "localhost")) }
+
+    /// A port with no host, or `localhost`: TCP to this machine.
+    var usesTCPToLocalhost: Bool { socket == nil && port != 0 && (host == nil || host == "localhost") }
+
+    /// Opens a connection as these settings say, or throws what the server
+    /// or the library said.
+    func open() throws -> UnsafeMutablePointer<MYSQL> {
+        MySQLConnection.libraryReady
+        guard let mysql = mysql_init(nil) else {
+            throw DatabaseError(kind: .connection, message: "out of memory")
+        }
+        var timeout: UInt32 = 10
+        mysql_options(mysql, MYSQL_OPT_CONNECT_TIMEOUT, &timeout)
+        mysql_options(mysql, MYSQL_SET_CHARSET_NAME, "utf8mb4")
+        // What the settings leave out, as the mysql command reads it.
+        mysql_options(mysql, MYSQL_READ_DEFAULT_GROUP, "client")
+        // Every plugin it needs is built in; none is loaded from anywhere,
+        // whatever MARIADB_PLUGIN_DIR says.
+        mysql_options(mysql, MYSQL_PLUGIN_DIR, "/nonexistent/ttyrant/mariadb/plugin")
+        mysql_options4(mysql, MYSQL_OPT_CONNECT_ATTR_ADD, "program_name", "TTYrant")
+        var no: CChar = 0
+        var yes: CChar = 1
+        switch tls {
+        case .disabled:
+            // With no check asked for and none insisted on, TLS is not used.
+            mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &no)
+        case .preferred, .required:
+            // Insisted on, but a server without TLS is still let through
+            // when no check is asked for; `required` refuses it below.
+            mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &no)
+            mysql_options(mysql, MYSQL_OPT_SSL_ENFORCE, &yes)
+        case .verifyCA, .verifyIdentity:
+            mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &yes)
+        }
+        if let certificateAuthority { mysql_options(mysql, MYSQL_OPT_SSL_CA, certificateAuthority) }
+        // The library takes no host, or `localhost`, to mean the socket and
+        // then ignores the port. A port given means TCP.
+        var host = host
+        if usesTCPToLocalhost {
+            var tcp = MYSQL_PROTOCOL_TCP.rawValue
+            mysql_options(mysql, MYSQL_OPT_PROTOCOL, &tcp)
+            host = "localhost"
+        }
+
+        // Several statements in one run, each with its own result.
+        let flags = UInt(1 << 16) /* CLIENT_MULTI_STATEMENTS */ | UInt(1 << 17) /* CLIENT_MULTI_RESULTS */
+        guard mysql_real_connect(mysql, host, user, password, database, port, socket, flags) != nil else {
+            let error = MySQLConnection.error(mysql, kind: .connection)
+            mysql_close(mysql)
+            throw error
+        }
+        if tls == .required, mysql_get_ssl_cipher(mysql) == nil {
+            mysql_close(mysql)
+            throw DatabaseError(kind: .connection, message: "ssl-mode is REQUIRED, but the server does not offer TLS.")
+        }
+        return mysql
+    }
+}
+
+final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
+    /// Everything that touches `mysql` runs here, one thing at a time: a
+    /// connection allows one thread in it.
+    private let queue = DispatchQueue(label: "ttyrant.mysql.connection", qos: .userInitiated)
+    private var mysql: UnsafeMutablePointer<MYSQL>?
+    /// The server's number for this connection, which `KILL QUERY` names.
+    private let threadID: UInt
+    private let endpoint: Endpoint
+    /// Why a new connection would not serve as well, once something the
+    /// server tracks for the session has changed; it does not change back.
+    private var sessionChange: String?
+    /// The result an export is reading, between `startFetch` and `endFetch`.
+    private var fetching: UnsafeMutablePointer<MYSQL_RES>?
+    private var fetchingBinary: [Bool] = []
+
+    /// Guards what `cancel` shares with a running query.
+    private let lock = NSLock()
+    private var isRunning = false
+    private var userCanceled = false
+
+    let summary: String
+    let database: String?
+
+    /// The library sets up its own state once, before the first connection.
+    static let libraryReady: Void = { _ = mysql_server_init(0, nil, nil) }()
+
+    private static let queryInterrupted: UInt32 = 1317
+    private static let binaryCharset: UInt32 = 63
+
+    init(_ endpoint: Endpoint) throws {
+        self.endpoint = endpoint
+        let mysql = try endpoint.open()
+        self.mysql = mysql
+        threadID = mysql_thread_id(mysql)
+        database = endpoint.database
+        // Have the server say when a statement leaves something in the
+        // session (a variable, a temporary table, USE), for reasonToStayOpen.
+        if mysql_query(mysql, "SET SESSION session_track_state_change = ON") == 0 {
+            mysql_free_result(mysql_store_result(mysql))
+        }
+        let server = Self.text(mysql_get_server_info(mysql))
+        let product = server.localizedCaseInsensitiveContains("mariadb") ? "MariaDB" : "MySQL"
+        let version = server.split(separator: "-").first.map(String.init) ?? server
+        let port = endpoint.port == 0 ? mysql.pointee.port : endpoint.port
+        let place = endpoint.usesSocket ? "local" : "\(Self.text(mysql.pointee.host)):\(port)"
+        summary = "\(Self.text(mysql.pointee.user))@\(place)/\(endpoint.database ?? ""), \(product) \(version)"
+    }
+
+    deinit {
+        // Nothing else can be using it now.
+        mysql_close(mysql)
+    }
+
+    func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+        try await withTaskCancellationHandler {
+            try await onQueue { try self.runBlocking(sql, rowLimit: rowLimit) }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func cancel() {
+        kill(byUser: true)
+    }
+
+    func close() async {
+        await onQueue {
+            mysql_close(self.mysql)
+            self.mysql = nil
+        }
+    }
+
+    func databases() async throws -> [String] {
+        try await onQueue { try self.runBlocking("SHOW DATABASES", rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
+    }
+
+    /// The tables and views of the database it is on, each with its
+    /// columns. MySQL has no schemas inside a database, so they are the top
+    /// of the tree.
+    func catalog() async throws -> [CatalogNode] {
+        let sql = """
+            SELECT t.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.COLUMN_TYPE
+            FROM information_schema.TABLES t
+            LEFT JOIN information_schema.COLUMNS c
+              ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+            WHERE t.TABLE_SCHEMA = DATABASE()
+            ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION
+            """
+        let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        var tables: [CatalogNode] = []
+        for row in rows {
+            guard let table = row[0] else { continue }
+            if tables.last?.name != table {
+                tables.append(CatalogNode(name: table, kind: (row[1] ?? "").hasSuffix("VIEW") ? "view" : "table"))
+            }
+            if let column = row[2] {
+                tables[tables.count - 1].children.append(CatalogNode(name: column, kind: "column", detail: row[3]))
+            }
+        }
+        return tables
+    }
+
+    func reasonToStayOpen() async -> String? {
+        await withCheckedContinuation { done in
+            queue.async {
+                guard let mysql = self.mysql else { return done.resume(returning: nil) }
+                if mysql.pointee.server_status & UInt32(SERVER_STATUS_IN_TRANS) != 0 {
+                    return done.resume(returning: "in a transaction")
+                }
+                done.resume(returning: self.sessionChange)
+            }
+        }
+    }
+
+    /// In a read-only transaction, one statement only, its rows streamed
+    /// from the server as they are asked for.
+    func fetch(
+        _ sql: String, batchSize: Int, limit: Int?,
+        handle: @escaping @Sendable (_ columns: [QueryResult.Column], _ rows: [[String?]]) async throws -> Bool
+    ) async throws {
+        try await withTaskCancellationHandler {
+            let columns = try await onQueue { try self.startFetch(sql) }
+            do {
+                var handed = 0
+                while true {
+                    try Task.checkCancellation()
+                    let count = min(batchSize, (limit ?? .max) - handed)
+                    guard count > 0 else { break }
+                    let rows = try await onQueue { try self.fetchRows(count) }
+                    handed += rows.count
+                    guard try await handle(columns, rows), rows.count == count else { break }
+                }
+            } catch {
+                await onQueue { self.endFetch() }
+                throw error
+            }
+            await onQueue { self.endFetch() }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    // MARK: On the queue
+
+    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try body() }) }
+        }
+    }
+
+    private func onQueue(_ body: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async {
+                body()
+                done.resume()
+            }
+        }
+    }
+
+    private func open() throws -> UnsafeMutablePointer<MYSQL> {
+        guard let mysql else { throw DatabaseError(kind: .connection, message: "The connection is closed.") }
+        return mysql
+    }
+
+    private func startRunning() {
+        lock.withLock {
+            isRunning = true
+            userCanceled = false
+        }
+    }
+
+    private func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+        let mysql = try open()
+        startRunning()
+        defer { lock.withLock { isRunning = false } }
+
+        var results: [QueryResult] = []
+        let bytes = Array(sql.utf8)
+        guard mysql_real_query(mysql, bytes, UInt(bytes.count)) == 0 else { throw failure(mysql, sql, results) }
+        while true {
+            if let result = mysql_use_result(mysql) {
+                let read = read(result, rowLimit: rowLimit)
+                if read.isCutShort {
+                    // Stop the server sending what will not be shown; the
+                    // statements after it do not run.
+                    kill(byUser: false)
+                    mysql_free_result(result)
+                    results.append(read.result)
+                    drainResults(mysql)
+                    return results
+                }
+                mysql_free_result(result)
+                if mysql_errno(mysql) != 0 { throw failure(mysql, sql, results) }
+                results.append(read.result)
+            } else if mysql_field_count(mysql) == 0 {
+                results.append(done(mysql))
+            } else {
+                throw failure(mysql, sql, results)
+            }
+            noteSessionChange(mysql)
+            let next = mysql_next_result(mysql)
+            if next > 0 { throw failure(mysql, sql, results) }
+            if next < 0 {
+                // A stopped SLEEP() returns 1 instead of failing: stopped is
+                // stopped, whatever the statement made of it.
+                if lock.withLock({ userCanceled }) {
+                    throw DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
+                }
+                return results
+            }
+        }
+    }
+
+    /// Up to `rowLimit` rows, marked cut short when there were more.
+    private func read(_ result: UnsafeMutablePointer<MYSQL_RES>, rowLimit: Int) -> (result: QueryResult, isCutShort: Bool) {
+        let fields = fields(of: result)
+        var rows: [[String?]] = []
+        while let row = mysql_fetch_row(result) {
+            guard rows.count < rowLimit else {
+                return (QueryResult(columns: fields.columns, rows: rows, isCutShort: true), true)
+            }
+            rows.append(values(row, result, fields.binary))
+        }
+        let count = rows.count
+        return (QueryResult(columns: fields.columns, rows: rows, status: "\(count) \(count == 1 ? "row" : "rows")"), false)
+    }
+
+    /// The status of a statement that returned no rows, in the mysql
+    /// command's words.
+    private func done(_ mysql: UnsafeMutablePointer<MYSQL>) -> QueryResult {
+        let affected = mysql_affected_rows(mysql)
+        // All ones: the statement does not say.
+        let count: Int? = affected == UInt64.max ? nil : Int(affected)
+        var status = "Query OK, \(count ?? 0) \(count == 1 ? "row" : "rows") affected"
+        let warnings = mysql_warning_count(mysql)
+        if warnings > 0 { status += ", \(warnings) \(warnings == 1 ? "warning" : "warnings")" }
+        if let info = mysql_info(mysql).map({ String(cString: $0) }), !info.isEmpty { status += " (\(info))" }
+        return QueryResult(status: status, rowsAffected: count)
+    }
+
+    /// Reads away what is left of a run after it stopped, so the connection
+    /// is fit for the next query.
+    private func drainResults(_ mysql: UnsafeMutablePointer<MYSQL>) {
+        while mysql_more_results(mysql) != 0, mysql_next_result(mysql) == 0 {
+            mysql_free_result(mysql_use_result(mysql))
+        }
+    }
+
+    /// What the server says the last statement left in the session.
+    private func noteSessionChange(_ mysql: UnsafeMutablePointer<MYSQL>) {
+        guard sessionChange == nil else { return }
+        var data: UnsafePointer<CChar>?
+        var length = 0
+        if mysql_session_track_get_first(mysql, SESSION_TRACK_SCHEMA, &data, &length) == 0 {
+            sessionChange = "switched database with USE"
+        } else if mysql_session_track_get_first(mysql, SESSION_TRACK_STATE_CHANGE, &data, &length) == 0 {
+            sessionChange = "holds session state (SET, variables or temporary tables)"
+        }
+    }
+
+    private func startFetch(_ sql: String) throws -> [QueryResult.Column] {
+        let mysql = try open()
+        try execute("START TRANSACTION READ ONLY", mysql)
+        // One statement only: no second one can slip a write in.
+        mysql_set_server_option(mysql, MYSQL_OPTION_MULTI_STATEMENTS_OFF)
+        startRunning()
+        let bytes = Array(sql.utf8)
+        guard mysql_real_query(mysql, bytes, UInt(bytes.count)) == 0, let result = mysql_use_result(mysql) else {
+            let error =
+                mysql_errno(mysql) != 0
+                ? failure(mysql, sql, []) : DatabaseError(kind: .query, message: "The query returned no rows to export.")
+            endFetch()
+            throw error
+        }
+        fetching = result
+        let fields = fields(of: result)
+        fetchingBinary = fields.binary
+        return fields.columns
+    }
+
+    private func fetchRows(_ count: Int) throws -> [[String?]] {
+        let mysql = try open()
+        guard let result = fetching else { return [] }
+        var rows: [[String?]] = []
+        while rows.count < count, let row = mysql_fetch_row(result) {
+            rows.append(values(row, result, fetchingBinary))
+        }
+        if rows.count < count, mysql_errno(mysql) != 0 { throw failure(mysql, "", []) }
+        return rows
+    }
+
+    private func endFetch() {
+        guard let mysql else { return }
+        if let result = fetching {
+            // Rows still to come are stopped, not read.
+            if mysql_eof(result) == 0 { kill(byUser: false) }
+            mysql_free_result(result)
+            fetching = nil
+        }
+        lock.withLock { isRunning = false }
+        drainResults(mysql)
+        mysql_set_server_option(mysql, MYSQL_OPTION_MULTI_STATEMENTS_ON)
+        try? execute("ROLLBACK", mysql)
+    }
+
+    private func execute(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>) throws {
+        guard mysql_query(mysql, sql) == 0 else { throw failure(mysql, sql, []) }
+        mysql_free_result(mysql_store_result(mysql))
+    }
+
+    /// Stops the statement running on this connection, from another one, as
+    /// the mysql command does on Control-C. The lock is held throughout, so
+    /// a stop meant for one query cannot reach the next.
+    private func kill(byUser: Bool) {
+        lock.withLock {
+            guard isRunning else { return }
+            if byUser { userCanceled = true }
+            guard let killer = try? endpoint.open() else { return }
+            _ = mysql_query(killer, "KILL QUERY \(threadID)")
+            mysql_close(killer)
+        }
+    }
+
+    private func fields(of result: UnsafeMutablePointer<MYSQL_RES>) -> (columns: [QueryResult.Column], binary: [Bool]) {
+        let count = mysql_num_fields(result)
+        var columns: [QueryResult.Column] = []
+        var binary: [Bool] = []
+        for index in 0..<count {
+            let field = mysql_fetch_field_direct(result, index).pointee
+            columns.append(QueryResult.Column(name: Self.text(field.name), typeName: Self.typeName(field)))
+            binary.append(Self.isBinary(field))
+        }
+        return (columns, binary)
+    }
+
+    private func values(_ row: MYSQL_ROW, _ result: UnsafeMutablePointer<MYSQL_RES>, _ binary: [Bool]) -> [String?] {
+        let lengths = mysql_fetch_lengths(result)
+        return binary.indices.map { column in
+            guard let value = row[column] else { return nil }
+            let bytes = UnsafeRawBufferPointer(start: value, count: Int(lengths?[column] ?? 0))
+            // Bytes as the mysql command shows them with --binary-as-hex.
+            if binary[column] { return "0x" + bytes.map { String(format: "%02X", $0) }.joined() }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    /// What went wrong with the statement that ran last.
+    private func failure(_ mysql: UnsafeMutablePointer<MYSQL>, _ sql: String, _ before: [QueryResult]) -> DatabaseError {
+        var error = Self.error(mysql, kind: .query)
+        if mysql_errno(mysql) == Self.queryInterrupted, lock.withLock({ userCanceled }) {
+            error = DatabaseError(kind: .canceled, message: "The query was stopped.")
+        } else {
+            error.position = Self.position(of: error.message, in: sql)
+        }
+        error.resultsBefore = before
+        drainResults(mysql)
+        return error
+    }
+
+    static func error(_ mysql: UnsafeMutablePointer<MYSQL>, kind: DatabaseError.Kind) -> DatabaseError {
+        let number = mysql_errno(mysql)
+        let message = text(mysql_error(mysql))
+        // 2000 and up are the client's own: the server is gone or was never reached.
+        let lost = number >= 2000 && number < 3000
+        return DatabaseError(
+            kind: lost ? .connection : kind, message: message.isEmpty ? "could not connect" : message,
+            code: number == 0 ? nil : String(number))
+    }
+
+    /// MySQL points at a syntax error by quoting the text from there on:
+    /// `... near 'frm t' at line 1`. Where that text is in what ran, when
+    /// it is there once.
+    static func position(of message: String, in sql: String) -> Int? {
+        guard let near = message.range(of: "near '"), let end = message.range(of: "' at line ", options: .backwards),
+            near.upperBound < end.lowerBound
+        else { return nil }
+        let quoted = String(message[near.upperBound..<end.lowerBound])
+        guard !quoted.isEmpty, let found = sql.range(of: quoted),
+            sql.range(of: quoted, range: sql.index(after: found.lowerBound)..<sql.endIndex) == nil
+        else { return nil }
+        return sql.distance(from: sql.startIndex, to: found.lowerBound) + 1
+    }
+
+    private static func isBinary(_ field: MYSQL_FIELD) -> Bool {
+        guard field.charsetnr == binaryCharset else { return false }
+        switch field.type {
+        case MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_BLOB,
+            MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_STRING, MYSQL_TYPE_VARCHAR, MYSQL_TYPE_BIT, MYSQL_TYPE_GEOMETRY,
+            MYSQL_TYPE_VECTOR:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The type as a column definition writes it, as near as a result's
+    /// description allows: it does not say a column's length.
+    static func typeName(_ field: MYSQL_FIELD) -> String {
+        let binary = field.charsetnr == binaryCharset
+        let flags = field.flags
+        let base: String
+        switch field.type {
+        case MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL: base = "decimal"
+        case MYSQL_TYPE_TINY: base = "tinyint"
+        case MYSQL_TYPE_SHORT: base = "smallint"
+        case MYSQL_TYPE_INT24: base = "mediumint"
+        case MYSQL_TYPE_LONG: base = "int"
+        case MYSQL_TYPE_LONGLONG: base = "bigint"
+        case MYSQL_TYPE_FLOAT: base = "float"
+        case MYSQL_TYPE_DOUBLE: base = "double"
+        case MYSQL_TYPE_NULL: base = "null"
+        case MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_TIMESTAMP2: base = "timestamp"
+        case MYSQL_TYPE_DATE, MYSQL_TYPE_NEWDATE: base = "date"
+        case MYSQL_TYPE_TIME, MYSQL_TYPE_TIME2: base = "time"
+        case MYSQL_TYPE_DATETIME, MYSQL_TYPE_DATETIME2: base = "datetime"
+        case MYSQL_TYPE_YEAR: base = "year"
+        case MYSQL_TYPE_BIT: base = "bit"
+        case MYSQL_TYPE_JSON: base = "json"
+        case MYSQL_TYPE_GEOMETRY: base = "geometry"
+        case MYSQL_TYPE_VECTOR: base = "vector"
+        case MYSQL_TYPE_ENUM: base = "enum"
+        case MYSQL_TYPE_SET: base = "set"
+        case MYSQL_TYPE_VARCHAR, MYSQL_TYPE_VAR_STRING: base = binary ? "varbinary" : "varchar"
+        case MYSQL_TYPE_STRING:
+            if flags & UInt32(ENUM_FLAG) != 0 {
+                base = "enum"
+            } else if flags & UInt32(SET_FLAG) != 0 {
+                base = "set"
+            } else {
+                base = binary ? "binary" : "char"
+            }
+        case MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_BLOB:
+            base = binary ? "blob" : "text"
+        default: base = "type \(field.type.rawValue)"
+        }
+        let numeric = [
+            MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL, MYSQL_TYPE_TINY, MYSQL_TYPE_SHORT, MYSQL_TYPE_INT24,
+            MYSQL_TYPE_LONG, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_FLOAT, MYSQL_TYPE_DOUBLE,
+        ].contains(field.type)
+        return numeric && flags & UInt32(UNSIGNED_FLAG) != 0 ? base + " unsigned" : base
+    }
+
+    private static func text(_ pointer: UnsafePointer<CChar>?) -> String {
+        pointer.map { String(cString: $0) } ?? ""
+    }
+
+    private static func text(_ pointer: UnsafeMutablePointer<CChar>?) -> String {
+        text(UnsafePointer(pointer))
+    }
+}
+
+extension SQLDialect {
+    /// MySQL's reserved words, and the unreserved ones that read as keywords
+    /// where they are used. Names are quoted with backticks, and `"` quotes a
+    /// string unless the server runs with ANSI_QUOTES.
+    public static let mysql = SQLDialect(
+        keywords: Set(
+            """
+            add all alter analyze and as asc before between both by call cascade case change check collate
+            column condition constraint continue convert create cross current_date current_time
+            current_timestamp current_user cursor database databases declare default delete desc describe
+            distinct distinctrow div drop dual each else elseif enclosed escaped exists exit explain false
+            fetch for force foreign from fulltext generated grant group having if ignore in index infile
+            inner inout insert interval into is iterate join key keys kill lateral leading leave left like
+            limit lines load lock loop match modifies natural not null on optimize option optionally or
+            order out outer outfile over partition primary procedure purge range read reads recursive
+            references regexp release rename repeat replace require resignal restrict return revoke right
+            rlike schema schemas select separator set show signal spatial sql sql_calc_found_rows
+            starting stored straight_join table terminated then to trailing trigger true undo union unique
+            unlock unsigned update usage use using values virtual when where while window with write xor
+            zerofill
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        // Not those often used as column names (`status`, `type`, `data`, `level`).
+        unreservedKeywords: Set(
+            """
+            after algorithm auto_increment begin charset commit committed deterministic do duplicate
+            engine events execute function handler isolation local logs no prepare privileges processlist
+            returns rollback savepoint security session start temporary transaction truncate uncommitted
+            view
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        typeNames: Set(
+            """
+            bigint binary bit blob bool boolean char character date datetime dec decimal double enum fixed
+            float geometry int integer json linestring longblob longtext mediumblob mediumint mediumtext
+            multipoint multipolygon national nchar numeric nvarchar point polygon precision real serial
+            smallint text time timestamp tinyblob tinyint tinytext varbinary varchar varying vector year
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        identifierQuotes: [QuotePair("`", "`")],
+        stringQuotes: ["'", "\""],
+        stringsUseBackslashEscapes: true,
+        // `--` starts a comment only when a space or tab follows it.
+        lineCommentStarts: ["-- ", "--\t", "#"])
+}

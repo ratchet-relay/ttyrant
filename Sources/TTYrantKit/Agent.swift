@@ -267,8 +267,13 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var lastMessage: String?
     public var model: String?
     public var contextPercent: Double?
+    /// The tokens its context holds, which a `/clear` mark can go by.
+    public var contextTokens: Int?
     public var transcriptPath: String?
     public var contextWindow: Int?
+    /// What fills its context, by kind, from its transcript. A `/clear`
+    /// starts it over.
+    public var context: ContextBreakdown?
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
     /// What the user last asked of it.
@@ -343,6 +348,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
             public var after: String?
             /// The files changed between `before` and `after`; nil until known.
             public var files: [GitSnapshot.File]?
+            /// The files the user has put back as they were in `before`.
+            /// Nil when none are, and in turns saved before they could be.
+            public var reverted: [String]?
 
             public init(root: String, before: String) {
                 self.root = root
@@ -354,6 +362,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
         /// Set when the user has looked the turn's changes over.
         public var reviewed = false
+        /// What the user wrote on its lines in the review, sent or not. Nil
+        /// in turns saved before there were comments.
+        public var comments: [ReviewComment]?
 
         /// Whether the turn is over, changed files, and is not yet reviewed.
         public var needsReview: Bool {
@@ -385,6 +396,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     mutating func begin(turn text: String, at date: Date) {
         turnCount += 1
+        settleTyped(by: text, at: date)
         // Any turn left open ended without a word from Claude.
         if let last = turns.indices.last, turns[last].ended == nil {
             turns[last].ended = date
@@ -397,9 +409,29 @@ public struct Agent: Equatable, Identifiable, Sendable {
         if turns.count > Self.turnHistory { turns.removeFirst(turns.count - Self.turnHistory) }
     }
 
+    /// Comments typed into Claude's prompt are sent if the prompt the user
+    /// submitted holds them, and wait to be sent again if not.
+    mutating func settleTyped(by prompt: String, at date: Date) {
+        for index in turns.indices {
+            guard var comments = turns[index].comments, comments.contains(where: { $0.typed != nil && $0.sent == nil }) else {
+                continue
+            }
+            for item in comments.indices where comments[item].typed != nil && comments[item].sent == nil {
+                if comments[item].isIn(prompt: prompt) { comments[item].sent = date }
+                comments[item].typed = nil
+            }
+            turns[index].comments = comments
+        }
+    }
+
     mutating func restore(_ archive: TurnArchive) {
         if let transcript = archive.transcriptPath, transcripts[archive.sessionID] == nil {
             transcripts[archive.sessionID] = transcript
+        }
+        // The session's pull requests come back with it: those it found
+        // since, after them.
+        if archive.sessionID == sessionID, let saved = archive.pullRequests, !saved.isEmpty {
+            pullRequests = saved + pullRequests.filter { !saved.contains($0) }
         }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
@@ -634,6 +666,13 @@ public struct AgentRoster: Equatable, Sendable {
         guard usage.tokens > 0 else { return }
         let window = agents[index].contextWindow ?? agents[index].model.flatMap { knownWindows[$0] }
         agents[index].contextPercent = usage.percent(ofWindow: window)
+        agents[index].contextTokens = usage.tokens
+    }
+
+    /// What fills a pane's context, from its transcript.
+    public mutating func note(context: ContextBreakdown?, paneID: String) {
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[index].context = context
     }
 
     /// The session has worked on these pull requests.
@@ -680,6 +719,14 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].turns[index].reviewed = reviewed
     }
 
+    /// The user's comments on a turn's lines, as they are now.
+    public mutating func set(comments: [ReviewComment], turn: Int, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
+        else { return }
+        agents[agent].turns[index].comments = comments.isEmpty ? nil : comments
+    }
+
     /// The user has looked over every turn of an agent's that waits for review.
     public mutating func markAllReviewed(paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
@@ -697,6 +744,36 @@ public struct AgentRoster: Equatable, Sendable {
             !agents[agent].turns[index].isRunning
         else { return nil }
         return agents[agent].turns.remove(at: index)
+    }
+
+    /// How many finished turns the agent in `paneID` has, or every agent
+    /// when it is nil.
+    public func finishedTurnCount(paneID: String? = nil) -> Int {
+        agents.filter { paneID == nil || $0.paneID == paneID }
+            .reduce(0) { $0 + $1.turns.count { !$0.isRunning } }
+    }
+
+    /// Drops every finished turn of the agent in `paneID`, or of every
+    /// agent when it is nil. Running turns stay, as for one turn. Gives
+    /// the turns removed with the pane each was in.
+    @discardableResult
+    public mutating func removeFinishedTurns(paneID: String? = nil) -> [(paneID: String, turn: Agent.Turn)] {
+        var removed: [(paneID: String, turn: Agent.Turn)] = []
+        for agent in agents.indices where paneID == nil || agents[agent].paneID == paneID {
+            let pane = agents[agent].paneID
+            removed += agents[agent].turns.filter { !$0.isRunning }.map { (pane, $0) }
+            agents[agent].turns.removeAll { !$0.isRunning }
+        }
+        return removed
+    }
+
+    /// The files of a turn's repository the user has reverted, as they are now.
+    public mutating func set(reverted: [String], root: String, turn: Int, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
+            let part = agents[agent].turns[index].snapshots.firstIndex(where: { $0.root == root })
+        else { return }
+        agents[agent].turns[index].snapshots[part].reverted = reverted.isEmpty ? nil : reverted
     }
 
     /// The app has looked for the repositories a turn began in.
@@ -751,6 +828,12 @@ public struct AgentRoster: Equatable, Sendable {
                 remove(paneID: event.paneID)
             } else if let index = agents.firstIndex(where: { $0.paneID == event.paneID }) {
                 agents[index].tasks = []
+                // The next session starts with an empty context, and its own
+                // transcript, which its start names.
+                agents[index].contextPercent = 0
+                agents[index].contextTokens = 0
+                agents[index].context = nil
+                agents[index].transcriptPath = nil
             }
             return
         }
@@ -775,9 +858,15 @@ public struct AgentRoster: Equatable, Sendable {
         if let session = event.sessionID, let transcript = event.transcriptPath { agent.transcripts[session] = transcript }
         agent.contextWindow = event.contextWindow ?? agent.contextWindow
         if let model = event.model, let window = event.contextWindow { knownWindows[model] = window }
-        if event.contextPercent == nil, let tokens = event.contextTokens {
-            let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
-            agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+        let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
+        if let tokens = event.contextTokens {
+            agent.contextTokens = tokens
+            if event.contextPercent == nil {
+                agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+            }
+        } else if let percent = event.contextPercent, let window, window > 0 {
+            // The status line gives the share; the window makes it a count.
+            agent.contextTokens = Int((percent / 100 * Double(window)).rounded())
         }
 
         func enter(_ state: Agent.State) {
@@ -895,7 +984,9 @@ public struct AgentRoster: Equatable, Sendable {
             case "permission_prompt": enter(.blocked)
             // It comes a minute after a turn ends, even one that left
             // background work running: that work is still not the user's turn.
-            case "idle_prompt": if agent.state != .blocked, agent.tasks.isEmpty { enter(.done) }
+            // It also comes for a session that ran no turn, such as one just
+            // started or cleared: nothing finished there, so it stays idle.
+            case "idle_prompt": if agent.state == .working, agent.tasks.isEmpty { enter(.done) }
             default: break
             }
         case "Stop", "StopFailure", "Interrupt":

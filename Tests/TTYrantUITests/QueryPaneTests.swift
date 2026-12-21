@@ -38,13 +38,38 @@ import TTYrantKit
 
     @Test func theFooterSaysWhatCameBack() {
         let rows = QueryResult(columns: [.init(name: "a", typeName: "int4")], rows: [["1"]], status: "SELECT 1")
-        #expect(QueryText.footer(rows, rowLimit: 10, elapsed: .milliseconds(12)) == "1 row · 12 ms")
+        let byDefault = RowCap(count: 10, reason: .byDefault(maxRows: 100))
+        #expect(QueryText.footer(rows, cap: byDefault, elapsed: .milliseconds(12)) == "1 row · 12 ms")
         var cut = rows
         cut.rows = Array(repeating: ["1"], count: 10)
         cut.isCutShort = true
-        #expect(QueryText.footer(cut, rowLimit: 10, elapsed: .seconds(2)).hasPrefix("10 rows, stopped at the limit of 10"))
+        #expect(
+            QueryText.footer(cut, cap: byDefault, elapsed: .seconds(2))
+                == "10 rows, stopped at the default of 10; end the query in a LIMIT to see up to 100 · 2.00 s")
+        #expect(
+            QueryText.footer(cut, cap: RowCap(count: 10, reason: .maximum), elapsed: .seconds(2))
+                .hasPrefix("10 rows, stopped at the maximum of 10, set in Settings, Databases"))
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
-        #expect(QueryText.footer(update, rowLimit: 10, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+        #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
+    }
+
+    @Test func anExplicitLimitSetsTheRowCapUpToTheMaximum() {
+        func cap(_ sql: String, rowLimit: Int = 1_000, maxRows: Int = 100_000) -> RowCap {
+            QueryText.rowCap(for: sql, dialect: .postgres, rowLimit: rowLimit, maxRows: maxRows)
+        }
+        let byDefault = RowCap(count: 1_000, reason: .byDefault(maxRows: 100_000))
+        #expect(cap("select * from customers limit 2000") == RowCap(count: 2_000, reason: .query))
+        #expect(cap("select * from customers\nLIMIT 2000 offset 10;\n") == RowCap(count: 2_000, reason: .query))
+        #expect(cap("select * from customers offset 10 limit 2000") == RowCap(count: 2_000, reason: .query))
+        #expect(cap("select * from customers") == byDefault)
+        #expect(cap("select * from customers offset 10") == byDefault)
+        #expect(cap("select * from (select * from customers limit 2000) c") == byDefault)
+        #expect(cap("select 1; select * from customers limit 2000") == byDefault)
+        #expect(cap("select * from customers -- limit 2000") == byDefault)
+        #expect(cap("select * from customers limit 500000") == RowCap(count: 100_000, reason: .maximum))
+        #expect(cap("select * from customers limit all") == RowCap(count: 100_000, reason: .maximum))
+        #expect(cap("select * from customers limit 99999999999999999999") == RowCap(count: 100_000, reason: .maximum))
+        #expect(cap("select * from customers", rowLimit: 5_000, maxRows: 2_000) == RowCap(count: 2_000, reason: .maximum))
     }
 
     @Test func anErrorSaysWhereItIs() {
@@ -78,6 +103,17 @@ import TTYrantKit
         #expect(pane.savedSettings == ["driver": "postgres", "url": "postgresql://me@db/app", "text": "select 1"])
         #expect(pane.currentDirectory == nil)
         #expect(!pane.isBusy)
+    }
+
+    /// The connection line's URL picks the driver, and that driver takes
+    /// the password out of it before it is saved.
+    @Test func aMySQLURLMakesAMySQLTab() {
+        let pane = QueryPane(
+            settings: ["url": "mysql://me:secret@db/app", "text": "select 1"], appearance: Appearance())
+        #expect(pane.savedSettings == ["driver": "mysql", "url": "mysql://me@db/app", "text": "select 1"])
+        // Blank, a MySQL tab stays one: the local socket and ~/.my.cnf.
+        let blank = QueryPane(settings: ["driver": "mysql", "url": "", "text": ""], appearance: Appearance())
+        #expect(blank.savedSettings == ["driver": "mysql", "text": ""])
     }
 
     /// Saved by a build that had a driver this one lacks: kept, not dropped.

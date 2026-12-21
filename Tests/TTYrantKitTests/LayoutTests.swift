@@ -231,7 +231,7 @@ import Testing
                     frame: .init(x: 10, y: 20, width: 900, height: 600), layout: layout,
                     panes: [.init(id: pane, directory: "/tmp")])
             ],
-            leftDock: dock)
+            docks: [.left: dock])
         try state.save(to: file)
         let loaded = try #require(SavedState.load(from: file))
         #expect(loaded == state)

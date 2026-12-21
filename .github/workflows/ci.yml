@@ -1,8 +1,8 @@
 name: CI
 
 # Every pull request builds the Swift package and runs its tests, and builds the app the way
-# Tools/install.sh does. The test job installs PostgreSQL so the driver tests run against a
-# server of their own instead of skipping. Both jobs are required checks on main. A new push
+# Tools/install.sh does. The test job installs PostgreSQL and MySQL so the driver tests run
+# against servers of their own instead of skipping. Both jobs are required checks on main. A new push
 # to a pull request cancels its run still in progress. Manual runs work on any branch.
 #
 # The runner image and the Xcode version are pinned, so a new image cannot change the toolchain
@@ -37,16 +37,18 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install PostgreSQL, bash and fish for the tests
+      - name: Install PostgreSQL, MySQL, bash and fish for the tests
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install --quiet postgresql@18 bash fish
+          brew install --quiet postgresql@18 mysql@8.4 bash fish
           echo "TTYRANT_TEST_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_FISH=$(brew --prefix)/bin/fish" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_BIN=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_MYSQL_BIN=$(brew --prefix mysql@8.4)/bin" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_MYSQL_REQUIRED=1" >> "$GITHUB_ENV"
 
       - name: Build the package and its tests
         run: swift build --build-tests

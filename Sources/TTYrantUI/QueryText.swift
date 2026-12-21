@@ -46,18 +46,35 @@ enum QueryText {
     }
 
     /// The line under the grid for one result.
-    static func footer(_ result: QueryResult, rowLimit: Int, elapsed: Duration) -> String {
+    static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration) -> String {
         var parts: [String] = []
         if !result.columns.isEmpty {
             let count = result.rows.count
             var rows = "\(count.formatted()) \(count == 1 ? "row" : "rows")"
-            if result.isCutShort { rows += ", stopped at the limit of \(rowLimit.formatted()); add a LIMIT to see others" }
+            if result.isCutShort { rows += ", " + cap.stopped }
             parts.append(rows)
         } else {
             parts.append(result.status.isEmpty ? "Done" : result.status)
         }
         parts.append(time(elapsed))
         return parts.joined(separator: " · ")
+    }
+
+    /// How many rows a run of `sql` may bring back: the LIMIT it ends in
+    /// when it is one statement, else the default, and never more than
+    /// the maximum.
+    static func rowCap(for sql: String, dialect: SQLDialect, rowLimit: Int, maxRows: Int) -> RowCap {
+        let byDefault = rowLimit <= maxRows
+            ? RowCap(count: rowLimit, reason: .byDefault(maxRows: maxRows))
+            : RowCap(count: maxRows, reason: .maximum)
+        guard let clause = exportQuery(sql, dialect: dialect).limitClause,
+            let match = try! NSRegularExpression(pattern: #"(?i)\blimit\s+(\d+|all)\b"#)
+                .firstMatch(in: clause, range: NSRange(location: 0, length: (clause as NSString).length))
+        else { return byDefault }
+        let written = (clause as NSString).substring(with: match.range(at: 1))
+        // `limit all`, or a number past what an Int holds, asks for every row.
+        guard let count = Int(written), count <= maxRows else { return RowCap(count: maxRows, reason: .maximum) }
+        return RowCap(count: count, reason: .query)
     }
 
     /// The error as the user reads it, with the line and column it points at.
@@ -203,6 +220,33 @@ extension QueryText {
     static func preview(schema: String?, table: String, in dialect: SQLDialect) -> String {
         let name = [schema, table].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
         return "select * from \(name) limit 100;"
+    }
+}
+
+/// The most rows one run brings back, and what set that number.
+struct RowCap: Equatable {
+    enum Reason: Equatable {
+        /// The `database.rowLimit` setting, as the query ends in no LIMIT.
+        case byDefault(maxRows: Int)
+        /// The LIMIT the query ends in.
+        case query
+        /// The `database.maxRows` setting.
+        case maximum
+    }
+
+    var count: Int
+    var reason: Reason
+
+    /// What the footer says when a result stopped at it.
+    var stopped: String {
+        switch reason {
+        case .byDefault(let maxRows):
+            "stopped at the default of \(count.formatted()); end the query in a LIMIT to see up to \(maxRows.formatted())"
+        case .query:
+            "stopped at the query's LIMIT of \(count.formatted())"
+        case .maximum:
+            "stopped at the maximum of \(count.formatted()), set in Settings, Databases"
+        }
     }
 }
 

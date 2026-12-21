@@ -51,6 +51,46 @@ import TerminalEngine
         #expect(!sink.calledOffTheMainThread)
     }
 
+    /// A broadcast bar hands its keys to panes that do not have the
+    /// keyboard: each encodes them, and the keyboard stays in the bar.
+    @Test func aKeyFromElsewhereIsEncodedHereAndTheKeyboardStays() throws {
+        let engine = SwiftTermEngine()
+        let sink = Sink()
+        engine.delegate = sink
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        container.addSubview(engine.view)
+        container.addSubview(field)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        // Key, as the app's window is: the field's input context is then the current one.
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        window.makeFirstResponder(field)
+        // A test's window does not become key by itself: make the field's
+        // input context the current one, as it is in the app.
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.inputContext?.activate()
+        defer { editor.inputContext?.deactivate() }
+        func key(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        engine.type(try key("a", 0))
+        engine.type(try key("\u{F700}", 126, [.function, .numericPad]))
+        engine.type(try key("\u{3}", 8, [.control]))
+        engine.type(try key("\r", 36))
+        engine.type(try key("\t", 48))
+        engine.type(try key("\u{7f}", 51))
+        // Left to the menu, which runs it once.
+        engine.type(try key("k", 40, [.command]))
+        #expect(String(decoding: sink.sent, as: UTF8.self) == "a\u{1b}[A\u{3}\r\t\u{7f}")
+        #expect(field.stringValue.isEmpty)
+        #expect(window.firstResponder !== engine.view)
+    }
+
     /// What programs ask to show, as iTerm2 (OSC 9) and rxvt (OSC 777)
     /// write it. OSC 9 with a number is one of ConEmu's commands, such as
     /// 9;4 progress, which programs send all the time: not a notification.

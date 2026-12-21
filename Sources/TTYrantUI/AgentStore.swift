@@ -58,11 +58,28 @@ final class AgentStore {
         var started: Date
     }
 
-    /// `defaults` remembers each model's context window, and `archive` is
-    /// where turns are saved; neither in tests unless given.
-    init(defaults: UserDefaults? = nil, archive: URL? = nil) {
+    /// What pull requests are looked up with.
+    @ObservationIgnored private let cli: GitHubCLI
+    /// How `gh` stood when last checked; nil until it has been.
+    private(set) var gitHub: GitHubCLI.Standing?
+    private(set) var isCheckingGitHub = false
+    /// The trouble with `gh` the user has dismissed the note about.
+    private var dismissedNote: GitHubCLI.Standing? {
+        didSet { defaults?.set(dismissedNote?.rawValue, forKey: Self.dismissedNoteKey) }
+    }
+    private static let dismissedNoteKey = "dismissedGitHubNote"
+    /// The sessions that worked on a branch pushed to GitHub, for which no
+    /// pull request was found.
+    private var pushedSessions: Set<String> = []
+
+    /// `defaults` remembers each model's context window and the note
+    /// dismissed, and `archive` is where turns are saved; neither in tests
+    /// unless given.
+    init(defaults: UserDefaults? = nil, archive: URL? = nil, cli: GitHubCLI = .standard) {
         self.defaults = defaults
         self.archive = archive
+        self.cli = cli
+        dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
     }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
@@ -74,8 +91,14 @@ final class AgentStore {
     private(set) var pulls: [String: PullRequest] = [:]
     @ObservationIgnored private var pullsAsked: [String: Date] = [:]
     @ObservationIgnored private var pullsLoading: Set<String> = []
+    /// The panes to ask again once the search running for them ends.
+    @ObservationIgnored private var pullsAgain: Set<String> = []
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
+    /// Each pane's transcript reader, which goes on from where it stopped.
+    @ObservationIgnored private var contextReaders: [String: ContextReader] = [:]
+    /// Each pane's latest read of its transcript, which the next waits for.
+    @ObservationIgnored private var usageReads: [String: Task<Void, Never>] = [:]
     /// Each pane's git snapshots, one after another, so a turn's end is never
     /// taken before its start.
     @ObservationIgnored private var snapshots: [String: Task<Void, Never>] = [:]
@@ -107,6 +130,7 @@ final class AgentStore {
     /// work; the agent list only stays empty.
     func start(socket: URL) {
         startSweeping()
+        checkGitHub()
         do {
             listener = try AgentListener(path: socket.path) { [weak self] event, reply in
                 Task { @MainActor in
@@ -385,14 +409,31 @@ final class AgentStore {
         guard let transcript = roster[pane]?.transcriptPath else { return }
         if !now, let asked = usageAsked[pane], date.timeIntervalSince(asked) < 15 { return }
         usageAsked[pane] = date
-        Task.detached(priority: .utility) { [weak self] in
-            guard let usage = TranscriptUsage(path: transcript) else { return }
-            await self?.loadedUsage(pane, usage)
+        let previous = usageReads[pane]
+        usageReads[pane] = Task.detached(priority: .utility) { [weak self] in
+            // After the last read is done, so this one goes on from there.
+            await previous?.value
+            var reader = await self?.contextReaders[pane].flatMap { $0.path == transcript ? $0 : nil }
+                ?? ContextReader(path: transcript)
+            reader.read()
+            let usage = TranscriptUsage(path: transcript)
+            await self?.loadedUsage(pane, transcript, usage, reader)
         }
     }
 
-    private func loadedUsage(_ pane: String, _ usage: TranscriptUsage) {
-        change { $0.note(usage, paneID: pane) }
+    private func loadedUsage(_ pane: String, _ transcript: String, _ usage: TranscriptUsage?, _ reader: ContextReader) {
+        // The pane's agent is gone: so is its reader.
+        guard roster[pane] != nil else {
+            contextReaders[pane] = nil
+            return
+        }
+        // A `/clear` while it was read moved the agent on to another session.
+        guard roster[pane]?.transcriptPath == transcript else { return }
+        contextReaders[pane] = reader
+        change {
+            if let usage { $0.note(usage, paneID: pane) }
+            $0.note(context: reader.breakdown, paneID: pane)
+        }
     }
 
     private func loadGit(pane: String, now: Bool, at date: Date) {
@@ -410,13 +451,14 @@ final class AgentStore {
         let askPull = now || pullAsked[pane].map { date.timeIntervalSince($0) >= 60 } ?? true
         if askPull { pullAsked[pane] = date }
         let known = git[pane]
+        let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var loaded = GitStatus.load(directory: directory).map(AgentGit.init)
             if let facts = loaded {
                 loaded?.progress = BranchProgress.load(in: facts.root)
                 // The default branch has no pull request of its own.
                 if let branch = facts.branchName, askPull, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
-                    loaded?.pull = PullRequest.find(branch: branch, in: facts.root)
+                    loaded?.pull = PullRequest.find(branch: branch, in: facts.root, with: cli)
                 } else if known?.branchName == facts.branchName, known?.root == facts.root {
                     loaded?.pull = known?.pull
                 }
@@ -432,34 +474,87 @@ final class AgentStore {
     func loadPulls(pane: String, now: Bool, at date: Date = Date()) {
         guard let agent = roster[pane] else { return }
         if !now, let asked = pullsAsked[pane], date.timeIntervalSince(asked) < 60 { return }
-        guard !pullsLoading.contains(pane) else { return }
+        guard !pullsLoading.contains(pane) else {
+            if now { pullsAgain.insert(pane) }
+            return
+        }
         pullsAsked[pane] = date
         pullsLoading.insert(pane)
         let roots = agent.sessionRoots
         let known = agent.pullRequests
         let session = agent.sessionID
+        let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var found: [PullRequest] = []
+            var isPushed = false
             for root in roots where FileManager.default.fileExists(atPath: root) {
                 guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
                 let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 // The default branch has no pull request of its own.
-                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)",
-                    let pull = PullRequest.find(branch: branch, in: root)
-                else { continue }
-                found.append(pull)
+                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)" else { continue }
+                if let pull = PullRequest.find(branch: branch, in: root, with: cli) {
+                    found.append(pull)
+                } else if PullRequest.isLikely(branch: branch, in: root) {
+                    isPushed = true
+                }
             }
             for url in known where !found.contains(where: { $0.url == url }) {
-                if let pull = PullRequest.find(url: url) { found.append(pull) }
+                if let pull = PullRequest.find(url: url, with: cli) { found.append(pull) }
             }
-            await self?.loadedPulls(pane, session: session, found)
+            await self?.loadedPulls(pane, session: session, found, isPushed: isPushed)
         }
     }
 
-    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest]) {
+    /// Finds out how `gh` stands. Once it is ready where it was not, the
+    /// pull requests missed until now are looked up.
+    func checkGitHub() {
+        guard !isCheckingGitHub else { return }
+        isCheckingGitHub = true
+        let cli = cli
+        Task.detached(priority: .utility) { [weak self] in
+            let standing = cli.standing()
+            await self?.checkedGitHub(standing)
+        }
+    }
+
+    private func checkedGitHub(_ standing: GitHubCLI.Standing) {
+        isCheckingGitHub = false
+        let before = gitHub
+        gitHub = standing
+        guard standing == .ready else { return }
+        // Trouble that comes back is news again.
+        if dismissedNote != nil { dismissedNote = nil }
+        guard let before, before != .ready else { return }
+        for agent in roster.agents {
+            loadPulls(pane: agent.paneID, now: true)
+            loadGit(pane: agent.paneID, now: true, at: Date())
+        }
+    }
+
+    /// What keeps an agent's pull requests from showing, when it is `gh`,
+    /// the session has some to show and the user has not dismissed it.
+    func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
+        guard let gitHub, gitHub.remedy != nil, gitHub != dismissedNote,
+            git[agent.paneID]?.pull == nil, !agent.pullRequests.contains(where: { pulls[$0] != nil }),
+            !agent.pullRequests.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
+        else { return nil }
+        return gitHub
+    }
+
+    func dismissGitHubNote() {
+        dismissedNote = gitHub
+    }
+
+    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest], isPushed: Bool) {
         pullsLoading.remove(pane)
+        defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
         // A `/clear` since starts the list over without these.
         guard let agent = roster[pane], agent.sessionID == session else { return }
+        if let session, pushedSessions.contains(session) != isPushed {
+            if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
+        }
+        // An answer from GitHub says more than the last check.
+        if !found.isEmpty, gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
         change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
         for pull in found where pulls[pull.url] != pull { pulls[pull.url] = pull }
         let listed = Set(roster.agents.flatMap(\.pullRequests))
@@ -492,6 +587,16 @@ final class AgentStore {
         change { $0.mark(turn: turn, reviewed: reviewed, paneID: paneID) }
     }
 
+    /// The user's comments on a turn's lines, as they are now.
+    func set(comments: [ReviewComment], turn: Int, paneID: String) {
+        change { $0.set(comments: comments, turn: turn, paneID: paneID) }
+    }
+
+    /// The files of a turn's repository the user has reverted, as they are now.
+    func set(reverted: [String], root: String, turn: Int, paneID: String) {
+        change { $0.set(reverted: reverted, root: root, turn: turn, paneID: paneID) }
+    }
+
     /// The user has looked over every turn of an agent's that waits for review.
     func markAllReviewed(paneID: String) {
         guard roster[paneID]?.toReview ?? 0 > 0 else { return }
@@ -519,7 +624,9 @@ final class AgentStore {
             if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
                 restore(session: session, pane: agent.paneID)
             }
-            if agent.turns != before[agent.paneID]?.turns { scheduleSave(agent.paneID) }
+            if agent.turns != before[agent.paneID]?.turns || agent.pullRequests != before[agent.paneID]?.pullRequests {
+                scheduleSave(agent.paneID)
+            }
         }
         for pane in restored.keys where changed[pane] == nil { restored[pane] = nil }
         for pane in git.keys where changed[pane] == nil {
@@ -561,6 +668,9 @@ final class AgentStore {
 
     private func restored(_ saved: TurnArchive, pane: String) {
         change { $0.restore(saved, paneID: pane) }
+        // Asked at the session's start, before its turns were back to tell
+        // which branches it worked in.
+        loadPulls(pane: pane, now: true)
     }
 
     private func scheduleSave(_ pane: String) {
@@ -599,7 +709,9 @@ final class AgentStore {
     nonisolated static func archives(of agent: Agent) -> [TurnArchive] {
         let sessions = Dictionary(grouping: agent.turns.filter { $0.sessionID != nil }) { $0.sessionID! }
         return sessions.map { session, turns in
-            TurnArchive(sessionID: session, transcriptPath: agent.transcripts[session], turns: turns)
+            TurnArchive(
+                sessionID: session, transcriptPath: agent.transcripts[session], turns: turns,
+                pullRequests: session == agent.sessionID && !agent.pullRequests.isEmpty ? agent.pullRequests : nil)
         }
     }
 
@@ -629,22 +741,72 @@ final class AgentStore {
         }
     }
 
+    /// Saves a turn's comments when no agent holds it any longer.
+    func saveComments(_ comments: [ReviewComment], session: String, turn started: Date) {
+        guard let archive else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: started)
+            else { return }
+            saved.turns[index].comments = comments.isEmpty ? nil : comments
+            try? saved.save(in: archive)
+        }
+    }
+
+    /// Saves which files of a turn's repository are reverted when no agent
+    /// holds the turn any longer.
+    func saveReverted(_ reverted: [String], root: String, session: String, turn started: Date) {
+        guard let archive else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: started),
+                let part = saved.turns[index].snapshots.firstIndex(where: { $0.root == root })
+            else { return }
+            saved.turns[index].snapshots[part].reverted = reverted.isEmpty ? nil : reverted
+            try? saved.save(in: archive)
+        }
+    }
+
     /// Removes a turn from its agent and from where it is saved. A review
     /// tab open on it closes, as it watches `removedTurns`.
     func remove(turn id: Int, paneID: String) {
         var removed: Agent.Turn?
         change { removed = $0.remove(turn: id, paneID: paneID) }
         guard let removed else { return }
-        removedTurns.insert(RemovedTurn(pane: paneID, session: removed.sessionID, started: removed.started))
-        // The save that follows rewrites the session without it, but none
-        // follows for a session left with no turns: its file goes here.
-        guard let archive, let session = removed.sessionID else { return }
+        forgetSaved([(paneID, removed)])
+    }
+
+    /// Removes every finished turn of the agent in `paneID`, or of every
+    /// agent when it is nil, from the agents and from where they are saved.
+    /// Running turns stay. Gives how many were removed.
+    @discardableResult
+    func removeFinishedTurns(paneID: String? = nil) -> Int {
+        var removed: [(paneID: String, turn: Agent.Turn)] = []
+        change { removed = $0.removeFinishedTurns(paneID: paneID) }
+        forgetSaved(removed)
+        return removed.count
+    }
+
+    /// Notes turns the user removed, and takes them out of their sessions'
+    /// files. The save that follows rewrites a session without them, but
+    /// none follows for a session left with no turns: its file, and the
+    /// pull requests kept in it, go here.
+    private func forgetSaved(_ removed: [(paneID: String, turn: Agent.Turn)]) {
+        for (pane, turn) in removed {
+            removedTurns.insert(RemovedTurn(pane: pane, session: turn.sessionID, started: turn.started))
+        }
+        guard let archive else { return }
+        let bySession = Dictionary(grouping: removed.compactMap { item in
+            item.turn.sessionID.map { (session: $0, started: item.turn.started) }
+        }) { $0.session }
+        guard !bySession.isEmpty else { return }
         Self.archiveQueue.async {
-            guard var saved = TurnArchive.load(sessionID: session, from: archive),
-                let index = saved.index(ofTurnStarted: removed.started)
-            else { return }
-            saved.turns.remove(at: index)
-            try? saved.save(in: archive)
+            for (session, turns) in bySession {
+                guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                    saved.removeTurns(started: turns.map(\.started)) > 0
+                else { continue }
+                try? saved.save(in: archive)
+            }
         }
     }
 

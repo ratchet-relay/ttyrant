@@ -36,13 +36,24 @@ import Testing
         #expect(saved.index(ofTurnStarted: Date(timeIntervalSince1970: 300)) == nil)
     }
 
+    /// Turns in memory, started part way through a second, take every
+    /// saved turn of that second with them, and no other.
+    @Test func turnsAreRemovedByTheSecondTheyBegan() throws {
+        var saved = TurnArchive(
+            sessionID: "s1", transcriptPath: nil,
+            turns: [turn(1, "one", at: 100), turn(2, "two", at: 100), turn(3, "three", at: 200)])
+        #expect(saved.removeTurns(started: [Date(timeIntervalSince1970: 100.6), Date(timeIntervalSince1970: 300)]) == 2)
+        #expect(saved.turns.map(\.prompt) == ["three"])
+        #expect(saved.removeTurns(started: []) == 0)
+    }
+
     @Test func savesAndLoadsASessionsTurns() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 1)
+        #expect(raw?["version"] as? Int == 3)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -54,6 +65,71 @@ import Testing
         #expect(TurnArchive.url(for: "0b1c-AF_9") != nil)
         #expect(TurnArchive.url(for: "../escape") == nil)
         #expect(TurnArchive.url(for: "") == nil)
+    }
+
+    /// Version 1, as 0.2.1 wrote it (saved by the release/0.3.0 base, d7013a4):
+    /// frozen, never to be edited.
+    static let version1 = #"""
+        {
+          "sessionID" : "s1",
+          "transcriptPath" : "/t.jsonl",
+          "turns" : [
+            {
+              "end" : "finished",
+              "ended" : "1970-01-01T00:01:50Z",
+              "id" : 1,
+              "looked" : false,
+              "prompt" : "one",
+              "reviewed" : true,
+              "sessionID" : "s1",
+              "snapshots" : [
+                {
+                  "after" : "t2",
+                  "before" : "t1",
+                  "files" : [
+                    {
+                      "added" : 1,
+                      "path" : "a"
+                    }
+                  ],
+                  "root" : "/r"
+                }
+              ],
+              "started" : "1970-01-01T00:01:40Z",
+              "toolCount" : 0,
+              "tools" : [
+
+              ],
+              "touched" : [
+                "/r"
+              ],
+              "worktrees" : [
+
+              ]
+            }
+          ],
+          "version" : 1
+        }
+        """#
+
+    /// A version 1 file loads, is saved at the current version so an older build
+    /// leaves the comments and reverted files alone, and its original is kept.
+    @Test func aVersion1FileIsUpgraded() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(TurnArchive.format.currentVersion == 3)
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version1.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.turns.count == 1)
+        #expect(saved.turns[0].prompt == "one")
+        #expect(saved.turns[0].reviewed)
+        #expect(saved.turns[0].comments == nil)
+        #expect(saved.turns[0].parts.first?.reverted == nil)
+        #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["version"] as? Int == 3)
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
     @Test func aFileANewerBuildWroteIsLeftAlone() throws {
@@ -84,6 +160,30 @@ import Testing
         #expect(Set(TurnArchive.sweep(in: dir)) == ["gone.json", "old.json"])
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".json") }
         #expect(Set(left) == ["kept.json", "unknown.json"])
+    }
+
+    /// A resumed session's pull requests come back with its turns, those it
+    /// found since after them; another session's stay where they are saved.
+    @Test func aSessionsPullRequestsAreSavedAndComeBack() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pr = "https://github.com/o/r/pull/7"
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [turn(1, "one", at: 100)], pullRequests: [pr]).save(in: dir)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.pullRequests == [pr])
+        // Files saved before pull requests were kept still load.
+        try TurnArchive(sessionID: "s2", transcriptPath: nil, turns: [turn(1, "one", session: "s2", at: 100)]).save(in: dir)
+        #expect(try #require(TurnArchive.load(sessionID: "s2", from: dir)).pullRequests == nil)
+
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s1"}"#))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/9", pr], paneID: "p")
+        roster.restore(saved, paneID: "p")
+        #expect(roster["p"]?.pullRequests == [pr, "https://github.com/o/r/pull/9"])
+        roster.restore(
+            TurnArchive(sessionID: "s0", transcriptPath: nil, turns: [], pullRequests: ["https://github.com/o/r/pull/1"]), paneID: "p")
+        #expect(roster["p"]?.pullRequests == [pr, "https://github.com/o/r/pull/9"])
     }
 
     @Test func restoredTurnsGoFirstKeepTheirNumbersAndEndIfTheyRan() throws {

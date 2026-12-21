@@ -9,14 +9,26 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// Claude's transcript of the session: once it is gone, so is the file.
     public var transcriptPath: String?
     public var turns: [Agent.Turn]
+    /// The URLs of the pull requests the session worked on, oldest first.
+    /// Nil in files saved before they were kept.
+    public var pullRequests: [String]?
 
-    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn]) {
+    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
         self.turns = turns
+        self.pullRequests = pullRequests
     }
 
-    public static let format = FileFormat(name: "agent turns")
+    public static let format = FileFormat(
+        name: "agent turns",
+        migrations: [
+            // 1 to 2: a turn may hold `comments`, and the file `pullRequests`. The shape of the rest is unchanged; the
+            // version goes up so a build that does not know them will not save over them.
+            { _ in },
+            // 2 to 3: a turn's part may hold `reverted`, and a comment `action`. Nothing else changes.
+            { _ in },
+        ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.
     public static let maxAge: TimeInterval = 60 * 24 * 3600
@@ -29,11 +41,17 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         return directory.appendingPathComponent("\(sessionID).json")
     }
 
-    /// A session's saved turns, or nil when there are none this build can read.
+    /// A session's saved turns, or nil when there are none this build can
+    /// read. A file at an older version is saved at the current one, its
+    /// original kept beside it.
     public static func load(sessionID: String, from directory: URL = standardDirectory) -> TurnArchive? {
         guard let url = url(for: sessionID, in: directory) else { return nil }
-        let read = format.read(try? Data(contentsOf: url))
-        guard read.status == .current, let body = read.body else { return nil }
+        let read = (try? format.upgradeInPlace(at: url)) ?? format.read(try? Data(contentsOf: url))
+        switch read.status {
+        case .current, .upgraded: break
+        default: return nil
+        }
+        guard let body = read.body else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(TurnArchive.self, from: body)
@@ -60,6 +78,16 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     public func index(ofTurnStarted started: Date) -> Int? {
         let second = started.timeIntervalSince1970.rounded(.down)
         return turns.firstIndex { $0.started.timeIntervalSince1970.rounded(.down) == second }
+    }
+
+    /// Drops the saved turns that began at any of `starts`, matched to the
+    /// second as in `index(ofTurnStarted:)`. Gives how many were dropped.
+    @discardableResult
+    public mutating func removeTurns(started starts: [Date]) -> Int {
+        let seconds = Set(starts.map { $0.timeIntervalSince1970.rounded(.down) })
+        let before = turns.count
+        turns.removeAll { seconds.contains($0.started.timeIntervalSince1970.rounded(.down)) }
+        return before - turns.count
     }
 
     /// Deletes the files whose session's transcript is gone, and every file

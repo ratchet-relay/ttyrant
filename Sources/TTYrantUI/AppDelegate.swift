@@ -26,12 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The saved database connections, for the Connections panel of each window.
     let connections = ConnectionStore()
     private lazy var settings = SettingsWindowController(
-        keybindings: store, appearance: appearanceStore,
+        keybindings: store, appearance: appearanceStore, agents: agents,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
-    /// The left dock of the window closed last, for the next window when none is open.
-    private var lastLeftDock: Dock?
+    /// The docks of the window closed last, for the next window when none is open.
+    private var lastDocks: [DockEdge: Dock]?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? marked.save()
         }
         ShellIntegration.standard.forgetClaudeSessions()
-        lastLeftDock = state?.leftDock
+        lastDocks = state?.lastDocks
         let restored = (state?.windows ?? []).filter { restoreWindow($0) }
         if restored.isEmpty { openWindow() }
         // From here on the state is kept while running, so that a crash or
@@ -207,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let rest = controllers.filter { controller in !ordered.contains { $0 === controller } }
         let state = SavedState(
             windows: (rest + ordered).compactMap { $0.snapshot(logging: quitting) },
-            leftDock: activeController?.leftDockState ?? lastLeftDock,
+            docks: activeController?.docksState ?? lastDocks,
             endedCleanly: quitting)
         guard state != savedState else { return }
         do {
@@ -244,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: aside)
         try? FileManager.default.copyItem(at: url, to: aside)
         ShellIntegration.standard.log("restore declined, state kept at \(aside.path)")
-        return SavedState(windows: [], leftDock: state.leftDock)
+        return SavedState(windows: [], docks: state.lastDocks)
     }
 
     // MARK: Windows
@@ -286,6 +286,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
     func reveal(pane id: String) {
         for controller in controllers where controller.reveal(pane: id) { return }
+    }
+
+    /// Pastes text into a pane, in whatever window, and brings it forward;
+    /// with `submitting`, presses Return after it. False when the pane is gone.
+    func paste(_ text: String, intoPane id: String, submitting: Bool) -> Bool {
+        guard let pane = controllers.lazy.compactMap({ $0.terminalPane(named: id) }).first else { return false }
+        pane.engine.paste(text: text)
+        if submitting {
+            // A Return in the same write as the paste's end can be taken as
+            // part of the paste; a moment later it sends it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send(text: "\r") }
+        }
+        reveal(pane: id)
+        return true
     }
 
     private var activeController: TerminalWindowController? {
@@ -336,7 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A new window opens with the dock as the last one had it.
         let controller = TerminalWindowController(
             app: self,
-            leftDock: activeController?.leftDockState ?? lastLeftDock ?? TerminalWindowController.defaultLeftDock)
+            docks: activeController?.docksState ?? lastDocks ?? TerminalWindowController.defaultDocks)
         controllers.append(controller)
         panesMoved()
         guard let window = controller.window else { return controller }
@@ -378,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func windowClosed(_ controller: TerminalWindowController) {
-        lastLeftDock = controller.leftDockState
+        lastDocks = controller.docksState
         controllers.removeAll { $0 === controller }
         panesMoved()
     }
@@ -434,14 +448,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
             activeController?.showWorkspace(at: action.workspacePosition!)
         case .toggleWorkspacesPanel:
-            activeController?.toggleLeftDock(panel: TerminalWindowController.workspacesPanel)
-        case .toggleGitPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.gitPanel)
-        case .toggleAgentsPanel: activeController?.toggleLeftDock(panel: TerminalWindowController.agentsPanel)
+            activeController?.togglePanel(TerminalWindowController.workspacesPanel)
+        case .toggleGitPanel: activeController?.togglePanel(TerminalWindowController.gitPanel)
+        case .toggleAgentsPanel: activeController?.togglePanel(TerminalWindowController.agentsPanel)
         case .toggleConnectionsPanel:
-            activeController?.toggleLeftDock(panel: TerminalWindowController.connectionsPanel)
+            activeController?.togglePanel(TerminalWindowController.connectionsPanel)
         case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
-        case .toggleAgentDetail: activeController?.toggleAgentDetail()
+        case .toggleAgentDetail: activeController?.togglePanel(TerminalWindowController.agentDetailPanel)
         case .newAgent: activeController?.newAgent()
+        case .clearFinishedTurns: activeController?.clearFinishedTurns()
         case .splitRight: activeController?.split(.horizontal)
         case .splitDown: activeController?.split(.vertical)
         case .openInFinder: activeController?.openActiveDirectoryInFinder()
@@ -455,14 +470,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 NSApp.keyWindow?.performClose(nil)
             }
+        case .broadcastInput: activeController?.toggleBroadcastBar()
         case .focusNextPane: activeController?.focusNeighbor(offset: 1)
         case .focusPreviousPane: activeController?.focusNeighbor(offset: -1)
-        case .clear: activePane?.clear()
+        case .clear:
+            // From the broadcast bar, every pane it sends to.
+            if activeController?.clearBroadcastTargets() != true { activePane?.clear() }
         // Text views keep their own history; a terminal has none.
         case .undo: editAction({ _ in }, otherwise: Selector(("undo:")))
         case .redo: editAction({ _ in }, otherwise: Selector(("redo:")))
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
-        case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
+        case .paste:
+            if activeController?.pasteToBroadcastTargets() != true {
+                editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
+            }
         case .selectAll: editAction({ $0.engine.selectAll() }, otherwise: #selector(NSText.selectAll(_:)))
         // What a shell's line editor, and Claude's, take for these: ctrl+A,
         // ctrl+E and ctrl+U.
@@ -609,7 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
@@ -643,5 +664,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSMenuItem()
         item.submenu = submenu
         return item
+    }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    /// Every item stays enabled but Check for Updates…, which a build that
+    /// does not update itself turns off; the broadcast item is checked while
+    /// the selected tab's bar is open.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.representedObject as? String {
+        case ActionID.broadcastInput.rawValue:
+            item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
+        case ActionID.checkForUpdates.rawValue:
+            return Updater.shared.isRunning
+        default:
+            break
+        }
+        return true
     }
 }

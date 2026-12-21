@@ -1,12 +1,14 @@
 import AppKit
 import DatabaseDriver
+import MySQLDriver
 import PostgresDriver
 import TTYrantKit
 
 /// The databases this build can talk to.
 enum Drivers {
-    static let registry = DriverRegistry([PostgresDriver()])
-    /// What a new query tab uses.
+    static let registry = DriverRegistry([PostgresDriver(), MySQLDriver()])
+    /// What a new query tab uses, and one whose connection line is no
+    /// other driver's URL.
     static let standard = "postgres"
 }
 
@@ -16,11 +18,10 @@ enum Drivers {
 final class QueryPane: NSObject, Pane {
     /// How saved state names it.
     static let kind = "query"
-    /// No result holds more rows than this.
-    static let rowLimit = 1_000
 
-    private let driverID: String
-    private let driver: (any DatabaseDriver)?
+    /// For a tab on no saved connection, they follow its connection line.
+    private var driverID: String
+    private var driver: (any DatabaseDriver)?
     /// The saved connection it runs on, by id, or nil when the connection
     /// line says where.
     let savedConnectionID: String?
@@ -45,6 +46,11 @@ final class QueryPane: NSObject, Pane {
     /// The schema unqualified names landed in when it ran, if known.
     private var shownSchema: String?
     private var exportSheet: NSWindow?
+    /// Rows shown when a query ends in no LIMIT, and at most, from the settings.
+    private var rowLimit = Appearance.defaultDatabaseRowLimit
+    private var maxRows = Appearance.defaultDatabaseMaxRows
+    /// The row cap the shown results ran with.
+    private var shownCap = RowCap(count: Appearance.defaultDatabaseRowLimit, reason: .query)
 
     private(set) var title = "Query"
     var onTitleChange: (() -> Void)?
@@ -96,8 +102,11 @@ final class QueryPane: NSObject, Pane {
         }
         var connection = ConnectionSettings()
         connection["url"] = connectionField.stringValue
-        let kept = driver?.savable(connection) ?? connection
-        var settings = ["driver": driverID, "text": editor.string]
+        // The driver the line is for, which may not have run yet: its own
+        // scrubbing knows where its URLs keep a password.
+        let saving = lineDriver()
+        let kept = saving?.savable(connection) ?? connection
+        var settings = ["driver": saving?.id ?? driverID, "text": editor.string]
         if let url = kept["url"] { settings["url"] = url }
         return settings
     }
@@ -125,11 +134,12 @@ final class QueryPane: NSObject, Pane {
             connectionField.stringValue = settings["url"] ?? ""
         }
         editor.string = settings["text"] ?? ""
+        followConnectionLine()
         editor.dialect = driver?.dialect
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
-            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(Self.rowLimit.formatted()) rows.")
+            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
         } else {
             sayStatus("Unavailable")
             say("This tab was made for “\(driverID)”, which this build of TTYrant has no driver for.")
@@ -145,6 +155,8 @@ final class QueryPane: NSObject, Pane {
     }
 
     func apply(_ appearance: Appearance) {
+        rowLimit = appearance.databaseRowLimit
+        maxRows = appearance.databaseMaxRows
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -227,6 +239,7 @@ final class QueryPane: NSObject, Pane {
 
     func run() {
         guard running == nil else { return NSSound.beep() }
+        followConnectionLine()
         guard let driver else { return NSSound.beep() }
         guard let (sql, offset) = QueryText.toRun(editor.string, selection: editor.selectedRange()) else {
             return NSSound.beep()
@@ -257,8 +270,10 @@ final class QueryPane: NSObject, Pane {
         wait(for: "Running…")
         let clock = ContinuousClock()
         let start = clock.now
+        let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
+        shownCap = cap
         do {
-            let results = try await connection.run(sql, rowLimit: Self.rowLimit)
+            let results = try await connection.run(sql, rowLimit: cap.count)
             shownSQL = sql
             show(results, elapsed: clock.now - start)
         } catch {
@@ -373,7 +388,7 @@ final class QueryPane: NSObject, Pane {
         }
         let result = results[index]
         grid.show(result.columns.isEmpty ? nil : result)
-        say(QueryText.footer(result, rowLimit: Self.rowLimit, elapsed: elapsed))
+        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
     }
 
     private func show(_ error: any Error, sql: String, offset: Int) {
@@ -467,7 +482,7 @@ final class QueryPane: NSObject, Pane {
 
     private func build() {
         connectionField.placeholderString =
-            "postgresql://user@host:5432/database, a connection string, or blank for PG* and ~/.pgpass"
+            "postgresql://user@host/database, mysql://user@host/database, or blank for PG* and ~/.pgpass"
         connectionField.isBordered = false
         connectionField.isBezeled = true
         connectionField.bezelStyle = .roundedBezel
@@ -559,8 +574,28 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// Return in the connection line: connect now, to see that it works.
+    /// The driver for what the connection line says: the one whose URL it
+    /// is, `mysql://` being MySQL's, or for text that is no driver's URL
+    /// (blank, a `key=value` string), the tab's own.
+    private func lineDriver() -> (any DatabaseDriver)? {
+        guard savedConnectionID == nil else { return driver }
+        return (connections?.registry ?? Drivers.registry).driver(forURL: connectionField.stringValue) ?? driver
+    }
+
+    /// A tab on no saved connection talks to whichever database its
+    /// connection line is for.
+    private func followConnectionLine() {
+        guard let chosen = lineDriver(), chosen.id != driverID else { return }
+        dropConnection()
+        driverID = chosen.id
+        driver = chosen
+        editor.dialect = chosen.dialect
+    }
+
     @objc private func connectionEntered() {
-        guard running == nil, let driver else { return }
+        guard running == nil else { return }
+        followConnectionLine()
+        guard let driver else { return }
         running = Task { [weak self] in
             guard let self else { return }
             defer {

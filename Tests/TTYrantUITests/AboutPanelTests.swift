@@ -14,7 +14,8 @@ import Testing
         "License-TTYrant": "LICENSE",
         "License-SwiftTerm": "Vendor/SwiftTerm/LICENSE",
         "License-PostgreSQL": "Vendor/libpq/LICENSE-PostgreSQL.txt",
-        "License-OpenSSL": "Vendor/libpq/LICENSE-OpenSSL.txt",
+        "License-OpenSSL": "Vendor/openssl/LICENSE-OpenSSL.txt",
+        "License-MariaDB-Connector-C": "Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt",
     ]
 
     @Test func everyNoticeShipsItsLicenseText() throws {
@@ -31,6 +32,16 @@ import Testing
             let bundled = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
             let source = try String(contentsOf: Self.root.appendingPathComponent(path), encoding: .utf8)
             #expect(bundled == source, "\(resource) differs from \(path): copy it again")
+        }
+    }
+
+    /// The LGPL asks for the library's copyright notice wherever the app shows its own.
+    @Test func connectorCShowsItsCopyrightAndItsTextListsEveryHolder() throws {
+        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-MariaDB-Connector-C" })
+        #expect(notice.copyright?.contains("MariaDB Corporation") == true)
+        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
+        for holder in ["MySQL AB", "Monty Program", "MariaDB Corporation", "GNU LESSER GENERAL PUBLIC LICENSE"] {
+            #expect(text.contains(holder), "the license text does not name \(holder)")
         }
     }
 

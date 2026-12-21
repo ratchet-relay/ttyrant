@@ -325,8 +325,8 @@ import Testing
         appearance.diffFontSize = 14
         #expect(Appearance(json: appearance.encoded()) == appearance)
         #expect(appearance.withDefaultAppearance.diffFontFamily == "Menlo")
-        #expect(appearance.withDefaultPanels.diffFontFamily == "Monaco")
-        #expect(appearance.withDefaultPanels.diffFontSize == 12)
+        #expect(appearance.withDefaultGit.diffFontFamily == "Monaco")
+        #expect(appearance.withDefaultGit.diffFontSize == 12)
 
         let tooSmall = Appearance(json: Data(#"{"diff": {"font": {"family": "Menlo", "size": 2}}}"#.utf8))
         #expect(tooSmall.diffFontFamily == "Menlo")
@@ -346,6 +346,9 @@ import Testing
         changed.cursorShape = .bar
         changed.copyOnSelect = true
         changed.agentClearPercent = 60
+        changed.gitShowsUntracked = false
+        changed.workspaceSummary = false
+        changed.connectionsShowSystemSchemas = true
         changed.databaseIdleMinutes = 30
 
         let appearance = changed.withDefaultAppearance
@@ -365,16 +368,29 @@ import Testing
         #expect(terminal.appFontFamily == "Helvetica Neue")
         #expect(terminal.agentClearPercent == 60)
 
-        let panels = changed.withDefaultPanels
-        #expect(panels.agentClearPercent == Appearance.defaultAgentClearPercent)
-        #expect(panels.databaseIdleMinutes == 30)
+        let workspaces = changed.withDefaultWorkspaces
+        #expect(workspaces.workspaceSummary)
+        #expect(!workspaces.gitShowsUntracked)
+
+        let git = changed.withDefaultGit
+        #expect(git.gitShowsUntracked)
+        #expect(!git.workspaceSummary)
+        #expect(git.agentClearPercent == 60)
+
+        let agents = changed.withDefaultAgents
+        #expect(agents.agentClearPercent == Appearance.defaultAgentClearPercent)
+        #expect(!agents.gitShowsUntracked)
+        #expect(agents.databaseIdleMinutes == 30)
 
         let databases = changed.withDefaultDatabases
         #expect(databases.databaseIdleMinutes == Appearance.defaultDatabaseIdleMinutes)
+        #expect(!databases.connectionsShowSystemSchemas)
         #expect(databases.copyOnSelect)
+        #expect(databases.agentClearPercent == 60)
 
         // Every change above is undone by one page or another.
-        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultPanels.withDefaultDatabases
+        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultWorkspaces.withDefaultGit
+            .withDefaultAgents.withDefaultDatabases
         #expect(all == Appearance())
     }
 
@@ -394,20 +410,72 @@ import Testing
         changed.gitMessageGuide = true
         changed.agentActivityLines = 5
         changed.agentShowsReviewCount = false
+        changed.agentSubmitsReview = true
+        changed.agentClearByTokens = true
+        changed.agentClearTokens = 250_000
+        changed.agentUsageBar = false
+        changed.agentUsageBorder = true
+        changed.agentUsageBorderWidth = 1.25
+        changed.agentUsageColors.middle = RGB(red: 1, green: 2, blue: 3)
         changed.workspaceSummary = false
         changed.connectionsShowSystemSchemas = true
         changed.connectionsOpenCurrentDatabase = true
         #expect(Appearance(json: changed.encoded()) == changed)
-        #expect(changed.withDefaultPanels == plain)
+        #expect(changed.withDefaultWorkspaces.withDefaultGit.withDefaultAgents.withDefaultDatabases == plain)
 
-        let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false}, "git": {"untracked": false}}"#
+        let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false, "submitsReview": true}, "git": {"untracked": false}}"#
         let read = Appearance(json: Data(file.utf8))
         #expect(read.diffContextLines == 3)
         #expect(read.agentActivityLines == 3)
         #expect(read.agentClearPercent == 60)
         #expect(!read.agentShowsReviewCount)
+        #expect(read.agentSubmitsReview)
         #expect(!read.gitShowsUntracked)
         #expect(read.problems.count == 2)
+    }
+
+    @Test func clearMarkGoesByTokensWhenAsked() {
+        let file = #"{"agents": {"clearBy": "tokens", "clearAtTokens": 150000}}"#
+        let read = Appearance(json: Data(file.utf8))
+        #expect(read.agentClearMark == ClearMark(percent: 80, tokens: 150_000))
+        #expect(read.problems.isEmpty)
+        // A file without the keys keeps going by the share of the window.
+        #expect(Appearance().agentClearMark == ClearMark(percent: 80))
+        let bad = Appearance(json: Data(#"{"agents": {"clearBy": "vibes", "clearAtTokens": 5}}"#.utf8))
+        #expect(bad.agentClearMark == ClearMark(percent: 80))
+        #expect(bad.problems.count == 2)
+
+        var agent = Agent(paneID: "p", since: Date())
+        agent.contextPercent = 18
+        agent.contextTokens = 180_000
+        #expect(ClearMark(percent: 80, tokens: 180_000).isDue(agent))
+        #expect(!ClearMark(percent: 80, tokens: 200_000).isDue(agent))
+        #expect(!ClearMark(percent: 80).isDue(agent))
+        #expect(ClearMark(percent: 15).isDue(agent))
+        // Zero turns the mark off, whatever it goes by.
+        #expect(!ClearMark(percent: 0, tokens: 100_000).isDue(agent))
+        #expect(ClearMark(percent: 80, tokens: 180_000).threshold == "180k tokens")
+        #expect(ClearMark(percent: 80).threshold == "80% full")
+        #expect(ClearMark(percent: 80, tokens: 360_000).progress(agent) == 0.5)
+        #expect(ClearMark(percent: 80, tokens: 90_000).progress(agent) == 1)
+        #expect(ClearMark(percent: 36).progress(agent) == 0.5)
+        // Off, there is nothing to fill toward.
+        #expect(ClearMark(percent: 0).progress(agent) == nil)
+
+        let colors = UsageColors(
+            start: RGB(red: 0, green: 200, blue: 0), middle: RGB(red: 200, green: 200, blue: 0),
+            full: RGB(red: 200, green: 0, blue: 0))
+        #expect(colors.at(0) == colors.start)
+        #expect(colors.at(0.25) == RGB(red: 100, green: 200, blue: 0))
+        #expect(colors.at(0.5) == colors.middle)
+        #expect(colors.at(2) == colors.full)
+        let picked = Appearance(json: Data(##"{"agents": {"usageColors": ["#000000", "#ffffff", "#ff0000"]}}"##.utf8))
+        #expect(picked.agentUsageColors.full == RGB(red: 255, green: 0, blue: 0))
+        #expect(Appearance(json: Data(##"{"agents": {"usageColors": ["#000000"]}}"##.utf8)).problems.count == 1)
+        #expect(Appearance(json: Data(#"{"agents": {"usageBorderWidth": 1.3}}"#.utf8)).agentUsageBorderWidth == 1.25)
+        let thick = Appearance(json: Data(#"{"agents": {"usageBorderWidth": 9}}"#.utf8))
+        #expect(thick.agentUsageBorderWidth == 0.75)
+        #expect(thick.problems.count == 1)
     }
 
     @Test func commitMessageGuide() {
@@ -438,5 +506,23 @@ import Testing
         changed.databaseIdleMinutes = 30
         #expect(Appearance(json: changed.encoded()).databaseIdleMinutes == 30)
         #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("idleMinutes"))
+    }
+}
+
+@Suite struct DatabaseRowSettingTests {
+    @Test func theRowLimitsAreReadCheckedAndWrittenOnlyWhenChanged() {
+        #expect(Appearance().databaseRowLimit == 1_000 && Appearance().databaseMaxRows == 100_000)
+        let read = Appearance(json: Data(#"{"database": {"rowLimit": 250, "maxRows": 5000}}"#.utf8))
+        #expect(read.databaseRowLimit == 250 && read.databaseMaxRows == 5_000 && read.problems.isEmpty)
+        let bad = Appearance(json: Data(#"{"database": {"rowLimit": 0, "maxRows": 99999999}}"#.utf8))
+        #expect(bad.databaseRowLimit == 1_000 && bad.databaseMaxRows == 100_000 && bad.problems.count == 2)
+        var changed = Appearance()
+        changed.databaseRowLimit = 5_000
+        changed.databaseMaxRows = 500_000
+        let again = Appearance(json: changed.encoded())
+        #expect(again.databaseRowLimit == 5_000 && again.databaseMaxRows == 500_000 && again.databaseIdleMinutes == 5)
+        #expect(changed.withDefaultDatabases == Appearance())
+        let plain = String(decoding: Appearance().encoded(), as: UTF8.self)
+        #expect(!plain.contains("rowLimit") && !plain.contains("maxRows"))
     }
 }

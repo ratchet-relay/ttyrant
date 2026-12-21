@@ -54,6 +54,9 @@ public struct Appearance: Equatable, Sendable {
     /// Whether each agent's row in the Agents panel says how many of its
     /// turns are left to review.
     public var agentShowsReviewCount = true
+    /// Whether sending a review's comments to Claude also submits them,
+    /// rather than leaving them typed in for the user to send.
+    public var agentSubmitsReview = false
 
     /// Whether the Workspaces panel shows the line under each workspace's title.
     public var workspaceSummary = true
@@ -67,11 +70,47 @@ public struct Appearance: Equatable, Sendable {
     public var agentClearPercent = Appearance.defaultAgentClearPercent
     public static let defaultAgentClearPercent = 80.0
     public static let agentClearPercentRange = 50.0...95.0
+    /// Whether that mark goes by the tokens the context holds rather than
+    /// its share of the window: the same on every window size.
+    public var agentClearByTokens = false
+    /// The tokens from which an agent is marked, when it goes by them.
+    public var agentClearTokens = Appearance.defaultAgentClearTokens
+    public static let defaultAgentClearTokens = 180_000
+    public static let agentClearTokensRange = 50_000...900_000
+    /// Whether the Agents panel shows a bar of each agent's usage toward
+    /// the `/clear` mark.
+    public var agentUsageBar = true
+    /// Whether a line runs around the terminals as the selected pane's
+    /// agent's usage grows, closing all the way around at the `/clear` mark.
+    public var agentUsageBorder = false
+    /// How thick that line is, in points.
+    public var agentUsageBorderWidth = Appearance.defaultAgentUsageBorderWidth
+    public static let defaultAgentUsageBorderWidth = 0.75
+    public static let agentUsageBorderWidthRange = 0.25...3.0
+    /// The colors of usage toward the `/clear` mark: with room to spare,
+    /// halfway, and at the mark. Between them the color blends.
+    public var agentUsageColors = Appearance.defaultAgentUsageColors
+    public static let defaultAgentUsageColors = UsageColors(
+        start: RGB(red: 0x9a, green: 0xd9, blue: 0xa4), middle: RGB(red: 0xf2, green: 0xdc, blue: 0x8b),
+        full: RGB(red: 0xf0, green: 0x9a, blue: 0x9a))
+    /// The rule for marking an agent as due a `/clear`.
+    public var agentClearMark: ClearMark {
+        ClearMark(percent: agentClearPercent, tokens: agentClearByTokens ? agentClearTokens : nil)
+    }
     /// Minutes a query tab's database connection may sit unused before it is
     /// closed, to spare the server. Zero keeps it open.
     public var databaseIdleMinutes = Appearance.defaultDatabaseIdleMinutes
     public static let defaultDatabaseIdleMinutes = 5.0
     public static let databaseIdleMinutesRange = 1.0...1440.0
+    /// Rows a query tab shows when the query does not end in its own LIMIT.
+    public var databaseRowLimit = Appearance.defaultDatabaseRowLimit
+    public static let defaultDatabaseRowLimit = 1_000
+    public static let databaseRowLimitRange = 1...1_000_000
+    /// Rows a query tab shows at most, whatever LIMIT the query ends in:
+    /// every row is held in memory as text for the grid.
+    public var databaseMaxRows = Appearance.defaultDatabaseMaxRows
+    public static let defaultDatabaseMaxRows = 100_000
+    public static let databaseMaxRowsRange = 1...10_000_000
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -185,16 +224,66 @@ public struct Appearance: Equatable, Sendable {
                     problems.append("agents.clearAt must be 0, or between 50 and 95.")
                 }
             }
+            if let tokens = agents["clearAtTokens"] as? Int {
+                if Self.agentClearTokensRange.contains(tokens) {
+                    agentClearTokens = tokens
+                } else {
+                    problems.append("agents.clearAtTokens must be between 50000 and 900000.")
+                }
+            }
+            if let measure = agents["clearBy"] as? String {
+                switch measure {
+                case "percent": agentClearByTokens = false
+                case "tokens": agentClearByTokens = true
+                default: problems.append("agents.clearBy must be \"percent\" or \"tokens\".")
+                }
+            }
             if let lines = number("activityLines", in: agents, within: Self.agentActivityLinesRange, at: "agents.activityLines") {
                 agentActivityLines = lines
             }
             if let count = agents["reviewCount"] as? Bool { agentShowsReviewCount = count }
+            if let submits = agents["submitsReview"] as? Bool { agentSubmitsReview = submits }
+            if let bar = agents["usageBar"] as? Bool { agentUsageBar = bar }
+            if let border = agents["usageBorder"] as? Bool { agentUsageBorder = border }
+            if let width = agents["usageBorderWidth"] {
+                if let width = width as? Double, Self.agentUsageBorderWidthRange.contains(width) {
+                    // Settings move in quarter points.
+                    agentUsageBorderWidth = (width * 4).rounded() / 4
+                } else {
+                    problems.append("agents.usageBorderWidth must be from 0.25 to 3.")
+                }
+            }
+            if let colors = agents["usageColors"] {
+                if let hexes = colors as? [String], hexes.count == 3, case let stops = hexes.compactMap(RGB.init(hex:)),
+                    stops.count == 3
+                {
+                    agentUsageColors = UsageColors(start: stops[0], middle: stops[1], full: stops[2])
+                } else {
+                    problems.append("agents.usageColors must be three colors, such as \"#9ad9a4\".")
+                }
+            }
         }
-        if let database = object["database"] as? [String: Any], let minutes = database["idleMinutes"] as? Double {
-            if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
-                databaseIdleMinutes = minutes
-            } else {
-                problems.append("database.idleMinutes must be 0, or between 1 and 1440.")
+        if let database = object["database"] as? [String: Any] {
+            if let minutes = database["idleMinutes"] as? Double {
+                if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
+                    databaseIdleMinutes = minutes
+                } else {
+                    problems.append("database.idleMinutes must be 0, or between 1 and 1440.")
+                }
+            }
+            if let rows = database["rowLimit"] as? Int {
+                if Self.databaseRowLimitRange.contains(rows) {
+                    databaseRowLimit = rows
+                } else {
+                    problems.append("database.rowLimit must be between 1 and 1000000.")
+                }
+            }
+            if let rows = database["maxRows"] as? Int {
+                if Self.databaseMaxRowsRange.contains(rows) {
+                    databaseMaxRows = rows
+                } else {
+                    problems.append("database.maxRows must be between 1 and 10000000.")
+                }
             }
         }
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
@@ -353,8 +442,16 @@ public struct Appearance: Equatable, Sendable {
         return copy
     }
 
-    /// These settings with the Panels page's part put back to the defaults.
-    public var withDefaultPanels: Appearance {
+    /// These settings with the Workspaces page's part put back to the defaults.
+    public var withDefaultWorkspaces: Appearance {
+        var copy = self
+        copy.workspaceSummary = Appearance().workspaceSummary
+        return copy
+    }
+
+    /// These settings with the Git page's part put back to the defaults:
+    /// the Git panel's own, and how its diffs are shown.
+    public var withDefaultGit: Appearance {
         let defaults = Appearance()
         var copy = self
         copy.diffFontFamily = defaults.diffFontFamily
@@ -366,19 +463,36 @@ public struct Appearance: Equatable, Sendable {
         copy.gitShowsUntracked = defaults.gitShowsUntracked
         copy.gitConfirmsDiscard = defaults.gitConfirmsDiscard
         copy.gitMessageGuide = defaults.gitMessageGuide
-        copy.agentClearPercent = defaults.agentClearPercent
-        copy.agentActivityLines = defaults.agentActivityLines
-        copy.agentShowsReviewCount = defaults.agentShowsReviewCount
-        copy.workspaceSummary = defaults.workspaceSummary
-        copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
-        copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
         return copy
     }
 
-    /// These settings with the Databases page's part put back to the defaults.
-    public var withDefaultDatabases: Appearance {
+    /// These settings with the Agents page's part put back to the defaults.
+    public var withDefaultAgents: Appearance {
+        let defaults = Appearance()
         var copy = self
+        copy.agentClearPercent = defaults.agentClearPercent
+        copy.agentClearByTokens = defaults.agentClearByTokens
+        copy.agentClearTokens = defaults.agentClearTokens
+        copy.agentUsageBar = defaults.agentUsageBar
+        copy.agentUsageBorder = defaults.agentUsageBorder
+        copy.agentUsageBorderWidth = defaults.agentUsageBorderWidth
+        copy.agentUsageColors = defaults.agentUsageColors
+        copy.agentActivityLines = defaults.agentActivityLines
+        copy.agentShowsReviewCount = defaults.agentShowsReviewCount
+        copy.agentSubmitsReview = defaults.agentSubmitsReview
+        return copy
+    }
+
+    /// These settings with the Databases page's part put back to the
+    /// defaults: query tabs' and the Connections panel's.
+    public var withDefaultDatabases: Appearance {
+        let defaults = Appearance()
+        var copy = self
+        copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
+        copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
         copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
+        copy.databaseRowLimit = Self.defaultDatabaseRowLimit
+        copy.databaseMaxRows = Self.defaultDatabaseMaxRows
         return copy
     }
 
@@ -419,8 +533,17 @@ public struct Appearance: Equatable, Sendable {
         if !git.isEmpty { object["git"] = git }
         var agents: [String: Any] = [:]
         if agentClearPercent != defaults.agentClearPercent { agents["clearAt"] = agentClearPercent }
+        if agentClearByTokens != defaults.agentClearByTokens { agents["clearBy"] = agentClearByTokens ? "tokens" : "percent" }
+        if agentClearTokens != defaults.agentClearTokens { agents["clearAtTokens"] = agentClearTokens }
+        if agentUsageBar != defaults.agentUsageBar { agents["usageBar"] = agentUsageBar }
+        if agentUsageBorder != defaults.agentUsageBorder { agents["usageBorder"] = agentUsageBorder }
+        if agentUsageBorderWidth != defaults.agentUsageBorderWidth { agents["usageBorderWidth"] = agentUsageBorderWidth }
+        if agentUsageColors != defaults.agentUsageColors {
+            agents["usageColors"] = [agentUsageColors.start, agentUsageColors.middle, agentUsageColors.full].map(\.hex)
+        }
         if agentActivityLines != defaults.agentActivityLines { agents["activityLines"] = agentActivityLines }
         if agentShowsReviewCount != defaults.agentShowsReviewCount { agents["reviewCount"] = agentShowsReviewCount }
+        if agentSubmitsReview != defaults.agentSubmitsReview { agents["submitsReview"] = agentSubmitsReview }
         if !agents.isEmpty { object["agents"] = agents }
         if workspaceSummary != defaults.workspaceSummary { object["workspaces"] = ["summary": workspaceSummary] }
         var connections: [String: Any] = [:]
@@ -431,9 +554,11 @@ public struct Appearance: Equatable, Sendable {
             connections["openCurrentDatabase"] = connectionsOpenCurrentDatabase
         }
         if !connections.isEmpty { object["connections"] = connections }
-        if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes {
-            object["database"] = ["idleMinutes": databaseIdleMinutes]
-        }
+        var database: [String: Any] = [:]
+        if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes { database["idleMinutes"] = databaseIdleMinutes }
+        if databaseRowLimit != Self.defaultDatabaseRowLimit { database["rowLimit"] = databaseRowLimit }
+        if databaseMaxRows != Self.defaultDatabaseMaxRows { database["maxRows"] = databaseMaxRows }
+        if !database.isEmpty { object["database"] = database }
         if copyOnSelect { object["selection"] = ["copy": true] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }
@@ -525,5 +650,73 @@ public enum SendText {
             }
         }
         return result
+    }
+}
+
+/// When an agent is marked as due a `/clear`: once its context fills a
+/// share of the window, or once it holds a number of tokens.
+public struct ClearMark: Equatable, Sendable {
+    /// The share, in percent; zero never marks an agent, whatever the tokens.
+    public var percent: Double
+    /// The tokens to go by instead of the share; nil goes by the share.
+    public var tokens: Int?
+
+    public init(percent: Double, tokens: Int? = nil) {
+        self.percent = percent
+        self.tokens = tokens
+    }
+
+    public func isDue(_ agent: Agent) -> Bool {
+        guard percent > 0 else { return false }
+        if let tokens {
+            guard let held = agent.contextTokens else { return false }
+            return held >= tokens
+        }
+        guard let share = agent.contextPercent else { return false }
+        return share >= percent
+    }
+
+    /// How far an agent's context has come toward the mark, from 0 to 1.
+    /// Nil when the mark is off or the agent's context is not known.
+    public func progress(_ agent: Agent) -> Double? {
+        guard percent > 0 else { return nil }
+        let fill: Double
+        if let tokens {
+            guard let held = agent.contextTokens else { return nil }
+            fill = Double(held) / Double(tokens)
+        } else {
+            guard let share = agent.contextPercent else { return nil }
+            fill = share / percent
+        }
+        return min(1, max(0, fill))
+    }
+
+    /// The threshold in words, such as `180k tokens` or `80% full`.
+    public var threshold: String {
+        tokens.map { "\($0 / 1000)k tokens" } ?? "\(Int(percent))% full"
+    }
+}
+
+/// The colors of usage toward a `/clear` mark, blended between three.
+public struct UsageColors: Equatable, Sendable {
+    /// With room to spare.
+    public var start: RGB
+    /// Halfway to the mark.
+    public var middle: RGB
+    /// At the mark.
+    public var full: RGB
+
+    public init(start: RGB, middle: RGB, full: RGB) {
+        self.start = start
+        self.middle = middle
+        self.full = full
+    }
+
+    /// The color at `fill`, from 0 to 1.
+    public func at(_ fill: Double) -> RGB {
+        let fill = min(1, max(0, fill))
+        let (from, to, step) = fill < 0.5 ? (start, middle, fill * 2) : (middle, full, (fill - 0.5) * 2)
+        func blend(_ a: UInt8, _ b: UInt8) -> UInt8 { UInt8((Double(a) + (Double(b) - Double(a)) * step).rounded()) }
+        return RGB(red: blend(from.red, to.red), green: blend(from.green, to.green), blue: blend(from.blue, to.blue))
     }
 }

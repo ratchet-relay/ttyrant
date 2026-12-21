@@ -1,0 +1,5 @@
+module CMariaDB {
+    header "mysql.h"
+    link "z"
+    export *
+}

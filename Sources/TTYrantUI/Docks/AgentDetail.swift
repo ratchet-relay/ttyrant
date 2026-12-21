@@ -61,14 +61,20 @@ struct AgentDetailView: View {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
-                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] }, now: timeline.date,
-                            isDueClear: model.isDueClear(agent),
+                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                            gitHubNote: model.store.gitHubNote(for: agent),
+                            isCheckingGitHub: model.store.isCheckingGitHub,
+                            checkGitHub: { model.store.checkGitHub() },
+                            dismissGitHubNote: { model.store.dismissGitHubNote() }, now: timeline.date,
+                            dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
+                            meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
                             markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
                             markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
-                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) }, font: model.font)
+                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
+                            clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -90,8 +96,17 @@ private struct AgentDetailBody: View {
     let git: AgentGit?
     /// The pull requests the session has worked on, oldest first.
     var pulls: [PullRequest] = []
+    /// What is wrong with `gh`, when that is why there are none.
+    var gitHubNote: GitHubCLI.Standing?
+    var isCheckingGitHub = false
+    var checkGitHub: () -> Void = {}
+    var dismissGitHubNote: () -> Void = {}
     let now: Date
-    let isDueClear: Bool
+    let dueClear: String?
+    /// How far its context has come toward the `/clear` mark.
+    var meter: Double?
+    var meterLabel = ""
+    var usageColors = Appearance.defaultAgentUsageColors
     /// Asks GitHub again how the pull requests stand, when it has not lately.
     var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
@@ -103,6 +118,8 @@ private struct AgentDetailBody: View {
     var markAllReviewed: () -> Void = {}
     /// Removes a turn, by its number.
     var remove: (Int) -> Void = { _ in }
+    /// Removes every finished turn, once the user says so.
+    var clearFinished: () -> Void = {}
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
 
@@ -174,9 +191,30 @@ private struct AgentDetailBody: View {
                         try? await Task.sleep(for: .seconds(60))
                     }
                 }
+            } else if let gitHubNote, let command = gitHubNote.remedy {
+                block("Pull Requests") {
+                    GitHubNote(
+                        standing: gitHubNote, command: command, isChecking: isCheckingGitHub,
+                        check: checkGitHub, dismiss: dismissGitHubNote)
+                }
             }
             if !agent.turns.isEmpty {
                 block("Turns", accessory: {
+                    let finished = agent.turns.count { !$0.isRunning }
+                    if finished > 0 {
+                        Button(action: clearFinished) {
+                            Label("Clear Finished", systemImage: "trash")
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
+                                .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.ink(0.65))
+                        .help(finished == 1 ? "Remove the finished turn…" : "Remove the \(finished) finished turns…")
+                    }
                     if agent.toReview > 0 {
                         Button(action: markAllReviewed) {
                             Label("Mark All as Reviewed", systemImage: "checkmark")
@@ -235,12 +273,10 @@ private struct AgentDetailBody: View {
                 }
                 if let percent = agent.contextPercent {
                     separator
-                    Text("\(Int(percent.rounded()))%")
-                        .monospacedDigit()
-                        .fixedSize()
-                        .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.85))
-                        .help("Context used")
-                    if isDueClear { ClearBadge() }
+                    ContextPercent(
+                        percent: percent, context: agent.context,
+                        color: dueClear != nil ? Agent.warningColor : Color.ink(0.85))
+                    if let dueClear { ClearBadge(threshold: dueClear) }
                 }
                 if let mode = agent.permissionMode {
                     separator
@@ -279,6 +315,10 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
+            if let meter {
+                ContextMeter(fill: meter, colors: usageColors, label: meterLabel)
+                    .padding(.top, 4)
+            }
         }
         .foregroundStyle(Color.ink(0.85))
     }
@@ -306,6 +346,95 @@ private struct AgentDetailBody: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// How full an agent's context is. With a breakdown from its transcript,
+/// a click shows what fills it.
+private struct ContextPercent: View {
+    let percent: Double
+    let context: ContextBreakdown?
+    let color: Color
+    @State private var isShowing = false
+    @State private var isHovered = false
+
+    var body: some View {
+        let label = Text("\(Int(percent.rounded()))%").monospacedDigit().foregroundStyle(color)
+        if let context {
+            Button { isShowing.toggle() } label: {
+                HStack(spacing: 3) {
+                    label
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.ink(isHovered ? 0.85 : 0.5))
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.ink(isHovered ? 0.12 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { isHovered = $0 }
+            .help("Context used: click to see what fills it")
+            .popover(isPresented: $isShowing, arrowEdge: .bottom) {
+                ContextBreakdownView(context: context)
+            }
+        } else {
+            label.fixedSize().help("Context used")
+        }
+    }
+}
+
+/// What fills an agent's context, the largest kinds first, each with a bar
+/// of its share.
+private struct ContextBreakdownView: View {
+    let context: ContextBreakdown
+
+    var body: some View {
+        let total = max(1, context.parts.reduce(0) { $0 + $1.tokens })
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Context").font(.system(size: 13, weight: .semibold))
+                Text(
+                    "\(context.total.formatted()) tokens: \(context.start.formatted()) "
+                        + (context.compacted ? "after compacting" : "at the start")
+                        + ", \(context.added.formatted()) added since"
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                    ForEach(context.parts, id: \.kind) { part in
+                        GridRow {
+                            Text(part.kind).lineLimit(1).fixedSize()
+                            GeometryReader { geometry in
+                                Capsule()
+                                    .fill(Color.accentColor.opacity(0.7))
+                                    .frame(width: max(2, geometry.size.width * Double(part.tokens) / Double(total)))
+                                    .frame(maxHeight: .infinity)
+                            }
+                            .frame(minWidth: 60, maxWidth: .infinity)
+                            .frame(height: 5)
+                            Text(part.tokens.formatted())
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .gridColumnAlignment(.trailing)
+                        }
+                    }
+                }
+                .font(.system(size: 12))
+            }
+            .frame(maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
+            Text("Estimated: each reply's tokens are shared among what came before it, by size.")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 360)
     }
 }
 

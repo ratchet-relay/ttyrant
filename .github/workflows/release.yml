@@ -16,8 +16,10 @@ name: Release
 #    stops the release before anything is drafted or sent to Apple: delete the tag, fix
 #    main, and tag again.
 # 3. `draft` makes a draft release for the tag, with notes generated from the merged pull
-#    requests. Edit them on GitHub before the builds finish if you like: the update feeds
-#    carry the notes as they are when each build ends.
+#    requests, and attaches the exact source of MariaDB Connector/C the app is linked with
+#    (Vendor/mariadb), which its license, the LGPL, asks to be offered with the binaries.
+#    Edit the notes on GitHub before the builds finish if you like: the update feeds carry
+#    the notes as they are when each build ends.
 # 4. `app`, for Apple silicon and for Intel, builds the app signed with the Developer ID, in a
 #    disk image notarized and stapled, and attaches TTYrant-X.Y.Z-silicon.dmg or -intel.dmg
 #    and its update feed, appcast-silicon.xml or appcast-intel.xml, to the draft.
@@ -89,16 +91,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install PostgreSQL, bash and fish for the tests
+      - name: Install PostgreSQL, MySQL, bash and fish for the tests
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install --quiet postgresql@18 bash fish
+          brew install --quiet postgresql@18 mysql@8.4 bash fish
           echo "TTYRANT_TEST_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_FISH=$(brew --prefix)/bin/fish" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_BIN=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_MYSQL_BIN=$(brew --prefix mysql@8.4)/bin" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_MYSQL_REQUIRED=1" >> "$GITHUB_ENV"
 
       - name: Build the package and its tests
         run: swift build --build-tests
@@ -113,6 +117,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Make the draft release, or find it from an earlier run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,6 +134,14 @@ jobs:
           *) gh release create "$TAG" --draft --verify-tag --generate-notes --title "TTYrant ${TAG#v}" \
                --repo "$GITHUB_REPOSITORY" ;;
           esac
+
+      - name: Attach the source of MariaDB Connector/C
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" Vendor/mariadb/mariadb-connector-c-*-src.tar.gz --clobber \
+            --repo "$GITHUB_REPOSITORY"
 
   app:
     name: app (${{ matrix.chip }})

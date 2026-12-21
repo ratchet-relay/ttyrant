@@ -94,6 +94,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         guard !text.isEmpty else { return }
         terminalView.pasteText(text)
     }
+    public func type(_ event: NSEvent) {
+        // With Command, SwiftTerm offers the key to the menu first: the
+        // same menu item would run once for each pane.
+        guard event.type == .keyDown, !event.modifierFlags.contains(.command) else { return }
+        terminalView.typeFromElsewhere(event)
+    }
+
     public func selectAll() { terminalView.selectAll() }
 
     public func performFind(_ action: NSTextFinder.Action) {
@@ -239,6 +246,55 @@ final class SelectingTerminalView: TerminalView {
     /// Finds the file a path in the output means, before SwiftTerm's own
     /// lookup in the shell's folder.
     var linkResolver: (@MainActor (String, String?) -> String?)?
+
+    /// Set while a key pressed elsewhere is typed here.
+    private var typingFromElsewhere = false
+
+    /// A key pressed while another view, such as a broadcast bar, has the
+    /// keyboard: encoded here, by SwiftTerm's own key handling.
+    func typeFromElsewhere(_ event: NSEvent) {
+        typingFromElsewhere = true
+        defer { typingFromElsewhere = false }
+        keyDown(with: event)
+    }
+
+    /// SwiftTerm hands text keys to AppKit, which turns them into
+    /// `insertText` or a command through the input context of whatever has
+    /// the keyboard: for a key from elsewhere, that is the other view's,
+    /// and the text landed there, once for each pane. Such a key is turned
+    /// into text or a command here instead, with no input method.
+    override func interpretKeyEvents(_ eventArray: [NSEvent]) {
+        guard typingFromElsewhere else { return super.interpretKeyEvents(eventArray) }
+        for event in eventArray {
+            if let command = Self.command(for: event) {
+                doCommand(by: command)
+            } else if let text = event.characters, !text.isEmpty {
+                insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        }
+    }
+
+    /// The command AppKit's standard key bindings give a key, for the keys
+    /// SwiftTerm leaves to them.
+    static func command(for event: NSEvent) -> Selector? {
+        switch Int(event.keyCode) {
+        case 36, 76: #selector(NSResponder.insertNewline(_:))
+        case 48: event.modifierFlags.contains(.shift)
+            ? #selector(NSResponder.insertBacktab(_:)) : #selector(NSResponder.insertTab(_:))
+        case 51: #selector(NSResponder.deleteBackward(_:))
+        case 117: #selector(NSResponder.deleteForward(_:))
+        case 53: #selector(NSResponder.cancelOperation(_:))
+        case 123: #selector(NSResponder.moveLeft(_:))
+        case 124: #selector(NSResponder.moveRight(_:))
+        case 125: #selector(NSResponder.moveDown(_:))
+        case 126: #selector(NSResponder.moveUp(_:))
+        case 115: #selector(NSResponder.moveToBeginningOfLine(_:))
+        case 119: #selector(NSResponder.moveToEndOfLine(_:))
+        case 116: #selector(NSResponder.scrollPageUp(_:))
+        case 121: #selector(NSResponder.scrollPageDown(_:))
+        default: nil
+        }
+    }
 
     override func resolveLocalLink(_ link: String, shellDirectory: URL?) -> TerminalLocalLinkResolution {
         guard let path = linkResolver?(link, shellDirectory?.path) else { return .useDefault }

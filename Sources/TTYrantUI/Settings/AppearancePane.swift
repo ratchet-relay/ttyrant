@@ -17,6 +17,13 @@ struct AppearanceProblems: View {
     }
 }
 
+extension AppearanceStore {
+    /// A binding to one of the settings, saved as it changes.
+    func setting<Value>(_ path: WritableKeyPath<Appearance, Value>) -> Binding<Value> {
+        Binding(get: { self.appearance[keyPath: path] }, set: { value in self.edit { $0[keyPath: path] = value } })
+    }
+}
+
 /// The last row of each page that edits the config file.
 struct AppearanceFileButtons: View {
     let store: AppearanceStore
