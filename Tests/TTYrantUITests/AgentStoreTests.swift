@@ -117,6 +117,35 @@ import TTYrantKit
         #expect(turn.parts.first?.files == [GitSnapshot.File(path: "made.txt", added: 1, deleted: 0)])
     }
 
+    @Test func aLargeUntrackedFileTheTurnChangedIsListedWithoutADiff() async throws {
+        let repo = try repository("large")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let large = Data(count: GitSnapshot.largestUntracked + 1)
+        // Large and untouched since before the turn: not the turn's.
+        let old = repo.appendingPathComponent("old.bin")
+        try large.write(to: old)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        try large.write(to: repo.appendingPathComponent("dump.log"))
+        try "new\n".write(to: repo.appendingPathComponent("made.txt"), atomically: true, encoding: .utf8)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.first?.files != nil }
+
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.parts.first?.files == [
+            GitSnapshot.File(path: "dump.log", added: nil, deleted: nil, isTooLarge: true),
+            GitSnapshot.File(path: "made.txt", added: 1, deleted: 0),
+        ])
+        // Neither large file went into the repository.
+        let objects = try #require(Git.run(["count-objects", "-v"], in: repo.path))
+        let size = String(decoding: objects, as: UTF8.self).split(separator: "\n")
+            .first { $0.hasPrefix("size: ") }.flatMap { Int($0.dropFirst(6)) }
+        #expect((size ?? .max) < 1024)
+    }
+
     @Test func aTurnThatMovesIntoAWorktreeListsWhatItChangedThere() async throws {
         let repo = try repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
