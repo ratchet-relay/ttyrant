@@ -20,6 +20,11 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// Hands text to the program as a paste, marked as one when the
     /// program has asked for pastes to be marked.
     func paste(text: String)
+    /// A key pressed somewhere else, such as a broadcast bar, for the
+    /// program as if pressed here: encoded the way this terminal's modes
+    /// say (application cursor keys, the kitty protocol), while the
+    /// keyboard stays where it is. Keys with Command are not taken.
+    func type(_ event: NSEvent)
     func selectAll()
     /// Find in the scrollback: show or hide the find bar, step through matches, or
     /// search for the selection. Called directly, not through the responder chain,
