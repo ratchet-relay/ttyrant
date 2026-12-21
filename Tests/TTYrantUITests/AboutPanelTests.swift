@@ -35,6 +35,16 @@ import Testing
         }
     }
 
+    /// The LGPL asks for the library's copyright notice wherever the app shows its own.
+    @Test func connectorCShowsItsCopyrightAndItsTextListsEveryHolder() throws {
+        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-MariaDB-Connector-C" })
+        #expect(notice.copyright?.contains("MariaDB Corporation") == true)
+        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
+        for holder in ["MySQL AB", "Monty Program", "MariaDB Corporation", "GNU LESSER GENERAL PUBLIC LICENSE"] {
+            #expect(text.contains(holder), "the license text does not name \(holder)")
+        }
+    }
+
     @Test func sparklesTextNamesSparkle() throws {
         let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-Sparkle" })
         let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)

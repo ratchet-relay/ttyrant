@@ -13,6 +13,8 @@
 #
 # usage: Tools/build-mariadb.sh [directory holding already downloaded sources]
 set -eu
+# Archives carry no build times, so the same sources make the same bytes.
+export ZERO_AR_DATE=1
 
 connector=3.4.12
 connector_sum=212f15c99175e4b167c765576bec69f893809099957f78fca29b4f1b921c09d7
@@ -109,10 +111,19 @@ mkdir -p "$out"
 xcodebuild -create-xcframework -library "$work/universal/libmariadb.a" -headers "$headers" \
     -output "$out/mariadb.xcframework" >/dev/null
 cp "$work/$file" "$out/$file"
-# The LGPL, then the notices of the parts under other terms that are built
-# in: mariadb_dyncol.c (2-clause BSD), and a word on the ed25519 code.
+# The copyright lines of the source this builds from, which the LGPL asks
+# the app to show with its own; then the LGPL; then the notices of the
+# parts under other terms that are built in: mariadb_dyncol.c (2-clause
+# BSD), and a word on the ed25519 code.
 source="$work/arm64/mariadb-connector-c-$connector-src"
 {
+    printf 'MariaDB Connector/C %s\n\n' "$connector"
+    printf 'Copyright notices in its source (libmariadb, include and the plugins):\n\n'
+    (cd "$source" && grep -rhoiE 'copyright \(c\)[^*|]*' libmariadb include plugins) |
+        sed -E 's/[[:space:],;]+$//' | sort -u | sed 's/^/  /'
+    printf '\nIt is free software under the GNU Lesser General Public License, version\n'
+    printf '2.1 or (at your option) any later version, which follows.\n\n'
+    printf -- '----------------------------------------------------------------------\n\n'
     cat "$source/COPYING.LIB"
     printf '\n\n----------------------------------------------------------------------\n'
     printf 'libmariadb/mariadb_dyncol.c is under these terms:\n\n'

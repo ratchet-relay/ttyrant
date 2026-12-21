@@ -12,6 +12,9 @@ enum AboutPanel {
         let license: String
         /// The text's file name in the resource bundle, without `.txt`.
         let resource: String
+        /// Its copyright line, shown with the app's own, for a license that
+        /// asks for that (the LGPL does).
+        var copyright: String? = nil
     }
 
     static let ownLicense = Notice(name: "TTYrant", license: "GPL-3.0", resource: "License-TTYrant")
@@ -21,7 +24,9 @@ enum AboutPanel {
         Notice(name: "SwiftTerm", license: "MIT", resource: "License-SwiftTerm"),
         Notice(name: "Sparkle", license: "MIT", resource: "License-Sparkle"),
         Notice(name: "PostgreSQL (libpq)", license: "PostgreSQL License", resource: "License-PostgreSQL"),
-        Notice(name: "MariaDB Connector/C", license: "LGPL-2.1-or-later", resource: "License-MariaDB-Connector-C"),
+        Notice(
+            name: "MariaDB Connector/C", license: "LGPL-2.1-or-later", resource: "License-MariaDB-Connector-C",
+            copyright: "Copyright © MySQL AB, Monty Program AB, MariaDB Corporation and others; every notice is in its license text"),
         Notice(name: "OpenSSL", license: "Apache License 2.0", resource: "License-OpenSSL"),
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
@@ -110,8 +115,16 @@ struct AboutView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(AboutPanel.thirdParty.enumerated()), id: \.element.id) { index, notice in
                         if index > 0 { Divider().padding(.leading, 12) }
-                        HStack {
-                            Text(notice.name)
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(notice.name)
+                                if let copyright = notice.copyright {
+                                    Text(copyright)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             Spacer(minLength: 12)
                             LicenseLink(title: notice.license, notice: notice)
                         }
