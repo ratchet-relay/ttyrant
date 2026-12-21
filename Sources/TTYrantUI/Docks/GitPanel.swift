@@ -506,11 +506,14 @@ private struct GitCommitBox: View {
 struct PanelHeaderButton: View {
     let symbol: String
     let help: String
+    /// How far the symbol is turned.
+    var angle = Angle.zero
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
+                .rotationEffect(angle)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }

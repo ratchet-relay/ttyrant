@@ -36,6 +36,15 @@ import TTYrantKit
         #expect(line(item) == "Claude finished")
     }
 
+    @Test func sshSaysItsHosts() {
+        var item = WorkspacesPanelModel.Item(id: WorkspaceID(), title: "w")
+        item.hosts = ["prod-db-1"]
+        #expect(line(item) == "ssh prod-db-1")
+        item.programs = ["vim"]
+        item.hosts = ["a", "b", "c", "d"]
+        #expect(line(item) == "running vim · ssh a, b, c +1")
+    }
+
     @Test func withNothingGoingOnItSaysSoTheSameWayEachTime() {
         let item = WorkspacesPanelModel.Item(id: WorkspaceID(), title: "w")
         #expect(Summary.quiet.contains(line(item)))

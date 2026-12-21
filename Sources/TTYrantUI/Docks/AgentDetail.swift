@@ -17,13 +17,39 @@ struct AgentDetailView: View {
 
     private var font: Font { Font(model.font as CTFont) }
 
+    /// Where the agent works and its session, for its name's help.
+    private static func about(_ agent: Agent) -> String {
+        let lines = [
+            agent.directory.map { PathDisplay.abbreviated($0, home: NSHomeDirectory()) },
+            agent.sessionID.map { "Session \($0)" },
+        ]
+        return lines.compactMap { $0 }.joined(separator: "\n")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Agent")
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.ink(0.88))
-                Spacer()
+            HStack(spacing: 6) {
+                if let agent = model.detailed {
+                    ClaudeMark(isDancing: agent.state == .working)
+                        .frame(width: 22, height: 14)
+                    Text(agent.title)
+                        .font(font.weight(.semibold))
+                        .foregroundStyle(Color.ink(0.95))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(Self.about(agent))
+                    PanelHeaderButton(
+                        symbol: model.isPinned ? "pin.fill" : "pin",
+                        help: model.isPinned ? "Unpin: follow the active pane" : "Pin to this agent",
+                        // Tilted while loose, upright once stuck in.
+                        angle: model.isPinned ? .zero : .degrees(45),
+                        action: model.togglePin)
+                } else {
+                    Text("Agent")
+                        .font(font.weight(.semibold))
+                        .foregroundStyle(Color.ink(0.88))
+                }
+                Spacer(minLength: 4)
                 PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onToggleDetail)
             }
             .padding(.leading, 14)
@@ -34,10 +60,15 @@ struct AgentDetailView: View {
                 ScrollView {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         AgentDetailBody(
-                            agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
+                            agent: agent, git: model.store.git[agent.paneID],
+                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] }, now: timeline.date,
                             isDueClear: model.isDueClear(agent),
+                            refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
-                            review: { model.onReview(agent.paneID, $0, $1) }, font: model.font)
+                            review: { model.onReview(agent.paneID, $0, $1) },
+                            markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
+                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
+                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) }, font: model.font)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -57,38 +88,26 @@ struct AgentDetailView: View {
 private struct AgentDetailBody: View {
     let agent: Agent
     let git: AgentGit?
+    /// The pull requests the session has worked on, oldest first.
+    var pulls: [PullRequest] = []
     let now: Date
     let isDueClear: Bool
+    /// Asks GitHub again how the pull requests stand, when it has not lately.
+    var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
+    /// Marks a turn, by its number, reviewed or not.
+    var markReviewed: (Int, Bool) -> Void = { _, _ in }
+    /// Marks every turn that waits for review reviewed.
+    var markAllReviewed: () -> Void = {}
+    /// Removes a turn, by its number.
+    var remove: (Int) -> Void = { _ in }
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                ClaudeMark(isDancing: agent.state == .working)
-                    .frame(width: 26, height: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.title)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Color.ink(0.95))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    HStack(spacing: 4) {
-                        StateDot(state: agent.state, size: 7)
-                        Text(agent.stateLabel)
-                            .foregroundStyle(
-                                agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.state.color)
-                        Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.ink(0.5))
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
             facts
 
             if let denied = agent.denied {
@@ -126,18 +145,67 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
+            if !agent.tasks.isEmpty {
+                block("Running in the background") {
+                    ForEach(agent.tasks) { task in
+                        Text(task.line)
+                            .foregroundStyle(Color.ink(0.85))
+                            .lineLimit(2)
+                            .help(task.kind.map { "\($0): \(task.line)" } ?? task.line)
+                    }
+                }
+            }
+            if !pulls.isEmpty {
+                block("Pull Requests") {
+                    ForEach(pulls, id: \.url) { pull in
+                        HStack(spacing: 6) {
+                            PullRequestLink(pull: pull).fixedSize()
+                            Text(pull.title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .foregroundStyle(Color.ink(0.6))
+                        }
+                    }
+                }
+                // Kept current while it is on screen.
+                .task(id: agent.paneID) {
+                    while !Task.isCancelled {
+                        refreshPulls()
+                        try? await Task.sleep(for: .seconds(60))
+                    }
+                }
+            }
             if !agent.turns.isEmpty {
-                block("Turns") {
+                block("Turns", accessory: {
+                    if agent.toReview > 0 {
+                        Button(action: markAllReviewed) {
+                            Label("Mark All as Reviewed", systemImage: "checkmark")
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
+                                .overlay(Capsule().strokeBorder(TurnCard.reviewColor.opacity(0.6)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(TurnCard.reviewColor)
+                            .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
+                    }
+                }) {
                     VStack(alignment: .leading, spacing: 8) {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                            TurnCard(turn: turn, now: now, font: font, review: { review(turn.id, $0) })
+                            TurnCard(
+                                turn: turn, now: now, font: font, review: { review(turn.id, $0) },
+                                markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) })
                             // The turn below was asked in a session `/clear` ended.
                             if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
                                 SessionDivider()
                             }
                         }
                     }
+                    // Room under the heading's button.
+                    .padding(.top, 4)
                 }
             }
         }
@@ -145,24 +213,49 @@ private struct AgentDetailBody: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
+    /// What the agent is at and where, in a line or two: the pane, the
+    /// status bar and the Git panel tell the rest.
     private var facts: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
-            if let directory = agent.directory {
-                fact("Directory") {
-                    Text(PathDisplay.abbreviated(directory, home: NSHomeDirectory()))
-                        .lineLimit(2)
-                        .truncationMode(.head)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    StateDot(state: agent.state, color: agent.stateColor, size: 7)
+                    Text(agent.stateLabel)
+                        .foregroundStyle(
+                            agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.stateColor)
+                        .help(agent.stateHelp)
+                    Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.ink(0.5))
+                }
+                .fixedSize()
+                if let model = agent.model {
+                    separator
+                    Text(model).lineLimit(1)
+                }
+                if let percent = agent.contextPercent {
+                    separator
+                    Text("\(Int(percent.rounded()))%")
+                        .monospacedDigit()
+                        .fixedSize()
+                        .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.85))
+                        .help("Context used")
+                    if isDueClear { ClearBadge() }
+                }
+                if let mode = agent.permissionMode {
+                    separator
+                    Text(mode).lineLimit(1).help("Permission mode")
                 }
             }
             if let git {
-                fact("Branch") { Text(git.branch).lineLimit(1).truncationMode(.middle) }
-                if let worktree = git.worktree {
-                    fact("Worktree") { Text(worktree).lineLimit(1).truncationMode(.middle) }
-                }
-                fact("Changes") {
+                HStack(spacing: 6) {
+                    Text(git.branch)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(git.worktree.map { "\(git.branch), in worktree \($0)" } ?? git.branch)
+                    separator
                     if git.files == 0 {
-                        Text("None")
+                        Text("No changes").foregroundStyle(Color.ink(0.5)).fixedSize()
                     } else {
                         HStack(spacing: 6) {
                             Text(git.files == 1 ? "1 file" : "\(git.files) files")
@@ -170,60 +263,46 @@ private struct AgentDetailBody: View {
                             Text("-\(git.deleted)").foregroundStyle(Color.hue(red: 0.93, green: 0.45, blue: 0.43))
                         }
                         .monospacedDigit()
+                        .fixedSize()
+                        .help("Uncommitted changes")
                     }
-                }
-                if let progress = git.progress {
-                    fact("Commits") {
-                        HStack(spacing: 6) {
-                            Text("\(progress.commits) past \(progress.base)").lineLimit(1).truncationMode(.middle)
-                            Text("+\(progress.added)").foregroundStyle(Color.hue(red: 0.45, green: 0.78, blue: 0.5))
-                            Text("-\(progress.deleted)").foregroundStyle(Color.hue(red: 0.93, green: 0.45, blue: 0.43))
-                        }
-                        .monospacedDigit()
-                        .help("What the branch has committed that \(progress.base) does not have, as known here")
-                    }
-                }
-                if let pull = git.pull {
-                    fact("Pull Request") { PullRequestLink(pull: pull) }
-                }
-            }
-            if let model = agent.model {
-                fact("Model") { Text(model).lineLimit(1) }
-            }
-            if let percent = agent.contextPercent {
-                fact("Context") {
-                    HStack(spacing: 6) {
-                        Text("\(Int(percent.rounded()))% used")
+                    if let progress = git.progress, progress.commits > 0 {
+                        separator
+                        Text(progress.commits == 1 ? "1 commit" : "\(progress.commits) commits")
                             .monospacedDigit()
-                            .foregroundStyle(isDueClear ? Agent.warningColor : Color.ink(0.85))
-                        if isDueClear { ClearBadge() }
+                            .fixedSize()
+                            .help("Past \(progress.base), as known here: +\(progress.added) -\(progress.deleted)")
+                    }
+                    if let pull = git.pull {
+                        separator
+                        PullRequestLink(pull: pull).fixedSize()
                     }
                 }
-            }
-            if let mode = agent.permissionMode {
-                fact("Permissions") { Text(mode) }
-            }
-            if let session = agent.sessionID {
-                fact("Session") { Text(session).lineLimit(1).truncationMode(.middle) }
             }
         }
         .foregroundStyle(Color.ink(0.85))
     }
 
-    private func fact(_ name: String, @ViewBuilder _ value: () -> some View) -> some View {
-        GridRow {
-            Text(name)
-                .foregroundStyle(Color.ink(0.5))
-                .gridColumnAlignment(.leading)
-            value()
-        }
+    private var separator: some View {
+        Text("·").foregroundStyle(Color.ink(0.35))
     }
 
     private func block(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        block(title, accessory: { EmptyView() }, content)
+    }
+
+    /// A block with something beside its title, such as a button.
+    private func block(
+        _ title: String, @ViewBuilder accessory: () -> some View, @ViewBuilder _ content: () -> some View
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.ink(0.45))
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.ink(0.45))
+                Spacer(minLength: 0)
+                accessory().textSelection(.disabled)
+            }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -37,6 +37,13 @@ public struct AgentEvent: Equatable, Sendable {
     /// Names a `PermissionRequest` whose hook waits for an answer. The
     /// listener gives it; Claude's JSON has nothing of the kind.
     public var requestID: String?
+    /// The background work still running, as `Stop` and `SubagentStop` list
+    /// it; nil when the event has no list.
+    public var backgroundTasks: [Agent.BackgroundTask]?
+    /// Background work a tool call started, on `PostToolUse`.
+    public var startedTask: Agent.BackgroundTask?
+    /// The pull requests a `gh pr create` printed, on `PostToolUse`.
+    public var pullRequestURLs: [String] = []
 
     public init(paneID: String, name: String) {
         self.paneID = paneID
@@ -84,7 +91,35 @@ public struct AgentEvent: Equatable, Sendable {
             contextWindow = (window["context_window_size"] as? NSNumber)?.intValue
         }
         contextTokens = (json["context_tokens"] as? NSNumber)?.intValue
+        if let tasks = json["background_tasks"] as? [[String: Any]] {
+            backgroundTasks = tasks.compactMap { task in
+                guard let id = task["id"] as? String, !id.isEmpty else { return nil }
+                // Only what still runs counts; a list may name finished work.
+                if let status = task["status"] as? String, Self.finishedStatuses.contains(status) { return nil }
+                return Agent.BackgroundTask(id: id, kind: task["type"] as? String, description: task["description"] as? String)
+            }
+        }
+        if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
+            let description = (json["tool_input"] as? [String: Any])?["description"] as? String
+            // Only what it opened: other commands print pull requests it
+            // merely looked at.
+            if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,
+                command.contains("gh pr create"), let output = response["stdout"] as? String
+            {
+                pullRequestURLs = PullRequest.urls(in: output)
+            }
+            if let id = response["backgroundTaskId"] as? String {
+                startedTask = Agent.BackgroundTask(id: id, kind: "shell", description: description)
+            } else if let id = response["taskId"] as? String {
+                startedTask = Agent.BackgroundTask(id: id, kind: "monitor", description: description)
+            } else if let id = response["agentId"] as? String, response["status"] as? String == "async_launched" {
+                startedTask = Agent.BackgroundTask(id: id, kind: "subagent", description: description)
+            }
+        }
     }
+
+    /// The statuses of background work that no longer runs.
+    private static let finishedStatuses: Set<String> = ["completed", "failed", "killed", "stopped"]
 
     /// One line out of a tool's input.
     private static func detail(_ input: [String: Any]) -> String? {
@@ -158,6 +193,57 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var since: Date
     }
 
+    /// Work Claude runs in the background: a shell command, a Monitor or a
+    /// subagent. Claude takes a turn of its own when it finishes.
+    public struct BackgroundTask: Equatable, Identifiable, Sendable {
+        public let id: String
+        /// `shell`, `monitor` or `subagent`.
+        public var kind: String?
+        public var description: String?
+
+        public init(id: String, kind: String?, description: String?) {
+            self.id = id
+            self.kind = kind
+            self.description = description
+        }
+
+        /// What it is, for a line.
+        public var line: String {
+            if let description, !description.isEmpty { return description }
+            switch kind {
+            case "shell": return "Background command"
+            case "monitor": return "Monitor"
+            case "subagent": return "Background agent"
+            default: return "Background task"
+            }
+        }
+    }
+
+    /// What Claude is told when background work ends: the prompt of the
+    /// turn it then takes. One prompt can carry several.
+    public struct TaskNotification: Equatable, Sendable {
+        public var taskID: String
+        public var status: String?
+        /// Claude's one line on it, such as `Background command "…" completed (exit code 0)`.
+        public var summary: String?
+
+        /// Every notification in a prompt; empty when it is not one.
+        public static func all(in prompt: String) -> [TaskNotification] {
+            guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<task-notification>") else { return [] }
+            return prompt.components(separatedBy: "<task-notification>").dropFirst().compactMap { block in
+                guard let id = field("task-id", in: block), !id.isEmpty else { return nil }
+                return TaskNotification(taskID: id, status: field("status", in: block), summary: field("summary", in: block))
+            }
+        }
+
+        private static func field(_ name: String, in block: String) -> String? {
+            guard let open = block.range(of: "<\(name)>"),
+                let close = block.range(of: "</\(name)>", range: open.upperBound..<block.endIndex)
+            else { return nil }
+            return block[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     /// How many tool calls are kept.
     public static let toolHistory = 40
 
@@ -191,6 +277,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// prompt, what Claude did for it, and what it changed. Kept across a
     /// `/clear`, so earlier work can still be looked over.
     public var turns: [Turn] = []
+    /// How many of its turns wait for review.
+    public var toReview: Int { turns.count(where: \.needsReview) }
     private var turnCount = 0
     /// Each session's transcript, by session id: a saved session's turns are
     /// kept for as long as Claude keeps its transcript.
@@ -201,6 +289,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var roots: [String] = []
     /// How many repositories an agent remembers.
     public static let rootHistory = 8
+    /// The URLs of the pull requests the session has worked on, oldest
+    /// first: one it opened, or one of a branch its turns worked in. A
+    /// `/clear` starts the list over, as does a new or resumed session; a
+    /// compaction keeps it.
+    public var pullRequests: [String] = []
 
     /// One prompt and the work Claude did for it.
     public struct Turn: Codable, Equatable, Identifiable, Sendable {
@@ -339,6 +432,19 @@ public struct Agent: Equatable, Identifiable, Sendable {
         var started: Date
     }
 
+    mutating func note(pullRequests urls: [String]) {
+        for url in urls where !pullRequests.contains(url) { pullRequests.append(url) }
+    }
+
+    /// The working trees the current session's turns worked in.
+    public var sessionRoots: [String] {
+        var found: [String] = []
+        for turn in turns where turn.sessionID == sessionID {
+            for root in turn.touched.sorted() where !found.contains(root) { found.append(root) }
+        }
+        return found
+    }
+
     mutating func end(turn end: Turn.End, message: String?, at date: Date) {
         guard let last = turns.indices.last, turns[last].ended == nil else { return }
         turns[last].ended = date
@@ -349,6 +455,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// Its latest tool calls, the newest last.
     public var recentTools: [ToolCall] = []
     public var subagents: [Subagent] = []
+    /// The background work still running. A turn that ends with some is not
+    /// waiting on the user: Claude goes on by itself when the work is done.
+    public var tasks: [BackgroundTask] = []
+
+    /// Its turn is over, and it waits on its background work, not on the user.
+    public var isWaitingOnTasks: Bool { state == .done && !tasks.isEmpty }
     /// The permission requests that can still be answered from outside the pane.
     public var approvals: [Approval] = []
     /// What Claude asks the user to choose, while it waits for the answer in
@@ -524,6 +636,12 @@ public struct AgentRoster: Equatable, Sendable {
         agents[index].contextPercent = usage.percent(ofWindow: window)
     }
 
+    /// The session has worked on these pull requests.
+    public mutating func note(pullRequests urls: [String], paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[agent].note(pullRequests: urls)
+    }
+
     /// The turn has been seen working in a working tree.
     public mutating func touch(root: String, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
@@ -560,6 +678,25 @@ public struct AgentRoster: Equatable, Sendable {
             let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
         else { return }
         agents[agent].turns[index].reviewed = reviewed
+    }
+
+    /// The user has looked over every turn of an agent's that waits for review.
+    public mutating func markAllReviewed(paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        for index in agents[agent].turns.indices where agents[agent].turns[index].needsReview {
+            agents[agent].turns[index].reviewed = true
+        }
+    }
+
+    /// Drops a turn the user no longer wants. A running turn stays: the
+    /// hooks are still writing to it. Gives the turn removed, if any.
+    @discardableResult
+    public mutating func remove(turn: Int, paneID: String) -> Agent.Turn? {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
+            !agents[agent].turns[index].isRunning
+        else { return nil }
+        return agents[agent].turns.remove(at: index)
     }
 
     /// The app has looked for the repositories a turn began in.
@@ -610,7 +747,11 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func apply(_ event: AgentEvent, at date: Date = Date()) {
         if event.name == "SessionEnd" {
             // `/clear` ends one session and starts the next; the agent stays.
-            if event.reason != "clear" { remove(paneID: event.paneID) }
+            if event.reason != "clear" {
+                remove(paneID: event.paneID)
+            } else if let index = agents.firstIndex(where: { $0.paneID == event.paneID }) {
+                agents[index].tasks = []
+            }
             return
         }
         let index: Int
@@ -643,7 +784,8 @@ public struct AgentRoster: Equatable, Sendable {
             if agent.state != state {
                 agent.state = state
                 agent.since = date
-                agent.needsAttention = state == .done || state == .blocked
+                // A turn that left work running is not done with the user's part.
+                agent.needsAttention = (state == .done && agent.tasks.isEmpty) || state == .blocked
             }
         }
 
@@ -656,6 +798,8 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
                 agent.sessionName = nil
             }
+            // A resumed session's turns come back, and with them its branches.
+            if ["startup", "clear", "resume"].contains(event.reason) { agent.pullRequests = [] }
             if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
@@ -673,8 +817,18 @@ public struct AgentRoster: Equatable, Sendable {
             agent.toolDetail = nil
             enter(.idle)
         case "UserPromptSubmit":
-            agent.prompt = event.prompt ?? agent.prompt
-            agent.begin(turn: event.prompt ?? "", at: date)
+            let notifications = Agent.TaskNotification.all(in: event.prompt ?? "")
+            if notifications.isEmpty {
+                agent.prompt = event.prompt ?? agent.prompt
+                agent.begin(turn: event.prompt ?? "", at: date)
+            } else {
+                // Background work ended and Claude takes a turn over it: the
+                // user asked nothing.
+                let ended = Set(notifications.map(\.taskID))
+                agent.tasks.removeAll { ended.contains($0.id) }
+                let label = notifications.map { $0.summary ?? "Background task \($0.status ?? "ended")" }
+                agent.begin(turn: label.joined(separator: "\n"), at: date)
+            }
             agent.denied = nil
             agent.approvals = []
             agent.question = nil
@@ -688,6 +842,7 @@ public struct AgentRoster: Equatable, Sendable {
             }
         case "SubagentStop":
             agent.subagents.removeAll { $0.id == event.subagentID }
+            if let tasks = event.backgroundTasks { agent.tasks = tasks }
         case "PreToolUse":
             agent.note(tool: event, at: date)
             // A subagent's tools do not replace what the session is doing.
@@ -703,6 +858,11 @@ public struct AgentRoster: Equatable, Sendable {
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil
+                agent.note(pullRequests: event.pullRequestURLs)
+                // A subagent's own background work is its own to wait on.
+                if let task = event.startedTask, !agent.tasks.contains(where: { $0.id == task.id }) {
+                    agent.tasks.append(task)
+                }
             }
             if event.toolName == Agent.questionTool || event.toolName == Agent.planTool {
                 agent.question = nil
@@ -733,12 +893,17 @@ public struct AgentRoster: Equatable, Sendable {
         case "Notification":
             switch event.notificationType {
             case "permission_prompt": enter(.blocked)
-            case "idle_prompt": if agent.state != .blocked { enter(.done) }
+            // It comes a minute after a turn ends, even one that left
+            // background work running: that work is still not the user's turn.
+            case "idle_prompt": if agent.state != .blocked, agent.tasks.isEmpty { enter(.done) }
             default: break
             }
         case "Stop", "StopFailure", "Interrupt":
             // A subagent stopping is not the session stopping.
             guard event.subagentID == nil else { break }
+            // `Stop` says what still runs; `Interrupt` says nothing, and Esc
+            // does not stop background work.
+            if event.name == "Stop" { agent.tasks = event.backgroundTasks ?? [] }
             agent.approvals = []
             agent.question = nil
             agent.reviewsPlan = false

@@ -47,6 +47,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
     var isBusy: Bool { hasForegroundJob }
     var busyWith: String? { process?.foregroundJobName }
+    /// The host the shell's `ssh` connects to, when its arguments name one.
+    var sshHost: String? { process?.foregroundSSHHost }
     var savedKind: String? { nil }
     var savedSettings: [String: String]? { nil }
     func viewDidAttach() { engine.viewDidAttach() }

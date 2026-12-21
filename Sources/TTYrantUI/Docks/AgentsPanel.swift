@@ -16,16 +16,30 @@ final class AgentsPanelModel {
     var clearPercent = Appearance.defaultAgentClearPercent
     /// How many lines of what an agent is doing its row shows.
     var activityLines = Appearance.defaultAgentActivityLines
+    /// Whether a row says how many of its turns are left to review.
+    var showsReviewCount = true
     /// The agent clicked last: the one the detail shows when the active
     /// pane has none.
     var selectedPane: String?
+    /// The agent the detail stays on, whichever pane is active, until it
+    /// is unpinned.
+    private(set) var pinnedPane: String?
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
     /// The agent the detail is about.
     var detailed: Agent? {
         let roster = store.roster
-        return activePane.flatMap { roster[$0] } ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+        return pinnedPane.flatMap { roster[$0] } ?? activePane.flatMap { roster[$0] }
+            ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+    }
+
+    /// Whether the detail is pinned to an agent that is still there.
+    var isPinned: Bool { pinnedPane.flatMap { store.roster[$0] } != nil }
+
+    /// Pins the detail to the agent it shows, or unpins it.
+    func togglePin() {
+        pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
     func isDueClear(_ agent: Agent) -> Bool {
@@ -100,12 +114,14 @@ struct AgentsPanelView: View {
                                 AgentRow(
                                     agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                                     isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
-                                    activityLines: model.activityLines, textFont: model.font,
+                                    activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
+                                    textFont: model.font,
                                     select: {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
                                     },
-                                    answer: { model.store.answer(approval: $0, allow: $1) })
+                                    answer: { model.store.answer(approval: $0, allow: $1) },
+                                    markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
                             }
                         }
                         .font(font)
@@ -122,8 +138,26 @@ struct AgentsPanelView: View {
 extension Agent {
     /// The state as the user reads it: a question is not a permission.
     var stateLabel: String {
+        if isWaitingOnTasks { return tasks.count == 1 ? "Waiting on 1 task" : "Waiting on \(tasks.count) tasks" }
         guard state == .blocked, question != nil, approvals.isEmpty else { return state.label }
         return reviewsPlan ? "Plan ready for review" : "Has a question"
+    }
+
+    /// The color of its state; a turn that waits on background work has its own.
+    @MainActor var stateColor: Color { isWaitingOnTasks ? Agent.tasksColor : state.color }
+
+    /// The color its state's label is written in: a quiet one while it works.
+    @MainActor var stateTextColor: Color {
+        state == .idle || state == .working ? Color.ink(0.6) : stateColor
+    }
+
+    /// The color of a turn that waits on its background work.
+    @MainActor static var tasksColor: Color { Color.hue(red: 0.66, green: 0.55, blue: 0.95) }
+
+    /// What hovering the state shows: the background work it waits on.
+    var stateHelp: String {
+        guard isWaitingOnTasks else { return "" }
+        return tasks.map(\.line).joined(separator: "\n")
     }
 }
 
@@ -133,7 +167,7 @@ extension Agent.State {
         case .idle: "Idle"
         case .working: "Working"
         case .blocked: "Needs permission"
-        case .done: "Your turn"
+        case .done: "Ready"
         }
     }
 
@@ -151,6 +185,7 @@ extension Agent.State {
 /// and out, unless motion is to be kept down: then it is steady.
 struct StateDot: View {
     let state: Agent.State
+    var color: Color?
     let size: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -165,7 +200,7 @@ struct StateDot: View {
         }
     }
 
-    private var dot: some View { Circle().fill(state.color).frame(width: size, height: size) }
+    private var dot: some View { Circle().fill(color ?? state.color).frame(width: size, height: size) }
 }
 
 extension Agent {
@@ -281,16 +316,19 @@ private struct AgentRow: View {
     let isDueClear: Bool
     /// The lines kept for what it is doing.
     let activityLines: Int
+    /// Whether it says how many of its turns are left to review.
+    var showsReviewCount = true
     /// The panel's font, which Claude's Markdown is set in.
     var textFont = NSFont.systemFont(ofSize: 13)
     let select: () -> Void
     var answer: (String, Bool) -> Void = { _, _ in }
+    var markAllReviewed: () -> Void = {}
     @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                StateDot(state: agent.state, size: 8)
+                StateDot(state: agent.state, color: agent.stateColor, size: 8)
                 Text(agent.title)
                     .fontWeight(.medium)
                     .lineLimit(1)
@@ -315,12 +353,13 @@ private struct AgentRow: View {
             }
             HStack(spacing: 4) {
                 Text(agent.stateLabel)
-                    .foregroundStyle(agent.state == .idle || agent.state == .working ? Color.ink(0.6) : agent.state.color)
+                    .foregroundStyle(agent.stateTextColor)
+                    .help(agent.stateHelp)
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
                     .foregroundStyle(Color.ink(0.5))
-                let toReview = agent.turns.filter(\.needsReview).count
-                if toReview > 0 {
+                let toReview = agent.toReview
+                if showsReviewCount, toReview > 0 {
                     Spacer(minLength: 4)
                     Text("\(toReview) to review")
                         .monospacedDigit()
@@ -383,6 +422,11 @@ private struct AgentRow: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
+        .contextMenu {
+            if agent.toReview > 0 {
+                Button("Mark All as Reviewed", action: markAllReviewed)
+            }
+        }
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
     }
 }

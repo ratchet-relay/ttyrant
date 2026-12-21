@@ -49,6 +49,14 @@ final class AgentStore {
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var sweeping: Task<Void, Never>?
+    /// The turns the user removed this run. By session and start, not by
+    /// number: a new Claude in the pane numbers its turns from one again.
+    private(set) var removedTurns: Set<RemovedTurn> = []
+    struct RemovedTurn: Hashable {
+        var pane: String
+        var session: String?
+        var started: Date
+    }
 
     /// `defaults` remembers each model's context window, and `archive` is
     /// where turns are saved; neither in tests unless given.
@@ -61,6 +69,11 @@ final class AgentStore {
     private(set) var git: [String: AgentGit] = [:]
     @ObservationIgnored private var gitAsked: [String: Date] = [:]
     @ObservationIgnored private var pullAsked: [String: Date] = [:]
+    /// How the pull requests the sessions worked on stand, by URL, as
+    /// GitHub last said.
+    private(set) var pulls: [String: PullRequest] = [:]
+    @ObservationIgnored private var pullsAsked: [String: Date] = [:]
+    @ObservationIgnored private var pullsLoading: Set<String> = []
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
     /// Each pane's git snapshots, one after another, so a turn's end is never
@@ -127,6 +140,7 @@ final class AgentStore {
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
         loadGit(pane: event.paneID, now: ends, at: date)
+        loadPulls(pane: event.paneID, now: ends || !event.pullRequestURLs.isEmpty, at: date)
         snapshot(after: event, at: date)
     }
 
@@ -393,6 +407,47 @@ final class AgentStore {
         }
     }
 
+    /// Finds the pull requests of the branches the session's turns worked
+    /// in, and asks GitHub how each of the session's stands. Over the
+    /// network, so when a turn ends or one is opened, and otherwise once a
+    /// minute at most.
+    func loadPulls(pane: String, now: Bool, at date: Date = Date()) {
+        guard let agent = roster[pane] else { return }
+        if !now, let asked = pullsAsked[pane], date.timeIntervalSince(asked) < 60 { return }
+        guard !pullsLoading.contains(pane) else { return }
+        pullsAsked[pane] = date
+        pullsLoading.insert(pane)
+        let roots = agent.sessionRoots
+        let known = agent.pullRequests
+        let session = agent.sessionID
+        Task.detached(priority: .utility) { [weak self] in
+            var found: [PullRequest] = []
+            for root in roots where FileManager.default.fileExists(atPath: root) {
+                guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
+                let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                // The default branch has no pull request of its own.
+                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)",
+                    let pull = PullRequest.find(branch: branch, in: root)
+                else { continue }
+                found.append(pull)
+            }
+            for url in known where !found.contains(where: { $0.url == url }) {
+                if let pull = PullRequest.find(url: url) { found.append(pull) }
+            }
+            await self?.loadedPulls(pane, session: session, found)
+        }
+    }
+
+    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest]) {
+        pullsLoading.remove(pane)
+        // A `/clear` since starts the list over without these.
+        guard let agent = roster[pane], agent.sessionID == session else { return }
+        change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
+        for pull in found where pulls[pull.url] != pull { pulls[pull.url] = pull }
+        let listed = Set(roster.agents.flatMap(\.pullRequests))
+        for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
+    }
+
     private func loadedGit(_ pane: String, _ loaded: AgentGit?) {
         gitLoading.remove(pane)
         guard roster[pane] != nil else { return }
@@ -417,6 +472,12 @@ final class AgentStore {
     /// The user has looked a turn over, or takes that back.
     func mark(turn: Int, reviewed: Bool, paneID: String) {
         change { $0.mark(turn: turn, reviewed: reviewed, paneID: paneID) }
+    }
+
+    /// The user has looked over every turn of an agent's that waits for review.
+    func markAllReviewed(paneID: String) {
+        guard roster[paneID]?.toReview ?? 0 > 0 else { return }
+        change { $0.markAllReviewed(paneID: paneID) }
     }
 
     /// The user is looking at a pane.
@@ -447,6 +508,9 @@ final class AgentStore {
             git[pane] = nil
             gitAsked[pane] = nil
             pullAsked[pane] = nil
+        }
+        for pane in pullsAsked.keys where changed[pane] == nil {
+            pullsAsked[pane] = nil
         }
         for pane in snapshots.keys where changed[pane] == nil {
             snapshots[pane] = nil
@@ -539,9 +603,28 @@ final class AgentStore {
         guard let archive else { return }
         Self.archiveQueue.async {
             guard var saved = TurnArchive.load(sessionID: session, from: archive),
-                let index = saved.turns.firstIndex(where: { $0.started == started })
+                let index = saved.index(ofTurnStarted: started)
             else { return }
             saved.turns[index].reviewed = reviewed
+            try? saved.save(in: archive)
+        }
+    }
+
+    /// Removes a turn from its agent and from where it is saved. A review
+    /// tab open on it closes, as it watches `removedTurns`.
+    func remove(turn id: Int, paneID: String) {
+        var removed: Agent.Turn?
+        change { removed = $0.remove(turn: id, paneID: paneID) }
+        guard let removed else { return }
+        removedTurns.insert(RemovedTurn(pane: paneID, session: removed.sessionID, started: removed.started))
+        // The save that follows rewrites the session without it, but none
+        // follows for a session left with no turns: its file goes here.
+        guard let archive, let session = removed.sessionID else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: removed.started)
+            else { return }
+            saved.turns.remove(at: index)
             try? saved.save(in: archive)
         }
     }

@@ -15,7 +15,7 @@ import Testing
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
-        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        try #require(await git(["init", "--quiet"], in: repo.path) != nil)
         try "one\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
 
         let store = AgentStore()
@@ -69,5 +69,30 @@ import Testing
         #expect(again.files.map(\.file.path) == ["a.txt", "b.txt"])
         try await wait { again.diffs.count == 2 }
         #expect(again.diffs[a] == model.diffs[a])
+    }
+
+    @Test func removingTheTurnClosesItsReviewButTheAgentLeavingDoesNot() async throws {
+        let store = AgentStore()
+        for name in ["UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"] {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.prompt = name == "UserPromptSubmit" ? "go" : nil
+            store.apply(event)
+        }
+        let turns = try #require(store.roster["p"]?.turns)
+        var closed: Set<Int> = []
+        let models = turns.map { turn in
+            let model = ReviewModel(agentPane: "p", turn: turn, agentTitle: "repo", store: store)
+            model.onRemoved = { closed.insert(turn.id) }
+            return model
+        }
+
+        store.remove(turn: turns[0].id, paneID: "p")
+        try await wait { !closed.isEmpty }
+        #expect(closed == [turns[0].id])
+
+        store.keep(only: [])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(closed == [turns[0].id])
+        _ = models
     }
 }
