@@ -344,6 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.setFrameTopLeftPoint(topLeft)
         } else if let anchor = NSApp.keyWindow {
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
+        } else if let screen = window.screen ?? NSScreen.main {
+            // The first window, with nothing to go by: all the screen has.
+            window.setFrame(screen.visibleFrame, display: false)
         } else {
             window.center()
         }

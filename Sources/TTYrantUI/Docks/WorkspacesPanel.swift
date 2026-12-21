@@ -26,9 +26,8 @@ final class WorkspacesPanelModel {
         var symbol: String?
         var isCollapsed = false
         var tabs: [TabRow] = []
-        /// Where most of its tabs work: the directory's name, with the
-        /// branch when it is a git working tree.
-        var place: String?
+        /// The programs its shells run, by name, each once.
+        var programs: [String] = []
         var working = 0
         var blocked = 0
         var done = 0
@@ -96,7 +95,6 @@ final class WorkspacesPanelModel {
         ("leaf.fill", "Leaf"), ("flame.fill", "Flame"), ("star.fill", "Star"), ("book.fill", "Book"),
         ("cloud.fill", "Cloud"), ("cpu.fill", "Chip"), ("lock.fill", "Lock"), ("chart.bar.fill", "Chart"),
     ]
-    static let defaultSymbol = "square.stack.fill"
 }
 
 /// What is being dragged inside the panel, and where the pointer is.
@@ -137,7 +135,8 @@ private struct SectionFramesKey: PreferenceKey {
 }
 
 /// The list of a window's workspaces, each with its tabs under it. A click
-/// shows a workspace or a tab, a double click renames a workspace, and a
+/// shows a workspace or a tab, a click on the workspace shown folds or
+/// unfolds its tabs, a double click renames a workspace, and a
 /// drag moves a workspace in the list or a tab to another workspace.
 struct WorkspacesPanelView: View {
     let model: WorkspacesPanelModel
@@ -261,10 +260,13 @@ private struct WorkspaceSection: View {
     }
 }
 
-/// The tile beside a workspace's title: its symbol on its color.
+/// The tile beside a workspace's title: its symbol on its color, or, with
+/// no symbol chosen, its mark: the number of a "Workspace N", else the
+/// title's first letter.
 struct WorkspaceTile: View {
     let color: WorkspaceColor?
     let symbol: String?
+    var title = ""
     var size: CGFloat = 24
 
     var body: some View {
@@ -272,10 +274,23 @@ struct WorkspaceTile: View {
             .fill(color.map { Color(nsColor: $0.nsColor).gradient } ?? Color.ink(0.32).gradient)
             .frame(width: size, height: size)
             .overlay {
-                Image(systemName: symbol ?? WorkspacesPanelModel.defaultSymbol)
-                    .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: size * 0.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                } else {
+                    Text(Self.mark(of: title))
+                        .font(.system(size: size * 0.52, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.6)
+                }
             }
+    }
+
+    nonisolated static func mark(of title: String) -> String {
+        let words = title.split(separator: " ")
+        if words.count == 2, words[0] == "Workspace", let number = Int(words[1]) { return String(number) }
+        return title.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
     }
 }
 
@@ -284,9 +299,50 @@ private struct WorkspaceHeader: View {
     let item: WorkspacesPanelModel.Item
     @State private var isHovered = false
     @State private var draft = ""
+    /// When a click last folded or unfolded the tabs.
+    @State private var foldedAt: Date?
+    @State private var pendingFold: Task<Void, Never>?
     @FocusState private var fieldHasFocus: Bool
 
     private var isSelected: Bool { model.selected == item.id }
+
+    /// A click shows the workspace, at once; on the one shown it folds or
+    /// unfolds its tabs after a short wait, so that the first click of a
+    /// double click, which renames it, does not fold them. A slow double
+    /// click, past the wait, takes back the fold.
+    private func click() {
+        guard !isEditing else { return }
+        if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+            if pendingFold != nil {
+                pendingFold?.cancel()
+                pendingFold = nil
+            } else if let foldedAt, Date().timeIntervalSince(foldedAt) <= NSEvent.doubleClickInterval {
+                model.onSetCollapsed(item.id, !item.isCollapsed)
+            }
+            foldedAt = nil
+            model.editing = item.id
+            return
+        }
+        guard isSelected, !item.tabs.isEmpty else {
+            foldedAt = nil
+            model.onSelect(item.id)
+            return
+        }
+        pendingFold?.cancel()
+        let id = item.id
+        let collapsed = item.isCollapsed
+        pendingFold = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(min(Self.foldWait, NSEvent.doubleClickInterval)))
+            guard !Task.isCancelled else { return }
+            pendingFold = nil
+            model.onSetCollapsed(id, !collapsed)
+            foldedAt = Date()
+        }
+    }
+
+    /// How long a click on the shown workspace waits for a second one.
+    private static let foldWait: TimeInterval = 0.25
+
     private var isEditing: Bool { model.editing == item.id }
     private var tint: Color { item.color.map { Color(nsColor: $0.nsColor) } ?? .accentColor }
 
@@ -306,7 +362,7 @@ private struct WorkspaceHeader: View {
             .opacity(item.tabs.isEmpty ? 0 : 1)
             .help(item.isCollapsed ? "Show Tabs" : "Hide Tabs")
 
-            WorkspaceTile(color: item.color, symbol: item.symbol)
+            WorkspaceTile(color: item.color, symbol: item.symbol, title: item.title)
 
             VStack(alignment: .leading, spacing: 1) {
                 if isEditing {
@@ -355,13 +411,12 @@ private struct WorkspaceHeader: View {
             RoundedRectangle(cornerRadius: 7)
                 .fill(
                     isSelected
-                        ? tint.opacity(0.3)
+                        ? tint.opacity(0.14)
                         : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture { if !isEditing { model.onSelect(item.id) } }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { model.editing = item.id })
+        .onTapGesture { click() }
         .gesture(moving, including: isEditing ? .subviews : .all)
         .contextMenu { WorkspaceMenu(model: model, item: item) }
         .accessibilityElement(children: .combine)
@@ -386,49 +441,57 @@ private struct WorkspaceHeader: View {
 
 /// The line under a workspace's title: how many tabs, where they work and
 /// what its agents are doing.
-private struct Summary: View {
+/// What goes on in a workspace, under its title: Claude asking, working or
+/// done, and the programs its shells run. With nothing going on, it says so.
+struct Summary: View {
     let model: WorkspacesPanelModel
     let item: WorkspacesPanelModel.Item
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(words)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            AgentCount(count: item.working, symbol: "circle.dotted", color: .accentColor, help: "working")
-            AgentCount(
-                count: item.blocked, symbol: "hand.raised.fill", color: Color(nsColor: Attention.blocked.color),
-                help: "asking you")
-            AgentCount(
-                count: item.done, symbol: "checkmark.circle.fill", color: Color(nsColor: Attention.unread.color),
-                help: "done")
-        }
-        .font(.system(size: max(model.font.pointSize - 2, 9)))
-        .foregroundStyle(Color.ink(0.5))
+        Text(Self.activity(of: item))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .font(.system(size: max(model.font.pointSize - 2, 9)))
+            .foregroundStyle(Color.ink(0.5))
     }
 
-    /// The tabs are counted only while folded away; listed, they count themselves.
-    private var words: String {
-        let tabs = item.tabs.count == 1 ? "1 tab" : "\(item.tabs.count) tabs"
-        guard item.isCollapsed || item.place == nil else { return item.place! }
-        return [tabs, item.place].compactMap { $0 }.joined(separator: " · ")
-    }
-}
+    static let quiet = [
+        "Nothing happening here", "All quiet", "Crickets", "Taking a breather", "Idle hands", "Quiet as a mouse",
+        "Tumbleweeds", "Waiting for orders",
+    ]
 
-private struct AgentCount: View {
-    let count: Int
-    let symbol: String
-    let color: Color
-    let help: String
-
-    var body: some View {
-        if count > 0 {
-            HStack(spacing: 2) {
-                Image(systemName: symbol).foregroundStyle(color)
-                Text("\(count)").monospacedDigit()
-            }
-            .help(count == 1 ? "1 agent \(help)" : "\(count) agents \(help)")
+    /// The workspace's activity, the most pressing first, each in the color
+    /// its tab's badge has.
+    static func activity(of item: WorkspacesPanelModel.Item) -> AttributedString {
+        func claude(_ count: Int, _ one: String, _ many: String) -> String {
+            count == 1 ? "Claude \(one)" : "\(count) Claudes \(many)"
         }
+        var parts: [(String, Color?)] = []
+        if item.blocked > 0 {
+            parts.append((claude(item.blocked, "needs you", "need you"), Color(nsColor: Attention.blocked.color)))
+        }
+        if item.working > 0 { parts.append((claude(item.working, "working", "working"), .accentColor)) }
+        if item.done > 0 {
+            parts.append((claude(item.done, "finished", "finished"), Color(nsColor: Attention.unread.color)))
+        }
+        if !item.programs.isEmpty {
+            let shown = item.programs.prefix(3).joined(separator: ", ")
+            let more = item.programs.count > 3 ? " +\(item.programs.count - 3)" : ""
+            parts.append(("running \(shown)\(more)", nil))
+        }
+        guard !parts.isEmpty else {
+            // One line per workspace, the same each time.
+            let seed = item.id.rawValue.uuidString.utf8.reduce(0) { $0 &+ Int($1) }
+            return AttributedString(quiet[seed % quiet.count])
+        }
+        var line = AttributedString()
+        for (index, (text, color)) in parts.enumerated() {
+            if index > 0 { line += AttributedString(" · ") }
+            var part = AttributedString(text)
+            if let color { part.foregroundColor = color }
+            line += part
+        }
+        return line
     }
 }
 
@@ -451,7 +514,7 @@ private struct WorkspaceMenu: View {
             "Icon",
             selection: Binding(get: { item.symbol }, set: { model.onSetSymbol(item.id, $0) })
         ) {
-            Label("Stack", systemImage: WorkspacesPanelModel.defaultSymbol).tag(String?.none)
+            Label("Letter", systemImage: "textformat.characters").tag(String?.none)
             ForEach(WorkspacesPanelModel.symbols, id: \.name) { symbol in
                 Label(symbol.title, systemImage: symbol.name).tag(Optional(symbol.name))
             }
@@ -469,6 +532,7 @@ private struct TabRowView: View {
 
     /// The tab on show in the window.
     private var isShown: Bool { tab.isSelected && model.selected == workspace.id }
+    private var tint: Color { workspace.color.map { Color(nsColor: $0.nsColor) } ?? .accentColor }
     private var isBeingMoved: Bool {
         if case .tab(tab.id, _, _) = model.drag?.subject { return true }
         return false
@@ -483,7 +547,8 @@ private struct TabRowView: View {
             }
             Text(tab.title)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                // A path's end says most.
+                .truncationMode(tab.kind == .terminal ? .head : .tail)
             Spacer(minLength: 2)
             if let dot = tab.attention?.color ?? tab.command?.color {
                 Circle()
@@ -492,14 +557,22 @@ private struct TabRowView: View {
             }
         }
         .font(.system(size: max(model.font.pointSize - 1, 9)))
-        .foregroundStyle(Color.ink(isShown ? 0.92 : 0.66))
-        .padding(.leading, 40)
-        .padding(.trailing, 8)
-        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .fontWeight(isShown ? .medium : .regular)
+        .foregroundStyle(Color.ink(isShown ? 0.95 : 0.66))
+        .padding(.horizontal, 7)
+        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+        // The tab on show is a pill in its workspace's color, set in from
+        // the edge so it reads as under the workspace, not beside it.
         .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(nsColor: isShown || isHovered ? ChromeColors.shared.tab : .clear))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isShown ? tint.opacity(0.28) : Color.ink(1, opacity: isHovered ? 0.06 : 0))
         )
+        .padding(.leading, 18)
+        .padding(.trailing, 2)
+        // The line that ties a workspace's tabs to it, under its arrow.
+        .background(alignment: .leading) {
+            Rectangle().fill(Color.ink(1, opacity: 0.12)).frame(width: 1).padding(.vertical, -1).padding(.leading, 8.5)
+        }
         .opacity(isBeingMoved ? 0.45 : 1)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

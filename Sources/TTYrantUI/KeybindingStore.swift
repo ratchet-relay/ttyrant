@@ -59,8 +59,11 @@ final class AppearanceStore {
 
     /// Whether the system is in dark mode now. The windows' own appearance
     /// is set from the theme; the app's follows the system.
+    /// Dark, as `Appearance` has it, before there is an application to
+    /// ask, as in a test run.
     static var systemIsDark: Bool {
-        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guard let app = NSApp else { return true }
+        return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
     func start() {

@@ -98,7 +98,7 @@ struct PanelsPane: View {
 
     private var workspaces: some View {
         Section {
-            Toggle("Show a summary under each workspace", isOn: setting(\.workspaceSummary))
+            Toggle("Show what is going on under each workspace", isOn: setting(\.workspaceSummary))
         } header: {
             Text("Workspaces")
         } footer: {

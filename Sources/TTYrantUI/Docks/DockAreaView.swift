@@ -292,7 +292,9 @@ private final class DockStripButton: NSView {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        icon.image =
+            symbol == GitIcon.name
+            ? GitIcon.image() : NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         addSubview(icon)
         badgeLabel.font = .systemFont(ofSize: 9, weight: .bold)

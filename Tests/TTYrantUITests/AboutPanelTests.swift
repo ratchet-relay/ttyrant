@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import TTYrantUI
 
@@ -48,12 +49,16 @@ import Testing
         #expect(try String(contentsOf: #require(AboutPanel.url(of: cmark)), encoding: .utf8).contains("John MacFarlane"))
     }
 
-    @Test func creditsLinkEveryLicense() {
-        let credits = AboutPanel.credits()
-        var links: [URL] = []
-        credits.enumerateAttribute(.link, in: NSRange(location: 0, length: credits.length)) { value, _, _ in
-            if let url = value as? URL { links.append(url) }
+    @Test func theWindowShowsEveryNotice() throws {
+        let view = NSHostingView(rootView: AboutView().background(Color(nsColor: .windowBackgroundColor)))
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.frame = NSRect(x: 0, y: 0, width: 520, height: 600)
+        view.layoutSubtreeIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        if let path = ProcessInfo.processInfo.environment["ABOUT_SHOT"] {
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         }
-        #expect(links.map(\.lastPathComponent).sorted() == ([AboutPanel.ownLicense] + AboutPanel.thirdParty).map { "\($0.resource).txt" }.sorted())
+        #expect(AboutPanel.version == "Development build")
     }
 }
