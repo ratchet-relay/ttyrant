@@ -56,7 +56,7 @@ import TTYrantKit
         var start = AgentEvent(paneID: "pane-1", name: "SessionStart")
         start.directory = repo.path
         store.apply(start)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while store.git["pane-1"] == nil, Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -84,8 +84,9 @@ import TTYrantKit
         return repo
     }
 
+    /// Long enough for git on a busy CI runner; a passing test never waits it out.
     private func wait(until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
     }
 
