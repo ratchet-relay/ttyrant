@@ -14,6 +14,8 @@ struct TurnCard: View {
     var review: (String?) -> Void = { _ in }
     /// Marks the turn reviewed, or not, without opening its review.
     var markReviewed: (Bool) -> Void = { _ in }
+    /// Removes the turn from the panel and from where it is saved.
+    var remove: () -> Void = {}
 
     /// How many files a card lists before it folds the rest away.
     static let shownFiles = 8
@@ -28,7 +30,7 @@ struct TurnCard: View {
                 .foregroundStyle(Color.ink(turn.prompt.isEmpty ? 0.5 : 0.92))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Clear of the review mark in the corner.
-                .padding(.trailing, showsReviewMark ? ReviewMark.size + 4 : 0)
+                .padding(.trailing, marksWidth)
             standing
             if turn.isRunning, let call = turn.tools.last {
                 // The latest call, kept until the next: steady, where the
@@ -59,16 +61,26 @@ struct TurnCard: View {
                         ? Agent.State.working.color.opacity(0.5)
                         : turn.needsReview ? Self.reviewColor.opacity(0.45) : Color.ink(1, opacity: 0.08)))
         .overlay(alignment: .topTrailing) {
-            if showsReviewMark {
-                ReviewMark(reviewed: turn.reviewed) { markReviewed(!turn.reviewed) }
-                    .padding(7)
+            HStack(spacing: Self.markSpacing) {
+                // A running turn stays: its hooks still write to it.
+                if !turn.isRunning { RemoveMark(action: remove) }
+                if showsReviewMark { ReviewMark(reviewed: turn.reviewed) { markReviewed(!turn.reviewed) } }
             }
+            .padding(7)
         }
         .contentShape(Rectangle())
         .textSelection(.disabled)
         .onTapGesture { review(nil) }
         .onHover { isHovered = $0 }
         .help("Review this turn")
+    }
+
+    private static let markSpacing: CGFloat = 3
+
+    /// The room the marks in the corner take from the prompt.
+    private var marksWidth: CGFloat {
+        let count = (turn.isRunning ? 0 : 1) + (showsReviewMark ? 1 : 0)
+        return count == 0 ? 0 : CGFloat(count) * (ReviewMark.size + Self.markSpacing)
     }
 
     /// Whether the card has the button that marks it reviewed or takes that back.
@@ -214,6 +226,31 @@ private struct ReviewMark: View {
         .onHover { isHovered = $0 }
         .help(reviewed ? "Reviewed: click to mark it not reviewed" : "Mark Reviewed")
         .accessibilityLabel(reviewed ? "Mark Not Reviewed" : "Mark Reviewed")
+    }
+}
+
+/// The button that removes a turn: a circle the size of the review mark
+/// beside it, in gray where that one is in color.
+private struct RemoveMark: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(Color.ink(1, opacity: isHovered ? 0.16 : 0.06))
+                Circle().strokeBorder(Color.ink(1, opacity: isHovered ? 0.6 : 0.3), lineWidth: 1.25)
+                Image(systemName: "trash")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.ink(isHovered ? 0.95 : 0.65))
+            }
+            .frame(width: ReviewMark.size, height: ReviewMark.size)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Remove Turn")
+        .accessibilityLabel("Remove Turn")
     }
 }
 

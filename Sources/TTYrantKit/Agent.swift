@@ -688,6 +688,17 @@ public struct AgentRoster: Equatable, Sendable {
         }
     }
 
+    /// Drops a turn the user no longer wants. A running turn stays: the
+    /// hooks are still writing to it. Gives the turn removed, if any.
+    @discardableResult
+    public mutating func remove(turn: Int, paneID: String) -> Agent.Turn? {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
+            !agents[agent].turns[index].isRunning
+        else { return nil }
+        return agents[agent].turns.remove(at: index)
+    }
+
     /// The app has looked for the repositories a turn began in.
     public mutating func noteLooked(turn: Int, worktrees: Set<String> = [], paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),

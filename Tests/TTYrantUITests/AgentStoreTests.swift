@@ -323,6 +323,41 @@ import TTYrantKit
         #expect(turn.parts.first?.files?.map(\.path) == ["made.txt"])
     }
 
+    @Test func aRemovedTurnLeavesItsSavedFile() async throws {
+        let repo = try await repository("removed")
+        let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: archive)
+        }
+        var start = event("SessionStart", cwd: repo.path)
+        start.sessionID = "s1"
+        var prompt = event("UserPromptSubmit", cwd: repo.path)
+        prompt.sessionID = "s1"
+        var stop = event("Stop", cwd: repo.path)
+        stop.sessionID = "s1"
+        let store = AgentStore(archive: archive)
+        store.apply(start)
+        for _ in 0..<2 {
+            store.apply(prompt)
+            store.apply(stop)
+        }
+        store.saveNow(synchronously: true)
+        let turns = try #require(store.roster["pane-1"]?.turns)
+        #expect(turns.count == 2)
+
+        store.remove(turn: turns[0].id, paneID: "pane-1")
+        #expect(store.roster["pane-1"]?.turns.map(\.id) == [turns[1].id])
+        #expect(store.removedTurns.contains(.init(pane: "pane-1", session: "s1", started: turns[0].started)))
+        store.saveNow(synchronously: true)
+        #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.map(\.id) == [turns[1].id])
+
+        // The session's last turn takes its file with it.
+        store.remove(turn: turns[1].id, paneID: "pane-1")
+        try await wait { TurnArchive.load(sessionID: "s1", from: archive) == nil }
+        #expect(TurnArchive.load(sessionID: "s1", from: archive) == nil)
+    }
+
     /// A background save of older turns landed after the save that came
     /// after it, and a turn lost its reviewed mark on disk.
     @Test func theLastSaveOfASessionIsTheOneThatStays() async throws {
