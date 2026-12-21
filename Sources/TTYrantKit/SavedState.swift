@@ -75,18 +75,26 @@ public struct SavedState: Equatable, Codable, Sendable {
 
     /// Back to front, so the last one ends up on top.
     public var windows: [Window]
-    /// The left dock of the window used last, for when no window was open.
+    /// The docks of the window used last, for a window opened when no
+    /// window is open.
+    public var docks: [DockEdge: Dock]?
+    /// The left dock of the window used last, as builds before panels could
+    /// move wrote it. Read when `docks` is missing; no longer written.
     public var leftDock: Dock?
     /// False in a state written while the app ran: found at launch, it
     /// means the app never got to quit. Nil in a state from a build that
     /// wrote only at quit.
     public var endedCleanly: Bool?
 
-    public init(windows: [Window] = [], leftDock: Dock? = nil, endedCleanly: Bool? = true) {
+    public init(windows: [Window] = [], docks: [DockEdge: Dock]? = nil, endedCleanly: Bool? = true) {
         self.windows = windows
-        self.leftDock = leftDock
+        self.docks = docks
         self.endedCleanly = endedCleanly
     }
+
+    /// The docks to open a window with when none is open: the ones written
+    /// last, or a left dock from an older file.
+    public var lastDocks: [DockEdge: Dock]? { docks ?? leftDock.map { [.left: $0] } }
 
     /// True when the app that wrote this went down without quitting.
     public var isFromACrash: Bool { endedCleanly == false }

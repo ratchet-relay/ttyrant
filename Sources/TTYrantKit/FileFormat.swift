@@ -164,5 +164,13 @@ extension FileFormat {
     /// `~/.config/ttyrant/connections.json`: the saved database connections.
     public static let connections = FileFormat(name: "connections")
     /// `state.json`: the windows and panes to open with next time.
-    public static let state = FileFormat(name: "saved windows")
+    public static let state = FileFormat(
+        name: "saved windows",
+        migrations: [
+            // 1 to 2: docks have a lower slot and an upper share, panels may sit on any edge,
+            // and the docks for a new window are `docks`, not `leftDock`. Older files read
+            // as they are; the version goes up so a build that does not know these will not
+            // save over them.
+            { _ in },
+        ])
 }
