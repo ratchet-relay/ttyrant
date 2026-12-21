@@ -2,8 +2,10 @@ import AppKit
 import SwiftUI
 
 /// The app's icons, all from one set: Iconaut. Each is named for what it draws;
-/// its raw value is its category, name and style there. `Tools/fetch-icons.sh` reads those values from this file and
-/// puts the drawings in `Resources/Icons`: run it after adding one.
+/// its raw value is its category, name and style there, with a size before the
+/// style for one that is always to use that drawing. `Tools/fetch-icons.sh`
+/// reads those values from this file and puts the drawings in
+/// `Resources/Icons`: run it after adding one.
 enum Icon: String, CaseIterable {
     case add = "essential/plus/line"
     case addBold = "essential/plus/solid"
@@ -83,7 +85,8 @@ enum Icon: String, CaseIterable {
     case subtract = "essential/minus/line"
     case subtractCircle = "essential/minus-circle/line"
     case subtractCircleFilled = "essential/minus-circle/solid"
-    case table = "charts/table/solid"
+    /// The set's smaller drawings of it have a column less, and read as a T.
+    case table = "charts/table/24/line"
     case taskList = "text/list-checks/line"
     case terminal = "development/square-terminal/line"
     case terminalFilled = "development/square-terminal/solid"
@@ -104,7 +107,8 @@ enum Icon: String, CaseIterable {
     func url(size: CGFloat) -> URL? {
         let parts = rawValue.split(separator: "/")
         let grid = Self.grids.first { CGFloat($0) >= size } ?? Self.grids[Self.grids.count - 1]
-        return Bundle.module.url(forResource: "\(parts[1])_\(grid)_\(parts[2])", withExtension: "svg")
+        let drawing = parts.count == 4 ? String(parts[2]) : String(grid)
+        return Bundle.module.url(forResource: "\(parts[1])_\(drawing)_\(parts[parts.count - 1])", withExtension: "svg")
     }
 
     /// The database's own logo for a connection, or a plug for one that has none here.

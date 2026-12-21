@@ -22,11 +22,16 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/out"
 printf 'url = "%s/LICENSE"\noutput = "%s/LICENSE"\n' "$source" "$work" > "$work/list"
-# "category/name/style" is category/name/size/style.svg there. Icon.grids.
-for icon in $(sed -n 's/^    case .* = "\([a-z0-9-]*\/[a-z0-9-]*\/[a-z]*\)"$/\1/p' "$names" | sort -u); do
+# "category/name/style" is category/name/size/style.svg there, in each of
+# Icon.grids; "category/name/size/style" is that one drawing.
+for icon in $(sed -n 's/^    case .* = "\([a-z0-9-]*\/[a-z0-9\/-]*\/[a-z]*\)"$/\1/p' "$names" | sort -u); do
     path=${icon%/*}
     style=${icon##*/}
-    for grid in 16 20; do
+    grids="16 20"
+    case $path in
+        */*/*) grids=${path##*/} path=${path%/*} ;;
+    esac
+    for grid in $grids; do
         printf 'url = "%s/icons/%s/%s/%s.svg"\noutput = "%s/out/%s_%s_%s.svg"\n' \
             "$source" "$path" "$grid" "$style" "$work" "${path##*/}" "$grid" "$style" >> "$work/list"
     done

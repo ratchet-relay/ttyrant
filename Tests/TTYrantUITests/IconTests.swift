@@ -45,6 +45,9 @@ import Testing
         #expect(Icon.add.url(size: 16)?.lastPathComponent == "plus_16_line.svg")
         #expect(Icon.add.url(size: 20)?.lastPathComponent == "plus_20_line.svg")
         #expect(Icon.add.url(size: 32)?.lastPathComponent == "plus_20_line.svg")
+        // One that names its drawing uses it at every size.
+        #expect(Icon.table.url(size: 16)?.lastPathComponent == "table_24_line.svg")
+        #expect(Icon.table.url(size: 20)?.lastPathComponent == "table_24_line.svg")
     }
 
     @Test func aConnectionShowsItsDatabasesLogo() {
