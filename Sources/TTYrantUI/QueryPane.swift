@@ -16,8 +16,6 @@ enum Drivers {
 final class QueryPane: NSObject, Pane {
     /// How saved state names it.
     static let kind = "query"
-    /// No result holds more rows than this.
-    static let rowLimit = 1_000
 
     private let driverID: String
     private let driver: (any DatabaseDriver)?
@@ -45,6 +43,11 @@ final class QueryPane: NSObject, Pane {
     /// The schema unqualified names landed in when it ran, if known.
     private var shownSchema: String?
     private var exportSheet: NSWindow?
+    /// Rows shown when a query ends in no LIMIT, and at most, from the settings.
+    private var rowLimit = Appearance.defaultDatabaseRowLimit
+    private var maxRows = Appearance.defaultDatabaseMaxRows
+    /// The row cap the shown results ran with.
+    private var shownCap = RowCap(count: Appearance.defaultDatabaseRowLimit, reason: .query)
 
     private(set) var title = "Query"
     var onTitleChange: (() -> Void)?
@@ -129,7 +132,7 @@ final class QueryPane: NSObject, Pane {
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
-            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(Self.rowLimit.formatted()) rows.")
+            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
         } else {
             sayStatus("Unavailable")
             say("This tab was made for “\(driverID)”, which this build of TTYrant has no driver for.")
@@ -145,6 +148,8 @@ final class QueryPane: NSObject, Pane {
     }
 
     func apply(_ appearance: Appearance) {
+        rowLimit = appearance.databaseRowLimit
+        maxRows = appearance.databaseMaxRows
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -257,8 +262,10 @@ final class QueryPane: NSObject, Pane {
         wait(for: "Running…")
         let clock = ContinuousClock()
         let start = clock.now
+        let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
+        shownCap = cap
         do {
-            let results = try await connection.run(sql, rowLimit: Self.rowLimit)
+            let results = try await connection.run(sql, rowLimit: cap.count)
             shownSQL = sql
             show(results, elapsed: clock.now - start)
         } catch {
@@ -373,7 +380,7 @@ final class QueryPane: NSObject, Pane {
         }
         let result = results[index]
         grid.show(result.columns.isEmpty ? nil : result)
-        say(QueryText.footer(result, rowLimit: Self.rowLimit, elapsed: elapsed))
+        say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
     }
 
     private func show(_ error: any Error, sql: String, offset: Int) {

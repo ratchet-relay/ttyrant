@@ -323,6 +323,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window?.titleVisibility = .hidden
     }
 
+    /// Ends editing in whatever field has focus, so a value typed and not
+    /// yet entered is taken rather than lost with the window.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.makeFirstResponder(nil)
+        return true
+    }
+
     func windowDidResignKey(_ notification: Notification) {
         ChordRecorder.shared.cancel()
     }
