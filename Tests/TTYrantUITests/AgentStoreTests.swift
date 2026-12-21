@@ -323,6 +323,33 @@ import TTYrantKit
         #expect(turn.parts.first?.files?.map(\.path) == ["made.txt"])
     }
 
+    /// A background save of older turns landed after the save that came
+    /// after it, and a turn lost its reviewed mark on disk.
+    @Test func theLastSaveOfASessionIsTheOneThatStays() async throws {
+        let repo = try repository("order")
+        let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: archive)
+        }
+        var start = event("SessionStart", cwd: repo.path)
+        start.sessionID = "s1"
+        var prompt = event("UserPromptSubmit", cwd: repo.path)
+        prompt.sessionID = "s1"
+        let store = AgentStore(archive: archive)
+        store.apply(start)
+        store.apply(prompt)
+        let id = try #require(store.roster["pane-1"]?.turns.last?.id)
+        for round in 0..<50 {
+            store.mark(turn: id, reviewed: round % 2 == 0, paneID: "pane-1")
+            store.saveNow()
+            store.mark(turn: id, reviewed: round % 2 != 0, paneID: "pane-1")
+            store.saveNow(synchronously: true)
+            let saved = try #require(TurnArchive.load(sessionID: "s1", from: archive))
+            #expect(saved.turns.last?.reviewed == (round % 2 != 0), "round \(round)")
+        }
+    }
+
     @Test func theLastOfABurstOfEditsShowsWithoutWaitingForTheTurnToEnd() async throws {
         let repo = try repository("burst")
         defer { try? FileManager.default.removeItem(at: repo) }
