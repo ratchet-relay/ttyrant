@@ -11,6 +11,8 @@
 #
 # usage: Tools/build-libpq.sh [directory holding already downloaded sources]
 set -eu
+# Archives carry no build times, so the same sources make the same bytes.
+export ZERO_AR_DATE=1
 
 postgres=18.4
 postgres_sum=81a81ec695fb0c7901407defaa1d2f7973617154cf27ba74e3a7ab8e64436094

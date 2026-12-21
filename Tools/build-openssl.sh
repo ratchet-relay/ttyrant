@@ -9,6 +9,8 @@
 #
 # usage: Tools/build-openssl.sh [directory holding already downloaded sources]
 set -eu
+# Archives carry no build times, so the same sources make the same bytes.
+export ZERO_AR_DATE=1
 
 openssl=3.6.2
 openssl_sum=aaf51a1fe064384f811daeaeb4ec4dce7340ec8bd893027eee676af31e83a04f

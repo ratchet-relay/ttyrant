@@ -1,3 +1,57 @@
+MariaDB Connector/C 3.4.12
+
+Copyright notices in its source (libmariadb, include and the plugins):
+
+  Copyright (c) 1991, 2000, 2001 by Lucent Technologies.
+  Copyright (C) 2000 MySQL AB & MySQL Finland AB & TCX DataKonsult AB
+  Copyright (C) 2000 Sergei Golubchik
+  Copyright (C) 2000, 2011 MySQL AB & MySQL Finland AB & TCX DataKonsult AB
+  Copyright (C) 2000, 2012 MySQL AB & MySQL Finland AB & TCX DataKonsult AB
+  Copyright (c) 2003 Simtec Electronics
+  Copyright (C) 2004 Sergei Golubchik
+  Copyright (c) 2006-2011 The PHP Group
+  Copyright (c) 2007, 2012, Oracle and/or its affiliates. All rights reserved.
+  Copyright (C) 2010 - 2012 Sergei Golubchik and Monty Program Ab
+  Copyright (C) 2010 Sergei Golubchik and Monty Program Ab
+  Copyright (c) 2011, Monty Program Ab
+  Copyright (c) 2011, Oleksandr Byelkin
+  Copyright (c) 2011,2012 Oleksandr Byelkin
+  Copyright (c) 2011,2013  Monty Program Ab
+  Copyright (C) 2012 MariaDB Services and Kristian Nielsen
+  Copyright (C) 2012 Monty Program AB
+  Copyright (c) 2012, 2022 MariaDB Corporation AB
+  Copyright (C) 2012, 2022, MariaDB Corporation.
+  Copyright (C) 2013 by MontyProgram AB
+  Copyright (C) 2013 Monty Program AB
+  Copyright (C) 2014 MariaDB Corporation Ab
+  Copyright (C) 2014 MariaDB Corporation AB
+  Copyright (C) 2014-2018 MariaDB Corporation AB
+  Copyright (C) 2014,2015,2018 MariaDB Corporation AB
+  Copyright (C) 2015 - 2018 MariaDB Corporation AB
+  Copyright (C) 2015 Georg Richter and MariaDB Corporation AB
+  Copyright (C) 2015 MariaDB Corporation AB
+  Copyright (c) 2015-2016, Shuang Qiu, Robbie Harwood
+  Copyright (C) 2015-2018 MariaDB Corporation AB
+  Copyright (C) 2015, 2022 MariaDB Corporation AB
+  Copyright (c) 2015, Shuang Qiu, Robbie Harwood
+  Copyright (C) 2015,2016 MariaDB Corporation AB
+  Copyright (C) 2017-2019 MariaDB Corporation AB
+  Copyright (C) 2017-2022 MariaDB Corporation AB
+  Copyright (C) 2017, 2022, MariaDB Corporation AB
+  Copyright (C) 2018 MariaDB Corporation AB
+  Copyright (C) 2018-2022 MariaDB Corporation AB
+  Copyright (C) 2018,2022 MariaDB Corporation AB
+  Copyright (C) 2019 MariaDB
+  Copyright (C) 2019 MariaDB Corporation Ab
+  Copyright (C) 2020 MariaDB Corporation
+  Copyright (C) 2022 MariaDB Corporation AB
+  Copyright (c) 2024, MariaDB plc
+
+It is free software under the GNU Lesser General Public License, version
+2.1 or (at your option) any later version, which follows.
+
+----------------------------------------------------------------------
+
                   GNU LESSER GENERAL PUBLIC LICENSE
                        Version 2.1, February 1999
 
