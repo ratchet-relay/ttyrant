@@ -96,7 +96,7 @@ private struct TabListView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                IconView(.search).foregroundStyle(.secondary)
                 TextField("Search Tabs", text: $model.query)
                     .textFieldStyle(.plain)
                     .focused($searching)
@@ -150,9 +150,8 @@ private struct TabListView: View {
         let isSelected = item.id == model.selected
         let isHighlighted = item.id == model.highlighted
         return HStack(spacing: 8) {
-            if let image = item.kind.image(size: 14) {
-                Image(nsImage: image).renderingMode(.template)
-            }
+            Image(nsImage: item.kind.image(size: 14))
+                .help(item.kind.title)
             Text(TabList.title(item.title))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -216,17 +215,11 @@ final class TabCountButton: NSView {
             attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: color,
             ])
-        let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(
-                NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
-                    .applying(NSImage.SymbolConfiguration(hierarchicalColor: color)))
-        if let chevron {
-            let attachment = NSTextAttachment()
-            attachment.image = chevron
-            attachment.bounds = NSRect(x: 0, y: 1, width: chevron.size.width, height: chevron.size.height)
-            text.append(NSAttributedString(string: " "))
-            text.append(NSAttributedString(attachment: attachment))
-        }
+        let attachment = NSTextAttachment()
+        attachment.image = Icon.chevronDown.image(size: 12, color: color)
+        attachment.bounds = NSRect(x: 0, y: -2, width: 12, height: 12)
+        text.append(NSAttributedString(string: " "))
+        text.append(NSAttributedString(attachment: attachment))
         return text
     }
 
@@ -247,9 +240,7 @@ final class TabCountButton: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(
-            NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        trackHover(.activeAlways)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }

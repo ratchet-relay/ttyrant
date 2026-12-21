@@ -103,13 +103,12 @@ final class BroadcastBar: NSView, NSTextFieldDelegate {
     private var monitor: Any?
 
     override init(frame: NSRect) {
-        let image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Broadcast Bar") ?? NSImage()
+        let image = Icon.dismiss.image(size: 14, description: "Close Broadcast Bar")
         closeButton = NSButton(image: image, target: nil, action: nil)
         super.init(frame: frame)
         wantsLayer = true
 
-        icon.image = NSImage(
-            systemSymbolName: "dot.radiowaves.left.and.right", accessibilityDescription: "Broadcast")
+        icon.image = Icon.broadcast.image(description: "Broadcast")
         icon.contentTintColor = .systemOrange
         icon.toolTip = "Broadcast to the panes picked here"
         addSubview(icon)

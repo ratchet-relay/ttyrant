@@ -503,8 +503,8 @@ import TTYrantKit
     }
 
     @Test func everyKindHasAnIcon() {
-        for kind in [TabBarItem.Kind.terminal, .agent, .query] {
-            #expect(kind.image(size: 14) != nil, "\(kind)")
+        for kind in [TabBarItem.Kind.terminal, .agent, .query, .review] {
+            #expect(!kind.image(size: 14).representations.isEmpty, "\(kind)")
         }
     }
 }

@@ -20,7 +20,7 @@ struct GitHubNote: View {
                     .foregroundStyle(Color.ink(0.6))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                PanelHeaderButton(symbol: "xmark", help: "Dismiss", action: dismiss)
+                PanelHeaderButton(icon: .dismiss, help: "Dismiss", action: dismiss)
             }
             HStack(spacing: 8) {
                 CopyableCommand(command: command)
@@ -48,7 +48,7 @@ struct CopyableCommand: View {
         } label: {
             HStack(spacing: 6) {
                 Text(command).monospaced()
-                Image(systemName: isCopied ? "checkmark" : "doc.on.doc").imageScale(.small)
+                IconView(isCopied ? .checkmark : .copy, size: 14)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 3)

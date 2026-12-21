@@ -133,7 +133,7 @@ struct TurnCard: View {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(parts) { part in
                     if names {
-                        Label((part.root as NSString).lastPathComponent, systemImage: "arrow.triangle.branch")
+                        Label((part.root as NSString).lastPathComponent, icon: .branch, size: 14)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.ink(0.55))
                             .lineLimit(1)
@@ -178,9 +178,9 @@ struct TurnCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(failed.suffix(3)) { call in
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Image(systemName: "xmark.circle.fill")
-                            .imageScale(.small)
+                        IconView(.dismissCircleFilled, size: 12)
                             .foregroundStyle(Agent.State.blocked.color)
+                            .help("Failed command")
                         Text(call.detail ?? call.name)
                             .font(.system(size: 11, design: .monospaced))
                             .lineLimit(1)
@@ -215,8 +215,7 @@ private struct ReviewMark: View {
                     Circle().fill(TurnCard.reviewColor.opacity(isHovered ? 0.3 : 0.12))
                     Circle().strokeBorder(TurnCard.reviewColor.opacity(isHovered ? 1 : 0.8), lineWidth: 1.25)
                 }
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .bold))
+                IconView(.checkmarkBold, size: 12)
                     .foregroundStyle(reviewed ? DiffColors.added : TurnCard.reviewColor)
             }
             .frame(width: Self.size, height: Self.size)
@@ -240,8 +239,7 @@ private struct RemoveMark: View {
             ZStack {
                 Circle().fill(Color.ink(1, opacity: isHovered ? 0.16 : 0.06))
                 Circle().strokeBorder(Color.ink(1, opacity: isHovered ? 0.6 : 0.3), lineWidth: 1.25)
-                Image(systemName: "trash")
-                    .font(.system(size: 11, weight: .semibold))
+                IconView(.delete, size: 14)
                     .foregroundStyle(Color.ink(isHovered ? 0.95 : 0.65))
             }
             .frame(width: ReviewMark.size, height: ReviewMark.size)

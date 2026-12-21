@@ -265,7 +265,8 @@ public struct Workspace: Equatable, Codable, Sendable, Identifiable {
     /// Unset until the user picks one; files written before these existed
     /// have none.
     public var color: WorkspaceColor?
-    /// The name of an SF Symbol shown beside the title.
+    /// The name of the icon shown beside the title, one of
+    /// `WorkspacesPanelModel.symbols`: an SF Symbol's, from when the app drew those.
     public var symbol: String?
     /// Whether the Workspaces panel hides this workspace's tabs.
     public var isCollapsed: Bool?

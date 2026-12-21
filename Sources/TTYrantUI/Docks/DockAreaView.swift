@@ -7,8 +7,8 @@ import TTYrantKit
 struct DockPanel {
     let id: String
     let title: String
-    /// An SF Symbol name, for the panel's button in the strip.
-    let symbol: String
+    /// For the panel's button in the strip.
+    let icon: Icon
     let view: NSView
 }
 
@@ -188,7 +188,7 @@ final class DockAreaView: NSView {
         rightShareDivider.onDrag = { [weak self] y in self?.dragShare(.right, y: y) }
 
         for panel in panels {
-            let button = DockStripButton(symbol: panel.symbol, title: panel.title)
+            let button = DockStripButton(icon: panel.icon, title: panel.title)
             button.onClick = { [weak self] in self?.onToggle?(panel.id) }
             button.onDrag = { [weak self] point in self?.drag(panel.id, to: point) }
             button.onDrop = { [weak self] point in self?.drop(panel.id, at: point) }
@@ -474,7 +474,7 @@ final class DockAreaView: NSView {
         let point = convert(windowPoint, from: nil)
         if dragged == nil {
             dragged = id
-            let copy = DockStripButton(symbol: panels[id]?.symbol ?? "", title: panels[id]?.title ?? "")
+            let copy = DockStripButton(icon: panels[id]?.icon, title: panels[id]?.title ?? "")
             copy.isOn = true
             copy.alphaValue = 0.85
             copy.frame = NSRect(x: 0, y: 0, width: Self.buttonSize, height: Self.buttonSize)
@@ -601,15 +601,12 @@ private final class DockStripButton: NSView {
     private var pressedAt: NSPoint?
     private var isDragging = false
 
-    init(symbol: String, title: String) {
+    init(icon image: Icon?, title: String) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
-        icon.image =
-            symbol == GitIcon.name
-            ? GitIcon.image() : NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        icon.image = image?.image(size: 20, description: title)
         addSubview(icon)
         badgeLabel.font = .systemFont(ofSize: 9, weight: .bold)
         badgeLabel.textColor = .black
@@ -646,8 +643,7 @@ private final class DockStripButton: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self))
+        trackHover()
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }
@@ -698,7 +694,7 @@ private final class DockTabBar: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        hide.image = NSImage(systemSymbolName: "minus", accessibilityDescription: "Hide")
+        hide.image = Icon.subtract.image(description: "Hide")
         hide.isBordered = false
         hide.toolTip = "Hide"
         hide.target = self
@@ -797,8 +793,7 @@ private final class DockTab: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self))
+        trackHover()
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }
@@ -862,10 +857,7 @@ private final class DockDividerView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(
-            NSTrackingArea(
-                rect: bounds, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp], owner: self))
+        trackHover([.cursorUpdate, .activeInActiveApp])
     }
 
     override func resetCursorRects() {

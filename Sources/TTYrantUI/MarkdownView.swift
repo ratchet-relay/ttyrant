@@ -94,7 +94,7 @@ private struct MarkdownBlocksView: View {
     @ViewBuilder
     private func marker(_ item: MarkdownItem, number: Int?) -> some View {
         if let checked = item.checked {
-            Image(systemName: checked ? "checkmark.square.fill" : "square")
+            IconView(checked ? .checkboxChecked : .checkboxUnchecked)
                 .foregroundStyle(checked ? DiffColors.added : Color.ink(0.5))
         } else {
             Text(number.map { "\($0)." } ?? "•")

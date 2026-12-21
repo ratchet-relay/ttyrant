@@ -271,7 +271,7 @@ struct ExportWizard: View {
             Text("On \(model.source).").font(.caption).foregroundStyle(.secondary)
             if model.query.hasSeveralStatements {
                 Label("This holds more than one statement, and an export runs one query. Select that query in the editor, run it, and export again.",
-                      systemImage: "exclamationmark.triangle.fill")
+                      icon: .warning)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -368,7 +368,7 @@ struct ExportWizard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.destination.path(percentEncoded: false)).textSelection(.enabled)
                     if model.replacesFile {
-                        Label("A file of that name is there now; the export replaces it.", systemImage: "exclamationmark.triangle.fill")
+                        Label("A file of that name is there now; the export replaces it.", icon: .warning)
                             .foregroundStyle(.orange)
                     }
                 }
@@ -395,13 +395,13 @@ struct ExportWizard: View {
                 .monospacedDigit()
             switch model.outcome {
             case .finished(let url):
-                Label("Exported to \(url.path(percentEncoded: false))", systemImage: "checkmark.circle.fill")
+                Label("Exported to \(url.path(percentEncoded: false))", icon: .checkmarkCircleFilled)
                     .foregroundStyle(.green)
                     .textSelection(.enabled)
             case .stopped:
-                Label("Stopped. Nothing was written.", systemImage: "stop.circle.fill").foregroundStyle(.secondary)
+                Label("Stopped. Nothing was written.", icon: .stop).foregroundStyle(.secondary)
             case .failed(let message):
-                Label(message, systemImage: "xmark.octagon.fill")
+                Label(message, icon: .error)
                     .foregroundStyle(.red)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

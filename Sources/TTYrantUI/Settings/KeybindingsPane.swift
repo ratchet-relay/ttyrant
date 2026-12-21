@@ -138,15 +138,18 @@ struct KeybindingsPane: View {
             if !keybindings.problems.isEmpty {
                 Section("Skipped Entries in the File") {
                     ForEach(keybindings.problems, id: \.self) { problem in
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
+                        Label {
+                            Text(problem)
+                        } icon: {
+                            IconView(.warning).foregroundStyle(.yellow)
+                        }
                     }
                 }
             }
 
             Section {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    IconView(.search).foregroundStyle(.secondary)
                     TextField("Search", text: $search, prompt: Text("Search actions and shortcuts"))
                         .textFieldStyle(.plain)
                         .labelsHidden()
@@ -154,7 +157,7 @@ struct KeybindingsPane: View {
                         Button {
                             search = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            IconView(.dismissCircleFilled).foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Clear the search")
@@ -255,7 +258,7 @@ struct KeybindingsPane: View {
                         pending = nil
                         store.edit { $0.reset(action) }
                     } label: {
-                        Image(systemName: "arrow.uturn.backward.circle")
+                        IconView(.reset)
                     }
                     .buttonStyle(.borderless)
                     .help("Restore the default shortcut")
@@ -281,7 +284,7 @@ struct KeybindingsPane: View {
                     if recording {
                         ChipLabel(text: "Type Shortcut", recording: true)
                     } else {
-                        Image(systemName: "plus.circle").foregroundStyle(.secondary)
+                        IconView(.addCircle).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -339,7 +342,7 @@ struct KeybindingsPane: View {
                 Label {
                     Text("\(pending.chord.displayString) is used by \(pending.holder).")
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    IconView(.warning).foregroundStyle(.yellow)
                 }
                 Spacer()
                 Button("Cancel") { self.pending = nil }
@@ -406,7 +409,7 @@ private struct ShortcutChip: View {
             Button {
                 onChange(nil)
             } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                IconView(.dismissCircleFilled).foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
             .help("Remove this shortcut")
@@ -424,7 +427,7 @@ private struct FindChordField: View {
                 chord = recorded
             } label: { recording in
                 HStack(spacing: 4) {
-                    Image(systemName: "keyboard")
+                    IconView(.keyboard)
                     Text(recording ? "Type Shortcut" : chord?.displayString ?? "Find by Shortcut")
                 }
                 .modifier(ChipStyle(recording: recording, dimmed: chord == nil))
@@ -433,7 +436,7 @@ private struct FindChordField: View {
                 Button {
                     chord = nil
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    IconView(.dismissCircleFilled).foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Show every shortcut")
@@ -470,7 +473,7 @@ private struct SendTextRow: View {
 
     var body: some View {
         HStack {
-            Image(systemName: "character.cursor.ibeam")
+            IconView(.textField)
                 .foregroundStyle(.secondary)
                 .help("Types text")
             TextField("Text", text: $draft, prompt: Text("Text to type"))
@@ -486,7 +489,7 @@ private struct SendTextRow: View {
             Button {
                 store.edit { $0.removeBinding(chord) }
             } label: {
-                Image(systemName: "minus.circle.fill")
+                IconView(.subtractCircleFilled)
             }
             .buttonStyle(.borderless)
             .help("Remove this shortcut")
@@ -513,7 +516,7 @@ private struct CommandRow: View {
 
     var body: some View {
         HStack {
-            Image(systemName: "terminal")
+            IconView(.terminal)
                 .foregroundStyle(.secondary)
                 .help("Runs a command")
             TextField("Command", text: $draft, prompt: Text("Command to run"))
@@ -537,7 +540,7 @@ private struct CommandRow: View {
             Button {
                 store.edit { $0.removeBinding(chord) }
             } label: {
-                Image(systemName: "minus.circle.fill")
+                IconView(.subtractCircleFilled)
             }
             .buttonStyle(.borderless)
             .help("Remove this shortcut")

@@ -39,7 +39,7 @@ struct AgentDetailView: View {
                         .truncationMode(.middle)
                         .help(Self.about(agent))
                     PanelHeaderButton(
-                        symbol: model.isPinned ? "pin.fill" : "pin",
+                        icon: model.isPinned ? .pinFilled : .pin,
                         help: model.isPinned ? "Unpin: follow the active pane" : "Pin to this agent",
                         // Tilted while loose, upright once stuck in.
                         angle: model.isPinned ? .zero : .degrees(45),
@@ -50,7 +50,7 @@ struct AgentDetailView: View {
                         .foregroundStyle(Color.ink(0.88))
                 }
                 Spacer(minLength: 4)
-                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onToggleDetail)
+                PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onToggleDetail)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -203,7 +203,7 @@ private struct AgentDetailBody: View {
                     let finished = agent.turns.count { !$0.isRunning }
                     if finished > 0 {
                         Button(action: clearFinished) {
-                            Label("Clear Finished", systemImage: "trash")
+                            Label("Clear Finished", icon: .delete, size: 12)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
@@ -217,7 +217,7 @@ private struct AgentDetailBody: View {
                     }
                     if agent.toReview > 0 {
                         Button(action: markAllReviewed) {
-                            Label("Mark All as Reviewed", systemImage: "checkmark")
+                            Label("Mark All as Reviewed", icon: .checkmark, size: 12)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
@@ -364,8 +364,7 @@ private struct ContextPercent: View {
             Button { isShowing.toggle() } label: {
                 HStack(spacing: 3) {
                     label
-                    Image(systemName: "chart.bar.xaxis")
-                        .font(.system(size: 9, weight: .semibold))
+                    IconView(.chart, size: 12)
                         .foregroundStyle(Color.ink(isHovered ? 0.85 : 0.5))
                 }
                 .padding(.horizontal, 4)
@@ -461,11 +460,11 @@ private struct PullRequestLink: View {
         }
     }
 
-    private var checks: (symbol: String, color: Color, meaning: String)? {
+    private var checks: (icon: Icon, color: Color, meaning: String)? {
         switch pull.checks {
-        case .passing: ("checkmark.circle.fill", Color.hue(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
-        case .failing: ("xmark.circle.fill", Color.hue(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
-        case .running: ("clock.fill", Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
+        case .passing: (.checkmarkCircleFilled, Color.hue(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
+        case .failing: (.dismissCircleFilled, Color.hue(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
+        case .running: (.clock, Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
         case nil: nil
         }
     }
@@ -478,8 +477,7 @@ private struct PullRequestLink: View {
                 Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
                 Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
                 if let checks {
-                    Image(systemName: checks.symbol)
-                        .imageScale(.small)
+                    IconView(checks.icon, size: 14)
                         .foregroundStyle(checks.color)
                         .help(checks.meaning)
                         .accessibilityLabel(checks.meaning)

@@ -48,16 +48,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
+    var icon: Icon {
         switch self {
-        case .general: "gearshape.fill"
-        case .appearance: "paintpalette.fill"
-        case .terminal: "apple.terminal.fill"
-        case .workspaces: "square.stack.3d.up.fill"
-        case .git: "arrow.triangle.branch"
-        case .agents: "sparkles"
-        case .databases: "cylinder.split.1x2.fill"
-        case .keybindings: "keyboard.fill"
+        case .general: .settings
+        case .appearance: .palette
+        case .terminal: .terminalFilled
+        case .workspaces: .layers
+        case .git: .branch
+        case .agents: .sparkleFilled
+        case .databases: .databaseFilled
+        case .keybindings: .keyboardFilled
         }
     }
 
@@ -92,8 +92,7 @@ struct SettingsIcon: View {
             .fill(section.color.gradient)
             .frame(width: size, height: size)
             .overlay {
-                Image(systemName: section.symbol)
-                    .font(.system(size: size * 0.5, weight: .medium))
+                IconView(section.icon, size: (size * 0.64).rounded())
                     .foregroundStyle(.white)
             }
     }
@@ -190,7 +189,7 @@ private struct SettingsSidebar: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                IconView(.search).foregroundStyle(.secondary)
                 TextField("Search", text: $query).textFieldStyle(.plain)
             }
             .padding(.horizontal, 8)

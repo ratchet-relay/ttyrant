@@ -209,9 +209,9 @@ struct GitPanelView: View {
                 if model.isFetching {
                     ProgressView().controlSize(.mini).frame(width: 24, height: 24).help("Fetching…")
                 } else {
-                    PanelHeaderButton(symbol: "arrow.clockwise", help: "Fetch and Refresh", action: model.onRefresh)
+                    PanelHeaderButton(icon: .refresh, help: "Fetch and Refresh", action: model.onRefresh)
                 }
-                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+                PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -279,7 +279,7 @@ struct GitPanelView: View {
         if !files.isEmpty {
             heading(title, files.count) {
                 PanelHeaderButton(
-                    symbol: staged ? "minus" : "plus", help: staged ? "Unstage All" : "Stage All",
+                    icon: staged ? .subtract : .add, help: staged ? "Unstage All" : "Stage All",
                     action: { staged ? model.onUnstage(files) : model.onStage(files) })
             }
             ForEach(files, id: \.path) { file in
@@ -504,15 +504,15 @@ private struct GitCommitBox: View {
 
 /// A button in a panel's header.
 struct PanelHeaderButton: View {
-    let symbol: String
+    let icon: Icon
     let help: String
-    /// How far the symbol is turned.
+    /// How far the icon is turned.
     var angle = Angle.zero
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            IconView(icon)
                 .rotationEffect(angle)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
@@ -537,7 +537,8 @@ private struct GitHeadRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "arrow.triangle.branch")
+            IconView(.branch)
+                .help("Branch")
                 .foregroundStyle(Color.ink(0.6))
             Text(status.headName)
                 .lineLimit(1)
@@ -561,7 +562,7 @@ private struct GitHeadRow: View {
             } else if let base = status.base, status.behindBase > 0 {
                 rebaseButton(base)
             }
-            if status.stashes > 0 { count("tray.full", status.stashes, status.stashes == 1 ? "stash" : "stashes") }
+            if status.stashes > 0 { count(.archive, status.stashes, status.stashes == 1 ? "stash" : "stashes") }
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
@@ -574,7 +575,7 @@ private struct GitHeadRow: View {
         if let upstream = status.upstream, status.upstreamIsRebasedAway {
             Button(action: push) {
                 HStack(spacing: 3) {
-                    Image(systemName: "arrow.up").imageScale(.small)
+                    IconView(.arrowUp, size: 14)
                     Text("Force Push")
                 }
                 .contentShape(Rectangle())
@@ -586,7 +587,7 @@ private struct GitHeadRow: View {
             let ahead = status.ahead
             Button(action: push) {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.up").imageScale(.small)
+                    IconView(.arrowUp, size: 14)
                     if ahead > 0 { Text("\(ahead)").monospacedDigit() }
                 }
                 .contentShape(Rectangle())
@@ -599,7 +600,7 @@ private struct GitHeadRow: View {
         } else {
             Button(action: push) {
                 HStack(spacing: 3) {
-                    Image(systemName: "arrow.up").imageScale(.small)
+                    IconView(.arrowUp, size: 14)
                     Text("Publish")
                 }
                 .contentShape(Rectangle())
@@ -616,7 +617,7 @@ private struct GitHeadRow: View {
         let name = base.split(separator: "/").dropFirst().joined(separator: "/")
         return Button(action: rebase) {
             HStack(spacing: 2) {
-                Image(systemName: "arrow.triangle.branch").imageScale(.small)
+                IconView(.branch, size: 14)
                 Text("\(name) \(behind)").monospacedDigit()
             }
             .contentShape(Rectangle())
@@ -634,7 +635,7 @@ private struct GitHeadRow: View {
         let behind = status.behind
         Button(action: pull) {
             HStack(spacing: 2) {
-                Image(systemName: "arrow.down").imageScale(.small)
+                IconView(.arrowDown, size: 14)
                 if behind > 0 { Text("\(behind)").monospacedDigit() }
             }
             .contentShape(Rectangle())
@@ -645,9 +646,9 @@ private struct GitHeadRow: View {
         .accessibilityLabel(behind > 0 ? "Pull \(behind) from \(upstream)" : "Fetch and pull")
     }
 
-    private func count(_ symbol: String, _ number: Int, _ meaning: String) -> some View {
+    private func count(_ icon: Icon, _ number: Int, _ meaning: String) -> some View {
         HStack(spacing: 2) {
-            Image(systemName: symbol).imageScale(.small)
+            IconView(icon, size: 14)
             Text("\(number)").monospacedDigit()
         }
         .foregroundStyle(Color.ink(0.65))
@@ -717,8 +718,7 @@ private struct GitFileRow: View {
             }
             // Always there, so that it can be found; brighter under the pointer.
             Button(action: toggle) {
-                Image(systemName: staged ? "minus" : "plus")
-                    .imageScale(.small)
+                IconView(staged ? .subtract : .add, size: 14)
                     .frame(width: 18, height: 18)
                     .contentShape(Rectangle())
             }

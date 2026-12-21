@@ -89,14 +89,23 @@ final class WorkspacesPanelModel {
         items.filter { $0.id != id }.filter { (sectionFrames[$0.id]?.midY ?? .infinity) < y }.count
     }
 
-    /// The symbols offered for a workspace, by what they suggest.
-    static let symbols: [(name: String, title: String)] = [
-        ("terminal.fill", "Terminal"), ("hammer.fill", "Hammer"), ("wrench.and.screwdriver.fill", "Tools"),
-        ("server.rack", "Server"), ("cylinder.split.1x2.fill", "Database"), ("globe", "Globe"),
-        ("doc.text.fill", "Document"), ("flask.fill", "Flask"), ("ant.fill", "Bug"), ("bolt.fill", "Bolt"),
-        ("leaf.fill", "Leaf"), ("flame.fill", "Flame"), ("star.fill", "Star"), ("book.fill", "Book"),
-        ("cloud.fill", "Cloud"), ("cpu.fill", "Chip"), ("lock.fill", "Lock"), ("chart.bar.fill", "Chart"),
+    /// The icons offered for a workspace, by what they suggest. The names are
+    /// what a layout file holds: those of the SF Symbols the app drew before it
+    /// had its own icons, kept so that files need no change either way.
+    static let symbols: [(name: String, title: String, icon: Icon)] = [
+        ("terminal.fill", "Terminal", .terminalFilled), ("hammer.fill", "Hammer", .hammer),
+        ("wrench.and.screwdriver.fill", "Tools", .tools), ("server.rack", "Server", .server),
+        ("cylinder.split.1x2.fill", "Database", .databaseFilled), ("globe", "Globe", .globe),
+        ("doc.text.fill", "Document", .document), ("flask.fill", "Flask", .flask), ("ant.fill", "Bug", .bug),
+        ("bolt.fill", "Bolt", .flash), ("leaf.fill", "Leaf", .leaf), ("flame.fill", "Flame", .fire),
+        ("star.fill", "Star", .star), ("book.fill", "Book", .book), ("cloud.fill", "Cloud", .cloud),
+        ("cpu.fill", "Chip", .chip), ("lock.fill", "Lock", .lockFilled), ("chart.bar.fill", "Chart", .chart),
     ]
+
+    /// The icon a layout file's name stands for, if it is one of those offered.
+    static func icon(named name: String?) -> Icon? {
+        symbols.first { $0.name == name }?.icon
+    }
 }
 
 /// What is being dragged inside the panel, and where the pointer is.
@@ -158,8 +167,8 @@ struct WorkspacesPanelView: View {
                     .font(Font(model.font as CTFont).weight(.semibold))
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
-                PanelHeaderButton(symbol: "plus", help: "New Workspace", action: model.onNew)
-                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+                PanelHeaderButton(icon: .add, help: "New Workspace", action: model.onNew)
+                PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -276,9 +285,8 @@ struct WorkspaceTile: View {
             .fill(color.map { Color(nsColor: $0.nsColor).gradient } ?? Color.ink(0.32).gradient)
             .frame(width: size, height: size)
             .overlay {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: size * 0.5, weight: .semibold))
+                if let icon = WorkspacesPanelModel.icon(named: symbol) {
+                    IconView(icon, size: (size * 0.64).rounded())
                         .foregroundStyle(.white)
                 } else {
                     Text(Self.mark(of: title))
@@ -353,8 +361,7 @@ private struct WorkspaceHeader: View {
             Button {
                 model.onSetCollapsed(item.id, !item.isCollapsed)
             } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
+                IconView(.chevronRight, size: 12)
                     .rotationEffect(.degrees(item.isCollapsed ? 0 : 90))
                     .foregroundStyle(Color.ink(0.5))
                     .frame(width: 10, height: 20)
@@ -521,13 +528,18 @@ private struct WorkspaceMenu: View {
             "Icon",
             selection: Binding(get: { item.symbol }, set: { model.onSetSymbol(item.id, $0) })
         ) {
-            Label("Letter", systemImage: "textformat.characters").tag(String?.none)
+            menuLabel("Letter", .letter).tag(String?.none)
             ForEach(WorkspacesPanelModel.symbols, id: \.name) { symbol in
-                Label(symbol.title, systemImage: symbol.name).tag(Optional(symbol.name))
+                menuLabel(symbol.title, symbol.icon).tag(Optional(symbol.name))
             }
         }
         Divider()
         Button("Close Workspace") { model.onClose(item.id) }
+    }
+
+    /// A menu takes a plain image, and drops a view that wraps one.
+    private func menuLabel(_ title: String, _ icon: Icon) -> some View {
+        Label { Text(title) } icon: { Image(nsImage: icon.image()) }
     }
 }
 
@@ -547,11 +559,9 @@ private struct TabRowView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if let image = tab.kind.image(size: 12) {
-                Image(nsImage: image)
-                    .renderingMode(.template)
-                    .foregroundStyle(tab.kind == .agent ? Color.orange : Color.ink(0.55))
-            }
+            Image(nsImage: tab.kind.image(size: 14))
+                .foregroundStyle(tab.kind == .agent ? Color.orange : Color.ink(0.55))
+                .help(tab.kind.title)
             Text(tab.title)
                 .lineLimit(1)
                 // A path's end says most.
