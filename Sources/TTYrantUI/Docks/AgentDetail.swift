@@ -37,7 +37,9 @@ struct AgentDetailView: View {
                             agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                             isDueClear: model.isDueClear(agent),
                             answer: { model.store.answer(approval: $0, allow: $1) },
-                            review: { model.onReview(agent.paneID, $0, $1) }, font: model.font)
+                            review: { model.onReview(agent.paneID, $0, $1) },
+                            markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
+                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) }, font: model.font)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -62,6 +64,10 @@ private struct AgentDetailBody: View {
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
+    /// Marks a turn, by its number, reviewed or not.
+    var markReviewed: (Int, Bool) -> Void = { _, _ in }
+    /// Marks every turn that waits for review reviewed.
+    var markAllReviewed: () -> Void = {}
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
 
@@ -127,11 +133,21 @@ private struct AgentDetailBody: View {
                 }
             }
             if !agent.turns.isEmpty {
-                block("Turns") {
+                block("Turns", accessory: {
+                    if agent.toReview > 0 {
+                        Button("Mark All as Reviewed", action: markAllReviewed)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(TurnCard.reviewColor)
+                            .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
+                    }
+                }) {
                     VStack(alignment: .leading, spacing: 8) {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                            TurnCard(turn: turn, now: now, font: font, review: { review(turn.id, $0) })
+                            TurnCard(
+                                turn: turn, now: now, font: font, review: { review(turn.id, $0) },
+                                markReviewed: { markReviewed(turn.id, $0) })
                             // The turn below was asked in a session `/clear` ended.
                             if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
                                 SessionDivider()
@@ -220,10 +236,21 @@ private struct AgentDetailBody: View {
     }
 
     private func block(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        block(title, accessory: { EmptyView() }, content)
+    }
+
+    /// A block with something beside its title, such as a button.
+    private func block(
+        _ title: String, @ViewBuilder accessory: () -> some View, @ViewBuilder _ content: () -> some View
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.ink(0.45))
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.ink(0.45))
+                Spacer(minLength: 0)
+                accessory().textSelection(.disabled)
+            }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

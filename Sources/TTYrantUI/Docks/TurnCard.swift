@@ -12,6 +12,8 @@ struct TurnCard: View {
     var font = NSFont.systemFont(ofSize: 13)
     /// Reviews the turn, at a file when one was clicked.
     var review: (String?) -> Void = { _ in }
+    /// Marks the turn reviewed, or not, without opening its review.
+    var markReviewed: (Bool) -> Void = { _ in }
 
     /// How many files a card lists before it folds the rest away.
     static let shownFiles = 8
@@ -77,11 +79,18 @@ struct TurnCard: View {
             }
             Spacer(minLength: 0)
             if turn.reviewed {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DiffColors.added)
-                    .help("Reviewed")
+                // A button, so the click is not the card's, which reviews.
+                Button { markReviewed(false) } label: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DiffColors.added)
+                }
+                .buttonStyle(.plain)
+                .help("Reviewed: click to mark it not reviewed")
             } else if turn.needsReview {
-                Text("To review").foregroundStyle(Self.reviewColor)
+                Button { markReviewed(true) } label: {
+                    Label("Mark Reviewed", systemImage: "checkmark").foregroundStyle(Self.reviewColor)
+                }
+                .buttonStyle(.plain)
+                .help("Mark this turn reviewed without opening it")
             }
         }
         .foregroundStyle(Color.ink(0.5))

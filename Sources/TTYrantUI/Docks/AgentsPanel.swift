@@ -105,7 +105,8 @@ struct AgentsPanelView: View {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
                                     },
-                                    answer: { model.store.answer(approval: $0, allow: $1) })
+                                    answer: { model.store.answer(approval: $0, allow: $1) },
+                                    markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
                             }
                         }
                         .font(font)
@@ -285,6 +286,7 @@ private struct AgentRow: View {
     var textFont = NSFont.systemFont(ofSize: 13)
     let select: () -> Void
     var answer: (String, Bool) -> Void = { _, _ in }
+    var markAllReviewed: () -> Void = {}
     @State private var isHovered = false
 
     var body: some View {
@@ -319,7 +321,7 @@ private struct AgentRow: View {
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
                     .foregroundStyle(Color.ink(0.5))
-                let toReview = agent.turns.filter(\.needsReview).count
+                let toReview = agent.toReview
                 if toReview > 0 {
                     Spacer(minLength: 4)
                     Text("\(toReview) to review")
@@ -383,6 +385,11 @@ private struct AgentRow: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
+        .contextMenu {
+            if agent.toReview > 0 {
+                Button("Mark All as Reviewed", action: markAllReviewed)
+            }
+        }
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
     }
 }

@@ -191,6 +191,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// prompt, what Claude did for it, and what it changed. Kept across a
     /// `/clear`, so earlier work can still be looked over.
     public var turns: [Turn] = []
+    /// How many of its turns wait for review.
+    public var toReview: Int { turns.count(where: \.needsReview) }
     private var turnCount = 0
     /// Each session's transcript, by session id: a saved session's turns are
     /// kept for as long as Claude keeps its transcript.
@@ -560,6 +562,14 @@ public struct AgentRoster: Equatable, Sendable {
             let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
         else { return }
         agents[agent].turns[index].reviewed = reviewed
+    }
+
+    /// The user has looked over every turn of an agent's that waits for review.
+    public mutating func markAllReviewed(paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        for index in agents[agent].turns.indices where agents[agent].turns[index].needsReview {
+            agents[agent].turns[index].reviewed = true
+        }
     }
 
     /// The app has looked for the repositories a turn began in.
