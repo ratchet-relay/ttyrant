@@ -68,6 +68,49 @@ import Testing
         #expect(bindings == Keybindings())
     }
 
+    @Test func anAddedChordKeepsTheOthers() {
+        var bindings = Keybindings()
+        bindings.addChord(chord("ctrl+l"), for: .clear)
+        #expect(bindings.chords(for: .clear) == [chord("cmd+k"), chord("ctrl+l")])
+        #expect(bindings.userEntries == [chord("ctrl+l"): .bind(.action(.clear))])
+        #expect(!bindings.isDefault(.clear))
+        #expect(reloaded(bindings) == bindings)
+    }
+
+    @Test func anAddedChordIsTakenFromTheActionThatHadIt() {
+        var bindings = Keybindings()
+        bindings.addChord(chord("cmd+t"), for: .newWindow)
+        #expect(bindings.chords(for: .newWindow) == [chord("cmd+n"), chord("cmd+t")])
+        #expect(bindings.chords(for: .newTab).isEmpty)
+    }
+
+    @Test func replacingOneChordLeavesTheOthers() {
+        var bindings = Keybindings()
+        bindings.addChord(chord("ctrl+l"), for: .clear)
+        bindings.replaceChord(chord("cmd+k"), with: chord("ctrl+shift+k"), for: .clear)
+        #expect(bindings.chords(for: .clear) == [chord("ctrl+l"), chord("ctrl+shift+k")])
+        #expect(bindings.bindings[chord("cmd+k")] == nil)
+
+        bindings.replaceChord(chord("ctrl+shift+k"), with: chord("cmd+k"), for: .clear)
+        bindings.removeBinding(chord("ctrl+l"))
+        #expect(bindings.userEntries.isEmpty)
+    }
+
+    @Test func aTextShortcutMovesToAnotherChord() {
+        var bindings = Keybindings()
+        bindings.setSendText("ls\n", for: chord("cmd+shift+l"))
+        bindings.moveBinding(from: chord("cmd+shift+l"), to: chord("cmd+k"))
+        #expect(bindings.bindings[chord("cmd+k")] == .sendText("ls\n"))
+        #expect(bindings.bindings[chord("cmd+shift+l")] == nil)
+        #expect(bindings.chords(for: .clear).isEmpty)
+    }
+
+    @Test func targetsAreNamedForConflicts() {
+        #expect(BindingTarget.action(.splitRight).title == "Split Right")
+        #expect(BindingTarget.sendText("ls\n").title == "typing “ls\\n”")
+        #expect(BindingTarget.runCommand(ShellCommand("open .")).title == "running “open .”")
+    }
+
     @Test func textShortcutsAreAddedListedAndRemoved() {
         var bindings = Keybindings()
         bindings.setSendText("ls -la\n", for: chord("cmd+shift+l"))

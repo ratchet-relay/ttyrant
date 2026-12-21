@@ -197,6 +197,15 @@ public enum BindingTarget: Equatable, Sendable {
     case action(ActionID)
     case sendText(String)
     case runCommand(ShellCommand)
+
+    /// What the binding does, in a few words, for naming it in a conflict.
+    public var title: String {
+        switch self {
+        case .action(let action): action.title
+        case .sendText(let text): text.isEmpty ? "an empty text shortcut" : "typing “\(SendText.escaped(text))”"
+        case .runCommand(let command): command.command.isEmpty ? "an empty command shortcut" : "running “\(command.command)”"
+        }
+    }
 }
 
 /// One entry of the user's file: a chord bound to something, or taken away.
@@ -318,6 +327,28 @@ public struct Keybindings: Equatable, Sendable {
     public mutating func setChord(_ chord: KeyChord?, for action: ActionID) {
         for existing in chords(for: action) { clear(existing) }
         if let chord { put(.action(action), at: chord) }
+        rebuild()
+    }
+
+    /// Adds a chord to an action's others, taking it from whatever had it.
+    public mutating func addChord(_ chord: KeyChord, for action: ActionID) {
+        put(.action(action), at: chord)
+        rebuild()
+    }
+
+    /// Swaps one of an action's chords for another, keeping the rest.
+    public mutating func replaceChord(_ old: KeyChord, with new: KeyChord, for action: ActionID) {
+        guard old != new else { return }
+        clear(old)
+        put(.action(action), at: new)
+        rebuild()
+    }
+
+    /// Moves a text or command shortcut to another chord.
+    public mutating func moveBinding(from old: KeyChord, to new: KeyChord) {
+        guard old != new, let target = bindings[old] else { return }
+        clear(old)
+        put(target, at: new)
         rebuild()
     }
 
