@@ -19,13 +19,25 @@ final class AgentsPanelModel {
     /// The agent clicked last: the one the detail shows when the active
     /// pane has none.
     var selectedPane: String?
+    /// The agent the detail stays on, whichever pane is active, until it
+    /// is unpinned.
+    private(set) var pinnedPane: String?
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
     /// The agent the detail is about.
     var detailed: Agent? {
         let roster = store.roster
-        return activePane.flatMap { roster[$0] } ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+        return pinnedPane.flatMap { roster[$0] } ?? activePane.flatMap { roster[$0] }
+            ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+    }
+
+    /// Whether the detail is pinned to an agent that is still there.
+    var isPinned: Bool { pinnedPane.flatMap { store.roster[$0] } != nil }
+
+    /// Pins the detail to the agent it shows, or unpins it.
+    func togglePin() {
+        pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
     func isDueClear(_ agent: Agent) -> Bool {
