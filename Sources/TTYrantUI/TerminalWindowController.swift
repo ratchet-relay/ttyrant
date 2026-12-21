@@ -41,6 +41,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var frameCorners: [FrameCornerView] = []
     private weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
+    /// Whether the window buttons are to be put back level with the tabs.
+    private var windowButtonsPending = false
 
     static let workspacesPanel = "workspaces"
     static let gitPanel = "git"
@@ -206,7 +208,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         git.onChange = { [weak self] in self?.showGitStatus() }
 
-        centerWindowButtons()
+        keepWindowButtonsCentered()
         apply(app.appearance)
 
         responderObservation = window.observe(\.firstResponder) { [weak self] _, _ in
@@ -1658,14 +1660,43 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: NSWindowDelegate
 
-    /// Puts the close, minimize and zoom buttons level with the tabs. The
-    /// title bar puts them back whenever it lays itself out.
+    private static let windowButtons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+    /// Puts the close, minimize and zoom buttons level with the tabs, and
+    /// back again each time the title bar moves them: it lays itself out
+    /// again on a resize, on leaving full screen and when the window's title
+    /// changes, and each time puts them back where it keeps them.
+    private func keepWindowButtonsCentered() {
+        guard let window else { return }
+        for kind in Self.windowButtons {
+            guard let button = window.standardWindowButton(kind) else { continue }
+            button.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowButtonMoved), name: NSView.frameDidChangeNotification, object: button)
+        }
+        centerWindowButtons()
+    }
+
+    /// Moved back once the title bar's layout is done, not in the middle of
+    /// it: moved then, it moves them again, back and forth. Still before the
+    /// window is drawn, so they are never seen out of place.
+    @objc private func windowButtonMoved(_ notification: Notification) {
+        guard !windowButtonsPending else { return }
+        windowButtonsPending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.windowButtonsPending = false
+            self?.centerWindowButtons()
+        }
+    }
+
     private func centerWindowButtons() {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
-        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        for kind in Self.windowButtons {
             guard let button = window.standardWindowButton(kind), let holder = button.superview else { continue }
             let fromTop = TabBarView.tabCenterFromTop - button.frame.height / 2
             let y = holder.isFlipped ? fromTop : holder.bounds.height - fromTop - button.frame.height
+            // Moving it says it moved: only when it is not there already.
+            guard button.frame.minY != y else { continue }
             button.setFrameOrigin(NSPoint(x: button.frame.minX, y: y))
         }
     }

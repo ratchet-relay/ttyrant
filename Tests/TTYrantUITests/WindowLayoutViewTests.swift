@@ -275,6 +275,35 @@ import TTYrantKit
         #expect(hit.isDescendant(of: controller.tabBar) && hit !== controller.tabBar, "the press went to \(hit)")
         close(controller)
     }
+
+    /// A new title lays the title bar out again, which put the window
+    /// buttons back where it keeps them, well above the tabs.
+    @Test func theWindowButtonsStayLevelWithTheTabsWhenTheTitleChanges() async throws {
+        let controller = makeWindow()
+        let window = try #require(controller.window)
+        window.orderFrontRegardless()
+        defer { close(controller) }
+        func centers() -> [CGFloat] {
+            [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { kind in
+                guard let button = window.standardWindowButton(kind) else { return nil }
+                return window.frame.height - button.convert(button.bounds, to: nil).midY
+            }
+        }
+        let level = Array(repeating: TabBarView.tabCenterFromTop, count: 3)
+        // They are moved back once the title bar's layout is done.
+        func settled() async -> Bool {
+            let deadline = Date().addingTimeInterval(2)
+            while centers() != level, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+            return centers() == level
+        }
+        #expect(await settled(), "on screen: \(centers())")
+
+        for title in ["one", "two", "three"] {
+            window.title = title
+            window.displayIfNeeded()
+            #expect(await settled(), "after the title became \(title): \(centers())")
+        }
+    }
 }
 
 @MainActor
