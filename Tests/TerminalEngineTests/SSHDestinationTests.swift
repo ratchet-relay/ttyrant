@@ -40,12 +40,20 @@ struct SSHDestinationTests {
         #expect(host("ssh admin@") == nil)
     }
 
-    @Test func aProcesssArgumentsAreReadFromTheKernel() throws {
+    @Test func aProcesssArgumentsAreReadFromTheKernel() async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         process.arguments = ["5", "prod db"]
         try process.run()
         defer { process.terminate() }
-        #expect(PTYProcess.arguments(of: process.processIdentifier) == ["/bin/sleep", "5", "prod db"])
+        // The kernel has no arguments to give until the child has started
+        // the program, which a busy machine can take a while to do.
+        var arguments = PTYProcess.arguments(of: process.processIdentifier)
+        let deadline = Date().addingTimeInterval(2)
+        while arguments == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            arguments = PTYProcess.arguments(of: process.processIdentifier)
+        }
+        #expect(arguments == ["/bin/sleep", "5", "prod db"])
     }
 }
