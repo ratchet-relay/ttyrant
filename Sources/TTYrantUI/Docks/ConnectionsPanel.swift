@@ -697,7 +697,7 @@ enum CatalogIcon {
         switch kind {
         case .number: Style(icon: .number, color: .systemTeal)
         case .text: Style(icon: .text, color: .systemOrange)
-        case .time: Style(icon: .clock, color: .systemPink)
+        case .time: Style(icon: .clock, color: .systemBlue)
         case .boolean: Style(icon: .toggle, color: .systemGreen)
         case .document: Style(icon: .braces, color: .systemYellow)
         case .identifier: Style(icon: .fingerprint, color: .systemMint)

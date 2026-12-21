@@ -464,7 +464,7 @@ private struct PullRequestLink: View {
         switch pull.checks {
         case .passing: (.checkmarkCircleFilled, Color.hue(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
         case .failing: (.dismissCircleFilled, Color.hue(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
-        case .running: (.clock, Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
+        case .running: (.clockFilled, Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
         case nil: nil
         }
     }
