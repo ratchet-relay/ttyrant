@@ -48,9 +48,9 @@ import TTYrantKit
             .appendingPathComponent("ttyrant-agent-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
-        try #require(Git.run(["init", "--quiet", "--initial-branch=trunk"], in: repo.path) != nil)
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo.path) != nil)
         try "one\ntwo\n".write(to: repo.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
-        try #require(Git.run(["add", "new.txt"], in: repo.path) != nil)
+        try #require(await git(["add", "new.txt"], in: repo.path) != nil)
 
         let store = AgentStore()
         var start = AgentEvent(paneID: "pane-1", name: "SessionStart")
@@ -73,13 +73,13 @@ import TTYrantKit
         #expect(store.git["pane-1"] == nil)
     }
 
-    private func repository(_ name: String) throws -> URL {
+    private func repository(_ name: String) async throws -> URL {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-\(name)-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        try #require(await git(["init", "--quiet"], in: repo.path) != nil)
         for setting in [["user.name", "T"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]] {
-            try #require(Git.run(["config"] + setting, in: repo.path) != nil)
+            try #require(await git(["config"] + setting, in: repo.path) != nil)
         }
         return repo
     }
@@ -99,7 +99,7 @@ import TTYrantKit
     }
 
     @Test func aTurnListsTheFilesItChanged() async throws {
-        let repo = try repository("turn")
+        let repo = try await repository("turn")
         defer { try? FileManager.default.removeItem(at: repo) }
         // Untracked before the turn: not the turn's change.
         try "old\n".write(to: repo.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
@@ -118,7 +118,7 @@ import TTYrantKit
     }
 
     @Test func aLargeUntrackedFileTheTurnChangedIsListedWithoutADiff() async throws {
-        let repo = try repository("large")
+        let repo = try await repository("large")
         defer { try? FileManager.default.removeItem(at: repo) }
         let large = Data(count: GitSnapshot.largestUntracked + 1)
         // Large and untouched since before the turn: not the turn's.
@@ -140,18 +140,18 @@ import TTYrantKit
             GitSnapshot.File(path: "made.txt", added: 1, deleted: 0),
         ])
         // Neither large file went into the repository.
-        let objects = try #require(Git.run(["count-objects", "-v"], in: repo.path))
+        let objects = try #require(await git(["count-objects", "-v"], in: repo.path))
         let size = String(decoding: objects, as: UTF8.self).split(separator: "\n")
             .first { $0.hasPrefix("size: ") }.flatMap { Int($0.dropFirst(6)) }
         #expect((size ?? .max) < 1024)
     }
 
     @Test func aTurnThatMovesIntoAWorktreeListsWhatItChangedThere() async throws {
-        let repo = try repository("main")
+        let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
         try "one\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-        try #require(Git.run(["add", "a.txt"], in: repo.path) != nil)
-        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["add", "a.txt"], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
         let worktree = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-b1")
         defer { try? FileManager.default.removeItem(at: worktree) }
 
@@ -159,7 +159,7 @@ import TTYrantKit
         store.apply(event("UserPromptSubmit", cwd: repo.path))
         try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
         // Claude makes the worktree and edits in it before the app hears of it.
-        try #require(Git.run(["worktree", "add", "--quiet", "-b", "b1", worktree.path], in: repo.path) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "b1", worktree.path], in: repo.path) != nil)
         let file = worktree.appendingPathComponent("a.txt")
         try "one\ntwo\n".write(to: file, atomically: true, encoding: .utf8)
         store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: file.path))
@@ -192,13 +192,13 @@ import TTYrantKit
     /// What Claude did in the user's session: never leaving the main
     /// checkout, it made a worktree and changed it through shell commands.
     @Test func aWorktreeMadeAndChangedByShellCommandsIsFound() async throws {
-        let repo = try repository("main")
+        let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
         for name in ["a.txt", "NOTICE", "CONTRIBUTING.md", "gen.sh"] {
             try "\(name)\n".write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
-        try #require(Git.run(["add", "."], in: repo.path) != nil)
-        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
         let scratch = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-scratch")
         defer { try? FileManager.default.removeItem(at: scratch) }
 
@@ -206,13 +206,13 @@ import TTYrantKit
         store.apply(event("UserPromptSubmit", cwd: repo.path))
         try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
         store.apply(event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ..."))
-        try #require(Git.run(["worktree", "add", "--quiet", "-b", "scratch", scratch.path], in: repo.path) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "scratch", scratch.path], in: repo.path) != nil)
         try "a.txt\nmore\n".write(to: scratch.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "new\n".write(to: scratch.appendingPathComponent("SCRATCH.md"), atomically: true, encoding: .utf8)
-        try #require(Git.run(["add", "SCRATCH.md"], in: scratch.path) != nil)
-        try #require(Git.run(["rm", "--quiet", "NOTICE"], in: scratch.path) != nil)
+        try #require(await git(["add", "SCRATCH.md"], in: scratch.path) != nil)
+        try #require(await git(["rm", "--quiet", "NOTICE"], in: scratch.path) != nil)
         try FileManager.default.removeItem(at: scratch.appendingPathComponent("CONTRIBUTING.md"))
-        try #require(Git.run(["mv", "gen.sh", "generate.sh"], in: scratch.path) != nil)
+        try #require(await git(["mv", "gen.sh", "generate.sh"], in: scratch.path) != nil)
         store.apply(event("PostToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ..."))
         store.apply(event("Stop", cwd: repo.path))
         try await wait {
@@ -227,19 +227,19 @@ import TTYrantKit
     }
 
     @Test func anotherAgentsWorkInAnotherWorktreeIsNotThisTurns() async throws {
-        let repo = try repository("main")
+        let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
         try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-        try #require(Git.run(["add", "."], in: repo.path) != nil)
-        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
         let mine = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-mine")
         let theirs = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-theirs")
         defer {
             try? FileManager.default.removeItem(at: mine)
             try? FileManager.default.removeItem(at: theirs)
         }
-        try #require(Git.run(["worktree", "add", "--quiet", "-b", "mine", mine.path], in: repo.path) != nil)
-        try #require(Git.run(["worktree", "add", "--quiet", "-b", "theirs", theirs.path], in: repo.path) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "mine", mine.path], in: repo.path) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "theirs", theirs.path], in: repo.path) != nil)
 
         let store = AgentStore()
         store.apply(event("UserPromptSubmit", cwd: mine.path))
@@ -256,14 +256,14 @@ import TTYrantKit
     }
 
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
-        let repo = try repository("main")
+        let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
         try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-        try #require(Git.run(["add", "."], in: repo.path) != nil)
-        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
         let other = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-other")
         defer { try? FileManager.default.removeItem(at: other) }
-        try #require(Git.run(["worktree", "add", "--quiet", "-b", "other", other.path], in: repo.path) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "other", other.path], in: repo.path) != nil)
         // Work in it from before the turn: not the turn's.
         try "a\nold\n".write(to: other.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
 
@@ -284,7 +284,7 @@ import TTYrantKit
     }
 
     @Test func turnsAreSavedBySessionAndComeBackWhenItResumes() async throws {
-        let repo = try repository("saved")
+        let repo = try await repository("saved")
         let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
         defer {
             try? FileManager.default.removeItem(at: repo)
@@ -326,7 +326,7 @@ import TTYrantKit
     /// A background save of older turns landed after the save that came
     /// after it, and a turn lost its reviewed mark on disk.
     @Test func theLastSaveOfASessionIsTheOneThatStays() async throws {
-        let repo = try repository("order")
+        let repo = try await repository("order")
         let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
         defer {
             try? FileManager.default.removeItem(at: repo)
@@ -351,7 +351,7 @@ import TTYrantKit
     }
 
     @Test func theLastOfABurstOfEditsShowsWithoutWaitingForTheTurnToEnd() async throws {
-        let repo = try repository("burst")
+        let repo = try await repository("burst")
         defer { try? FileManager.default.removeItem(at: repo) }
         let store = AgentStore()
         store.apply(event("UserPromptSubmit", cwd: repo.path))

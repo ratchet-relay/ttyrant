@@ -20,7 +20,7 @@ import TTYrantKit
         let repo = base.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
-        try #require(Git.run(["init", "--quiet", "--initial-branch=trunk"], in: repo.path) != nil)
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo.path) != nil)
 
         let monitor = GitMonitor()
         var changes = 0

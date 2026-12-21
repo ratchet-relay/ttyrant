@@ -15,7 +15,7 @@ import Testing
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
-        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        try #require(await git(["init", "--quiet"], in: repo.path) != nil)
         try "one\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
 
         let store = AgentStore()
