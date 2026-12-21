@@ -136,6 +136,16 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
+            if !agent.tasks.isEmpty {
+                block("Running in the background") {
+                    ForEach(agent.tasks) { task in
+                        Text(task.line)
+                            .foregroundStyle(Color.ink(0.85))
+                            .lineLimit(2)
+                            .help(task.kind.map { "\($0): \(task.line)" } ?? task.line)
+                    }
+                }
+            }
             if !agent.turns.isEmpty {
                 block("Turns", accessory: {
                     if agent.toReview > 0 {
@@ -180,10 +190,11 @@ private struct AgentDetailBody: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
-                    StateDot(state: agent.state, size: 7)
+                    StateDot(state: agent.state, color: agent.stateColor, size: 7)
                     Text(agent.stateLabel)
                         .foregroundStyle(
-                            agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.state.color)
+                            agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.stateColor)
+                        .help(agent.stateHelp)
                     Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                         .monospacedDigit()
                         .foregroundStyle(Color.ink(0.5))

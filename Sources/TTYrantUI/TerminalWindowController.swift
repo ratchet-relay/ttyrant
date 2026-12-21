@@ -1270,7 +1270,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let agents = workspace.panes.compactMap { roster?[$0.rawValue.uuidString] }
             item.working = agents.filter { $0.state == .working }.count
             item.blocked = agents.filter { $0.state == .blocked }.count
-            item.done = agents.filter { $0.state == .done }.count
+            // One waiting on its background work goes on by itself.
+            item.done = agents.filter { $0.state == .done && !$0.isWaitingOnTasks }.count
             item.attention = workspace.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
             item.programs = programs(in: workspace)
             if position < ActionID.showWorkspace.count {
