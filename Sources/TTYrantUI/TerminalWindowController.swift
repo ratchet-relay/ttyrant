@@ -199,6 +199,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
         diffModel.onHide = { [weak self] in self?.hideRightDock() }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
+        agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         git.onChange = { [weak self] in self?.showGitStatus() }
 
         centerWindowButtons()
@@ -333,6 +334,31 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
         if runs { pane.run() }
         return pane
+    }
+
+    /// Opens a turn of an agent's in a review tab, beside the selected tab,
+    /// or brings forward the one already open on it. With a file, the review
+    /// scrolls to that file's change.
+    func openReview(of agentPane: String, turn id: Int, file: String?) {
+        let existing = panes.first { ($0.value as? ReviewPane).map { $0.model.agentPane == agentPane && $0.model.turnID == id } == true }
+        let pane: ReviewPane
+        if let (paneID, found) = existing.map({ ($0.key, $0.value as! ReviewPane) }), let tab = layout.tab(containing: paneID) {
+            pane = found
+            layout.select(tab.id)
+        } else {
+            guard let agent = app?.agents.roster[agentPane], let turn = agent.turns.first(where: { $0.id == id }) else { return }
+            let paneID = PaneID()
+            pane = ReviewPane(
+                model: ReviewModel(agentPane: agentPane, turn: turn, agentTitle: agent.title, store: app?.agents),
+                appearance: app?.appearance ?? Appearance())
+            panes[paneID] = pane
+            wire(pane, paneID)
+            layout.insert(Tab(pane: paneID))
+        }
+        if let file, let part = pane.model.turn.parts.first(where: { $0.files?.contains { $0.path == file } == true }) {
+            pane.model.show(ReviewModel.key(root: part.root, path: file))
+        }
+        refresh()
     }
 
     /// A table from the Connections panel: its first rows, in a new query tab.
@@ -547,6 +573,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// A pane made again from how it was saved.
     private func restoredPane(_ id: PaneID, _ was: SavedState.Pane?, replaying transcript: String? = nil) -> any Pane {
+        if was?.kind == ReviewPane.kind,
+            let review = ReviewPane(
+                settings: was?.settings ?? [:], store: app?.agents, appearance: app?.appearance ?? Appearance())
+        {
+            return review
+        }
         if was?.kind == QueryPane.kind {
             return QueryPane(
                 settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
@@ -1195,6 +1227,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func kind(of tab: Tab) -> TabBarItem.Kind {
         if app?.agents.roster[tab.activePane.rawValue.uuidString] != nil { return .agent }
+        if panes[tab.activePane] is ReviewPane { return .review }
         return panes[tab.activePane] is QueryPane ? .query : .terminal
     }
 

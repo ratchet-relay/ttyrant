@@ -20,6 +20,8 @@ enum AboutPanel {
         Notice(name: "Sparkle", license: "MIT", resource: "License-Sparkle"),
         Notice(name: "PostgreSQL (libpq)", license: "PostgreSQL License", resource: "License-PostgreSQL"),
         Notice(name: "OpenSSL", license: "Apache License 2.0", resource: "License-OpenSSL"),
+        Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
+        Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
     ]
 
     static func url(of notice: Notice) -> URL? {

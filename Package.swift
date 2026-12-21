@@ -23,13 +23,15 @@ let package = Package(
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
     ],
     dependencies: [
+        // Parses Claude's Markdown for the review tab; see THIRD_PARTY_NOTICES.md.
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
         // Our patched copy of 1.99.6; see Vendor/SwiftTerm/VENDORED.md. Only SwiftTermEngine may import it.
         .package(path: "Vendor/SwiftTerm"),
         // Checks for, downloads and installs new releases; see decisions.md, "Updates".
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
-        .target(name: "TTYrantKit"),
+        .target(name: "TTYrantKit", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),
         .target(name: "TerminalEngine"),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver"),

@@ -73,6 +73,246 @@ import TTYrantKit
         #expect(store.git["pane-1"] == nil)
     }
 
+    private func repository(_ name: String) throws -> URL {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-\(name)-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try #require(Git.run(["init", "--quiet"], in: repo.path) != nil)
+        for setting in [["user.name", "T"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]] {
+            try #require(Git.run(["config"] + setting, in: repo.path) != nil)
+        }
+        return repo
+    }
+
+    private func wait(until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private func event(_ name: String, cwd: String? = nil, tool: String? = nil, detail: String? = nil) -> AgentEvent {
+        var event = AgentEvent(paneID: "pane-1", name: name)
+        event.directory = cwd
+        event.toolName = tool
+        event.toolDetail = detail
+        if name == "UserPromptSubmit" { event.prompt = "go" }
+        return event
+    }
+
+    @Test func aTurnListsTheFilesItChanged() async throws {
+        let repo = try repository("turn")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        // Untracked before the turn: not the turn's change.
+        try "old\n".write(to: repo.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        try "new\n".write(to: repo.appendingPathComponent("made.txt"), atomically: true, encoding: .utf8)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.first?.files != nil }
+
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.end == .finished)
+        #expect(turn.parts.count == 1)
+        #expect(turn.parts.first?.files == [GitSnapshot.File(path: "made.txt", added: 1, deleted: 0)])
+    }
+
+    @Test func aTurnThatMovesIntoAWorktreeListsWhatItChangedThere() async throws {
+        let repo = try repository("main")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try "one\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(Git.run(["add", "a.txt"], in: repo.path) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let worktree = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-b1")
+        defer { try? FileManager.default.removeItem(at: worktree) }
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        // Claude makes the worktree and edits in it before the app hears of it.
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "b1", worktree.path], in: repo.path) != nil)
+        let file = worktree.appendingPathComponent("a.txt")
+        try "one\ntwo\n".write(to: file, atomically: true, encoding: .utf8)
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: file.path))
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true
+            && store.roster["pane-1"]?.turns.last?.parts.count == 2 }
+
+        var turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.parts.map { URL(fileURLWithPath: $0.root).lastPathComponent } == [repo.lastPathComponent, worktree.lastPathComponent])
+        #expect(turn.parts.first?.files == [])
+        #expect(turn.parts.last?.files == [GitSnapshot.File(path: "a.txt", added: 1, deleted: 0)])
+
+        // The next turn, its session still in the main checkout, carries on
+        // in the worktree: measured from where the last turn left it, not
+        // from its commit, though the edit lands before the app hears of it.
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.snapshots.count == 2)
+        #expect(turn.parts.count == 1)
+        try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: file.path))
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.count == 2 }
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true }
+        turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.parts.last?.files == [GitSnapshot.File(path: "a.txt", added: 1, deleted: 0)])
+    }
+
+    /// What Claude did in the user's session: never leaving the main
+    /// checkout, it made a worktree and changed it through shell commands.
+    @Test func aWorktreeMadeAndChangedByShellCommandsIsFound() async throws {
+        let repo = try repository("main")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        for name in ["a.txt", "NOTICE", "CONTRIBUTING.md", "gen.sh"] {
+            try "\(name)\n".write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try #require(Git.run(["add", "."], in: repo.path) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let scratch = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-scratch")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ..."))
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "scratch", scratch.path], in: repo.path) != nil)
+        try "a.txt\nmore\n".write(to: scratch.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "new\n".write(to: scratch.appendingPathComponent("SCRATCH.md"), atomically: true, encoding: .utf8)
+        try #require(Git.run(["add", "SCRATCH.md"], in: scratch.path) != nil)
+        try #require(Git.run(["rm", "--quiet", "NOTICE"], in: scratch.path) != nil)
+        try FileManager.default.removeItem(at: scratch.appendingPathComponent("CONTRIBUTING.md"))
+        try #require(Git.run(["mv", "gen.sh", "generate.sh"], in: scratch.path) != nil)
+        store.apply(event("PostToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ..."))
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait {
+            store.roster["pane-1"]?.turns.last.map { $0.parts.count == 2 && $0.parts.allSatisfy { $0.files != nil } } == true
+        }
+
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        let made = try #require(turn.parts.first { $0.root.hasSuffix("-scratch") })
+        #expect(made.files?.map(\.path) == ["CONTRIBUTING.md", "NOTICE", "SCRATCH.md", "a.txt", "gen.sh", "generate.sh"])
+        #expect(turn.parts.first { !$0.root.hasSuffix("-scratch") }?.files == [])
+        #expect(turn.needsReview == true)
+    }
+
+    @Test func anotherAgentsWorkInAnotherWorktreeIsNotThisTurns() async throws {
+        let repo = try repository("main")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(Git.run(["add", "."], in: repo.path) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let mine = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-mine")
+        let theirs = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-theirs")
+        defer {
+            try? FileManager.default.removeItem(at: mine)
+            try? FileManager.default.removeItem(at: theirs)
+        }
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "mine", mine.path], in: repo.path) != nil)
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "theirs", theirs.path], in: repo.path) != nil)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: mine.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        // This agent edits its own tree; another agent edits theirs meanwhile.
+        try "a\nmine\n".write(to: mine.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "a\ntheirs\n".write(to: theirs.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        store.apply(event("Stop", cwd: mine.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true }
+
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.parts.map { URL(fileURLWithPath: $0.root).lastPathComponent } == [mine.lastPathComponent])
+        #expect(turn.totals.files == 1)
+    }
+
+    @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
+        let repo = try repository("main")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(Git.run(["add", "."], in: repo.path) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let other = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-other")
+        defer { try? FileManager.default.removeItem(at: other) }
+        try #require(Git.run(["worktree", "add", "--quiet", "-b", "other", other.path], in: repo.path) != nil)
+        // Work in it from before the turn: not the turn's.
+        try "a\nold\n".write(to: other.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        // Named in a command, from the main checkout.
+        var command = event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "echo new >> ...")
+        command.toolInput = "echo new >> ../\(other.lastPathComponent)/a.txt"
+        store.apply(command)
+        try "a\nold\nnew\n".write(to: other.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true }
+
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        let changed = try #require(turn.parts.first { $0.root.hasSuffix("-other") })
+        #expect(changed.files == [GitSnapshot.File(path: "a.txt", added: 1, deleted: 0)])
+    }
+
+    @Test func turnsAreSavedBySessionAndComeBackWhenItResumes() async throws {
+        let repo = try repository("saved")
+        let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: archive)
+        }
+
+        var start = event("SessionStart", cwd: repo.path)
+        start.sessionID = "s1"
+        start.reason = "startup"
+        var prompt = event("UserPromptSubmit", cwd: repo.path)
+        prompt.sessionID = "s1"
+        var stop = event("Stop", cwd: repo.path)
+        stop.sessionID = "s1"
+
+        let first = AgentStore(archive: archive)
+        first.apply(start)
+        first.apply(prompt)
+        try await wait { first.roster["pane-1"]?.turns.last?.looked == true }
+        try "made\n".write(to: repo.appendingPathComponent("made.txt"), atomically: true, encoding: .utf8)
+        first.apply(stop)
+        try await wait { first.roster["pane-1"]?.turns.last?.parts.first?.files != nil }
+        let id = try #require(first.roster["pane-1"]?.turns.last?.id)
+        first.mark(turn: id, reviewed: true, paneID: "pane-1")
+        first.saveNow(synchronously: true)
+
+        // The app again, the session resumed in the same pane.
+        let second = AgentStore(archive: archive)
+        var resume = event("SessionStart", cwd: repo.path)
+        resume.sessionID = "s1"
+        resume.reason = "resume"
+        second.apply(resume)
+        try await wait { second.roster["pane-1"]?.turns.isEmpty == false }
+        let turn = try #require(second.roster["pane-1"]?.turns.last)
+        #expect(turn.prompt == "go")
+        #expect(turn.reviewed)
+        #expect(turn.parts.first?.files?.map(\.path) == ["made.txt"])
+    }
+
+    @Test func theLastOfABurstOfEditsShowsWithoutWaitingForTheTurnToEnd() async throws {
+        let repo = try repository("burst")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        for name in ["a.txt", "b.txt"] {
+            let file = repo.appendingPathComponent(name)
+            try "x\n".write(to: file, atomically: true, encoding: .utf8)
+            store.apply(event("PostToolUse", cwd: repo.path, tool: "Write", detail: file.path))
+        }
+        // The second write came too soon to be looked at; the look put off
+        // until the interval is up finds it, the turn still running.
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.first?.files?.count == 2 }
+        let turn = try #require(store.roster["pane-1"]?.turns.last)
+        #expect(turn.isRunning)
+        #expect(turn.parts.first?.files?.map(\.path) == ["a.txt", "b.txt"])
+    }
+
     @Test func aResumedSessionShowsItsModelAndContextWithoutAPrompt() async throws {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)

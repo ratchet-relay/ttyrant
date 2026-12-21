@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct AgentTurnsTests {
+    private func event(_ json: String) throws -> AgentEvent {
+        try #require(AgentEvent(paneID: "p", payload: Data(json.utf8)))
+    }
+
+    @Test func eachPromptIsATurnWithItsToolsAndHowItEnded() throws {
+        var roster = AgentRoster()
+        let start = Date(timeIntervalSince1970: 1000)
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/x","session_id":"a"}"#), at: start)
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"  fix it \n","session_id":"a"}"#), at: start)
+        roster.apply(try event(#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"make"}}"#))
+        roster.apply(try event(#"{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"}}"#))
+        roster.apply(try event(#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/x/a"}}"#))
+        let end = start.addingTimeInterval(30)
+        roster.apply(try event(#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#), at: end)
+
+        let turn = try #require(roster["p"]?.turns.first)
+        #expect(roster["p"]?.turns.count == 1)
+        #expect(turn.prompt == "fix it")
+        #expect(turn.sessionID == "a")
+        #expect(turn.started == start)
+        #expect(turn.ended == end)
+        #expect(turn.end == .finished)
+        #expect(turn.message == "done")
+        #expect(turn.toolCount == 2)
+        #expect(turn.failedCommands.map(\.line) == ["Bash: make"])
+
+        // Tools after the turn ended belong to no turn.
+        roster.apply(try event(#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/x/b"}}"#))
+        #expect(roster["p"]?.turns.first?.toolCount == 2)
+    }
+
+    @Test func aClearKeepsTheTurnsAndANewClaudeStartsThemOver() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/x","session_id":"a"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","session_id":"a"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","cwd":"/x","session_id":"b"}"#))
+        #expect(roster["p"]?.turns.first?.end == .interrupted)
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","session_id":"b"}"#))
+        #expect(roster["p"]?.turns.map(\.prompt) == ["one", "two"])
+        #expect(roster["p"]?.turns.map(\.sessionID) == ["a", "b"])
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","cwd":"/x","session_id":"c"}"#))
+        #expect(roster["p"]?.turns.isEmpty == true)
+    }
+
+    @Test func aCompactionDoesNotEndTheTurnButANewPromptDoes() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"compact"}"#))
+        #expect(roster["p"]?.turns.first?.isRunning == true)
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two"}"#))
+        #expect(roster["p"]?.turns.map(\.end) == [.interrupted, nil])
+    }
+
+    @Test func anInterruptAndAFailureSaySo() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        roster.apply(try event(#"{"hook_event_name":"Interrupt"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two"}"#))
+        roster.apply(try event(#"{"hook_event_name":"StopFailure"}"#))
+        #expect(roster["p"]?.turns.map(\.end) == [.interrupted, .failed])
+    }
+
+    @Test func gitFactsLandOnTheirTurnByRepository() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        let id = try #require(roster["p"]?.turns.first?.id)
+        roster.note(root: "/r", before: "t1", turn: id, paneID: "p")
+        roster.note(root: "/w", before: "h1", turn: id, paneID: "p")
+        roster.note(root: "/other", before: "o1", turn: id, paneID: "p")
+        // A repository the turn already has keeps its starting point.
+        roster.note(root: "/r", before: "later", turn: id, paneID: "p")
+        roster.noteLooked(turn: id, paneID: "p")
+        // Snapshotted is not worked in: only what the turn touched counts.
+        #expect(roster["p"]?.turns.first?.parts.isEmpty == true)
+        roster.touch(root: "/r", turn: id, paneID: "p")
+        roster.touch(root: "/w", turn: id, paneID: "p")
+        roster.note(after: "t2", files: [GitSnapshot.File(path: "a", added: 1, deleted: 0)], root: "/w", turn: id, paneID: "p")
+        let turn = try #require(roster["p"]?.turns.first)
+        #expect(turn.looked)
+        #expect(turn.parts.map(\.root) == ["/r", "/w"])
+        #expect(turn.parts.map(\.before) == ["t1", "h1"])
+        #expect(turn.parts.map(\.after) == [nil, "t2"])
+        #expect(turn.parts.last?.files?.map(\.path) == ["a"])
+        #expect(roster["p"]?.roots == ["/r", "/w"])
+    }
+
+    @Test func aFinishedTurnThatChangedFilesWaitsForReview() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        let id = try #require(roster["p"]?.turns.first?.id)
+        roster.note(root: "/r", before: "t1", turn: id, paneID: "p")
+        roster.touch(root: "/r", turn: id, paneID: "p")
+        roster.note(after: "t2", files: [GitSnapshot.File(path: "a", added: 3, deleted: 1)], root: "/r", turn: id, paneID: "p")
+        // Running: nothing to review yet.
+        #expect(roster["p"]?.turns.first?.needsReview == false)
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        #expect(roster["p"]?.turns.first?.needsReview == true)
+        let totals = try #require(roster["p"]?.turns.first?.totals)
+        #expect(totals.files == 1 && totals.added == 3 && totals.deleted == 1)
+        roster.mark(turn: id, reviewed: true, paneID: "p")
+        #expect(roster["p"]?.turns.first?.needsReview == false)
+
+        // A turn that changed nothing has nothing to review.
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two"}"#))
+        let second = try #require(roster["p"]?.turns.last?.id)
+        roster.note(root: "/r", before: "t2", turn: second, paneID: "p")
+        roster.touch(root: "/r", turn: second, paneID: "p")
+        roster.note(after: "t2", files: [], root: "/r", turn: second, paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        #expect(roster["p"]?.turns.last?.needsReview == false)
+    }
+
+    @Test func turnsAreCapped() throws {
+        var roster = AgentRoster()
+        for index in 0..<(Agent.turnHistory + 5) {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"p\#(index)"}"#))
+        }
+        #expect(roster["p"]?.turns.count == Agent.turnHistory)
+        #expect(roster["p"]?.turns.last?.prompt == "p\(Agent.turnHistory + 4)")
+    }
+}

@@ -202,7 +202,7 @@ enum DiffColors {
     @MainActor static var hunk: Color { Color.hue(red: 0.55, green: 0.70, blue: 0.90) }
 }
 
-private struct DiffLineRow: View {
+struct DiffLineRow: View {
     let line: GitDiff.Line
     /// Nil draws the text plain, in one color.
     let tokens: [CodeToken]?

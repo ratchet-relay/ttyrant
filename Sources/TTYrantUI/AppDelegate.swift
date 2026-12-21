@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keybindings: Keybindings { store.keybindings }
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
-    let agents = AgentStore(defaults: .standard)
+    let agents = AgentStore(defaults: .standard, archive: TurnArchive.standardDirectory)
     /// The saved database connections, for the Connections panel of each window.
     let connections = ConnectionStore()
     private lazy var settings = SettingsWindowController(
@@ -167,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        agents.saveNow(synchronously: true)
         saveState(quitting: true)
         connections.stop()
     }
