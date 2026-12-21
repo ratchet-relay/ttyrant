@@ -36,7 +36,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .databases:
             "Choose how query tabs use their connections."
         case .keybindings:
-            "Choose the keys that run each action, and keys that type text into the terminal. Changes apply as you make them."
+            "Choose the keys that run each action; an action can have several. Custom shortcuts type text into the terminal or run a command. Changes apply as you make them."
         }
     }
 
