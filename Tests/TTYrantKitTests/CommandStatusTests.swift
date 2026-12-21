@@ -39,6 +39,22 @@ import Testing
         #expect(status.summary(now: at(3), program: nil) == .init(kind: .running, text: "3s"))
     }
 
+    /// Claude's `/clear` begins a conversation without a new command: its
+    /// time counts from there, and the item does not hide again while it is new.
+    @Test func aRunningCommandCanCountFromAnotherStart() {
+        var status = CommandStatus()
+        status.commandStarted(at: start)
+        #expect(status.summary(now: at(600), program: "claude", runningSince: at(598))
+            == .init(kind: .running, text: "claude · 2s"))
+        #expect(status.summary(now: at(600), program: "claude", runningSince: at(600))
+            == .init(kind: .running, text: "claude · 0s"))
+        #expect(status.summary(now: at(0.5), program: "claude", runningSince: start) == nil)
+
+        status.commandFinished(exitCode: 0, at: at(700))
+        #expect(status.summary(now: at(701), program: nil, runningSince: at(650))
+            == .init(kind: .succeeded, text: "Done in 11m 40s"))
+    }
+
     @Test func aFailureShowsItsExitStatus() {
         var status = CommandStatus()
         status.commandStarted(at: start)

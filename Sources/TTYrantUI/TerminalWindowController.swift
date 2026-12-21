@@ -419,7 +419,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The active pane's command in the status bar, and the clock that counts it up.
     private func showCommandStatus() {
         let pane = activePane as? TerminalPane
-        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith))
+        // Claude's time counts from its conversation, which `/clear` starts again.
+        let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
+        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
         let running = if case .running = pane?.command.phase { true } else { false }
         if running, commandClock == nil {
             commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
