@@ -255,6 +255,44 @@ public final class PTYProcess: @unchecked Sendable {
         return String(cString: name)
     }
 
+    /// The host the program in the foreground connects to, when it is `ssh`
+    /// and its arguments name one.
+    public var foregroundSSHHost: String? {
+        guard let group = foregroundGroup else { return nil }
+        var name = [CChar](repeating: 0, count: 256)
+        guard proc_name(group, &name, UInt32(name.count)) > 0, String(cString: name) == "ssh",
+            let arguments = Self.arguments(of: group)
+        else { return nil }
+        return SSHDestination.host(arguments: arguments)
+    }
+
+    /// A process's arguments, its own name first, from the kernel. Laid out
+    /// as the count, the executable's path, padding, then each argument, each
+    /// ending in a zero byte.
+    static func arguments(of pid: pid_t) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        var argmax: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctl(&mib, 2, &argmax, &size, nil, 0) == 0, argmax > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(argmax))
+        mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        size = buffer.count
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let count = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        let bytes = buffer[MemoryLayout<Int32>.size..<size]
+        // Past the path and the padding after it.
+        guard var start = bytes.firstIndex(of: 0) else { return nil }
+        guard let first = bytes[start...].firstIndex(where: { $0 != 0 }) else { return nil }
+        start = first
+        var arguments: [String] = []
+        while arguments.count < count, start < bytes.endIndex {
+            let end = bytes[start...].firstIndex(of: 0) ?? bytes.endIndex
+            arguments.append(String(decoding: bytes[start..<end], as: UTF8.self))
+            start = end + 1
+        }
+        return arguments.count == count ? arguments : nil
+    }
+
     private var foregroundGroup: pid_t? {
         guard isRunning, !lock.withLock({ closed }) else { return nil }
         let group = tcgetpgrp(master)
