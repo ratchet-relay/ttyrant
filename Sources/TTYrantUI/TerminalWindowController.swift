@@ -17,6 +17,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var paneNames: [String] { layout.panes.map(\.rawValue.uuidString) }
     private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
+    /// How commands ended in tabs out of view, by pane, until their tab is shown.
+    private var unseenCommands: [PaneID: CommandOutcome] = [:]
+    /// Ticks once a second while the active pane runs a command, to count it up in the status bar.
+    private var commandClock: Timer?
     let tabBar = TabBarView(frame: .zero)
     private let area: DockAreaView
     private var center: NSView { area.center }
@@ -391,6 +395,38 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // Back at a prompt, or gone: either way no Claude runs there now.
         pane.onPromptStarted = { [weak self] in self?.app?.agents.forget(pane: id) }
         pane.onTerminate = { [weak self] in self?.app?.agents.forget(pane: id) }
+        pane.onCommandChange = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            commandChanged(in: id, pane)
+        }
+    }
+
+    /// A command started or ended. One that ended in a tab out of view
+    /// marks the tab, until the tab is shown.
+    private func commandChanged(in id: PaneID, _ pane: TerminalPane) {
+        let shown = layout.tab(containing: id)?.id == layout.selectedTab
+        let mark = shown ? nil : pane.command.outcome
+        if unseenCommands[id] != mark {
+            unseenCommands[id] = mark
+            updateTitles()
+        } else {
+            showCommandStatus()
+        }
+    }
+
+    /// The active pane's command in the status bar, and the clock that counts it up.
+    private func showCommandStatus() {
+        let pane = activePane as? TerminalPane
+        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith))
+        let running = if case .running = pane?.command.phase { true } else { false }
+        if running, commandClock == nil {
+            commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showCommandStatus() }
+            }
+        } else if !running {
+            commandClock?.invalidate()
+            commandClock = nil
+        }
     }
 
     /// Opens the directory of the pane that has the keyboard in Finder.
@@ -432,6 +468,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         layout.update(tab.id) { $0.close(id) }
         panes.removeValue(forKey: id)?.terminate()
+        unseenCommands[id] = nil
         refresh()
     }
 
@@ -482,7 +519,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func removeTab(_ id: TabID, remember: Bool = false) {
         if remember, let closed = closedTab(id) { app?.remember(closed) }
         guard let tab = layout.remove(id) else { return }
-        tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
+        tab.panes.forEach {
+            panes.removeValue(forKey: $0)?.terminate()
+            unseenCommands[$0] = nil
+        }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
         if layout.allTabs.isEmpty {
             window?.close()
@@ -1165,6 +1205,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func updateTitles() {
+        // The tab in view has nothing left to tell.
+        layout.selected?.panes.forEach { unseenCommands[$0] = nil }
         let attention = app?.agents.roster.attention ?? [:]
         tabBar.update(items: tabItems(), selected: layout.selectedTab)
         area.setBadge(
@@ -1183,8 +1225,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         func calls(_ tab: Tab) -> Attention? { tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max() }
         return layout.tabs.map {
             TabBarItem(
-                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind(of: $0), attention: calls($0))
+                id: $0.id, title: panes[$0.activePane]?.title ?? "Shell", kind: kind(of: $0), attention: calls($0),
+                command: commandMark(of: $0))
         }
+    }
+
+    /// How a command ended in one of a tab's panes while it was out of view, a failure first.
+    private func commandMark(of tab: Tab) -> CommandOutcome? {
+        tab.panes.compactMap { unseenCommands[$0] }.max()
     }
 
     func updateWorkspaces() {
@@ -1199,6 +1247,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 WorkspacesPanelModel.TabRow(
                     id: tab.id, title: panes[tab.activePane]?.title ?? "Shell", kind: kind(of: tab),
                     attention: tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max(),
+                    command: commandMark(of: tab),
                     isSelected: tab.id == workspace.selectedTab)
             }
             let agents = workspace.panes.compactMap { roster?[$0.rawValue.uuidString] }
@@ -1239,6 +1288,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func updateStatusBar() {
         let directory = activePane?.currentDirectory
         statusBar.show(directory: directory)
+        showCommandStatus()
         agentsModel.activePane = activePaneName
         showAgentStatus()
         markActivePaneSeen()
@@ -1596,6 +1646,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func windowWillClose(_ notification: Notification) {
         responderObservation = nil
+        commandClock?.invalidate()
+        commandClock = nil
         git.stop()
         panes.values.forEach { $0.terminate() }
         panes = [:]

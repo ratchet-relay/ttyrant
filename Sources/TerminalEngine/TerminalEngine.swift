@@ -25,6 +25,9 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// search for the selection. Called directly, not through the responder chain,
     /// because the find bar's own text field would take the action for itself.
     func performFind(_ action: NSTextFinder.Action)
+    /// Scrolls the prompt before (or after) the top of the view to the top,
+    /// by the marks shell integration leaves. False when there is none that way.
+    func scrollToPrompt(forward: Bool) -> Bool
     func setFont(_ font: NSFont)
     /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.
     func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor])

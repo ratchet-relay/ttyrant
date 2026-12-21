@@ -16,6 +16,11 @@ struct TabBarItem: Equatable {
     /// How an agent in one of the tab's panes calls for the user, the most
     /// urgent if several do.
     var attention: Attention?
+    /// How a command ended in one of the tab's panes while the tab was out of view.
+    var command: CommandOutcome?
+
+    /// The dot before the title: an agent calling first, then a finished command.
+    @MainActor var dotColor: NSColor? { attention?.color ?? command?.color }
 }
 
 extension TabBarItem.Kind {
@@ -250,7 +255,7 @@ final class TabBarView: NSView {
             let view = views[item.id] ?? makeItemView(item.id)
             view.title = item.title
             view.kind = item.kind
-            view.attention = item.attention
+            view.dotColor = item.dotColor
             view.isSelected = item.id == selected
             view.accent = accent
         }
@@ -640,10 +645,10 @@ private final class TabItemView: NSView {
     var isSelected = false { didSet { refresh() } }
     /// Drawn along the top of the tab while it is the selected one.
     var accent: NSColor? { didSet { if accent != oldValue { needsDisplay = true } } }
-    /// Shows a dot before the title, in the attention's color.
-    var attention: Attention? {
+    /// Shows a dot before the title, in this color.
+    var dotColor: NSColor? {
         didSet {
-            guard attention != oldValue else { return }
+            guard dotColor != oldValue else { return }
             needsLayout = true
             needsDisplay = true
         }
@@ -720,7 +725,7 @@ private final class TabItemView: NSView {
         let size = Self.iconSize
         icon.frame = NSRect(x: body.minX + 11, y: (middle - size / 2).rounded(), width: size, height: size)
         let height = label.intrinsicContentSize.height
-        let lead = 11 + size + 6 + (attention != nil ? 12 : 0)
+        let lead = 11 + size + 6 + (dotColor != nil ? 12 : 0)
         label.frame = NSRect(
             x: body.minX + lead, y: middle - height / 2, width: max(body.width - lead - 32, 0), height: height)
     }
@@ -729,8 +734,8 @@ private final class TabItemView: NSView {
         let flare = Self.flare
         let top = bounds.height - Self.topInset
         defer {
-            if let attention {
-                attention.color.setFill()
+            if let dotColor {
+                dotColor.setFill()
                 let x = flare + 11 + Self.iconSize + 5
                 NSBezierPath(ovalIn: NSRect(x: x, y: top / 2 - 3.5, width: 7, height: 7)).fill()
             }
@@ -819,6 +824,16 @@ private final class EdgeFadeView: NSView {
         let bar = ChromeColors.shared.bar
         let gradient = NSGradient(starting: bar, ending: bar.withAlphaComponent(0))
         gradient?.draw(in: bounds, angle: edge == .minX ? 0 : 180)
+    }
+}
+
+extension CommandOutcome {
+    /// The color of the dot that shows it on a tab.
+    @MainActor var color: NSColor {
+        switch self {
+        case .succeeded: StatusBarView.succeededColor
+        case .failed: TabBarView.blockedColor
+        }
     }
 }
 

@@ -4,7 +4,9 @@ import TTYrantKit
 
 /// The strip along the bottom of a window. It shows the directory of the
 /// pane that has the keyboard, and the git branch there; a click on the
-/// directory opens it in Finder, one on the branch shows the Git panel.
+/// directory opens it in Finder, one on the branch shows the Git panel. At
+/// the right end: the pane's command, while it runs or when it failed, and
+/// its agent.
 @MainActor
 final class StatusBarView: NSView {
     static let height: CGFloat = 30
@@ -22,11 +24,16 @@ final class StatusBarView: NSView {
             guard font != oldValue else { return }
             setTitle(pathButton.title, of: pathButton)
             setTitle(branchButton.title, of: branchButton)
+            paintCommand()
         }
     }
     private let pathButton = NSButton(title: "", target: nil, action: nil)
     private let branchButton = NSButton(title: "", target: nil, action: nil)
     private let agentLabel = NSTextField(labelWithString: "")
+    private let commandLabel = NSTextField(labelWithString: "")
+    private let commandSpinner = NSProgressIndicator()
+    private var command: CommandStatus.Summary?
+    static let succeededColor = NSColor(calibratedRed: 0.42, green: 0.78, blue: 0.47, alpha: 1)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -74,6 +81,55 @@ final class StatusBarView: NSView {
         needsLayout = true
     }
 
+    /// Shows the active pane's command: a spinner and how long while it
+    /// runs, its exit status when it failed, how long when a long one
+    /// succeeded. Nothing for nil.
+    func show(command summary: CommandStatus.Summary?) {
+        guard summary != command else { return }
+        command = summary
+        if commandLabel.superview == nil {
+            commandLabel.lineBreakMode = .byTruncatingTail
+            addSubview(commandLabel)
+            commandSpinner.style = .spinning
+            commandSpinner.controlSize = .small
+            commandSpinner.isDisplayedWhenStopped = false
+            addSubview(commandSpinner)
+        }
+        commandLabel.isHidden = summary == nil
+        if summary?.kind == .running { commandSpinner.startAnimation(nil) } else { commandSpinner.stopAnimation(nil) }
+        paintCommand()
+        needsLayout = true
+    }
+
+    private func paintCommand() {
+        guard let command else { return }
+        let text = NSMutableAttributedString()
+        let symbol: (name: String, color: NSColor)? =
+            switch command.kind {
+            case .running: nil
+            case .failed: ("xmark.circle", TabBarView.blockedColor)
+            case .succeeded: ("checkmark.circle", Self.succeededColor)
+            }
+        if let symbol,
+            let image = NSImage(systemSymbolName: symbol.name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: font.pointSize - 1, weight: .regular).applying(.init(paletteColors: [symbol.color])))
+        {
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = NSRect(x: 0, y: font.descender + 1, width: image.size.width, height: image.size.height)
+            text.append(NSAttributedString(attachment: attachment))
+            text.append(NSAttributedString(string: " "))
+        }
+        let color = command.kind == .failed ? TabBarView.blockedColor : Self.textColor
+        text.append(NSAttributedString(string: command.text, attributes: [.font: font, .foregroundColor: color]))
+        commandLabel.attributedStringValue = text
+        commandLabel.setAccessibilityLabel(
+            command.kind == .running ? "Running: \(command.text)" : command.text)
+    }
+
+    /// What the command item says, for the tests.
+    var shownCommand: String? { command?.text }
+
     var shownAgent: String? { agentLabel.isHidden || agentLabel.superview == nil ? nil : agentLabel.stringValue }
 
     /// Shows a directory, or nothing when there is none to show.
@@ -104,6 +160,7 @@ final class StatusBarView: NSView {
     func paintChrome() {
         branchButton.contentTintColor = Self.textColor
         agentLabel.textColor = Self.textColor
+        paintCommand()
         for button in [pathButton, branchButton] where !button.title.isEmpty {
             setTitle(button.title, of: button)
         }
@@ -139,6 +196,10 @@ final class StatusBarView: NSView {
                 x: end - width, y: ((bounds.height - size.height) / 2).rounded(), width: width, height: size.height)
             end -= width + Self.spacing
         }
+        commandEnd = end
+        if command != nil {
+            end -= layoutCommand() + Self.spacing
+        }
         // The branch is short and keeps its room; the path gets the rest.
         let branchSize = branchButton.isHidden ? .zero : branchButton.fittingSize
         let branchWidth = min(branchSize.width, max(0, (end - x) / 2))
@@ -155,6 +216,24 @@ final class StatusBarView: NSView {
                 x: x, y: ((bounds.height - branchSize.height) / 2).rounded(), width: branchWidth,
                 height: branchSize.height)
         }
+    }
+
+    /// Where the command item ends, right of it the agent.
+    private var commandEnd: CGFloat = 0
+
+    /// Puts the command item at its place, up to a quarter of the bar; gives its width.
+    @discardableResult
+    private func layoutCommand() -> CGFloat {
+        guard command != nil else { return 0 }
+        let size = commandLabel.fittingSize
+        let width = min(size.width, max(0, (commandEnd - Self.leadingInset) / 4))
+        commandLabel.frame = NSRect(
+            x: commandEnd - width, y: ((bounds.height - size.height) / 2).rounded(), width: width, height: size.height)
+        guard command?.kind == .running else { return width }
+        let spinner: CGFloat = 14
+        commandSpinner.frame = NSRect(
+            x: commandEnd - width - 6 - spinner, y: ((bounds.height - spinner) / 2).rounded(), width: spinner, height: spinner)
+        return width + 6 + spinner
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -24,6 +24,10 @@ upstream has no public API for.
 - A delegate that handles some links itself can give the rest to the
   default handling: `TerminalView.requestOpenLinkWithCheckedURL(_:delegate:)`
   is public. Upstream keeps it internal.
+- The view can step between shell prompts by their OSC 133 marks:
+  `TerminalView.ttyrantScrollToPrompt(forward:)`, in
+  `Mac/TTYrantPrompts.swift`. Upstream marks the prompt rows but has no way
+  to scroll to them.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.

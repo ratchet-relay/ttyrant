@@ -103,6 +103,11 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.performTextFinderAction(item)
     }
 
+    public func scrollToPrompt(forward: Bool) -> Bool { terminalView.ttyrantScrollToPrompt(forward: forward) }
+
+    /// The buffer row at the top of the view, for the tests.
+    var topRow: Int { terminalView.ttyrantTopRow }
+
     public func transcript(maxLines: Int) -> String? { terminalView.ttyrantTranscript(maxLines: maxLines) }
 
     public func setFont(_ font: NSFont) {

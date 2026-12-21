@@ -385,8 +385,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What still works while a sheet is on the window: editing the sheet's
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
-        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .newWindow, .openSettings, .openKeybindings,
-        .quit,
+        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .newWindow,
+        .openSettings, .openKeybindings, .quit,
     ]
 
     func perform(_ action: ActionID) {
@@ -473,6 +473,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .findNext: finderAction(.nextMatch)
         case .findPrevious: finderAction(.previousMatch)
         case .useSelectionForFind: finderAction(.setSearchString)
+        // In a text field or the query editor, the keys keep their usual
+        // meaning: the start and end of the text.
+        case .previousPrompt:
+            editAction({ if !$0.engine.scrollToPrompt(forward: false) { NSSound.beep() } },
+                       otherwise: #selector(NSResponder.moveToBeginningOfDocument(_:)))
+        case .nextPrompt:
+            editAction({ if !$0.engine.scrollToPrompt(forward: true) { NSSound.beep() } },
+                       otherwise: #selector(NSResponder.moveToEndOfDocument(_:)))
         case .about: AboutPanel.show()
         case .checkForUpdates: Updater.shared.checkNow()
         case .openSettings: settings.show()
@@ -599,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
-        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .clear]))
+        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",
