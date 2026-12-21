@@ -22,6 +22,15 @@ public indirect enum MarkdownBlock: Equatable, Sendable {
         Document(parsing: text, options: [.disableSmartOpts]).children.compactMap(block)
     }
 
+    /// The text with no Markdown left, for places that cannot set it, such
+    /// as a system notification. A code span keeps its edges as typographic
+    /// quotes, so `main` reads ‘main’ and still stands out.
+    public static func plainText(_ text: String) -> String {
+        preview(text).map { run in
+            run.isCode && !run.text.contains("\n") ? "‘\(run.text)’" : run.text
+        }.joined()
+    }
+
     /// The text in one flow, its inline styles kept and its blocks taken
     /// apart: for a preview of a few lines, where a table or code block has
     /// no room. A table's rows read `cell · cell`, an item `• item`.
