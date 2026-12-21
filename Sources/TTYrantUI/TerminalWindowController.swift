@@ -89,7 +89,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             panels: [
                 DockPanel(id: Self.workspacesPanel, title: "Workspaces", symbol: "square.stack", view: workspaces),
                 DockPanel(
-                    id: Self.gitPanel, title: "Git", symbol: "arrow.triangle.branch",
+                    id: Self.gitPanel, title: "Git", symbol: "arrow.triangle.pull",
                     view: GitPanelView.hosted(gitModel)),
                 DockPanel(
                     id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
