@@ -135,10 +135,17 @@ private struct AgentDetailBody: View {
             if !agent.turns.isEmpty {
                 block("Turns", accessory: {
                     if agent.toReview > 0 {
-                        Button("Mark All as Reviewed", action: markAllReviewed)
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(TurnCard.reviewColor)
+                        Button(action: markAllReviewed) {
+                            Label("Mark All as Reviewed", systemImage: "checkmark")
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
+                                .overlay(Capsule().strokeBorder(TurnCard.reviewColor.opacity(0.6)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(TurnCard.reviewColor)
                             .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
                     }
                 }) {
@@ -154,6 +161,8 @@ private struct AgentDetailBody: View {
                             }
                         }
                     }
+                    // Room under the heading's button.
+                    .padding(.top, 4)
                 }
             }
         }
