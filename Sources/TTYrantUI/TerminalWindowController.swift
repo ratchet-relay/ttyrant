@@ -383,6 +383,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
+        // Claude writes paths from where it works, often not the shell's folder.
+        pane.engine.setLinkResolver { [weak self] link, shell in
+            let agent = self?.app?.agents.roster[id.rawValue.uuidString]?.directory
+            return LocalLink.resolve(link, in: [agent, shell].compactMap { $0 })
+        }
         // Back at a prompt, or gone: either way no Claude runs there now.
         pane.onPromptStarted = { [weak self] in self?.app?.agents.forget(pane: id) }
         pane.onTerminate = { [weak self] in self?.app?.agents.forget(pane: id) }

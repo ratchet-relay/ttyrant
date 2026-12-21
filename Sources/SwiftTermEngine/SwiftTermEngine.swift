@@ -151,6 +151,11 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     public func setDrawsBoldText(_ drawsBold: Bool) {
         terminalView.usesBoldFont = drawsBold
     }
+
+    public func setLinkResolver(_ resolver: (@MainActor (String, String?) -> String?)?) {
+        terminalView.linkResolver = resolver
+        terminalView.invalidateLocalLinkResolution()
+    }
 }
 
 extension SwiftTermEngine: TerminalViewDelegate {
@@ -226,6 +231,14 @@ extension SwiftTermEngine: TerminalViewDelegate {
 /// SwiftTerm's view, which can copy a selection the moment the mouse makes it.
 final class SelectingTerminalView: TerminalView {
     var copiesOnSelect = false
+    /// Finds the file a path in the output means, before SwiftTerm's own
+    /// lookup in the shell's folder.
+    var linkResolver: (@MainActor (String, String?) -> String?)?
+
+    override func resolveLocalLink(_ link: String, shellDirectory: URL?) -> TerminalLocalLinkResolution {
+        guard let path = linkResolver?(link, shellDirectory?.path) else { return .useDefault }
+        return .file(URL(fileURLWithPath: path))
+    }
 
     /// A click takes the keyboard. The click lands on SwiftTerm's drawing layer,
     /// which cannot hold the keyboard, so the window does not move it here by
