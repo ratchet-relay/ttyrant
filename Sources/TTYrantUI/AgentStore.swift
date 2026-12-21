@@ -58,11 +58,28 @@ final class AgentStore {
         var started: Date
     }
 
-    /// `defaults` remembers each model's context window, and `archive` is
-    /// where turns are saved; neither in tests unless given.
-    init(defaults: UserDefaults? = nil, archive: URL? = nil) {
+    /// What pull requests are looked up with.
+    @ObservationIgnored private let cli: GitHubCLI
+    /// How `gh` stood when last checked; nil until it has been.
+    private(set) var gitHub: GitHubCLI.Standing?
+    private(set) var isCheckingGitHub = false
+    /// The trouble with `gh` the user has dismissed the note about.
+    private var dismissedNote: GitHubCLI.Standing? {
+        didSet { defaults?.set(dismissedNote?.rawValue, forKey: Self.dismissedNoteKey) }
+    }
+    private static let dismissedNoteKey = "dismissedGitHubNote"
+    /// The sessions that worked on a branch pushed to GitHub, for which no
+    /// pull request was found.
+    private var pushedSessions: Set<String> = []
+
+    /// `defaults` remembers each model's context window and the note
+    /// dismissed, and `archive` is where turns are saved; neither in tests
+    /// unless given.
+    init(defaults: UserDefaults? = nil, archive: URL? = nil, cli: GitHubCLI = .standard) {
         self.defaults = defaults
         self.archive = archive
+        self.cli = cli
+        dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
     }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
@@ -113,6 +130,7 @@ final class AgentStore {
     /// work; the agent list only stays empty.
     func start(socket: URL) {
         startSweeping()
+        checkGitHub()
         do {
             listener = try AgentListener(path: socket.path) { [weak self] event, reply in
                 Task { @MainActor in
@@ -433,13 +451,14 @@ final class AgentStore {
         let askPull = now || pullAsked[pane].map { date.timeIntervalSince($0) >= 60 } ?? true
         if askPull { pullAsked[pane] = date }
         let known = git[pane]
+        let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var loaded = GitStatus.load(directory: directory).map(AgentGit.init)
             if let facts = loaded {
                 loaded?.progress = BranchProgress.load(in: facts.root)
                 // The default branch has no pull request of its own.
                 if let branch = facts.branchName, askPull, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
-                    loaded?.pull = PullRequest.find(branch: branch, in: facts.root)
+                    loaded?.pull = PullRequest.find(branch: branch, in: facts.root, with: cli)
                 } else if known?.branchName == facts.branchName, known?.root == facts.root {
                     loaded?.pull = known?.pull
                 }
@@ -464,29 +483,78 @@ final class AgentStore {
         let roots = agent.sessionRoots
         let known = agent.pullRequests
         let session = agent.sessionID
+        let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var found: [PullRequest] = []
+            var isPushed = false
             for root in roots where FileManager.default.fileExists(atPath: root) {
                 guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
                 let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 // The default branch has no pull request of its own.
-                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)",
-                    let pull = PullRequest.find(branch: branch, in: root)
-                else { continue }
-                found.append(pull)
+                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)" else { continue }
+                if let pull = PullRequest.find(branch: branch, in: root, with: cli) {
+                    found.append(pull)
+                } else if PullRequest.isLikely(branch: branch, in: root) {
+                    isPushed = true
+                }
             }
             for url in known where !found.contains(where: { $0.url == url }) {
-                if let pull = PullRequest.find(url: url) { found.append(pull) }
+                if let pull = PullRequest.find(url: url, with: cli) { found.append(pull) }
             }
-            await self?.loadedPulls(pane, session: session, found)
+            await self?.loadedPulls(pane, session: session, found, isPushed: isPushed)
         }
     }
 
-    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest]) {
+    /// Finds out how `gh` stands. Once it is ready where it was not, the
+    /// pull requests missed until now are looked up.
+    func checkGitHub() {
+        guard !isCheckingGitHub else { return }
+        isCheckingGitHub = true
+        let cli = cli
+        Task.detached(priority: .utility) { [weak self] in
+            let standing = cli.standing()
+            await self?.checkedGitHub(standing)
+        }
+    }
+
+    private func checkedGitHub(_ standing: GitHubCLI.Standing) {
+        isCheckingGitHub = false
+        let before = gitHub
+        gitHub = standing
+        guard standing == .ready else { return }
+        // Trouble that comes back is news again.
+        if dismissedNote != nil { dismissedNote = nil }
+        guard let before, before != .ready else { return }
+        for agent in roster.agents {
+            loadPulls(pane: agent.paneID, now: true)
+            loadGit(pane: agent.paneID, now: true, at: Date())
+        }
+    }
+
+    /// What keeps an agent's pull requests from showing, when it is `gh`,
+    /// the session has some to show and the user has not dismissed it.
+    func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
+        guard let gitHub, gitHub.remedy != nil, gitHub != dismissedNote,
+            git[agent.paneID]?.pull == nil, !agent.pullRequests.contains(where: { pulls[$0] != nil }),
+            !agent.pullRequests.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
+        else { return nil }
+        return gitHub
+    }
+
+    func dismissGitHubNote() {
+        dismissedNote = gitHub
+    }
+
+    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest], isPushed: Bool) {
         pullsLoading.remove(pane)
         defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
         // A `/clear` since starts the list over without these.
         guard let agent = roster[pane], agent.sessionID == session else { return }
+        if let session, pushedSessions.contains(session) != isPushed {
+            if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
+        }
+        // An answer from GitHub says more than the last check.
+        if !found.isEmpty, gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
         change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
         for pull in found where pulls[pull.url] != pull { pulls[pull.url] = pull }
         let listed = Set(roster.agents.flatMap(\.pullRequests))

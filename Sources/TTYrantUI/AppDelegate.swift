@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The saved database connections, for the Connections panel of each window.
     let connections = ConnectionStore()
     private lazy var settings = SettingsWindowController(
-        keybindings: store, appearance: appearanceStore,
+        keybindings: store, appearance: appearanceStore, agents: agents,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []

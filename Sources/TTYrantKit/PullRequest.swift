@@ -58,28 +58,20 @@ public struct PullRequest: Equatable, Sendable {
 
     public static let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup"
 
-    /// Where `gh` is: an app started from the Dock has no `PATH` of the
-    /// user's to look in.
-    public static var tool: String? {
-        let places = ["/opt/homebrew/bin", "/usr/local/bin"]
-            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        return places.map { $0 + "/gh" }.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
     /// Asks GitHub for a branch's pull request. Nil when it has none, and
     /// just as quietly when `gh` is not installed, is not signed in, the
     /// repository is not on GitHub or the network is away. Blocking, over
     /// the network, for ten seconds at most.
-    public static func find(branch: String, in directory: String) -> PullRequest? {
+    public static func find(branch: String, in directory: String, with cli: GitHubCLI = .standard) -> PullRequest? {
         guard !branch.isEmpty else { return nil }
-        return view(branch, in: directory)
+        return view(branch, in: directory, with: cli)
     }
 
     /// Asks GitHub how a pull request stands now, by its URL: no working
     /// tree is needed, so one gone since is still found. Nil just as quietly.
-    public static func find(url: String) -> PullRequest? {
+    public static func find(url: String, with cli: GitHubCLI = .standard) -> PullRequest? {
         guard !urls(in: url).isEmpty else { return nil }
-        return view(url, in: NSHomeDirectory())
+        return view(url, in: NSHomeDirectory(), with: cli)
     }
 
     /// The pull requests' URLs in a piece of text, such as what
@@ -93,32 +85,21 @@ public struct PullRequest: Equatable, Sendable {
         return found
     }
 
-    private static func view(_ target: String, in directory: String) -> PullRequest? {
-        guard let tool else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.currentDirectoryURL = URL(fileURLWithPath: directory)
-        process.arguments = ["pr", "view", target, "--json", fields]
-        var environment = ProcessInfo.processInfo.environment
-        // Nobody is there to answer a question.
-        environment["GH_PROMPT_DISABLED"] = "1"
-        environment["GH_NO_UPDATE_NOTIFIER"] = "1"
-        environment["NO_COLOR"] = "1"
-        // `gh` runs git, which must be found too.
-        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
-        process.environment = environment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: deadline)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        deadline.cancel()
-        guard process.terminationStatus == 0 else { return nil }
-        return PullRequest(json: data)
+    /// Whether a branch is one a pull request would show for: pushed to
+    /// GitHub, and not the default branch. Told without `gh`, from what is
+    /// known here.
+    public static func isLikely(branch: String, in directory: String) -> Bool {
+        let base = NewWorktree.base(in: directory)
+        guard !branch.isEmpty, base != "HEAD", base != "origin/\(branch)",
+            let remote = Git.run(["remote", "get-url", "origin"], in: directory),
+            String(decoding: remote, as: UTF8.self).contains(/(^|[@\/.])github\.com[:\/]/)
+        else { return false }
+        return Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)"], in: directory) != nil
+    }
+
+    private static func view(_ target: String, in directory: String, with cli: GitHubCLI) -> PullRequest? {
+        guard let ran = cli.run(["pr", "view", target, "--json", fields], in: directory), ran.status == 0 else { return nil }
+        return PullRequest(json: ran.output)
     }
 }
 

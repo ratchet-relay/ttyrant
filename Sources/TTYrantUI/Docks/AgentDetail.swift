@@ -61,7 +61,11 @@ struct AgentDetailView: View {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
-                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] }, now: timeline.date,
+                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                            gitHubNote: model.store.gitHubNote(for: agent),
+                            isCheckingGitHub: model.store.isCheckingGitHub,
+                            checkGitHub: { model.store.checkGitHub() },
+                            dismissGitHubNote: { model.store.dismissGitHubNote() }, now: timeline.date,
                             dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
                             meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
@@ -91,6 +95,11 @@ private struct AgentDetailBody: View {
     let git: AgentGit?
     /// The pull requests the session has worked on, oldest first.
     var pulls: [PullRequest] = []
+    /// What is wrong with `gh`, when that is why there are none.
+    var gitHubNote: GitHubCLI.Standing?
+    var isCheckingGitHub = false
+    var checkGitHub: () -> Void = {}
+    var dismissGitHubNote: () -> Void = {}
     let now: Date
     let dueClear: String?
     /// How far its context has come toward the `/clear` mark.
@@ -178,6 +187,12 @@ private struct AgentDetailBody: View {
                         refreshPulls()
                         try? await Task.sleep(for: .seconds(60))
                     }
+                }
+            } else if let gitHubNote, let command = gitHubNote.remedy {
+                block("Pull Requests") {
+                    GitHubNote(
+                        standing: gitHubNote, command: command, isChecking: isCheckingGitHub,
+                        check: checkGitHub, dismiss: dismissGitHubNote)
                 }
             }
             if !agent.turns.isEmpty {
