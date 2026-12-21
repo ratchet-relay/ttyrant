@@ -746,6 +746,27 @@ public struct AgentRoster: Equatable, Sendable {
         return agents[agent].turns.remove(at: index)
     }
 
+    /// How many finished turns the agent in `paneID` has, or every agent
+    /// when it is nil.
+    public func finishedTurnCount(paneID: String? = nil) -> Int {
+        agents.filter { paneID == nil || $0.paneID == paneID }
+            .reduce(0) { $0 + $1.turns.count { !$0.isRunning } }
+    }
+
+    /// Drops every finished turn of the agent in `paneID`, or of every
+    /// agent when it is nil. Running turns stay, as for one turn. Gives
+    /// the turns removed with the pane each was in.
+    @discardableResult
+    public mutating func removeFinishedTurns(paneID: String? = nil) -> [(paneID: String, turn: Agent.Turn)] {
+        var removed: [(paneID: String, turn: Agent.Turn)] = []
+        for agent in agents.indices where paneID == nil || agents[agent].paneID == paneID {
+            let pane = agents[agent].paneID
+            removed += agents[agent].turns.filter { !$0.isRunning }.map { (pane, $0) }
+            agents[agent].turns.removeAll { !$0.isRunning }
+        }
+        return removed
+    }
+
     /// The files of a turn's repository the user has reverted, as they are now.
     public mutating func set(reverted: [String], root: String, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),

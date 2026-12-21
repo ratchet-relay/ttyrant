@@ -196,6 +196,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
+        agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
+        agentsModel.onClearFinishedOf = { [weak self] pane in
+            self?.clearFinishedTurns(of: self?.app?.agents.roster[pane])
+        }
         agentsModel.onToggleDetail = { [weak self] in self?.togglePanel(Self.agentDetailPanel) }
         gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
@@ -1590,6 +1594,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// A sheet holds the window still: its tabs, panes and panels stay as
     /// they are until it is answered.
     var isHeldBySheet: Bool { window?.attachedSheet != nil }
+
+    /// Removes the finished turns of the agent in the active pane, the row
+    /// the Agents panel marks, or of every agent when that pane has none.
+    /// It asks first: unlike one turn, it is a lot to lose by a slip.
+    func clearFinishedTurns() {
+        clearFinishedTurns(of: activePaneName.flatMap { app?.agents.roster[$0] })
+    }
+
+    /// Removes an agent's finished turns, or every agent's when it is nil,
+    /// once the user says so.
+    func clearFinishedTurns(of agent: Agent?) {
+        guard let store = app?.agents else { return }
+        let count = store.roster.finishedTurnCount(paneID: agent?.paneID)
+        guard count > 0 else {
+            NSSound.beep()
+            return
+        }
+        let turns = count == 1 ? "1 finished turn" : "\(count) finished turns"
+        let scope = agent.map { "“\($0.title)”" } ?? "all sessions"
+        guard
+            Confirm.ask(
+                "Remove \(turns) from \(scope)?", detail: "Running turns stay. This cannot be undone.",
+                button: "Remove")
+        else { return }
+        store.removeFinishedTurns(paneID: agent?.paneID)
+    }
 
     func newAgent() {
         guard let window, window.attachedSheet == nil else { return }

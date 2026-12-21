@@ -156,6 +156,33 @@ import Testing
         #expect(roster.remove(turn: ids[1], paneID: "elsewhere") == nil)
     }
 
+    @Test func clearingFinishedTurnsKeepsRunningOnesAndFollowsTheScope() throws {
+        var roster = AgentRoster()
+        for pane in ["p", "q"] {
+            func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: pane, payload: Data(json.utf8))) }
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+            roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two"}"#))
+            roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"three"}"#))
+        }
+        #expect(roster.finishedTurnCount() == 4)
+        #expect(roster.finishedTurnCount(paneID: "p") == 2)
+        #expect(roster.finishedTurnCount(paneID: "elsewhere") == 0)
+
+        let fromP = roster.removeFinishedTurns(paneID: "p")
+        #expect(fromP.map(\.paneID) == ["p", "p"])
+        #expect(fromP.map(\.turn.prompt) == ["one", "two"])
+        #expect(roster["p"]?.turns.map(\.prompt) == ["three"])
+        #expect(roster["q"]?.turns.count == 3)
+
+        let fromAll = roster.removeFinishedTurns()
+        #expect(fromAll.map(\.paneID) == ["q", "q"])
+        #expect(roster["q"]?.turns.map(\.prompt) == ["three"])
+        #expect(roster.finishedTurnCount() == 0)
+        #expect(roster.removeFinishedTurns().isEmpty)
+    }
+
     @Test func turnsAreCapped() throws {
         var roster = AgentRoster()
         for index in 0..<(Agent.turnHistory + 5) {

@@ -80,6 +80,16 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         return turns.firstIndex { $0.started.timeIntervalSince1970.rounded(.down) == second }
     }
 
+    /// Drops the saved turns that began at any of `starts`, matched to the
+    /// second as in `index(ofTurnStarted:)`. Gives how many were dropped.
+    @discardableResult
+    public mutating func removeTurns(started starts: [Date]) -> Int {
+        let seconds = Set(starts.map { $0.timeIntervalSince1970.rounded(.down) })
+        let before = turns.count
+        turns.removeAll { seconds.contains($0.started.timeIntervalSince1970.rounded(.down)) }
+        return before - turns.count
+    }
+
     /// Deletes the files whose session's transcript is gone, and every file
     /// not written in `maxAge`. Gives the names of the files deleted.
     @discardableResult

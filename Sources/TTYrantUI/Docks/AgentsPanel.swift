@@ -75,6 +75,18 @@ final class AgentsPanelModel {
     @ObservationIgnored var onHide: () -> Void = {}
     /// Called by the header's plus button.
     @ObservationIgnored var onNew: () -> Void = {}
+    /// Called by the header's button that clears finished turns.
+    @ObservationIgnored var onClearFinished: () -> Void = {}
+    /// Called with an agent's pane id by the detail's button that clears
+    /// that agent's finished turns.
+    @ObservationIgnored var onClearFinishedOf: (String) -> Void = { _ in }
+
+    /// What clearing finished turns would take: the active pane's agent's,
+    /// or every agent's when that pane has none.
+    var clearScopeHelp: String {
+        activePane.flatMap { store.roster[$0] } == nil
+            ? "Clear Finished Turns of All Sessions…" : "Clear Finished Turns of This Session…"
+    }
 
     init(store: AgentStore) {
         self.store = store
@@ -105,6 +117,7 @@ struct AgentsPanelView: View {
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
                 PanelHeaderButton(symbol: "plus", help: "New Agent", action: model.onNew)
+                PanelHeaderButton(symbol: "trash", help: model.clearScopeHelp, action: model.onClearFinished)
                 PanelHeaderButton(
                     symbol: "sidebar.right", help: model.showsDetail ? "Hide Detail" : "Show Detail",
                     action: model.onToggleDetail)
