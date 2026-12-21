@@ -1,0 +1,162 @@
+import AppKit
+import DatabaseDriver
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+/// A server with one database, holding one schema with one table.
+private struct OneTableDriver: DatabaseDriver {
+    let id = "one"
+    let name = "One"
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields = [ConnectionField(id: "db", label: "Database")]
+    let databaseField: String? = "db"
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection { Connection() }
+
+    struct Connection: DatabaseConnection {
+        let summary = "One"
+        let database: String? = "app"
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] { [] }
+        func cancel() {}
+        func databases() async throws -> [String] { ["app"] }
+        func catalog() async throws -> [CatalogNode] {
+            let table = CatalogNode(
+                name: "orders", kind: "table", children: [CatalogNode(name: "id", kind: "column", detail: "integer")])
+            return [CatalogNode(name: "shop", kind: "schema", children: [table])]
+        }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func close() async {}
+    }
+}
+
+/// Real mouse events on a panel in a window.
+@MainActor @Suite(.serialized) struct ConnectionsPanelClickTests {
+    private static let size = NSSize(width: 300, height: 400)
+    /// Points in the panel from its top left, one row under another.
+    private enum Row {
+        static let connection = 53.0, database = 78.0, schema = 101.0, table = 124.0
+    }
+    private static func arrow(_ depth: Int, _ row: Double) -> NSPoint { NSPoint(x: 16 + 14 * Double(depth), y: row) }
+
+    private let model: ConnectionsPanelModel
+    private let window: NSWindow
+
+    init() async {
+        let store = ConnectionStore(registry: DriverRegistry([OneTableDriver()]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "one", values: ["db": "app"]))
+        model = ConnectionsPanelModel(store: store)
+        window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ConnectionsPanelView.hosted(model)
+        view.frame = NSRect(origin: .zero, size: Self.size)
+        window.contentView = view
+        // SwiftUI takes clicks only in a window that is on screen; this one is out of sight.
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderFrontRegardless()
+        model.connect("s")
+        model.expanded = ["s/app", "s/app/shop"]
+        store.loadCatalog("s", database: "app")
+        for _ in 0..<400 {
+            if case .loaded? = store.catalog("s", database: "app"), case .connected = store.state("s") { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        view.layoutSubtreeIfNeeded()
+        model.selected = nil
+    }
+
+    private func click(_ point: NSPoint, count: Int = 1) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: point.x, y: Self.size.height - point.y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0)!)
+        }
+    }
+
+    private func doubleClick(_ point: NSPoint) {
+        click(point)
+        click(point, count: 2)
+    }
+
+    private func wait(for condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
+    }
+
+    /// The shortest of a few clicks, so that a busy machine does not count.
+    private func shortestToggle(_ path: String, at point: NSPoint) async -> Duration {
+        var shortest = Duration.seconds(10)
+        for _ in 0..<4 {
+            let wasOpen = model.expanded.contains(path)
+            let start = ContinuousClock.now
+            click(point)
+            await wait { model.expanded.contains(path) != wasOpen }
+            shortest = min(shortest, .now - start)
+            // Far enough apart not to be a double click.
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        }
+        return shortest
+    }
+
+    /// An arrow does not wait out the double click its row listens for.
+    @Test func anArrowActsAtOnce() async {
+        let limit = Duration.milliseconds(200)
+        let table = await shortestToggle("s/app/shop/orders", at: Self.arrow(3, Row.table))
+        let schema = await shortestToggle("s/app/shop", at: Self.arrow(2, Row.schema))
+        let database = await shortestToggle("s/app", at: Self.arrow(1, Row.database))
+        print("arrow delays: table \(table), schema \(schema), database \(database)")
+        #expect(table < limit)
+        #expect(schema < limit)
+        #expect(database < limit)
+    }
+
+    @Test func aClickSelectsAndADoubleClickOpens() async {
+        var opened: [String] = []
+        model.onOpenTable = { opened.append([$0, $1 ?? "", $2 ?? "", $3].joined(separator: "/")) }
+        click(NSPoint(x: 100, y: Row.table))
+        await wait { model.selected == "s/app/shop/orders" }
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        #expect(opened.isEmpty)
+        // On the name, and on the empty end of the row.
+        doubleClick(NSPoint(x: 100, y: Row.table))
+        await wait { opened == ["s/app/shop/orders"] }
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 270, y: Row.table))
+        await wait { opened.count == 2 }
+        #expect(!model.expanded.contains("s/app/shop/orders"))
+
+        model.expanded = ["s/app"]
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 100, y: Row.schema))
+        await wait { model.expanded.contains("s/app/shop") }
+        model.expanded = []
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 100, y: Row.database))
+        await wait { model.expanded.contains("s/app") }
+
+        model.disconnect("s")
+        model.selected = nil
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 100, y: Row.connection))
+        await wait { model.store.state("s") != .disconnected }
+    }
+
+    /// Two quick clicks on an arrow fold and unfold; they open nothing.
+    @Test func aDoubleClickOnAnArrowOpensNothing() async {
+        var opened = 0
+        model.onOpenTable = { _, _, _, _ in opened += 1 }
+        doubleClick(Self.arrow(3, Row.table))
+        await wait { model.selected == "s/app/shop/orders" }
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        #expect(opened == 0)
+        #expect(!model.expanded.contains("s/app/shop/orders"))
+    }
+}
