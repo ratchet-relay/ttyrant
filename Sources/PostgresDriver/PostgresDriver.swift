@@ -30,6 +30,7 @@ public struct PostgresDriver: DatabaseDriver {
     }
 
     public var dialect: SQLDialect { .postgres }
+    public var urlSchemes: [String] { ["postgresql", "postgres"] }
     public var databaseField: String? { "dbname" }
     public var serverDatabase: String? { "postgres" }
 

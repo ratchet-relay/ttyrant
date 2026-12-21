@@ -16,6 +16,10 @@ public protocol DatabaseDriver: Sendable {
     /// How its SQL is written, for the highlighter.
     var dialect: SQLDialect { get }
 
+    /// The schemes of the URLs it connects with, in lower case, such as
+    /// `postgresql`: a query tab's connection line picks its driver by them.
+    var urlSchemes: [String] { get }
+
     /// The connection field that picks one database on a server, for a
     /// driver whose servers hold several; nil for one that has no such thing.
     var databaseField: String? { get }
@@ -36,6 +40,7 @@ public protocol DatabaseDriver: Sendable {
 }
 
 extension DatabaseDriver {
+    public var urlSchemes: [String] { [] }
     public var databaseField: String? { nil }
     public var serverDatabase: String? { nil }
     public func isSystemSchema(_ name: String) -> Bool { false }
@@ -272,6 +277,9 @@ public struct SQLDialect: Equatable, Sendable {
     /// The characters that quote an identifier, opening and closing: `"` for
     /// most, a backtick or square brackets for some.
     public var identifierQuotes: [QuotePair]
+    /// The characters that open and close a string: `'` in standard SQL,
+    /// and `"` as well where that is a string and not a name, as in MySQL.
+    public var stringQuotes: Set<Character>
     /// True when a backslash escapes the next character inside a plain string.
     public var stringsUseBackslashEscapes: Bool
     /// Letters that, written right before a string's quote, make backslashes
@@ -296,7 +304,7 @@ public struct SQLDialect: Equatable, Sendable {
 
     public init(
         keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
-        identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")],
+        identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
     ) {
@@ -304,6 +312,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.unreservedKeywords = unreservedKeywords
         self.typeNames = typeNames
         self.identifierQuotes = identifierQuotes
+        self.stringQuotes = stringQuotes
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
         self.escapeStringPrefixes = escapeStringPrefixes
         self.hasDollarQuotedStrings = hasDollarQuotedStrings
@@ -323,5 +332,14 @@ public struct DriverRegistry: Sendable {
 
     public func driver(_ id: String) -> (any DatabaseDriver)? {
         drivers.first { $0.id == id }
+    }
+
+    /// The driver whose URLs start as this text does, such as
+    /// `mysql://`; nil for text that is no URL or one no driver takes.
+    public func driver(forURL text: String) -> (any DatabaseDriver)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let colon = trimmed.range(of: "://") else { return nil }
+        let scheme = trimmed[..<colon.lowerBound].lowercased()
+        return drivers.first { $0.urlSchemes.contains(scheme) }
     }
 }

@@ -35,10 +35,17 @@ let package = Package(
         .target(name: "TerminalEngine"),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver"),
-        // libpq with the OpenSSL it needs, static, for both chips; made by Tools/build-libpq.sh.
+        // OpenSSL, static, for both chips, one copy for every client library
+        // that needs it; made by Tools/build-openssl.sh. Nothing imports it.
+        .binaryTarget(name: "COpenSSL", path: "Vendor/openssl/openssl.xcframework"),
+        // libpq, static, for both chips; made by Tools/build-libpq.sh.
         .binaryTarget(name: "CLibPQ", path: "Vendor/libpq/libpq.xcframework"),
         // Only PostgresDriver may import CLibPQ.
-        .target(name: "PostgresDriver", dependencies: ["DatabaseDriver", "CLibPQ"]),
+        .target(name: "PostgresDriver", dependencies: ["DatabaseDriver", "CLibPQ", "COpenSSL"]),
+        // MariaDB Connector/C, static, for both chips; made by Tools/build-mariadb.sh.
+        .binaryTarget(name: "CMariaDB", path: "Vendor/mariadb/mariadb.xcframework"),
+        // Only MySQLDriver may import CMariaDB.
+        .target(name: "MySQLDriver", dependencies: ["DatabaseDriver", "CMariaDB", "COpenSSL"]),
         .target(
             name: "SwiftTermEngine",
             dependencies: ["TerminalEngine", .product(name: "SwiftTerm", package: "SwiftTerm")]
@@ -46,7 +53,7 @@ let package = Package(
         .target(
             name: "TTYrantUI",
             dependencies: [
-                "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver",
+                "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -65,6 +72,7 @@ let package = Package(
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver"]),
+        .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver"]),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -1,5 +1,6 @@
 import AppKit
 import DatabaseDriver
+import MySQLDriver
 import PostgresDriver
 import Testing
 import TTYrantKit
@@ -11,6 +12,19 @@ import TTYrantKit
         SQLTokenizer.tokens(in: text, dialect: dialect).map { token in
             "\(token.kind):\((text as NSString).substring(with: token.range))"
         }
+    }
+
+    /// In MySQL `"` quotes a string, backticks quote a name, backslashes
+    /// escape, and `#` and `-- ` start comments while `--` alone does not.
+    @Test func theMySQLDialectsStringsNamesAndComments() {
+        #expect(
+            tokens(#"select "it\"s", 'a''b', `select` # note"#, .mysql)
+                == ["keyword:select", #"string:"it\"s""#, "string:'a''b'", "quotedIdentifier:`select`", "comment:# note"])
+        #expect(tokens("select 1 -- note\nselect 2--1", .mysql) == [
+            "keyword:select", "number:1", "comment:-- note", "keyword:select", "number:2", "number:1",
+        ])
+        #expect(QueryText.identifier("select", in: .mysql) == "`select`")
+        #expect(QueryText.preview(schema: nil, table: "Orders", in: .mysql) == "select * from `Orders` limit 100;")
     }
 
     @Test func keywordsInAnyCaseAndNotPlainNames() {

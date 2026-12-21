@@ -21,6 +21,7 @@ enum AboutPanel {
         Notice(name: "SwiftTerm", license: "MIT", resource: "License-SwiftTerm"),
         Notice(name: "Sparkle", license: "MIT", resource: "License-Sparkle"),
         Notice(name: "PostgreSQL (libpq)", license: "PostgreSQL License", resource: "License-PostgreSQL"),
+        Notice(name: "MariaDB Connector/C", license: "LGPL-2.1-or-later", resource: "License-MariaDB-Connector-C"),
         Notice(name: "OpenSSL", license: "Apache License 2.0", resource: "License-OpenSSL"),
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),

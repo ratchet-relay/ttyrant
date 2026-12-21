@@ -54,6 +54,7 @@ enum SQLTokenizer {
         private let lineComments: [[UInt16]]
         private let quotes: [(open: UInt16, close: UInt16)]
         private let escapePrefixes: Set<UInt16>
+        private let stringQuotes: Set<UInt16>
 
         init(units: [UInt16], dialect: SQLDialect) {
             self.units = units
@@ -66,6 +67,7 @@ enum SQLTokenizer {
                 return (open, close)
             }
             escapePrefixes = Set(dialect.escapeStringPrefixes.compactMap { String($0).utf16.first })
+            stringQuotes = Set(dialect.stringQuotes.compactMap { String($0).utf16.first })
         }
 
         mutating func run() -> [SQLToken] {
@@ -79,13 +81,13 @@ enum SQLTokenizer {
                 } else if unit == slash, at(index + 1) == star {
                     blockComment()
                     add(.comment, from: start)
-                } else if unit == apostrophe {
+                } else if stringQuotes.contains(unit) {
                     index += 1
-                    string(backslashes: dialect.stringsUseBackslashEscapes)
+                    string(until: unit, backslashes: dialect.stringsUseBackslashEscapes)
                     add(.string, from: start)
                 } else if escapePrefixes.contains(unit), at(index + 1) == apostrophe, !isWordUnit(at(index - 1)) {
                     index += 2
-                    string(backslashes: true)
+                    string(until: apostrophe, backslashes: true)
                     add(.string, from: start)
                 } else if let quote = quotes.first(where: { $0.open == unit }) {
                     index += 1
@@ -199,14 +201,14 @@ enum SQLTokenizer {
 
         /// After the opening quote: to the closing one. A doubled quote is
         /// one quote inside.
-        private mutating func string(backslashes: Bool) {
+        private mutating func string(until quote: UInt16, backslashes: Bool) {
             while index < units.count {
                 let unit = units[index]
                 if backslashes, unit == backslash {
                     index = min(index + 2, units.count)
-                } else if unit == apostrophe {
+                } else if unit == quote {
                     index += 1
-                    guard at(index) == apostrophe else { return }
+                    guard at(index) == quote else { return }
                     index += 1
                 } else {
                     index += 1

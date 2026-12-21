@@ -24,8 +24,9 @@ It is written in Swift with AppKit, and it runs only on macOS.
   and bottom hold panels and stay put when you switch tabs.
 - **Git panel.** Changes in the active pane's working tree, or in the agent's
   worktree. Diffs, stage and unstage, commit, fetch and push.
-- **Postgres query tabs.** Saved connections, a schema tree, SQL highlighting,
-  a result grid, and export to CSV or JSON.
+- **Postgres and MySQL query tabs.** Saved connections, a schema tree, SQL
+  highlighting, a result grid, and export to CSV or JSON. MySQL tabs reach
+  MariaDB servers too.
 - **Plain-text config.** Settings, keybindings and themes live in
   `~/.config/ttyrant` and apply live when the files change, with no restart.
   The settings window edits the same files.
@@ -70,11 +71,11 @@ and run the script from another terminal.
 | `Sources/TTYrantKit` | Models with no AppKit: config, layout, agents |
 | `Sources/TerminalEngine` | The PTY and the engine protocol |
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
-| `Sources/DatabaseDriver`, `Sources/PostgresDriver` | Database access; Postgres via a static libpq |
+| `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
 | `App` | The app's entry point |
-| `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the libpq build |
-| `Tools` | Install, release, icon and libpq build scripts |
+| `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the OpenSSL, libpq and Connector/C builds |
+| `Tools` | Install, release, icon and client library build scripts |
 
 ## Extensions
 
