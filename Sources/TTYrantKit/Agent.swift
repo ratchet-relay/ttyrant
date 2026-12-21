@@ -42,6 +42,8 @@ public struct AgentEvent: Equatable, Sendable {
     public var backgroundTasks: [Agent.BackgroundTask]?
     /// Background work a tool call started, on `PostToolUse`.
     public var startedTask: Agent.BackgroundTask?
+    /// The pull requests a `gh pr create` printed, on `PostToolUse`.
+    public var pullRequestURLs: [String] = []
 
     public init(paneID: String, name: String) {
         self.paneID = paneID
@@ -99,6 +101,13 @@ public struct AgentEvent: Equatable, Sendable {
         }
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
+            // Only what it opened: other commands print pull requests it
+            // merely looked at.
+            if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,
+                command.contains("gh pr create"), let output = response["stdout"] as? String
+            {
+                pullRequestURLs = PullRequest.urls(in: output)
+            }
             if let id = response["backgroundTaskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "shell", description: description)
             } else if let id = response["taskId"] as? String {
@@ -280,6 +289,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var roots: [String] = []
     /// How many repositories an agent remembers.
     public static let rootHistory = 8
+    /// The URLs of the pull requests the session has worked on, oldest
+    /// first: one it opened, or one of a branch its turns worked in. A
+    /// `/clear` starts the list over, as does a new or resumed session; a
+    /// compaction keeps it.
+    public var pullRequests: [String] = []
 
     /// One prompt and the work Claude did for it.
     public struct Turn: Codable, Equatable, Identifiable, Sendable {
@@ -416,6 +430,19 @@ public struct Agent: Equatable, Identifiable, Sendable {
     private struct TurnKey: Hashable {
         var session: String?
         var started: Date
+    }
+
+    mutating func note(pullRequests urls: [String]) {
+        for url in urls where !pullRequests.contains(url) { pullRequests.append(url) }
+    }
+
+    /// The working trees the current session's turns worked in.
+    public var sessionRoots: [String] {
+        var found: [String] = []
+        for turn in turns where turn.sessionID == sessionID {
+            for root in turn.touched.sorted() where !found.contains(root) { found.append(root) }
+        }
+        return found
     }
 
     mutating func end(turn end: Turn.End, message: String?, at date: Date) {
@@ -609,6 +636,12 @@ public struct AgentRoster: Equatable, Sendable {
         agents[index].contextPercent = usage.percent(ofWindow: window)
     }
 
+    /// The session has worked on these pull requests.
+    public mutating func note(pullRequests urls: [String], paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[agent].note(pullRequests: urls)
+    }
+
     /// The turn has been seen working in a working tree.
     public mutating func touch(root: String, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
@@ -754,6 +787,8 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
                 agent.sessionName = nil
             }
+            // A resumed session's turns come back, and with them its branches.
+            if ["startup", "clear", "resume"].contains(event.reason) { agent.pullRequests = [] }
             if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
@@ -812,6 +847,7 @@ public struct AgentRoster: Equatable, Sendable {
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil
+                agent.note(pullRequests: event.pullRequestURLs)
                 // A subagent's own background work is its own to wait on.
                 if let task = event.startedTask, !agent.tasks.contains(where: { $0.id == task.id }) {
                     agent.tasks.append(task)

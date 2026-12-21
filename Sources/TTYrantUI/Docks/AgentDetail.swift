@@ -60,8 +60,10 @@ struct AgentDetailView: View {
                 ScrollView {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         AgentDetailBody(
-                            agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
+                            agent: agent, git: model.store.git[agent.paneID],
+                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] }, now: timeline.date,
                             isDueClear: model.isDueClear(agent),
+                            refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
                             markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
@@ -85,8 +87,12 @@ struct AgentDetailView: View {
 private struct AgentDetailBody: View {
     let agent: Agent
     let git: AgentGit?
+    /// The pull requests the session has worked on, oldest first.
+    var pulls: [PullRequest] = []
     let now: Date
     let isDueClear: Bool
+    /// Asks GitHub again how the pull requests stand, when it has not lately.
+    var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
@@ -143,6 +149,26 @@ private struct AgentDetailBody: View {
                             .foregroundStyle(Color.ink(0.85))
                             .lineLimit(2)
                             .help(task.kind.map { "\($0): \(task.line)" } ?? task.line)
+                    }
+                }
+            }
+            if !pulls.isEmpty {
+                block("Pull Requests") {
+                    ForEach(pulls, id: \.url) { pull in
+                        HStack(spacing: 6) {
+                            PullRequestLink(pull: pull).fixedSize()
+                            Text(pull.title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .foregroundStyle(Color.ink(0.6))
+                        }
+                    }
+                }
+                // Kept current while it is on screen.
+                .task(id: agent.paneID) {
+                    while !Task.isCancelled {
+                        refreshPulls()
+                        try? await Task.sleep(for: .seconds(60))
                     }
                 }
             }
