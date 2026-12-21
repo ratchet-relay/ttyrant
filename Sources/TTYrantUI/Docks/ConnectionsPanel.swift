@@ -158,8 +158,7 @@ private struct Chevron: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
+            IconView(isOpen ? .chevronDown : .chevronRight, size: 12)
                 .frame(width: 12, height: 18)
                 .contentShape(Rectangle())
         }
@@ -167,6 +166,7 @@ private struct Chevron: View {
         .foregroundStyle(Color.ink(0.55))
         .opacity(isShown ? 1 : 0)
         .disabled(!isShown)
+        .help(isOpen ? "Collapse" : "Expand")
         .accessibilityLabel(isOpen ? "Collapse" : "Expand")
     }
 }
@@ -193,8 +193,8 @@ struct ConnectionsPanelView: View {
                     .font(Font(model.font as CTFont).weight(.semibold))
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
-                PanelHeaderButton(symbol: "plus", help: "New Connection", action: model.onNew)
-                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+                PanelHeaderButton(icon: .add, help: "New Connection", action: model.onNew)
+                PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -256,7 +256,8 @@ private struct ConnectionRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            LampIcon(symbol: "powerplug.fill", lamp: driver == nil ? .unavailable : lamp)
+            LampIcon(icon: .driver(connection.driver), lamp: driver == nil ? .unavailable : lamp)
+                .help("\(driver?.name ?? connection.driver), \((driver == nil ? .unavailable : lamp).meaning)")
             Text(connection.name)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -269,7 +270,7 @@ private struct ConnectionRow: View {
                 Button {
                     model.onOpenQuery(connection.id, nil)
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    IconView(.compose)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink(0.72))
@@ -393,7 +394,8 @@ private struct DatabaseRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Chevron(isOpen: isOpen) { model.toggle(path: path) }
-            LampIcon(symbol: "cylinder.split.1x2.fill", lamp: lamp)
+            LampIcon(icon: .databaseFilled, lamp: lamp)
+                .help("Database, \(lamp.meaning)")
             Text(database)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -403,7 +405,7 @@ private struct DatabaseRow: View {
                 Button {
                     model.onOpenQuery(connection, database)
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    IconView(.compose)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink(0.72))
@@ -523,13 +525,13 @@ private struct CatalogRow: View {
             Chevron(isOpen: isOpen, isShown: !node.children.isEmpty) { model.toggle(path: path) }
             if isContainer {
                 // A schema is lit while open, in its own color: open is not connected.
-                LampIcon(symbol: "cube.fill", lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                LampIcon(icon: .cube, lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                    .help(CatalogIcon.meaning(node))
             } else {
                 let style = CatalogIcon.style(node)
-                Image(systemName: style.symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 16)
+                IconView(style.icon)
                     .foregroundStyle(Color(nsColor: style.color))
+                    .help(CatalogIcon.meaning(node))
             }
             Text(node.name)
                 .lineLimit(1)
@@ -591,6 +593,17 @@ enum Lamp: Equatable {
     /// No driver for it in this build.
     case unavailable
 
+    /// What it says, for the icon's tooltip.
+    var meaning: String {
+        switch self {
+        case .off: "not connected"
+        case .busy: "connecting"
+        case .on: "connected"
+        case .failed: "could not connect"
+        case .unavailable: "no driver in this build"
+        }
+    }
+
     @MainActor var color: NSColor {
         switch self {
         case .off: NSColor.ink(0.45, alpha: 1)
@@ -605,7 +618,7 @@ enum Lamp: Equatable {
 /// A filled icon lit by a lamp. It stands where a chevron would, so the
 /// row opens and closes by its click.
 struct LampIcon: View {
-    let symbol: String
+    let icon: Icon
     let lamp: Lamp
     /// Lit in its own color, for a row that should not read as connected.
     var onColor: NSColor = Lamp.on.color
@@ -616,16 +629,15 @@ struct LampIcon: View {
         // A busy lamp breathes, unless motion is to be kept down: then it is steady.
         if lamp == .busy, !reduceMotion {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                icon.opacity(Self.pulse(at: context.date))
+                glyph.opacity(Self.pulse(at: context.date))
             }
         } else {
-            icon
+            glyph
         }
     }
 
-    private var icon: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 12, weight: .medium))
+    private var glyph: some View {
+        IconView(icon)
             .frame(width: 18)
             .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
             .animation(.easeOut(duration: 0.2), value: lamp)
@@ -639,11 +651,11 @@ struct LampIcon: View {
     }
 }
 
-/// How a table, a view or a column is drawn: a symbol and a color that say
+/// How a table, a view or a column is drawn: an icon and a color that say
 /// what it is, and for a column what kind of value it holds.
 enum CatalogIcon {
     struct Style: Equatable {
-        let symbol: String
+        let icon: Icon
         let color: NSColor
     }
 
@@ -652,30 +664,52 @@ enum CatalogIcon {
     }
 
     static let schemaColor = NSColor.systemTeal
+    /// A quiet violet: the system's purple outshines the rest of the tree.
+    static let viewColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.72, green: 0.62, blue: 0.86, alpha: 1)
+            : NSColor(srgbRed: 0.48, green: 0.36, blue: 0.66, alpha: 1)
+    }
 
     static func style(_ node: CatalogNode) -> Style {
         switch node.kind {
-        case "schema": Style(symbol: "cube.fill", color: schemaColor)
-        case "table": Style(symbol: "tablecells.fill", color: .systemBlue)
-        case "view": Style(symbol: "eye.fill", color: .systemPurple)
-        case "materialized view": Style(symbol: "square.stack.3d.up.fill", color: .systemIndigo)
-        case "foreign table": Style(symbol: "link", color: .systemOrange)
+        case "schema": Style(icon: .cube, color: schemaColor)
+        case "table": Style(icon: .table, color: .systemBlue)
+        case "view": Style(icon: .pictureInPicture, color: viewColor)
+        case "materialized view": Style(icon: .layers, color: .systemIndigo)
+        case "foreign table": Style(icon: .link, color: .systemOrange)
         case "column": style(valueKind(node.detail ?? ""))
-        default: Style(symbol: "circle.fill", color: .systemGray)
+        default: Style(icon: .circle, color: .systemGray)
+        }
+    }
+
+    /// What the icon says, for its tooltip: `Table`, or `Number column`.
+    static func meaning(_ node: CatalogNode) -> String {
+        guard node.kind == "column" else { return node.kind.prefix(1).uppercased() + node.kind.dropFirst() }
+        return switch valueKind(node.detail ?? "") {
+        case .number: "Number column"
+        case .text: "Text column"
+        case .time: "Date or time column"
+        case .boolean: "Boolean column"
+        case .document: "Document column"
+        case .identifier: "Identifier column"
+        case .binary: "Binary column"
+        case .list: "Array column"
+        case .other: "Column"
         }
     }
 
     static func style(_ kind: ValueKind) -> Style {
         switch kind {
-        case .number: Style(symbol: "number", color: .systemTeal)
-        case .text: Style(symbol: "textformat", color: .systemOrange)
-        case .time: Style(symbol: "clock.fill", color: .systemPink)
-        case .boolean: Style(symbol: "checkmark.square.fill", color: .systemGreen)
-        case .document: Style(symbol: "curlybraces", color: .systemYellow)
-        case .identifier: Style(symbol: "key.fill", color: .systemMint)
-        case .binary: Style(symbol: "doc.fill", color: .systemBrown)
-        case .list: Style(symbol: "square.grid.3x1.below.line.grid.1x2", color: .systemCyan)
-        case .other: Style(symbol: "circle.fill", color: .systemGray)
+        case .number: Style(icon: .number, color: .systemTeal)
+        case .text: Style(icon: .text, color: .systemOrange)
+        case .time: Style(icon: .clock, color: .systemBlue)
+        case .boolean: Style(icon: .toggle, color: .systemGreen)
+        case .document: Style(icon: .braces, color: .systemYellow)
+        case .identifier: Style(icon: .fingerprint, color: .systemMint)
+        case .binary: Style(icon: .binary, color: .systemBrown)
+        case .list: Style(icon: .list, color: .systemCyan)
+        case .other: Style(icon: .circle, color: .systemGray)
         }
     }
 

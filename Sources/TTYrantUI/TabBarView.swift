@@ -24,22 +24,26 @@ struct TabBarItem: Equatable {
 }
 
 extension TabBarItem.Kind {
-    /// The icon, at `size` points: a template in the color of the title.
-    func image(size: CGFloat) -> NSImage? {
-        let image: NSImage?
+    var title: String {
         switch self {
-        case .terminal:
-            image = NSImage(systemSymbolName: "terminal", accessibilityDescription: "Terminal")
-        case .query:
-            image = NSImage(systemSymbolName: "cylinder.split.1x2", accessibilityDescription: "Query")
-        case .agent:
-            image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Agent")
-        case .review:
-            image = NSImage(systemSymbolName: "checklist", accessibilityDescription: "Review")
+        case .terminal: "Terminal"
+        case .query: "Query"
+        case .agent: "Agent"
+        case .review: "Review"
         }
-        image?.size = NSSize(width: size, height: size)
-        return image
     }
+
+    private var icon: Icon {
+        switch self {
+        case .terminal: .terminal
+        case .query: .database
+        case .agent: .sparkle
+        case .review: .taskList
+        }
+    }
+
+    /// The icon, at `size` points: a template in the color of the title.
+    @MainActor func image(size: CGFloat) -> NSImage { icon.image(size: size, description: title) }
 }
 
 @MainActor
@@ -155,7 +159,7 @@ final class TabBarView: NSView {
     }
 
     override init(frame: NSRect) {
-        let image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab") ?? NSImage()
+        let image = Icon.add.image(description: "New Tab")
         addButton = NSButton(image: image, target: nil, action: nil)
         super.init(frame: frame)
         wantsLayer = true
@@ -167,6 +171,7 @@ final class TabBarView: NSView {
         paintChrome()
 
         addButton.isBordered = false
+        addButton.toolTip = "New Tab"
         addButton.contentTintColor = NSColor.ink(0.62, alpha: 1)
         addButton.target = self
         addButton.action = #selector(addTab)
@@ -628,6 +633,7 @@ private final class TabItemView: NSView {
         didSet {
             guard kind != oldValue else { return }
             icon.image = kind?.image(size: Self.iconSize)
+            describe()
             refresh()
         }
     }
@@ -639,7 +645,13 @@ private final class TabItemView: NSView {
         set {
             label.stringValue = newValue
             setAccessibilityLabel(newValue)
+            describe()
         }
+    }
+
+    /// What the icon stands for, and the title, which the tab may cut short.
+    private func describe() {
+        toolTip = [kind?.title, title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
     }
 
     var isSelected = false { didSet { refresh() } }
@@ -665,7 +677,7 @@ private final class TabItemView: NSView {
     init(id: TabID, bar: TabBarView) {
         self.id = id
         self.bar = bar
-        let image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Tab") ?? NSImage()
+        let image = Icon.dismiss.image(size: 14, description: "Close Tab")
         closeButton = NSButton(image: image, target: nil, action: nil)
         super.init(frame: .zero)
 
@@ -675,6 +687,7 @@ private final class TabItemView: NSView {
         addSubview(icon)
 
         closeButton.isBordered = false
+        closeButton.toolTip = "Close Tab"
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.target = self
         closeButton.action = #selector(close)
@@ -768,9 +781,7 @@ private final class TabItemView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(
-            NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        trackHover(.activeAlways)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }

@@ -16,6 +16,7 @@ import Testing
         "License-PostgreSQL": "Vendor/libpq/LICENSE-PostgreSQL.txt",
         "License-OpenSSL": "Vendor/openssl/LICENSE-OpenSSL.txt",
         "License-MariaDB-Connector-C": "Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt",
+        "License-Iconaut": "Vendor/iconaut/LICENSE",
     ]
 
     @Test func everyNoticeShipsItsLicenseText() throws {
@@ -63,7 +64,7 @@ import Testing
     @Test func theWindowShowsEveryNotice() throws {
         let view = NSHostingView(rootView: AboutView().background(Color(nsColor: .windowBackgroundColor)))
         view.appearance = NSAppearance(named: .darkAqua)
-        view.frame = NSRect(x: 0, y: 0, width: 520, height: 600)
+        view.frame = NSRect(x: 0, y: 0, width: 520, height: 640)
         view.layoutSubtreeIfNeeded()
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)

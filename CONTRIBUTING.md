@@ -42,6 +42,8 @@ must pass before a merge.
   import libpq, and only `MySQLDriver` may import MariaDB Connector/C, using
   only the `mysql_*` calls Oracle's libmysqlclient has as well. A change to the vendored SwiftTerm is marked `// TTYrant:` and
   noted in `Vendor/SwiftTerm/VENDORED.md`.
+- Icons come from one set, through `Icon`. To add one, name it in
+  `Sources/TTYrantUI/Icon.swift` and run `Tools/fetch-icons.sh`; no SF Symbols.
 - A new dependency needs a reason, a license compatible with the GPL-3.0, and an
   entry in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), whose last paragraph
   says what else to update.

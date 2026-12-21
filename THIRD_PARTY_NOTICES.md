@@ -12,6 +12,7 @@ license, and all of them are compatible with the GPL-3.0.
 | [OpenSSL](https://www.openssl.org) | 3.6.2 | Apache License 2.0 | `Vendor/openssl`, linked statically, used by libpq and Connector/C | [`Vendor/openssl/LICENSE-OpenSSL.txt`](Vendor/openssl/LICENSE-OpenSSL.txt) |
 | [Swift Markdown](https://github.com/swiftlang/swift-markdown) | 0.9.0 | Apache License 2.0, with its NOTICE | Swift package, compiled into the app | [LICENSE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/LICENSE.txt) and [NOTICE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/NOTICE.txt) at 0.9.0 |
 | [cmark-gfm](https://github.com/swiftlang/swift-cmark) (swift-cmark) | 0.9.0 | BSD 2-Clause, with MIT parts | Swift package Swift Markdown uses, compiled into the app | [COPYING at 0.9.0](https://github.com/swiftlang/swift-cmark/blob/0.9.0/COPYING) |
+| [Iconaut](https://github.com/iconaut-design/icons) | 2.8.0 | MIT | `Sources/TTYrantUI/Resources/Icons`, the app's icons | [`Vendor/iconaut/LICENSE`](Vendor/iconaut/LICENSE) |
 
 How SwiftTerm differs from upstream is described in
 [`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). OpenSSL, libpq
@@ -19,7 +20,9 @@ and MariaDB Connector/C are built from unmodified source by
 `Tools/build-openssl.sh`, `Tools/build-libpq.sh` and `Tools/build-mariadb.sh`;
 their versions are recorded in [`Vendor/openssl/VERSIONS`](Vendor/openssl/VERSIONS),
 [`Vendor/libpq/VERSIONS`](Vendor/libpq/VERSIONS) and
-[`Vendor/mariadb/VERSIONS`](Vendor/mariadb/VERSIONS).
+[`Vendor/mariadb/VERSIONS`](Vendor/mariadb/VERSIONS). The icons are unmodified
+files of the set, fetched by `Tools/fetch-icons.sh`; their version is recorded in
+[`Vendor/iconaut/VERSIONS`](Vendor/iconaut/VERSIONS).
 
 MariaDB Connector/C is under the GNU Lesser General Public License 2.1 or later.
 The exact source it is built from is kept at
