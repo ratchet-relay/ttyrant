@@ -36,6 +36,17 @@ import Testing
         #expect(saved.index(ofTurnStarted: Date(timeIntervalSince1970: 300)) == nil)
     }
 
+    /// Turns in memory, started part way through a second, take every
+    /// saved turn of that second with them, and no other.
+    @Test func turnsAreRemovedByTheSecondTheyBegan() throws {
+        var saved = TurnArchive(
+            sessionID: "s1", transcriptPath: nil,
+            turns: [turn(1, "one", at: 100), turn(2, "two", at: 100), turn(3, "three", at: 200)])
+        #expect(saved.removeTurns(started: [Date(timeIntervalSince1970: 100.6), Date(timeIntervalSince1970: 300)]) == 2)
+        #expect(saved.turns.map(\.prompt) == ["three"])
+        #expect(saved.removeTurns(started: []) == 0)
+    }
+
     @Test func savesAndLoadsASessionsTurns() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }

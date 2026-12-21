@@ -31,6 +31,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleAgentDetail = "panel.agentDetail"
     case newAgent = "agent.new"
     case nextWaitingAgent = "agent.nextWaiting"
+    case clearFinishedTurns = "agent.clearFinishedTurns"
     case splitRight = "pane.splitRight"
     case splitDown = "pane.splitDown"
     case broadcastInput = "pane.broadcastInput"
@@ -88,6 +89,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentDetail: "Agent Detail"
         case .newAgent: "New Agent…"
         case .nextWaitingAgent: "Go to Next Agent That Needs You"
+        case .clearFinishedTurns: "Clear Finished Turns…"
         case .splitRight: "Split Right"
         case .splitDown: "Split Down"
         case .broadcastInput: "Broadcast to Panes"
@@ -146,6 +148,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentDetail: "cmd+5"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
+        case .clearFinishedTurns: nil
         case .splitRight: "cmd+d"
         case .splitDown: "cmd+shift+d"
         case .broadcastInput: "cmd+opt+i"
@@ -194,7 +197,7 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),

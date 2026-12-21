@@ -411,6 +411,45 @@ import TTYrantKit
         #expect(TurnArchive.load(sessionID: "s1", from: archive) == nil)
     }
 
+    /// Clearing every finished turn rewrites a session that keeps a running
+    /// turn, and deletes the file, pull requests and all, of one left with none.
+    @Test func clearingFinishedTurnsLeavesTheSavedFilesAsThePanelShowsThem() async throws {
+        let archive = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-clear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let store = AgentStore(archive: archive)
+        for (pane, session) in [("p", "s1"), ("q", "s2")] {
+            for name in ["SessionStart", "UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop", "UserPromptSubmit"] {
+                var event = AgentEvent(paneID: pane, name: name)
+                event.sessionID = session
+                event.prompt = name == "UserPromptSubmit" ? "go" : nil
+                store.apply(event)
+            }
+        }
+        // q's last turn finishes, so its session is left with none.
+        var stop = AgentEvent(paneID: "q", name: "Stop")
+        stop.sessionID = "s2"
+        store.apply(stop)
+        store.saveNow(synchronously: true)
+        let running = try #require(store.roster["p"]?.turns.last)
+        #expect(running.isRunning)
+        #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.count == 3)
+        #expect(TurnArchive.load(sessionID: "s2", from: archive)?.turns.count == 3)
+        var withPulls = try #require(TurnArchive.load(sessionID: "s2", from: archive))
+        withPulls.pullRequests = ["https://github.com/o/r/pull/7"]
+        try withPulls.save(in: archive)
+
+        #expect(store.removeFinishedTurns() == 5)
+        #expect(store.roster["p"]?.turns.map(\.id) == [running.id])
+        #expect(store.roster["q"]?.turns.isEmpty == true)
+        #expect(store.removedTurns.count == 5)
+        store.saveNow(synchronously: true)
+        try await wait { TurnArchive.load(sessionID: "s2", from: archive) == nil }
+        #expect(TurnArchive.load(sessionID: "s2", from: archive) == nil)
+        #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.map(\.prompt) == ["go"])
+        #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.first?.isRunning == true)
+    }
+
     /// A background save of older turns landed after the save that came
     /// after it, and a turn lost its reviewed mark on disk.
     @Test func theLastSaveOfASessionIsTheOneThatStays() async throws {

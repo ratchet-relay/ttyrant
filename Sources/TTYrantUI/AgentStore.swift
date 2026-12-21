@@ -773,16 +773,40 @@ final class AgentStore {
         var removed: Agent.Turn?
         change { removed = $0.remove(turn: id, paneID: paneID) }
         guard let removed else { return }
-        removedTurns.insert(RemovedTurn(pane: paneID, session: removed.sessionID, started: removed.started))
-        // The save that follows rewrites the session without it, but none
-        // follows for a session left with no turns: its file goes here.
-        guard let archive, let session = removed.sessionID else { return }
+        forgetSaved([(paneID, removed)])
+    }
+
+    /// Removes every finished turn of the agent in `paneID`, or of every
+    /// agent when it is nil, from the agents and from where they are saved.
+    /// Running turns stay. Gives how many were removed.
+    @discardableResult
+    func removeFinishedTurns(paneID: String? = nil) -> Int {
+        var removed: [(paneID: String, turn: Agent.Turn)] = []
+        change { removed = $0.removeFinishedTurns(paneID: paneID) }
+        forgetSaved(removed)
+        return removed.count
+    }
+
+    /// Notes turns the user removed, and takes them out of their sessions'
+    /// files. The save that follows rewrites a session without them, but
+    /// none follows for a session left with no turns: its file, and the
+    /// pull requests kept in it, go here.
+    private func forgetSaved(_ removed: [(paneID: String, turn: Agent.Turn)]) {
+        for (pane, turn) in removed {
+            removedTurns.insert(RemovedTurn(pane: pane, session: turn.sessionID, started: turn.started))
+        }
+        guard let archive else { return }
+        let bySession = Dictionary(grouping: removed.compactMap { item in
+            item.turn.sessionID.map { (session: $0, started: item.turn.started) }
+        }) { $0.session }
+        guard !bySession.isEmpty else { return }
         Self.archiveQueue.async {
-            guard var saved = TurnArchive.load(sessionID: session, from: archive),
-                let index = saved.index(ofTurnStarted: removed.started)
-            else { return }
-            saved.turns.remove(at: index)
-            try? saved.save(in: archive)
+            for (session, turns) in bySession {
+                guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                    saved.removeTurns(started: turns.map(\.started)) > 0
+                else { continue }
+                try? saved.save(in: archive)
+            }
         }
     }
 
