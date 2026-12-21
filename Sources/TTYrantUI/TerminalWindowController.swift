@@ -98,21 +98,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             frame: NSRect(
                 x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
             panels: [
-                DockPanel(id: Self.workspacesPanel, title: "Workspaces", symbol: "square.stack", view: workspaces),
+                DockPanel(id: Self.workspacesPanel, title: "Workspaces", icon: .stack, view: workspaces),
                 DockPanel(
-                    id: Self.gitPanel, title: "Git", symbol: GitIcon.name,
+                    id: Self.gitPanel, title: "Git", icon: .merge,
                     view: GitPanelView.hosted(gitModel)),
                 DockPanel(
-                    id: Self.agentsPanel, title: "Agents", symbol: "sparkles",
+                    id: Self.agentsPanel, title: "Agents", icon: .sparkle,
                     view: AgentsPanelView.hosted(agentsModel)),
                 DockPanel(
-                    id: Self.connectionsPanel, title: "Connections", symbol: "cylinder.split.1x2",
+                    id: Self.connectionsPanel, title: "Connections", icon: .database,
                     view: ConnectionsPanelView.hosted(connectionsModel)),
                 DockPanel(
-                    id: Self.agentDetailPanel, title: "Agent Detail", symbol: "text.below.photo",
+                    id: Self.agentDetailPanel, title: "Agent Detail", icon: .textLines,
                     view: AgentDetailView.hosted(agentsModel)),
                 DockPanel(
-                    id: Self.diffPanel, title: "Diff", symbol: "plusminus",
+                    id: Self.diffPanel, title: "Diff", icon: .plusMinus,
                     view: DiffPanelView.hosted(diffModel)),
             ])
         let window = NSWindow(

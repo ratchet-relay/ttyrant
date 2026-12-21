@@ -423,11 +423,16 @@ final class ReviewModel {
 
     /// A revert's icon in place of the app's, which a build run from the
     /// package does not have.
-    static var revertIcon: NSImage? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 48, weight: .regular)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.white, .systemOrange]))
-        return NSImage(systemSymbolName: "arrow.uturn.backward.circle.fill", accessibilityDescription: "Revert")?
-            .withSymbolConfiguration(configuration)
+    static var revertIcon: NSImage {
+        let arrow = Icon.undoBold.image(size: 32, color: .white)
+        let image = NSImage(size: NSSize(width: 56, height: 56), flipped: false) { rect in
+            NSColor.systemOrange.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            arrow.draw(in: rect.insetBy(dx: 12, dy: 12))
+            return true
+        }
+        image.accessibilityDescription = "Revert"
+        return image
     }
 
     /// The confirmation's body: bold headings, the files in the code font
@@ -711,7 +716,7 @@ struct ReviewView: View {
                         ForEach(turn.parts) { part in
                             if let files = part.files, !files.isEmpty {
                                 if names {
-                                    Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), systemImage: "arrow.triangle.branch")
+                                    Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
                                         .foregroundStyle(Color.ink(0.6))
                                         .padding(.top, 6)
                                 }
@@ -783,7 +788,7 @@ struct ReviewView: View {
             HStack(spacing: 6) {
                 caption("Turn \(turn.id) · \(model.agentTitle)")
                 if turn.reviewed {
-                    Label("Reviewed", systemImage: "checkmark.circle.fill")
+                    Label("Reviewed", icon: .checkmarkCircleFilled, size: 12)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DiffColors.added)
                 }
@@ -840,10 +845,10 @@ struct ReviewView: View {
                     model.toggleFolded(key)
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: isFolded ? "chevron.right" : "chevron.down")
-                            .imageScale(.small)
+                        IconView(isFolded ? .chevronRight : .chevronDown, size: 12)
                             .frame(width: 12)
                             .foregroundStyle(Color.ink(0.5))
+                            .help(isFolded ? "Show Changes" : "Hide Changes")
                         Text(file.path)
                             .fontWeight(.medium)
                             .foregroundStyle(Color.ink(isReverted(key) ? 0.5 : 0.9))
@@ -889,8 +894,7 @@ struct ReviewView: View {
                 .disabled(model.isReverting)
                 .help("Pick it to revert with others")
         case .locked(let lock):
-            Image(systemName: "lock")
-                .imageScale(.small)
+            IconView(.lock, size: 14)
                 .frame(width: 14)
                 .foregroundStyle(Color.ink(0.35))
                 .help(lock.reason(reverted: false))
@@ -929,7 +933,7 @@ struct ReviewView: View {
     @ViewBuilder private func revertActions(_ key: String, root: String, path: String) -> some View {
         switch model.revertStates[key] {
         case .ready:
-            Button { model.confirmRevert([key]) } label: { Image(systemName: "arrow.uturn.backward") }
+            Button { model.confirmRevert([key]) } label: { IconView(.undo) }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink(0.6))
                 .disabled(model.isReverting)
@@ -1007,7 +1011,7 @@ struct ReviewView: View {
                 if !model.selected.isEmpty {
                     let count = model.selected.count
                     Button(role: .destructive) { model.confirmRevert(model.selected) } label: {
-                        Label(count == 1 ? "Revert 1 File…" : "Revert \(count) Files…", systemImage: "arrow.uturn.backward")
+                        Label(count == 1 ? "Revert 1 File…" : "Revert \(count) Files…", icon: .undo)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(DiffColors.deleted)
@@ -1016,7 +1020,7 @@ struct ReviewView: View {
                 }
                 sendButtons
                 Button { model.toggleReviewed() } label: {
-                    Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", systemImage: turn.reviewed ? "checkmark.circle.fill" : "checkmark")
+                    Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", icon: turn.reviewed ? .checkmarkCircleFilled : .checkmark)
                 }
                 .buttonStyle(ReviewButtonStyle(reviewed: turn.reviewed))
                 // While a comment is written, Command-Return keeps it instead.
@@ -1050,13 +1054,13 @@ extension ReviewView {
         }
         let count = model.unsent.count
         if count > 0 {
-            Button { model.copyComments() } label: { Image(systemName: "doc.on.doc") }
+            Button { model.copyComments() } label: { IconView(.copy) }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink(0.75))
                 .help("Copy the comments as the prompt Send would type")
             let state = model.sendState
             Button { model.sendComments() } label: {
-                Label(sendLabel(count), systemImage: "paperplane")
+                Label(sendLabel(count), icon: .send)
             }
             .buttonStyle(.plain)
             .foregroundStyle(state == .ready ? Color.accentColor : Color.ink(0.4))
@@ -1111,8 +1115,7 @@ private struct ReviewLineRow<Row: View>: View {
                 .overlay(alignment: .leading) {
                     if isHovered, line.kind != .hunk, !isDrafting {
                         Button { model.startComment(root: root, path: path, on: line) } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 9, weight: .bold))
+                            IconView(.addBold, size: 12)
                                 .foregroundStyle(Color.white)
                                 .frame(width: 15, height: 15)
                                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor))
@@ -1154,22 +1157,22 @@ private struct CommentCard: View {
                             .foregroundStyle(Color.ink(0.5))
                     }
                     if let sent = comment.sent {
-                        Label("Sent \(sent.formatted(date: .omitted, time: .shortened))", systemImage: "paperplane")
+                        Label("Sent \(sent.formatted(date: .omitted, time: .shortened))", icon: .send, size: 12)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Color.ink(0.45))
                     } else if comment.typed != nil {
-                        Label("In Claude's prompt", systemImage: "keyboard")
+                        Label("In Claude's prompt", icon: .keyboard, size: 12)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Color.ink(0.45))
                             .help("Typed into Claude's prompt: sent once you submit it")
                     }
                     Spacer(minLength: 4)
                     if let line {
-                        Button { model.edit(comment, on: line) } label: { Image(systemName: "pencil") }
+                        Button { model.edit(comment, on: line) } label: { IconView(.edit) }
                             .buttonStyle(.plain)
                             .help("Change the comment")
                     }
-                    Button { model.remove(comment) } label: { Image(systemName: "trash") }
+                    Button { model.remove(comment) } label: { IconView(.delete) }
                         .buttonStyle(.plain)
                         .help("Remove the comment")
                 }

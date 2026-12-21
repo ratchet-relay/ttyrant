@@ -162,9 +162,9 @@ struct ConnectionSheet: View {
                 Group {
                     switch result {
                     case .success(let summary):
-                        Label(summary, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label(summary, icon: .checkmarkCircleFilled).foregroundStyle(.green)
                     case .failure(let failure):
-                        Label(failure.message, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                        Label(failure.message, icon: .error).foregroundStyle(.red)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

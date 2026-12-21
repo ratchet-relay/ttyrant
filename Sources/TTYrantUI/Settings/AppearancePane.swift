@@ -9,8 +9,11 @@ struct AppearanceProblems: View {
         if !problems.isEmpty {
             Section("Skipped Entries in the File") {
                 ForEach(problems, id: \.self) { problem in
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
+                    Label {
+                        Text(problem)
+                    } icon: {
+                        IconView(.warning).foregroundStyle(.yellow)
+                    }
                 }
             }
         }

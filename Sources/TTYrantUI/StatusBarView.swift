@@ -46,8 +46,7 @@ final class StatusBarView: NSView {
         pathButton.toolTip = "Open in Finder"
         pathButton.action = #selector(openDirectory)
 
-        branchButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+        branchButton.image = Icon.branch.image()
         branchButton.contentTintColor = Self.textColor
         branchButton.cell?.lineBreakMode = .byTruncatingMiddle
         branchButton.toolTip = "Show Git"
@@ -104,19 +103,17 @@ final class StatusBarView: NSView {
     private func paintCommand() {
         guard let command else { return }
         let text = NSMutableAttributedString()
-        let symbol: (name: String, color: NSColor)? =
+        let icon: (icon: Icon, color: NSColor)? =
             switch command.kind {
             case .running: nil
-            case .failed: ("xmark.circle", TabBarView.blockedColor)
-            case .succeeded: ("checkmark.circle", Self.succeededColor)
+            case .failed: (.dismissCircle, TabBarView.blockedColor)
+            case .succeeded: (.checkmarkCircle, Self.succeededColor)
             }
-        if let symbol,
-            let image = NSImage(systemSymbolName: symbol.name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: font.pointSize - 1, weight: .regular).applying(.init(paletteColors: [symbol.color])))
-        {
+        if let icon {
+            let size = font.pointSize + 3
             let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = NSRect(x: 0, y: font.descender + 1, width: image.size.width, height: image.size.height)
+            attachment.image = icon.icon.image(size: size, color: icon.color)
+            attachment.bounds = NSRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
             text.append(NSAttributedString(attachment: attachment))
             text.append(NSAttributedString(string: " "))
         }

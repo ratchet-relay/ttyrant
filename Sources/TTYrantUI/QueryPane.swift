@@ -76,7 +76,7 @@ final class QueryPane: NSObject, Pane {
     private var waiting: (label: String, since: ContinuousClock.Instant)?
     /// Counts the seconds of a run in the footer, once it has taken one.
     private var ticker: Task<Void, Never>?
-    private let exportButton = ToolbarButton(title: "Export", symbol: "arrow.down.doc")
+    private let exportButton = ToolbarButton(icon: .export, help: "Export Results…")
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
@@ -169,7 +169,7 @@ final class QueryPane: NSObject, Pane {
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
-        exportButton.style(text: text, font: appearance.appFont)
+        exportButton.style(text: text)
         for label in [footer, statusLabel] {
             label.font = appearance.appFont
             label.textColor = text.withAlphaComponent(0.7)
@@ -537,7 +537,6 @@ final class QueryPane: NSObject, Pane {
         statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        exportButton.toolTip = "Export Results…"
         exportButton.target = grid
         exportButton.action = #selector(ResultGrid.exportResults)
         exportButton.isEnabled = false
@@ -546,7 +545,8 @@ final class QueryPane: NSObject, Pane {
         grid.onResultChange = { [weak self] hasRows in self?.exportButton.isEnabled = hasRows }
 
         // Above the grid: what can be done with the results shown.
-        let toolbar = ToolbarStrip(RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6))
+        let toolbar = ToolbarStrip(
+            RowView(leading: [], flexible: NSView(), trailing: [exportButton], spacing: 6), padding: NSSize(width: 8, height: 2))
         toolbar.fill = grid.borderFill
         self.toolbar = toolbar
         spinner.style = .spinning
@@ -997,68 +997,57 @@ final class ResultGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 }
 
-/// A button of the result toolbar: a symbol and a word in the theme's
-/// text, on a rounded patch that brightens under the pointer. Drawn here,
-/// as AppKit's toolbar buttons tint their symbol with the system accent.
+/// A button of the result toolbar: an icon in the theme's text, with a
+/// patch behind it under the pointer, as in a panel's header. What it does is
+/// in its tooltip. Drawn here, as AppKit's toolbar buttons tint their icon
+/// with the system accent.
 final class ToolbarButton: NSButton {
-    private let symbol: String
+    private let icon: Icon
     private var text = NSColor.textColor
-    private var appFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     private var isHovered = false { didSet { needsDisplay = true } }
-    private static let padding = NSSize(width: 9, height: 4)
+    private static let side: CGFloat = 24
 
-    init(title: String, symbol: String) {
-        self.symbol = symbol
+    init(icon: Icon, help: String) {
+        self.icon = icon
         super.init(frame: .zero)
-        self.title = title
+        title = ""
         isBordered = false
+        imagePosition = .imageOnly
         setButtonType(.momentaryChange)
-        setAccessibilityLabel(title)
+        toolTip = help
+        setAccessibilityLabel(help)
         render()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func style(text: NSColor, font: NSFont) {
+    func style(text: NSColor) {
         self.text = text
-        appFont = font
         render()
     }
 
     override var isEnabled: Bool { didSet { render() } }
 
     private func render() {
-        let color = text.withAlphaComponent(isEnabled ? 0.9 : 0.35)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: appFont.pointSize + 1, weight: .medium)
-                .applying(.init(paletteColors: [color])))
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        attributedTitle = NSAttributedString(
-            string: title, attributes: [.font: NSFontManager.shared.convert(appFont, toHaveTrait: .boldFontMask), .foregroundColor: color])
-        invalidateIntrinsicContentSize()
+        image = icon.image(size: 16, color: text.withAlphaComponent(isEnabled ? 0.8 : 0.35))
         needsDisplay = true
     }
 
-    override var intrinsicContentSize: NSSize {
-        let size = super.intrinsicContentSize
-        return NSSize(width: size.width + Self.padding.width * 2, height: size.height + Self.padding.height * 2)
-    }
-
+    override var intrinsicContentSize: NSSize { NSSize(width: Self.side, height: Self.side) }
     override var fittingSize: NSSize { intrinsicContentSize }
 
     override func draw(_ dirtyRect: NSRect) {
-        let fraction: CGFloat = !isEnabled ? 0.04 : isHighlighted ? 0.2 : isHovered ? 0.14 : 0.08
-        text.withAlphaComponent(fraction).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        if isEnabled, isHighlighted || isHovered {
+            text.withAlphaComponent(isHighlighted ? 0.2 : 0.1).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        }
         super.draw(dirtyRect)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        trackHover()
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true }

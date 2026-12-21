@@ -30,6 +30,7 @@ enum AboutPanel {
         Notice(name: "OpenSSL", license: "Apache License 2.0", resource: "License-OpenSSL"),
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
+        Notice(name: "Iconaut", license: "MIT", resource: "License-Iconaut"),
     ]
 
     static let copyright = "Copyright © 2026 Will Fitch"
@@ -62,7 +63,7 @@ enum AboutPanel {
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.title = "About TTYrant"
-        window.setContentSize(NSSize(width: 520, height: 600))
+        window.setContentSize(NSSize(width: 520, height: 640))
         window.center()
         self.window = window
         window.makeKeyAndOrderFront(nil)
@@ -145,7 +146,7 @@ struct AboutView: View {
                 .foregroundStyle(.tertiary)
                 .padding(.bottom, 20)
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 640)
     }
 }
 

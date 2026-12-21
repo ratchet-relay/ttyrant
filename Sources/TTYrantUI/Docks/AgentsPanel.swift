@@ -116,12 +116,12 @@ struct AgentsPanelView: View {
                     .font(font.weight(.semibold))
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
-                PanelHeaderButton(symbol: "plus", help: "New Agent", action: model.onNew)
-                PanelHeaderButton(symbol: "trash", help: model.clearScopeHelp, action: model.onClearFinished)
+                PanelHeaderButton(icon: .add, help: "New Agent", action: model.onNew)
+                PanelHeaderButton(icon: .delete, help: model.clearScopeHelp, action: model.onClearFinished)
                 PanelHeaderButton(
-                    symbol: "sidebar.right", help: model.showsDetail ? "Hide Detail" : "Show Detail",
+                    icon: .panelRight, help: model.showsDetail ? "Hide Detail" : "Show Detail",
                     action: model.onToggleDetail)
-                PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+                PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onHide)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -254,8 +254,8 @@ struct AgentGitLine: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: "arrow.triangle.branch")
-                .imageScale(.small)
+            IconView(.branch, size: 14)
+                .help("Branch")
             Text(git.branch)
                 .lineLimit(1)
                 .truncationMode(.middle)

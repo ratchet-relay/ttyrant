@@ -145,7 +145,7 @@ struct DiffPanelView: View {
                 }
                 Spacer(minLength: 4)
                 PanelHeaderButton(
-                    symbol: subject.staged ? "minus.circle" : "plus.circle",
+                    icon: subject.staged ? .subtractCircle : .addCircle,
                     help: subject.staged ? "Unstage This File" : "Stage This File",
                     action: { model.onToggleStaged(subject) })
             } else {
@@ -154,7 +154,7 @@ struct DiffPanelView: View {
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
             }
-            PanelHeaderButton(symbol: "minus", help: "Hide", action: model.onHide)
+            PanelHeaderButton(icon: .subtract, help: "Hide", action: model.onHide)
         }
         .font(font)
         .monospacedDigit()
