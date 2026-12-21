@@ -49,14 +49,16 @@ public struct CommandStatus: Equatable, Sendable {
     }
 
     /// What the status bar shows for the active pane at `now`, or nil for nothing.
-    public func summary(now: Date, program: String?) -> Summary? {
+    /// A running command's time counts from `runningSince` when there is one,
+    /// as from the start of an agent's conversation, which a `/clear` begins
+    /// again without a new command.
+    public func summary(now: Date, program: String?, runningSince: Date? = nil) -> Summary? {
         switch phase {
         case .idle:
             return nil
         case .running(let since):
-            let elapsed = now.timeIntervalSince(since)
-            guard elapsed >= Self.quietStart else { return nil }
-            let duration = Self.duration(elapsed)
+            guard now.timeIntervalSince(since) >= Self.quietStart else { return nil }
+            let duration = Self.duration(max(0, now.timeIntervalSince(runningSince ?? since)))
             return Summary(kind: .running, text: program.map { "\($0) · \(duration)" } ?? duration)
         case .finished(let exitCode, let took):
             if Self.failed(exitCode), let exitCode {
