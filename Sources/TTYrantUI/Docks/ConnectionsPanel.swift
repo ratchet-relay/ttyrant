@@ -164,6 +164,17 @@ private struct Chevron: View {
     }
 }
 
+private extension View {
+    /// The part of a row that a double click opens: all of it but its buttons.
+    /// A double click on the row itself would hold each button's click until
+    /// a second one could be ruled out.
+    func opensOnDoubleClick(minHeight: CGFloat, perform action: @escaping () -> Void) -> some View {
+        frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2, perform: action)
+    }
+}
+
 /// A row's fill: selected, under the pointer, or nothing.
 @MainActor private func rowFill(selected: Bool, hovered: Bool) -> Color {
     selected ? Color.accentColor.opacity(0.35) : Color(nsColor: hovered ? ChromeColors.shared.tab : .clear)
@@ -249,16 +260,20 @@ private struct ConnectionRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            LampIcon(symbol: "powerplug.fill", lamp: driver == nil ? .unavailable : lamp)
-            Text(connection.name)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            if driver == nil {
-                Text("unavailable")
-                    .foregroundStyle(Color.ink(0.5))
-                    .help("This build of TTYrant has no driver for “\(connection.driver)”.")
-            } else if isHovered {
+            HStack(spacing: 6) {
+                LampIcon(symbol: "powerplug.fill", lamp: driver == nil ? .unavailable : lamp)
+                Text(connection.name)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if driver == nil {
+                    Text("unavailable")
+                        .foregroundStyle(Color.ink(0.5))
+                        .help("This build of TTYrant has no driver for “\(connection.driver)”.")
+                }
+            }
+            .opensOnDoubleClick(minHeight: 26) { if driver != nil { model.connect(connection.id) } }
+            if driver != nil, isHovered {
                 Button {
                     model.onOpenQuery(connection.id, nil)
                 } label: {
@@ -275,8 +290,6 @@ private struct ConnectionRow: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(rowFill(selected: model.selected == connection.id, hovered: isHovered)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        // A click selects; a double click turns it on.
-        .onTapGesture(count: 2) { if driver != nil { model.connect(connection.id) } }
         .simultaneousGesture(TapGesture().onEnded { model.selected = connection.id })
         .contextMenu {
             if driver != nil {
@@ -386,12 +399,15 @@ private struct DatabaseRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Chevron(isOpen: isOpen) { model.toggle(path: path) }
-            LampIcon(symbol: "cylinder.split.1x2.fill", lamp: lamp)
-            Text(database)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
-            Spacer(minLength: 4)
+            HStack(spacing: 4) {
+                LampIcon(symbol: "cylinder.split.1x2.fill", lamp: lamp)
+                Text(database)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
+                Spacer(minLength: 4)
+            }
+            .opensOnDoubleClick(minHeight: 22) { model.openDatabase(connection, database) }
             if isHovered {
                 Button {
                     model.onOpenQuery(connection, database)
@@ -409,7 +425,6 @@ private struct DatabaseRow: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture(count: 2) { model.openDatabase(connection, database) }
         .simultaneousGesture(TapGesture().onEnded { model.selected = path })
         .contextMenu {
             if lamp == .off || lamp == .failed {
@@ -514,27 +529,38 @@ private struct CatalogRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Chevron(isOpen: isOpen, isShown: !node.children.isEmpty) { model.toggle(path: path) }
-            if isContainer {
-                // A schema is lit while open, in its own color: open is not connected.
-                LampIcon(symbol: "cube.fill", lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
-            } else {
-                let style = CatalogIcon.style(node)
-                Image(systemName: style.symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 16)
-                    .foregroundStyle(Color(nsColor: style.color))
-            }
-            Text(node.name)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
-            if let detail = node.detail {
-                Text(detail)
+            HStack(spacing: 4) {
+                if isContainer {
+                    // A schema is lit while open, in its own color: open is not connected.
+                    LampIcon(symbol: "cube.fill", lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                } else {
+                    let style = CatalogIcon.style(node)
+                    Image(systemName: style.symbol)
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 16)
+                        .foregroundStyle(Color(nsColor: style.color))
+                }
+                Text(node.name)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(Color.ink(0.5))
+                    .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
+                if let detail = node.detail {
+                    Text(detail)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(Color.ink(0.5))
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            // A double click opens a table in a query tab and a schema in the
+            // tree; only the chevron folds.
+            .opensOnDoubleClick(minHeight: 22) {
+                if opensAsTable {
+                    openTable()
+                } else if isContainer, !node.children.isEmpty {
+                    model.expanded.insert(path)
+                }
+            }
         }
         .padding(.leading, 2 + CGFloat(depth) * indentStep)
         .padding(.trailing, 6)
@@ -542,15 +568,6 @@ private struct CatalogRow: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        // A click selects. A double click opens a table in a query tab and a
-        // schema in the tree; only the chevron folds.
-        .onTapGesture(count: 2) {
-            if opensAsTable {
-                openTable()
-            } else if isContainer, !node.children.isEmpty {
-                model.expanded.insert(path)
-            }
-        }
         .simultaneousGesture(TapGesture().onEnded { model.selected = path })
         .contextMenu {
             if opensAsTable {
