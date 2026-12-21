@@ -266,6 +266,7 @@ struct SettingsView: View {
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
+    let agents: AgentStore
     let openFile: (URL) -> Void
 
     @State private var section = SettingsSection.general
@@ -283,7 +284,7 @@ struct SettingsView: View {
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
                 case .workspaces: WorkspacesPane(store: appearance, openFile: openFile)
                 case .git: GitPane(store: appearance, openFile: openFile)
-                case .agents: AgentsPane(store: appearance, openFile: openFile)
+                case .agents: AgentsPane(store: appearance, agents: agents, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
@@ -299,14 +300,14 @@ struct SettingsView: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    init(keybindings: KeybindingStore, appearance: AppearanceStore, openFile: @escaping (URL) -> Void) {
+    init(keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, openFile: @escaping (URL) -> Void) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 715, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         let host = NSHostingController(
-            rootView: SettingsView(keybindings: keybindings, appearance: appearance, openFile: openFile))
+            rootView: SettingsView(keybindings: keybindings, appearance: appearance, agents: agents, openFile: openFile))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden
