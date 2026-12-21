@@ -407,7 +407,11 @@ struct ReviewView: View {
         let isFolded = model.folded.contains(key)
         return Section {
             if !isFolded {
-                if model.missing.contains(part.root) {
+                if file.isTooLarge == true {
+                    Text("Untracked and over \(GitSnapshot.largestUntracked / 1_048_576) MB, so left out of the snapshots: changed, with no diff to show.")
+                        .foregroundStyle(Color.ink(0.45))
+                        .padding(.horizontal, 10)
+                } else if model.missing.contains(part.root) {
                     Text("This turn's snapshot is no longer in the repository: git has pruned it.")
                         .foregroundStyle(Color.ink(0.45))
                         .padding(.horizontal, 10)
@@ -436,7 +440,7 @@ struct ReviewView: View {
                         if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added) }
                         if deleted > 0 { Text("−\(deleted)").foregroundStyle(DiffColors.deleted) }
                     } else {
-                        Text("binary").foregroundStyle(Color.ink(0.45))
+                        Text(file.isTooLarge == true ? "too large" : "binary").foregroundStyle(Color.ink(0.45))
                     }
                 }
                 .monospacedDigit()

@@ -60,6 +60,26 @@ import Testing
         #expect(Git.run(["status", "--porcelain"], in: repo.path).map { String(decoding: $0, as: UTF8.self) } == "?? dir/\n")
     }
 
+    @Test func anUntrackedFileTooLargeIsLeftOutAndNamed() throws {
+        let repo = try repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try write("start\n", "a.txt", in: repo)
+        try #require(Git.run(["add", "a.txt"], in: repo.path) != nil)
+        try #require(Git.run(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        try write(String(repeating: "x", count: 2000), "data/big.csv", in: repo)
+        // Names git would read as patterns or quote are taken as written.
+        try write("small\n", "notes/[draft] *1*.txt", in: repo)
+        try write("changed\n", "a.txt", in: repo)
+
+        let taken = try #require(GitSnapshot.snapshot(in: repo.path, largest: 1000))
+        #expect(Array(taken.skipped.keys) == ["data/big.csv"])
+        let head = try #require(Git.run(["rev-parse", "HEAD^{tree}"], in: repo.path).flatMap { String(decoding: $0, as: UTF8.self).split(separator: "\n").first.map(String.init) })
+        let files = try #require(GitSnapshot.changes(from: head, to: taken.tree, in: repo.path))
+        #expect(files.map(\.path) == ["a.txt", "notes/[draft] *1*.txt"])
+        // The user's own index is left as it was.
+        #expect(Git.run(["diff", "--cached", "--name-only"], in: repo.path)?.isEmpty == true)
+    }
+
     @Test func aCommandNamesAWorkingTreeOnlyByItsWholeName() {
         let root = "/Users/x/projects/ratchet-sdk-java-scratch"
         #expect(GitSnapshot.names(root, in: "git -C ../ratchet-sdk-java-scratch rm NOTICE"))

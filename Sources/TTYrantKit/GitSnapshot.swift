@@ -81,10 +81,28 @@ public enum GitSnapshot {
 
     /// Writes the working tree under `root` as a tree and gives its id. Nil
     /// when git could not. Blocking: it reads every changed file.
-    public static func take(in root: String) -> String? {
+    public static func take(in root: String) -> String? { snapshot(in: root)?.tree }
+
+    /// An untracked file larger than this is left out of a snapshot: a
+    /// dataset, a log or a build product would otherwise be copied into
+    /// the repository every time it changed.
+    public static let largestUntracked = 10 * 1024 * 1024
+
+    /// A snapshot's tree, and the untracked files too large to be in it,
+    /// with when each was last changed.
+    public struct Snapshot: Equatable, Sendable {
+        public var tree: String
+        public var skipped: [String: Date]
+    }
+
+    public static func snapshot(in root: String, largest: Int = largestUntracked) -> Snapshot? {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-snapshot-\(UUID().uuidString).index")
-        defer { try? FileManager.default.removeItem(at: scratch) }
+        let list = scratch.appendingPathExtension("paths")
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            try? FileManager.default.removeItem(at: list)
+        }
         // A copy of the real index keeps what git knows of each file's
         // timestamps, so only files changed since are read again.
         if let index = Git.run(["rev-parse", "--path-format=absolute", "--git-path", "index"], in: root).flatMap(line),
@@ -92,9 +110,30 @@ public enum GitSnapshot {
         {
             try? FileManager.default.copyItem(atPath: index, toPath: scratch.path)
         }
-        let environment = ["GIT_INDEX_FILE": scratch.path]
-        guard Git.run(["add", "--all", "--", "."], in: root, environment: environment) != nil else { return nil }
-        return Git.run(["write-tree"], in: root, environment: environment).flatMap(line)
+        let environment = ["GIT_INDEX_FILE": scratch.path, "GIT_LITERAL_PATHSPECS": "1"]
+        // Tracked files as they are, then the untracked ones not ignored,
+        // but for those too large.
+        guard Git.run(["add", "--update"], in: root, environment: environment) != nil,
+            let untracked = Git.run(["ls-files", "-z", "--others", "--exclude-standard", "--", "."], in: root)
+        else { return nil }
+        var small: [String] = []
+        var skipped: [String: Date] = [:]
+        for record in untracked.split(separator: 0) {
+            let path = String(decoding: record, as: UTF8.self)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: (root as NSString).appendingPathComponent(path))
+            if let size = attributes?[.size] as? Int, size > largest, attributes?[.type] as? FileAttributeType == .typeRegular {
+                skipped[path] = attributes?[.modificationDate] as? Date ?? .distantPast
+            } else {
+                small.append(path)
+            }
+        }
+        if !small.isEmpty {
+            guard (try? Data(small.joined(separator: "\0").utf8).write(to: list)) != nil,
+                Git.run(["add", "--pathspec-from-file=\(list.path)", "--pathspec-file-nul"], in: root, environment: environment) != nil
+            else { return nil }
+        }
+        guard let tree = Git.run(["write-tree"], in: root, environment: environment).flatMap(line) else { return nil }
+        return Snapshot(tree: tree, skipped: skipped)
     }
 
     /// One file's change between two snapshots.
@@ -104,11 +143,15 @@ public enum GitSnapshot {
         /// Nil for a binary file.
         public var added: Int?
         public var deleted: Int?
+        /// An untracked file changed during the turn but too large to be in
+        /// its snapshots: changed, with no diff to show.
+        public var isTooLarge: Bool?
 
-        public init(path: String, added: Int?, deleted: Int?) {
+        public init(path: String, added: Int?, deleted: Int?, isTooLarge: Bool? = nil) {
             self.path = path
             self.added = added
             self.deleted = deleted
+            self.isTooLarge = isTooLarge
         }
     }
 

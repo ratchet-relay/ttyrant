@@ -82,6 +82,16 @@ import Testing
         ])
     }
 
+    @Test func plainTextHasNoMarkdownLeftAndQuotesCodeSpans() {
+        #expect(MarkdownBlock.plainText("You are now on `main`.") == "You are now on ‘main’.")
+        #expect(MarkdownBlock.plainText("**Done**: see [the PR](https://example.com) and ~~old~~ notes")
+            == "Done: see the PR and old notes")
+        #expect(MarkdownBlock.plainText("| A | B |\n|---|---|\n| `x` | y |\n\n- one\n- two")
+            == "A · B\n‘x’ · y\n• one\n• two")
+        #expect(MarkdownBlock.plainText("Run:\n\n```\nmake\nmake test\n```") == "Run:\nmake\nmake test")
+        #expect(MarkdownBlock.plainText("plain words") == "plain words")
+    }
+
     @Test func linksKeepWhereTheyGo() {
         #expect(MarkdownBlock.parse("See [the PR](https://example.com/pr).") == [.paragraph([
             MarkdownRun("See "), MarkdownRun("the PR", link: "https://example.com/pr"), MarkdownRun("."),

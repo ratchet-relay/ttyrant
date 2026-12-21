@@ -207,7 +207,7 @@ private struct TurnFileRow: View {
                     if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added).fixedSize() }
                     if deleted > 0 { Text("−\(deleted)").foregroundStyle(DiffColors.deleted).fixedSize() }
                 } else {
-                    Text("binary").foregroundStyle(Color.ink(0.4)).fixedSize()
+                    Text(file.isTooLarge == true ? "too large" : "binary").foregroundStyle(Color.ink(0.4)).fixedSize()
                 }
             }
             .monospacedDigit()

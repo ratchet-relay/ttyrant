@@ -34,7 +34,10 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         let asking = agent.state == .blocked && agent.approvals.isEmpty ? agent.question : nil
         content.subtitle =
             asking != nil ? (agent.reviewsPlan ? "Claude's plan is ready for review" : "Claude has a question") : agent.state == .blocked ? "Claude needs a permission" : "Claude finished — your turn"
-        let body = asking ?? (agent.state == .blocked ? agent.toolLine : agent.lastMessage)
+        // Claude writes Markdown, which a notification cannot set: it gets
+        // the text without it. A tool line is a command, and stays as it is.
+        let body = asking.map(MarkdownBlock.plainText)
+            ?? (agent.state == .blocked ? agent.toolLine : agent.lastMessage.map(MarkdownBlock.plainText))
         content.body = String((body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         content.userInfo = ["pane": agent.paneID]
         // One request can be answered from here; with several, the user

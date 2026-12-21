@@ -224,8 +224,23 @@ final class AgentStore {
     private func beginSnapshots(pane: String, turn: Int, directory: String?, known: [String], at date: Date) {
         snapshotAsked[pane] = date
         seenFolders[pane] = Set([directory].compactMap { $0 })
+        // The agent's own tree first, and alone: its first edit may come
+        // in moments, and the turn's start must be taken before it.
         enqueueSnapshot(pane: pane) {
-            var roots = [directory.flatMap(GitSnapshot.root)].compactMap { $0 }
+            let clock = ContinuousClock.now
+            guard let here = directory.flatMap(GitSnapshot.root), let before = GitSnapshot.take(in: here) else { return nil }
+            Self.log("start", pane: pane, trees: 1, since: clock)
+            return { roster in
+                roster.note(root: here, before: before, turn: turn, paneID: pane)
+                roster.touch(root: here, turn: turn, paneID: pane)
+            }
+        }
+        // Then every other tree the agent may come to: its repositories'
+        // other worktrees, and those it worked in before.
+        enqueueSnapshot(pane: pane) {
+            let clock = ContinuousClock.now
+            let here = directory.flatMap(GitSnapshot.root)
+            var roots = [here].compactMap { $0 }
             for root in known.reversed() where !roots.contains(root) && FileManager.default.fileExists(atPath: root) {
                 roots.append(root)
             }
@@ -236,15 +251,28 @@ final class AgentStore {
                     if !roots.contains(tree) { roots.append(tree) }
                 }
             }
-            let taken = roots.prefix(Self.worktreeLimit).compactMap { root in GitSnapshot.take(in: root).map { (root, $0) } }
+            let others = roots.prefix(Self.worktreeLimit).filter { $0 != here }
+            let taken = others.compactMap { root in GitSnapshot.take(in: root).map { (root, $0) } }
+            if !others.isEmpty { Self.log("worktrees", pane: pane, trees: others.count, since: clock) }
             let seen = worktrees
-            let here = roots.first
             return { roster in
                 for (root, before) in taken { roster.note(root: root, before: before, turn: turn, paneID: pane) }
-                if let here { roster.touch(root: here, turn: turn, paneID: pane) }
                 roster.noteLooked(turn: turn, worktrees: seen, paneID: pane)
             }
         }
+    }
+
+    /// Puts how long a turn's snapshots took in the restore log: the start,
+    /// the end, and any other that was slow. There to tell what they cost
+    /// in a large repository.
+    nonisolated private static func log(
+        _ what: String, pane: String, trees: Int, since start: ContinuousClock.Instant, skipped: Int = 0, always: Bool = true
+    ) {
+        let elapsed = ContinuousClock.now - start
+        guard always || elapsed >= .seconds(1) || skipped > 0 else { return }
+        let ms = Int(elapsed / .milliseconds(1))
+        ShellIntegration.standard.log(
+            "snapshot \(what) pane=\(pane) trees=\(trees) ms=\(ms)" + (skipped > 0 ? " skipped=\(skipped)" : ""))
     }
 
     /// Looks at what a turn has changed in each of its repositories, and in
@@ -266,14 +294,28 @@ final class AgentStore {
                 }
                 parts += made
             }
+            let clock = ContinuousClock.now
+            var skipped = 0
             let found = parts.compactMap { part -> (String, String, [GitSnapshot.File])? in
                 // A working tree removed since shows no change of its own.
                 guard FileManager.default.fileExists(atPath: part.root) else { return (part.root, part.before, []) }
-                guard let after = GitSnapshot.take(in: part.root),
-                    let files = GitSnapshot.changes(from: part.before, to: after, in: part.root)
+                guard let after = GitSnapshot.snapshot(in: part.root),
+                    var files = GitSnapshot.changes(from: part.before, to: after.tree, in: part.root)
                 else { return nil }
-                return (part.root, after, files)
+                // A file too large to be in the snapshots, changed during
+                // the turn, still counts: with no diff.
+                let large = after.skipped.filter { $0.value >= started.started }.keys.sorted()
+                if !large.isEmpty {
+                    skipped += large.count
+                    files.removeAll { large.contains($0.path) }
+                    files += large.map { GitSnapshot.File(path: $0, added: nil, deleted: nil, isTooLarge: true) }
+                    files.sort { $0.path < $1.path }
+                }
+                return (part.root, after.tree, files)
             }
+            Self.log(
+                started.ended == nil ? "during" : "end", pane: pane, trees: parts.count, since: clock, skipped: skipped,
+                always: started.ended != nil)
             let added = made
             return { roster in
                 for part in added {
