@@ -389,11 +389,13 @@ final class AgentStore {
         usageAsked[pane] = date
         Task.detached(priority: .utility) { [weak self] in
             guard let usage = TranscriptUsage(path: transcript) else { return }
-            await self?.loadedUsage(pane, usage)
+            await self?.loadedUsage(pane, transcript, usage)
         }
     }
 
-    private func loadedUsage(_ pane: String, _ usage: TranscriptUsage) {
+    private func loadedUsage(_ pane: String, _ transcript: String, _ usage: TranscriptUsage) {
+        // A `/clear` while it was read moved the agent on to another session.
+        guard roster[pane]?.transcriptPath == transcript else { return }
         change { $0.note(usage, paneID: pane) }
     }
 

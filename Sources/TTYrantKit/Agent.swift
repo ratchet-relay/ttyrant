@@ -267,6 +267,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var lastMessage: String?
     public var model: String?
     public var contextPercent: Double?
+    /// The tokens its context holds, which a `/clear` mark can go by.
+    public var contextTokens: Int?
     public var transcriptPath: String?
     public var contextWindow: Int?
     /// The last tool call that auto mode refused, until the next prompt.
@@ -642,6 +644,7 @@ public struct AgentRoster: Equatable, Sendable {
         guard usage.tokens > 0 else { return }
         let window = agents[index].contextWindow ?? agents[index].model.flatMap { knownWindows[$0] }
         agents[index].contextPercent = usage.percent(ofWindow: window)
+        agents[index].contextTokens = usage.tokens
     }
 
     /// The session has worked on these pull requests.
@@ -767,6 +770,11 @@ public struct AgentRoster: Equatable, Sendable {
                 remove(paneID: event.paneID)
             } else if let index = agents.firstIndex(where: { $0.paneID == event.paneID }) {
                 agents[index].tasks = []
+                // The next session starts with an empty context, and its own
+                // transcript, which its start names.
+                agents[index].contextPercent = 0
+                agents[index].contextTokens = 0
+                agents[index].transcriptPath = nil
             }
             return
         }
@@ -791,9 +799,15 @@ public struct AgentRoster: Equatable, Sendable {
         if let session = event.sessionID, let transcript = event.transcriptPath { agent.transcripts[session] = transcript }
         agent.contextWindow = event.contextWindow ?? agent.contextWindow
         if let model = event.model, let window = event.contextWindow { knownWindows[model] = window }
-        if event.contextPercent == nil, let tokens = event.contextTokens {
-            let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
-            agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+        let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
+        if let tokens = event.contextTokens {
+            agent.contextTokens = tokens
+            if event.contextPercent == nil {
+                agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+            }
+        } else if let percent = event.contextPercent, let window, window > 0 {
+            // The status line gives the share; the window makes it a count.
+            agent.contextTokens = Int((percent / 100 * Double(window)).rounded())
         }
 
         func enter(_ state: Agent.State) {

@@ -46,6 +46,17 @@ import Testing
         roster.note(TranscriptUsage(model: "claude-fable-5-2", tokens: 150_000), paneID: "p")
         #expect(roster["p"]?.model == "Fable 5.2")
         #expect(roster["p"]?.contextPercent == 15)
+        #expect(roster["p"]?.contextTokens == 150_000)
+        // A share from the status line becomes a count through the window.
+        let status = #"{"hook_event_name":"PreToolUse","tool_name":"Bash","context_window":{"used_percentage":20,"context_window_size":1000000}}"#
+        roster.apply(try #require(AgentEvent(paneID: "p", payload: Data(status.utf8))))
+        #expect(roster["p"]?.contextTokens == 200_000)
+        // A `/clear` empties the context, and the old transcript no longer counts.
+        let clear = #"{"hook_event_name":"SessionEnd","reason":"clear"}"#
+        roster.apply(try #require(AgentEvent(paneID: "p", payload: Data(clear.utf8))))
+        #expect(roster["p"]?.contextTokens == 0)
+        #expect(roster["p"]?.contextPercent == 0)
+        #expect(roster["p"]?.transcriptPath == nil)
     }
 
     @Test func aResumedSessionUsesTheWindowItsModelWasLastSeenWith() throws {
@@ -60,6 +71,7 @@ import Testing
         // The start of a resumed session names no model and no window.
         try apply(#"{"hook_event_name":"SessionStart","source":"resume","context_tokens":100000}"#, pane: "b")
         #expect(roster["b"]?.contextPercent == 50)
+        #expect(roster["b"]?.contextTokens == 100_000)
         roster.note(TranscriptUsage(model: "claude-opus-5-5", tokens: 100_000), paneID: "b")
         #expect(roster["b"]?.model == "Opus 5.5")
         #expect(roster["b"]?.contextPercent == 10)

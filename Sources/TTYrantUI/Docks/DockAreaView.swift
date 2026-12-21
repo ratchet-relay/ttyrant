@@ -60,6 +60,8 @@ final class DockAreaView: NSView {
 
     /// Where the selected tab's panes go.
     let center = NSView()
+    /// The selected pane's agent's usage, drawn around the center.
+    let usageRing = UsageRing()
     /// Called with a panel's id when its button or tab is clicked.
     var onToggle: ((String) -> Void)?
     /// Called with a panel dragged to a place, and its index there among the
@@ -143,6 +145,7 @@ final class DockAreaView: NSView {
             island.layer?.cornerCurve = .continuous
             island.layer?.masksToBounds = true
         }
+        center.layer?.addSublayer(usageRing.layer)
         addSubview(center)
         addSubview(leftStrip)
         addSubview(rightStrip)
@@ -379,6 +382,7 @@ final class DockAreaView: NSView {
                 x: x, y: tall - DockDividerView.overlap, width: width, height: Self.gap + 2 * DockDividerView.overlap)
         }
         center.frame = NSRect(x: x, y: bottom, width: width, height: max(0, height - bottom))
+        usageRing.fit(center.bounds, radius: Self.islandRadius)
         paintFrame()
     }
 
