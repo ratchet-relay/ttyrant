@@ -470,9 +470,9 @@ final class AgentStore {
     /// Gives a pane's agent the turns saved for a session it has come to.
     private func restore(session: String, pane: String) {
         guard let archive else { return }
-        Task.detached(priority: .utility) { [weak self] in
+        Self.archiveQueue.async { [weak self] in
             guard let saved = TurnArchive.load(sessionID: session, from: archive), !saved.turns.isEmpty else { return }
-            await self?.restored(saved, pane: pane)
+            Task { @MainActor in self?.restored(saved, pane: pane) }
         }
     }
 
@@ -490,6 +490,11 @@ final class AgentStore {
         }
     }
 
+    /// Every read and write of saved turns, in the order they were asked
+    /// for: two writes of one session from detached tasks could land out of
+    /// order, and an older copy of its turns replace the newer one.
+    private nonisolated static let archiveQueue = DispatchQueue(label: "ttyrant.turn-archive", qos: .utility)
+
     /// Writes each changed agent's turns, one file per session: in the
     /// background, or before returning when the app is quitting.
     func saveNow(synchronously: Bool = false) {
@@ -504,7 +509,7 @@ final class AgentStore {
                 do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
             }
         }
-        if synchronously { write() } else { Task.detached(priority: .utility, operation: write) }
+        if synchronously { Self.archiveQueue.sync(execute: write) } else { Self.archiveQueue.async(execute: write) }
     }
 
     /// An agent's turns by the session they were asked in.
@@ -532,7 +537,7 @@ final class AgentStore {
     /// from a review tab opened again after its agent is gone.
     func markSaved(session: String, turn started: Date, reviewed: Bool) {
         guard let archive else { return }
-        Task.detached(priority: .utility) {
+        Self.archiveQueue.async {
             guard var saved = TurnArchive.load(sessionID: session, from: archive),
                 let index = saved.turns.firstIndex(where: { $0.started == started })
             else { return }
