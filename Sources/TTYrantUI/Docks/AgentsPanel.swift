@@ -135,8 +135,26 @@ struct AgentsPanelView: View {
 extension Agent {
     /// The state as the user reads it: a question is not a permission.
     var stateLabel: String {
+        if isWaitingOnTasks { return tasks.count == 1 ? "Waiting on 1 task" : "Waiting on \(tasks.count) tasks" }
         guard state == .blocked, question != nil, approvals.isEmpty else { return state.label }
         return reviewsPlan ? "Plan ready for review" : "Has a question"
+    }
+
+    /// The color of its state; a turn that waits on background work has its own.
+    @MainActor var stateColor: Color { isWaitingOnTasks ? Agent.tasksColor : state.color }
+
+    /// The color its state's label is written in: a quiet one while it works.
+    @MainActor var stateTextColor: Color {
+        state == .idle || state == .working ? Color.ink(0.6) : stateColor
+    }
+
+    /// The color of a turn that waits on its background work.
+    @MainActor static var tasksColor: Color { Color.hue(red: 0.66, green: 0.55, blue: 0.95) }
+
+    /// What hovering the state shows: the background work it waits on.
+    var stateHelp: String {
+        guard isWaitingOnTasks else { return "" }
+        return tasks.map(\.line).joined(separator: "\n")
     }
 }
 
@@ -146,7 +164,7 @@ extension Agent.State {
         case .idle: "Idle"
         case .working: "Working"
         case .blocked: "Needs permission"
-        case .done: "Your turn"
+        case .done: "Ready"
         }
     }
 
@@ -164,6 +182,7 @@ extension Agent.State {
 /// and out, unless motion is to be kept down: then it is steady.
 struct StateDot: View {
     let state: Agent.State
+    var color: Color?
     let size: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -178,7 +197,7 @@ struct StateDot: View {
         }
     }
 
-    private var dot: some View { Circle().fill(state.color).frame(width: size, height: size) }
+    private var dot: some View { Circle().fill(color ?? state.color).frame(width: size, height: size) }
 }
 
 extension Agent {
@@ -304,7 +323,7 @@ private struct AgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                StateDot(state: agent.state, size: 8)
+                StateDot(state: agent.state, color: agent.stateColor, size: 8)
                 Text(agent.title)
                     .fontWeight(.medium)
                     .lineLimit(1)
@@ -329,7 +348,8 @@ private struct AgentRow: View {
             }
             HStack(spacing: 4) {
                 Text(agent.stateLabel)
-                    .foregroundStyle(agent.state == .idle || agent.state == .working ? Color.ink(0.6) : agent.state.color)
+                    .foregroundStyle(agent.stateTextColor)
+                    .help(agent.stateHelp)
                 Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
                     .monospacedDigit()
                     .foregroundStyle(Color.ink(0.5))
