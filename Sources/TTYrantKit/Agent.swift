@@ -984,7 +984,9 @@ public struct AgentRoster: Equatable, Sendable {
             case "permission_prompt": enter(.blocked)
             // It comes a minute after a turn ends, even one that left
             // background work running: that work is still not the user's turn.
-            case "idle_prompt": if agent.state != .blocked, agent.tasks.isEmpty { enter(.done) }
+            // It also comes for a session that ran no turn, such as one just
+            // started or cleared: nothing finished there, so it stays idle.
+            case "idle_prompt": if agent.state == .working, agent.tasks.isEmpty { enter(.done) }
             default: break
             }
         case "Stop", "StopFailure", "Interrupt":
