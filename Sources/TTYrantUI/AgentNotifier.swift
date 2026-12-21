@@ -86,6 +86,38 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Posts what a program in a pane asked to show with OSC 9 or OSC 777.
+    /// `open` is called with the pane id when it is clicked.
+    func postProgram(title: String, body: String, tab: String, pane: String, open: @escaping (String) -> Void) {
+        guard let center, let text = Self.programText(title: title, body: body, tab: tab) else { return }
+        onOpen = open
+        prepare(center)
+        let content = UNMutableNotificationContent()
+        content.title = text.title
+        content.body = text.body
+        content.userInfo = ["pane": pane, "program": true]
+        // One per pane, apart from its agent's: a later one replaces the earlier.
+        let request = UNNotificationRequest(identifier: "\(pane).program", content: content, trigger: nil)
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            center.add(request)
+        }
+    }
+
+    /// A program's notification as it is shown: control characters taken
+    /// out, the tab's title when the program gave none, nothing when it is
+    /// empty.
+    nonisolated static func programText(title: String, body: String, tab: String) -> (title: String, body: String)? {
+        func clean(_ text: String, limit: Int) -> String {
+            let scalars = text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+            return String(String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces).prefix(limit))
+        }
+        let title = clean(title, limit: 100)
+        let body = clean(body, limit: 300)
+        guard !title.isEmpty || !body.isEmpty else { return nil }
+        return (title.isEmpty ? clean(tab, limit: 100) : title, body)
+    }
+
     /// Takes down the update's notification.
     func clearUpdate() {
         center?.removeDeliveredNotifications(withIdentifiers: [Self.updateID])
@@ -94,6 +126,15 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Takes down a pane's notification: the user has looked at it.
     func clear(pane: String) {
         center?.removeDeliveredNotifications(withIdentifiers: [pane])
+    }
+
+    /// With the app in front, only a program's notification shows: it was
+    /// posted for a pane the user is not looking at. The rest are posted
+    /// only with the app in the background.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        notification.request.content.userInfo["program"] != nil ? [.banner, .list] : []
     }
 
     nonisolated func userNotificationCenter(

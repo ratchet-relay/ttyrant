@@ -390,6 +390,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
+        pane.onNotification = { [weak self, weak pane] title, body in
+            guard let self, let pane else { return }
+            // The user is looking at the pane, where the program has told them.
+            if NSApp.isActive, window?.isKeyWindow == true, paneWithKeyboard === pane { return }
+            AgentNotifier.shared.postProgram(
+                title: title, body: body, tab: pane.title, pane: id.rawValue.uuidString
+            ) { [weak self] name in
+                NSApp.activate(ignoringOtherApps: true)
+                self?.app?.reveal(pane: name)
+            }
+        }
         // Claude writes paths from where it works, often not the shell's folder.
         pane.engine.setLinkResolver { [weak self] link, shell in
             let agent = self?.app?.agents.roster[id.rawValue.uuidString]?.directory
@@ -543,7 +554,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The active pane's command in the status bar, and the clock that counts it up.
     private func showCommandStatus() {
         let pane = activePane as? TerminalPane
-        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith))
+        // Claude's time counts from its conversation, which `/clear` starts again.
+        let conversation = activePaneName.flatMap { app?.agents.roster[$0]?.sessionStarted }
+        statusBar.show(command: pane?.command.summary(now: Date(), program: pane?.busyWith, runningSince: conversation))
         let running = if case .running = pane?.command.phase { true } else { false }
         if running, commandClock == nil {
             commandClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in

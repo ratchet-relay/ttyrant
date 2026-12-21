@@ -7,6 +7,28 @@ import Testing
         try #require(AgentEvent(message: Data("\(pane)\n\(json)".utf8)))
     }
 
+    /// The status bar's time counts from the conversation: a `/clear` or a
+    /// resume begins it again, a compaction does not.
+    @Test func aClearStartsTheConversationsClockAndACompactionDoesNot() throws {
+        var roster = AgentRoster()
+        let start = Date(timeIntervalSince1970: 1000)
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#), at: start)
+        #expect(roster["pane-1"]?.sessionStarted == nil)
+
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}"#), at: start)
+        #expect(roster["pane-1"]?.sessionStarted == start)
+
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"compact","session_id":"s1"}"#), at: start + 60)
+        #expect(roster["pane-1"]?.sessionStarted == start)
+
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"clear","session_id":"s1"}"#), at: start + 120)
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s2"}"#), at: start + 120)
+        #expect(roster["pane-1"]?.sessionStarted == start + 120)
+
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s1"}"#), at: start + 180)
+        #expect(roster["pane-1"]?.sessionStarted == start + 180)
+    }
+
     @Test func readsWhatAHookWasGiven() throws {
         let event = try event(
             #"""

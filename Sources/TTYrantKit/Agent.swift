@@ -169,6 +169,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var state: State = .idle
     /// When it came into `state`.
     public var since: Date
+    /// When its conversation began: the process started, a `/clear` began
+    /// another, or a session was resumed. A compaction keeps it.
+    public var sessionStarted: Date?
     public var directory: String?
     public var permissionMode: String?
     /// The tool it is running, or asking to run.
@@ -653,6 +656,7 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
                 agent.sessionName = nil
             }
+            if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []
