@@ -1,7 +1,8 @@
 import SwiftUI
 import TTYrantKit
 
-/// How query tabs use their database connections.
+/// How query tabs use their database connections, and what the
+/// Connections panel lists.
 struct DatabasesPane: View {
     let store: AppearanceStore
     let openFile: (URL) -> Void
@@ -47,7 +48,7 @@ struct DatabasesPane: View {
                     }
                 }
             } header: {
-                Text("Connections")
+                Text("Idle Connections")
             } footer: {
                 Text("A query tab opens its connection again when you next run a query. Closing idle ones spares the server.")
             }
@@ -67,7 +68,20 @@ struct DatabasesPane: View {
                 )
             }
 
+            connectionsPanel
+
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultDatabases)
+        }
+    }
+
+    private var connectionsPanel: some View {
+        Section {
+            Toggle("Open the connection's own database", isOn: store.setting(\.connectionsOpenCurrentDatabase))
+            Toggle("List system schemas", isOn: store.setting(\.connectionsShowSystemSchemas))
+        } header: {
+            Text("Connections Panel")
+        } footer: {
+            Text("Turning a connection on lists its server's databases. System schemas are the server's own, such as pg_catalog.")
         }
     }
 }

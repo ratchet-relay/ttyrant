@@ -325,8 +325,8 @@ import Testing
         appearance.diffFontSize = 14
         #expect(Appearance(json: appearance.encoded()) == appearance)
         #expect(appearance.withDefaultAppearance.diffFontFamily == "Menlo")
-        #expect(appearance.withDefaultPanels.diffFontFamily == "Monaco")
-        #expect(appearance.withDefaultPanels.diffFontSize == 12)
+        #expect(appearance.withDefaultGit.diffFontFamily == "Monaco")
+        #expect(appearance.withDefaultGit.diffFontSize == 12)
 
         let tooSmall = Appearance(json: Data(#"{"diff": {"font": {"family": "Menlo", "size": 2}}}"#.utf8))
         #expect(tooSmall.diffFontFamily == "Menlo")
@@ -346,6 +346,9 @@ import Testing
         changed.cursorShape = .bar
         changed.copyOnSelect = true
         changed.agentClearPercent = 60
+        changed.gitShowsUntracked = false
+        changed.workspaceSummary = false
+        changed.connectionsShowSystemSchemas = true
         changed.databaseIdleMinutes = 30
 
         let appearance = changed.withDefaultAppearance
@@ -365,16 +368,29 @@ import Testing
         #expect(terminal.appFontFamily == "Helvetica Neue")
         #expect(terminal.agentClearPercent == 60)
 
-        let panels = changed.withDefaultPanels
-        #expect(panels.agentClearPercent == Appearance.defaultAgentClearPercent)
-        #expect(panels.databaseIdleMinutes == 30)
+        let workspaces = changed.withDefaultWorkspaces
+        #expect(workspaces.workspaceSummary)
+        #expect(!workspaces.gitShowsUntracked)
+
+        let git = changed.withDefaultGit
+        #expect(git.gitShowsUntracked)
+        #expect(!git.workspaceSummary)
+        #expect(git.agentClearPercent == 60)
+
+        let agents = changed.withDefaultAgents
+        #expect(agents.agentClearPercent == Appearance.defaultAgentClearPercent)
+        #expect(!agents.gitShowsUntracked)
+        #expect(agents.databaseIdleMinutes == 30)
 
         let databases = changed.withDefaultDatabases
         #expect(databases.databaseIdleMinutes == Appearance.defaultDatabaseIdleMinutes)
+        #expect(!databases.connectionsShowSystemSchemas)
         #expect(databases.copyOnSelect)
+        #expect(databases.agentClearPercent == 60)
 
         // Every change above is undone by one page or another.
-        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultPanels.withDefaultDatabases
+        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultWorkspaces.withDefaultGit
+            .withDefaultAgents.withDefaultDatabases
         #expect(all == Appearance())
     }
 
@@ -405,7 +421,7 @@ import Testing
         changed.connectionsShowSystemSchemas = true
         changed.connectionsOpenCurrentDatabase = true
         #expect(Appearance(json: changed.encoded()) == changed)
-        #expect(changed.withDefaultPanels == plain)
+        #expect(changed.withDefaultWorkspaces.withDefaultGit.withDefaultAgents.withDefaultDatabases == plain)
 
         let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false, "submitsReview": true}, "git": {"untracked": false}}"#
         let read = Appearance(json: Data(file.utf8))

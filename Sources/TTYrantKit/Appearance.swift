@@ -442,8 +442,16 @@ public struct Appearance: Equatable, Sendable {
         return copy
     }
 
-    /// These settings with the Panels page's part put back to the defaults.
-    public var withDefaultPanels: Appearance {
+    /// These settings with the Workspaces page's part put back to the defaults.
+    public var withDefaultWorkspaces: Appearance {
+        var copy = self
+        copy.workspaceSummary = Appearance().workspaceSummary
+        return copy
+    }
+
+    /// These settings with the Git page's part put back to the defaults:
+    /// the Git panel's own, and how its diffs are shown.
+    public var withDefaultGit: Appearance {
         let defaults = Appearance()
         var copy = self
         copy.diffFontFamily = defaults.diffFontFamily
@@ -455,6 +463,13 @@ public struct Appearance: Equatable, Sendable {
         copy.gitShowsUntracked = defaults.gitShowsUntracked
         copy.gitConfirmsDiscard = defaults.gitConfirmsDiscard
         copy.gitMessageGuide = defaults.gitMessageGuide
+        return copy
+    }
+
+    /// These settings with the Agents page's part put back to the defaults.
+    public var withDefaultAgents: Appearance {
+        let defaults = Appearance()
+        var copy = self
         copy.agentClearPercent = defaults.agentClearPercent
         copy.agentClearByTokens = defaults.agentClearByTokens
         copy.agentClearTokens = defaults.agentClearTokens
@@ -465,15 +480,16 @@ public struct Appearance: Equatable, Sendable {
         copy.agentActivityLines = defaults.agentActivityLines
         copy.agentShowsReviewCount = defaults.agentShowsReviewCount
         copy.agentSubmitsReview = defaults.agentSubmitsReview
-        copy.workspaceSummary = defaults.workspaceSummary
-        copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
-        copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
         return copy
     }
 
-    /// These settings with the Databases page's part put back to the defaults.
+    /// These settings with the Databases page's part put back to the
+    /// defaults: query tabs' and the Connections panel's.
     public var withDefaultDatabases: Appearance {
+        let defaults = Appearance()
         var copy = self
+        copy.connectionsShowSystemSchemas = defaults.connectionsShowSystemSchemas
+        copy.connectionsOpenCurrentDatabase = defaults.connectionsOpenCurrentDatabase
         copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
         copy.databaseRowLimit = Self.defaultDatabaseRowLimit
         copy.databaseMaxRows = Self.defaultDatabaseMaxRows
