@@ -205,7 +205,10 @@ import TTYrantKit
         let store = AgentStore()
         store.apply(event("UserPromptSubmit", cwd: repo.path))
         try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
-        store.apply(event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ..."))
+        // The hook hands over the command, which names the new tree.
+        var add = event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "git worktree add ...")
+        add.toolInput = "git worktree add -b scratch ../\(scratch.lastPathComponent)"
+        store.apply(add)
         try #require(await git(["worktree", "add", "--quiet", "-b", "scratch", scratch.path], in: repo.path) != nil)
         try "a.txt\nmore\n".write(to: scratch.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "new\n".write(to: scratch.appendingPathComponent("SCRATCH.md"), atomically: true, encoding: .utf8)
@@ -253,6 +256,40 @@ import TTYrantKit
         let turn = try #require(store.roster["pane-1"]?.turns.last)
         #expect(turn.parts.map { URL(fileURLWithPath: $0.root).lastPathComponent } == [mine.lastPathComponent])
         #expect(turn.totals.files == 1)
+    }
+
+    /// Two sessions in one repository: the other adds a worktree, and
+    /// works in it, while this turn runs. Neither the tree nor its branch's
+    /// pull request is this session's.
+    @Test func aWorktreeAnotherSessionAddsDuringTheTurnIsNotThisTurns() async throws {
+        let repo = try await repository("main")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let theirs = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-theirs")
+        defer { try? FileManager.default.removeItem(at: theirs) }
+
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        // This turn runs commands that name no other tree.
+        var test = event("PreToolUse", cwd: repo.path, tool: "Bash", detail: "swift test")
+        test.toolInput = "swift test"
+        store.apply(test)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "theirs", theirs.path], in: repo.path) != nil)
+        try "a\ntheirs\n".write(to: theirs.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "a\nmine\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        test.name = "PostToolUse"
+        store.apply(test)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.parts.allSatisfy { $0.files != nil } == true }
+
+        let agent = try #require(store.roster["pane-1"])
+        let turn = try #require(agent.turns.last)
+        #expect(turn.parts.map { URL(fileURLWithPath: $0.root).lastPathComponent } == [repo.lastPathComponent])
+        #expect(turn.totals.files == 1)
+        #expect(!agent.sessionRoots.contains { $0.hasSuffix("-theirs") })
     }
 
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {

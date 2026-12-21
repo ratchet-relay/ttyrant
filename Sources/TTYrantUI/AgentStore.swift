@@ -84,6 +84,12 @@ final class AgentStore {
     /// The folders the running turn has been seen working in, by pane, so
     /// each is looked up in git once a turn.
     @ObservationIgnored private var seenFolders: [String: Set<String>] = [:]
+    /// The paths and commands the running turn's tools were given, by
+    /// pane: a worktree that appears during the turn is the turn's only
+    /// when one of them names it, or the turn writes in it.
+    @ObservationIgnored private var commands: [String: [String]] = [:]
+    /// How many of a turn's commands are kept; the oldest go first.
+    nonisolated static let commandLimit = 500
     @ObservationIgnored private var listener: AgentListener?
     /// The hooks waiting for an answer, by request id.
     @ObservationIgnored private var replies: [String: AgentReply] = [:]
@@ -192,6 +198,10 @@ final class AgentStore {
         // A command that names a working tree works in it, whatever folder
         // the session is in.
         if turn.isRunning, let input = event.toolInput {
+            commands[pane, default: []].append(input)
+            if let count = commands[pane]?.count, count > Self.commandLimit {
+                commands[pane]?.removeFirst(count - Self.commandLimit)
+            }
             enqueueSnapshot(pane: pane) { [weak self] in
                 guard let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id }) else { return nil }
                 let named = known.snapshots.map(\.root).filter { !known.touched.contains($0) && GitSnapshot.names($0, in: input) }
@@ -238,6 +248,7 @@ final class AgentStore {
     private func beginSnapshots(pane: String, turn: Int, directory: String?, known: [String], at date: Date) {
         snapshotAsked[pane] = date
         seenFolders[pane] = Set([directory].compactMap { $0 })
+        commands[pane] = []
         // The agent's own tree first, and alone: its first edit may come
         // in moments, and the turn's start must be taken before it.
         enqueueSnapshot(pane: pane) {
@@ -292,6 +303,7 @@ final class AgentStore {
     /// Looks at what a turn has changed in each of its repositories, and in
     /// any working tree made since it began.
     private func enqueueChanges(pane: String, turn: Int) {
+        let commands = self.commands[pane] ?? []
         enqueueSnapshot(pane: pane) { [weak self] in
             // The turn's parts are known by now: the snapshots run in order.
             guard let started = await self?.roster[pane]?.turns.first(where: { $0.id == turn }) else { return nil }
@@ -301,8 +313,14 @@ final class AgentStore {
                 var listed = Set(started.snapshots.map(\.root))
                 for part in started.snapshots {
                     for tree in GitSnapshot.worktrees(of: part.root)
-                    where !started.worktrees.contains(tree) && listed.insert(tree).inserted {
-                        guard let before = GitSnapshot.creation(of: tree) else { continue }
+                    where !started.worktrees.contains(tree) && !listed.contains(tree) {
+                        // Another session may add one while this turn runs:
+                        // only one this turn's commands named is its own.
+                        // One it wrote in is in its snapshots already.
+                        guard commands.contains(where: { GitSnapshot.names(tree, in: $0) }),
+                            let before = GitSnapshot.creation(of: tree)
+                        else { continue }
+                        listed.insert(tree)
                         made.append(Agent.Turn.Part(root: tree, before: before))
                     }
                 }
@@ -516,6 +534,7 @@ final class AgentStore {
             snapshots[pane] = nil
             snapshotAsked[pane] = nil
             seenFolders[pane] = nil
+            commands[pane] = nil
             catchUps.removeValue(forKey: pane)?.cancel()
         }
         if changed.attention != calling { onAttentionChange() }
