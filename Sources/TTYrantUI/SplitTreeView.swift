@@ -12,6 +12,8 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
 
     private var rendered: SplitNode?
     private var paths: [ObjectIdentifier: [Int]] = [:]
+    /// The split views on screen, outer ones first, with their paths.
+    private var splits: [(view: NSSplitView, path: [Int])] = []
     private var applying = false
 
     override init(frame: NSRect) {
@@ -40,8 +42,8 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
             old.removeFromSuperview()
         }
         paths = [:]
-        var splits: [(NSSplitView, Double)] = []
-        let root = build(node, path: [], view: view, splits: &splits)
+        splits = []
+        let root = build(node, path: [], view: view)
 
         // A view that has been inside a split view comes back with this
         // turned off, and would then be laid out with no size at all.
@@ -49,34 +51,68 @@ final class SplitTreeView: NSView, NSSplitViewDelegate {
         root.frame = bounds
         root.autoresizingMask = [.width, .height]
         addSubview(root)
-        layoutSubtreeIfNeeded()
+        applyRatios()
+    }
 
+    /// A tree drawn before the window gave it a size has its dividers at
+    /// zero, and split views holding terminals keep them there as they
+    /// grow. So every change of size puts the dividers back at the layout's
+    /// ratios, and what the split views do on their own is not reported.
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return super.setFrameSize(newSize) }
+        let wasApplying = applying
+        applying = true
+        defer { applying = wasApplying }
+        super.setFrameSize(newSize)
+        applyRatios()
+    }
+
+    /// A split view out of a window does not keep the divider it is given,
+    /// and the window controller draws a tab before putting it on screen.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyRatios() }
+    }
+
+    /// Puts each divider at its ratio in the rendered tree.
+    private func applyRatios() {
+        guard let rendered else { return }
+        let wasApplying = applying
+        applying = true
+        defer { applying = wasApplying }
+        layoutSubtreeIfNeeded()
         // Outer splits first, so each inner one knows its size.
-        for (split, ratio) in splits {
+        for (split, path) in splits {
+            guard let ratio = Self.ratio(in: rendered, at: path) else { continue }
             split.layoutSubtreeIfNeeded()
             split.setPosition((Self.length(of: split) * ratio).rounded(), ofDividerAt: 0)
         }
         layoutSubtreeIfNeeded()
     }
 
-    private func build(
-        _ node: SplitNode, path: [Int], view: (PaneID) -> NSView?, splits: inout [(NSSplitView, Double)]
-    ) -> NSView {
+    /// The ratio of the split at `path`, or nil when no split is there.
+    private static func ratio(in node: SplitNode, at path: [Int]) -> Double? {
+        guard case .split(_, let ratio, let first, let second) = node else { return nil }
+        guard let step = path.first else { return ratio }
+        return Self.ratio(in: step == 0 ? first : second, at: Array(path.dropFirst()))
+    }
+
+    private func build(_ node: SplitNode, path: [Int], view: (PaneID) -> NSView?) -> NSView {
         switch node {
         case .pane(let id):
             let paneView = view(id) ?? NSView()
             paneView.removeFromSuperview()
             return paneView
-        case .split(let axis, let ratio, let first, let second):
+        case .split(let axis, _, let first, let second):
             let split = PaneSplitView(frame: bounds)
             // NSSplitView calls side-by-side panes "vertical", after the divider.
             split.isVertical = axis == .horizontal
             split.dividerStyle = .thin
             split.delegate = self
             paths[ObjectIdentifier(split)] = path
-            splits.append((split, ratio))
-            split.addArrangedSubview(build(first, path: path + [0], view: view, splits: &splits))
-            split.addArrangedSubview(build(second, path: path + [1], view: view, splits: &splits))
+            splits.append((split, path))
+            split.addArrangedSubview(build(first, path: path + [0], view: view))
+            split.addArrangedSubview(build(second, path: path + [1], view: view))
             return split
         }
     }
