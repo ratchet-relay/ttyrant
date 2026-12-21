@@ -73,7 +73,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         var dock = Dock()
         dock.selectedPanel = workspacesPanel
         dock.isVisible = true
-        dock.length = 200
+        dock.length = 300
         return dock
     }
 
@@ -411,6 +411,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             updateTitles()
         } else {
             showCommandStatus()
+            // A program started or ended: the workspace's line says so.
+            updateWorkspaces()
         }
     }
 
@@ -1245,7 +1247,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 isCollapsed: workspace.isCollapsed == true)
             item.tabs = workspace.tabs.map { tab in
                 WorkspacesPanelModel.TabRow(
-                    id: tab.id, title: panes[tab.activePane]?.title ?? "Shell", kind: kind(of: tab),
+                    id: tab.id, title: panelTitle(of: tab), kind: kind(of: tab),
                     attention: tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max(),
                     command: commandMark(of: tab),
                     isSelected: tab.id == workspace.selectedTab)
@@ -1255,7 +1257,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             item.blocked = agents.filter { $0.state == .blocked }.count
             item.done = agents.filter { $0.state == .done }.count
             item.attention = workspace.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
-            item.place = place(of: workspace)
+            item.programs = programs(in: workspace)
             if position < ActionID.showWorkspace.count {
                 item.shortcut = keybindings?.chord(for: ActionID.showWorkspace[position])?.displayString
             }
@@ -1267,16 +1269,36 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if tabBar.accent != accent { tabBar.accent = accent }
     }
 
-    /// Where most of a workspace's tabs work: the directory's name, and its
-    /// branch when it is in a git working tree.
-    private func place(of workspace: Workspace) -> String? {
-        let directories = workspace.tabs.compactMap { workingDirectory(of: $0.activePane) }
-        let counts = Dictionary(directories.map { ($0, 1) }, uniquingKeysWith: +)
-        guard let common = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) })?.key
-        else { return nil }
-        let name = common == NSHomeDirectory() ? "~" : URL(fileURLWithPath: common).lastPathComponent
-        guard let branch = GitHead.branch(holding: common) else { return name }
-        return "\(name) · \(branch)"
+    /// The programs a workspace's shells run, by name, each once, in tab
+    /// order. Claude is told apart as an agent, not listed here.
+    private func programs(in workspace: Workspace) -> [String] {
+        var names: [String] = []
+        for id in workspace.panes where app?.agents.roster[id.rawValue.uuidString] == nil {
+            guard let pane = panes[id] as? TerminalPane, pane.isBusy, let name = pane.busyWith, !name.isEmpty,
+                !names.contains(name)
+            else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    /// A tab as the Workspaces panel lists it. A shell is its folder, from
+    /// home, and the program it runs if any: the title the shell sets,
+    /// `user@host:path`, says little more and is too long for the panel.
+    private func panelTitle(of tab: Tab) -> String {
+        let id = tab.activePane
+        guard let pane = panes[id] as? TerminalPane, app?.agents.roster[id.rawValue.uuidString] == nil,
+            let directory = pane.currentDirectory
+        else { return panes[id]?.title ?? "Shell" }
+        let path = Self.fromHome(directory)
+        if pane.isBusy, let program = pane.busyWith, !program.isEmpty { return "\(program) · \(path)" }
+        return path
+    }
+
+    /// A path with the home folder written `~`.
+    nonisolated static func fromHome(_ path: String, home: String = NSHomeDirectory()) -> String {
+        if path == home { return "~" }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
     private func kind(of tab: Tab) -> TabBarItem.Kind {

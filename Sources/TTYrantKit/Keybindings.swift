@@ -139,9 +139,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleWorkspacesPanel: "cmd+1"
         case .toggleGitPanel: "cmd+2"
         case .toggleAgentsPanel: "cmd+3"
-        case .toggleConnectionsPanel: "cmd+5"
+        case .toggleConnectionsPanel: "cmd+4"
         case .newConnection: nil
-        case .toggleAgentDetail: "cmd+4"
+        case .toggleAgentDetail: "cmd+5"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
         case .splitRight: "cmd+d"
