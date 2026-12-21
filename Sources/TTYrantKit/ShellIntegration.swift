@@ -142,6 +142,9 @@ public struct ShellIntegration: Sendable {
         environment["TTYRANT_PANE_ID"] = paneID
         // Left over when the app itself was started from one of its panes.
         environment["TTYRANT_SHELL_DIR"] = nil
+        // Left over when the app was started from a Claude session: the
+        // stand-in would take every pane's claude for a nested one.
+        environment["CLAUDECODE"] = nil
         guard isInstalled else { return environment }
 
         environment["TTYRANT_SHELL_DIR"] = root.path
@@ -235,6 +238,14 @@ public struct ShellIntegration: Sendable {
         if [ -z "$real" ]; then
             echo "ttyrant: there is no claude on PATH" >&2
             exit 127
+        fi
+
+        # Started by a Claude session (its Bash tool, a script, a subagent's
+        # shell): not this pane's agent. Without the pane id the hooks report
+        # nothing, so it cannot touch the pane's agent or its restore record.
+        if [ -n "$CLAUDECODE" ]; then
+            unset TTYRANT_PANE_ID
+            exec "$real" "$@"
         fi
 
         ours=$self_dir/../claude-settings.json

@@ -84,7 +84,7 @@ import Testing
     @Test func withoutTheScriptsOnDiskOnlyThePaneIdIsAdded() {
         let integration = ShellIntegration(root: URL(fileURLWithPath: "/nonexistent/ttyrant"))
         let environment = integration.environment(
-            ["PATH": "/bin", "TTYRANT_SHELL_DIR": "/stale"], shell: "/bin/zsh", paneID: "p")
+            ["PATH": "/bin", "TTYRANT_SHELL_DIR": "/stale", "CLAUDECODE": "1"], shell: "/bin/zsh", paneID: "p")
         #expect(environment == ["PATH": "/bin", "TTYRANT_PANE_ID": "p"])
     }
 
@@ -169,10 +169,11 @@ import Testing
     // MARK: The claude stand-in
 
     /// Runs the stand-in in front of a fake `claude` that prints its
-    /// arguments one to a line, and returns those lines.
+    /// arguments one to a line, after `pane=<id>` when it sees a pane id,
+    /// and returns those lines.
     private func claude(
         _ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#,
-        behindAnotherStandIn: Bool = false, inHomeOnly: Bool = false
+        behindAnotherStandIn: Bool = false, inHomeOnly: Bool = false, environment: [String: String] = [:]
     ) throws -> [String] {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -182,7 +183,8 @@ import Testing
             ? home.appendingPathComponent(".local/bin") : scratch.appendingPathComponent("real bin")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         let fake = real.appendingPathComponent("claude")
-        try "#!/bin/sh\nprintf '%s\\n' \"$@\"\n".write(to: fake, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\n[ -z \"$TTYRANT_PANE_ID\" ] || echo \"pane=$TTYRANT_PANE_ID\"\nprintf '%s\\n' \"$@\"\n"
+            .write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
         try #"{"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
             .write(to: scratch.appendingPathComponent("theirs.json"), atomically: true, encoding: .utf8)
@@ -198,7 +200,8 @@ import Testing
 
         let arguments = arguments.map { $0.replacingOccurrences(of: "@scratch", with: scratch.path) }
         let output = try run(
-            shim.path, arguments, environment: ["PATH": path.joined(separator: ":"), "HOME": home.path])
+            shim.path, arguments,
+            environment: environment.merging(["PATH": path.joined(separator: ":"), "HOME": home.path]) { $1 })
         return output.split(separator: "\n").map {
             $0.replacingOccurrences(of: integration.claudeSettings.path, with: "@ours")
                 .replacingOccurrences(of: scratch.path, with: "@scratch")
@@ -213,6 +216,20 @@ import Testing
         #expect(arguments.first == "--settings")
         #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
         #expect(Array(arguments[2...]) == ["--resume", "abc"])
+    }
+
+    @Test func shimPassesThePaneIdToTheAgentStartedInThePane() throws {
+        let arguments = try claude(["hi"], environment: ["TTYRANT_PANE_ID": "pane-1"])
+        #expect(arguments.first == "pane=pane-1")
+        #expect(arguments[1] == "--settings")
+    }
+
+    /// A claude started by the pane's Claude session (its Bash tool, a
+    /// script) reported as the pane's agent and deleted its restore record.
+    @Test func aClaudeStartedByClaudeGetsNoPaneIdAndNoHooks() throws {
+        let arguments = try claude(
+            ["-p", "hi"], environment: ["TTYRANT_PANE_ID": "pane-1", "CLAUDECODE": "1"])
+        #expect(arguments == ["-p", "hi"])
     }
 
     /// A dev build started from a pane of the installed app has both
