@@ -78,6 +78,10 @@ final class AgentStore {
     @ObservationIgnored private var pullsAgain: Set<String> = []
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
+    /// Each pane's transcript reader, which goes on from where it stopped.
+    @ObservationIgnored private var contextReaders: [String: ContextReader] = [:]
+    /// Each pane's latest read of its transcript, which the next waits for.
+    @ObservationIgnored private var usageReads: [String: Task<Void, Never>] = [:]
     /// Each pane's git snapshots, one after another, so a turn's end is never
     /// taken before its start.
     @ObservationIgnored private var snapshots: [String: Task<Void, Never>] = [:]
@@ -387,16 +391,31 @@ final class AgentStore {
         guard let transcript = roster[pane]?.transcriptPath else { return }
         if !now, let asked = usageAsked[pane], date.timeIntervalSince(asked) < 15 { return }
         usageAsked[pane] = date
-        Task.detached(priority: .utility) { [weak self] in
-            guard let usage = TranscriptUsage(path: transcript) else { return }
-            await self?.loadedUsage(pane, transcript, usage)
+        let previous = usageReads[pane]
+        usageReads[pane] = Task.detached(priority: .utility) { [weak self] in
+            // After the last read is done, so this one goes on from there.
+            await previous?.value
+            var reader = await self?.contextReaders[pane].flatMap { $0.path == transcript ? $0 : nil }
+                ?? ContextReader(path: transcript)
+            reader.read()
+            let usage = TranscriptUsage(path: transcript)
+            await self?.loadedUsage(pane, transcript, usage, reader)
         }
     }
 
-    private func loadedUsage(_ pane: String, _ transcript: String, _ usage: TranscriptUsage) {
+    private func loadedUsage(_ pane: String, _ transcript: String, _ usage: TranscriptUsage?, _ reader: ContextReader) {
+        // The pane's agent is gone: so is its reader.
+        guard roster[pane] != nil else {
+            contextReaders[pane] = nil
+            return
+        }
         // A `/clear` while it was read moved the agent on to another session.
         guard roster[pane]?.transcriptPath == transcript else { return }
-        change { $0.note(usage, paneID: pane) }
+        contextReaders[pane] = reader
+        change {
+            if let usage { $0.note(usage, paneID: pane) }
+            $0.note(context: reader.breakdown, paneID: pane)
+        }
     }
 
     private func loadGit(pane: String, now: Bool, at date: Date) {

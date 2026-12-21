@@ -271,6 +271,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var contextTokens: Int?
     public var transcriptPath: String?
     public var contextWindow: Int?
+    /// What fills its context, by kind, from its transcript. A `/clear`
+    /// starts it over.
+    public var context: ContextBreakdown?
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
     /// What the user last asked of it.
@@ -666,6 +669,12 @@ public struct AgentRoster: Equatable, Sendable {
         agents[index].contextTokens = usage.tokens
     }
 
+    /// What fills a pane's context, from its transcript.
+    public mutating func note(context: ContextBreakdown?, paneID: String) {
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[index].context = context
+    }
+
     /// The session has worked on these pull requests.
     public mutating func note(pullRequests urls: [String], paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
@@ -802,6 +811,7 @@ public struct AgentRoster: Equatable, Sendable {
                 // transcript, which its start names.
                 agents[index].contextPercent = 0
                 agents[index].contextTokens = 0
+                agents[index].context = nil
                 agents[index].transcriptPath = nil
             }
             return
