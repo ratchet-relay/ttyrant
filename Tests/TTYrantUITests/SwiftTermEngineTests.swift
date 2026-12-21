@@ -12,13 +12,17 @@ import TerminalEngine
         var directories: [String] = []
         var titles: [String] = []
         var bells = 0
+        var notifications: [String] = []
         var calledOffTheMainThread = false
         private func note() { if !Thread.isMainThread { calledOffTheMainThread = true } }
         func terminalEngine(_ engine: any TerminalEngine, send bytes: ArraySlice<UInt8>) { note(); sent += bytes }
         func terminalEngine(_ engine: any TerminalEngine, didResizeTo columns: Int, rows: Int) {}
         func terminalEngine(_ engine: any TerminalEngine, didChangeTitle title: String) { note(); titles.append(title) }
         func terminalEngine(_ engine: any TerminalEngine, didChangeDirectory directory: String?) {}
-        func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String) {}
+        func terminalEngine(_ engine: any TerminalEngine, didPostNotification title: String, body: String) {
+            note()
+            notifications.append("\(title)|\(body)")
+        }
         func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {}
         func terminalEngineDidRingBell(_ engine: any TerminalEngine) { note(); bells += 1 }
         func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String) { directories.append(path) }
@@ -45,6 +49,20 @@ import TerminalEngine
         #expect(sink.bells == 1)
         #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[1;1R")
         #expect(!sink.calledOffTheMainThread)
+    }
+
+    /// What programs ask to show, as iTerm2 (OSC 9) and rxvt (OSC 777)
+    /// write it. OSC 9 with a number is one of ConEmu's commands, such as
+    /// 9;4 progress, which programs send all the time: not a notification.
+    @Test func programsNotificationsReachTheApp() async throws {
+        let engine = SwiftTermEngine()
+        let sink = Sink()
+        engine.delegate = sink
+        engine.feed(ArraySlice("\u{1b}]9;4;1;50\u{07}\u{1b}]9;hello\u{07}\u{1b}]777;notify;Build;done; 0 errors\u{1b}\\".utf8))
+        for _ in 0..<200 where sink.notifications.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(sink.notifications == ["|hello", "Build|done; 0 errors"])
     }
 
     /// With nothing selected, copy must leave the pasteboard alone: a program

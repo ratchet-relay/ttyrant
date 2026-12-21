@@ -387,6 +387,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
+        pane.onNotification = { [weak self, weak pane] title, body in
+            guard let self, let pane else { return }
+            // The user is looking at the pane, where the program has told them.
+            if NSApp.isActive, window?.isKeyWindow == true, paneWithKeyboard === pane { return }
+            AgentNotifier.shared.postProgram(
+                title: title, body: body, tab: pane.title, pane: id.rawValue.uuidString
+            ) { [weak self] name in
+                NSApp.activate(ignoringOtherApps: true)
+                self?.app?.reveal(pane: name)
+            }
+        }
         // Claude writes paths from where it works, often not the shell's folder.
         pane.engine.setLinkResolver { [weak self] link, shell in
             let agent = self?.app?.agents.roster[id.rawValue.uuidString]?.directory
