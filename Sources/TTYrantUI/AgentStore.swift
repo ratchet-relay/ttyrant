@@ -61,6 +61,11 @@ final class AgentStore {
     private(set) var git: [String: AgentGit] = [:]
     @ObservationIgnored private var gitAsked: [String: Date] = [:]
     @ObservationIgnored private var pullAsked: [String: Date] = [:]
+    /// How the pull requests the sessions worked on stand, by URL, as
+    /// GitHub last said.
+    private(set) var pulls: [String: PullRequest] = [:]
+    @ObservationIgnored private var pullsAsked: [String: Date] = [:]
+    @ObservationIgnored private var pullsLoading: Set<String> = []
     @ObservationIgnored private var gitLoading: Set<String> = []
     @ObservationIgnored private var usageAsked: [String: Date] = [:]
     /// Each pane's git snapshots, one after another, so a turn's end is never
@@ -127,6 +132,7 @@ final class AgentStore {
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
         loadGit(pane: event.paneID, now: ends, at: date)
+        loadPulls(pane: event.paneID, now: ends || !event.pullRequestURLs.isEmpty, at: date)
         snapshot(after: event, at: date)
     }
 
@@ -393,6 +399,47 @@ final class AgentStore {
         }
     }
 
+    /// Finds the pull requests of the branches the session's turns worked
+    /// in, and asks GitHub how each of the session's stands. Over the
+    /// network, so when a turn ends or one is opened, and otherwise once a
+    /// minute at most.
+    func loadPulls(pane: String, now: Bool, at date: Date = Date()) {
+        guard let agent = roster[pane] else { return }
+        if !now, let asked = pullsAsked[pane], date.timeIntervalSince(asked) < 60 { return }
+        guard !pullsLoading.contains(pane) else { return }
+        pullsAsked[pane] = date
+        pullsLoading.insert(pane)
+        let roots = agent.sessionRoots
+        let known = agent.pullRequests
+        let session = agent.sessionID
+        Task.detached(priority: .utility) { [weak self] in
+            var found: [PullRequest] = []
+            for root in roots where FileManager.default.fileExists(atPath: root) {
+                guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
+                let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                // The default branch has no pull request of its own.
+                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)",
+                    let pull = PullRequest.find(branch: branch, in: root)
+                else { continue }
+                found.append(pull)
+            }
+            for url in known where !found.contains(where: { $0.url == url }) {
+                if let pull = PullRequest.find(url: url) { found.append(pull) }
+            }
+            await self?.loadedPulls(pane, session: session, found)
+        }
+    }
+
+    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest]) {
+        pullsLoading.remove(pane)
+        // A `/clear` since starts the list over without these.
+        guard let agent = roster[pane], agent.sessionID == session else { return }
+        change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
+        for pull in found where pulls[pull.url] != pull { pulls[pull.url] = pull }
+        let listed = Set(roster.agents.flatMap(\.pullRequests))
+        for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
+    }
+
     private func loadedGit(_ pane: String, _ loaded: AgentGit?) {
         gitLoading.remove(pane)
         guard roster[pane] != nil else { return }
@@ -453,6 +500,9 @@ final class AgentStore {
             git[pane] = nil
             gitAsked[pane] = nil
             pullAsked[pane] = nil
+        }
+        for pane in pullsAsked.keys where changed[pane] == nil {
+            pullsAsked[pane] = nil
         }
         for pane in snapshots.keys where changed[pane] == nil {
             snapshots[pane] = nil

@@ -1,0 +1,69 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+/// The pull requests a session has worked on: the ones it opened and the
+/// ones of the branches its turns worked in, until `/clear`.
+@Suite struct AgentPullRequestsTests {
+    private func event(_ json: String, pane: String = "p") throws -> AgentEvent {
+        try #require(AgentEvent(message: Data("\(pane)\n\(json)".utf8)))
+    }
+
+    private func start(_ reason: String, session: String) throws -> AgentEvent {
+        try event(#"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"\#(session)"}"#)
+    }
+
+    private let created = #"""
+        {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s1",
+         "tool_input":{"command":"git push -u origin HEAD && gh pr create --fill"},
+         "tool_response":{"stdout":"https://github.com/o/r/pull/80\n","stderr":"remote: Create a pull request: https://github.com/o/r/pull/new/b"}}
+        """#
+
+    @Test func findsTheURLsInText() {
+        let text = """
+            https://github.com/ratchet-relay/ratchet-sdk-java/pull/80
+            again https://github.com/ratchet-relay/ratchet-sdk-java/pull/80, and https://github.com/o/r.js/pull/7.
+            not https://github.com/o/r/pull/new/branch nor https://github.com/o/r/issues/3
+            """
+        #expect(PullRequest.urls(in: text) == [
+            "https://github.com/ratchet-relay/ratchet-sdk-java/pull/80", "https://github.com/o/r.js/pull/7",
+        ])
+    }
+
+    @Test func readsThePullRequestAGhPrCreateOpened() throws {
+        #expect(try event(created).pullRequestURLs == ["https://github.com/o/r/pull/80"])
+        // A pull request it only looked at is not one it worked on.
+        let viewed = try event(
+            #"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr list"},"tool_response":{"stdout":"https://github.com/o/r/pull/9"}}"#)
+        #expect(viewed.pullRequestURLs.isEmpty)
+    }
+
+    @Test func theListLastsTheSessionAndAClearStartsItOver() throws {
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(created))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/81", "https://github.com/o/r/pull/80"], paneID: "p")
+        #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/80", "https://github.com/o/r/pull/81"])
+
+        roster.apply(try start("compact", session: "s1"))
+        #expect(roster["p"]?.pullRequests.count == 2)
+
+        roster.apply(try start("clear", session: "s2"))
+        #expect(roster["p"]?.pullRequests == [])
+    }
+
+    @Test func theSessionsRootsAreThoseOfItsOwnTurns() throws {
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"one"}"#))
+        let first = try #require(roster["p"]?.turns.last?.id)
+        roster.touch(root: "/old", turn: first, paneID: "p")
+
+        roster.apply(try start("clear", session: "s2"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s2","prompt":"two"}"#))
+        let second = try #require(roster["p"]?.turns.last?.id)
+        roster.touch(root: "/repo", turn: second, paneID: "p")
+        roster.touch(root: "/repo-readme-test", turn: second, paneID: "p")
+        #expect(roster["p"]?.sessionRoots == ["/repo", "/repo-readme-test"])
+    }
+}

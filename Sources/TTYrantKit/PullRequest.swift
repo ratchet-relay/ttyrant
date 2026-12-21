@@ -71,11 +71,34 @@ public struct PullRequest: Equatable, Sendable {
     /// repository is not on GitHub or the network is away. Blocking, over
     /// the network, for ten seconds at most.
     public static func find(branch: String, in directory: String) -> PullRequest? {
-        guard let tool, !branch.isEmpty else { return nil }
+        guard !branch.isEmpty else { return nil }
+        return view(branch, in: directory)
+    }
+
+    /// Asks GitHub how a pull request stands now, by its URL: no working
+    /// tree is needed, so one gone since is still found. Nil just as quietly.
+    public static func find(url: String) -> PullRequest? {
+        guard !urls(in: url).isEmpty else { return nil }
+        return view(url, in: NSHomeDirectory())
+    }
+
+    /// The pull requests' URLs in a piece of text, such as what
+    /// `gh pr create` printed, in order and each once.
+    public static func urls(in text: String) -> [String] {
+        let pattern = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+/
+        var found: [String] = []
+        for match in text.matches(of: pattern) where !found.contains(String(match.output)) {
+            found.append(String(match.output))
+        }
+        return found
+    }
+
+    private static func view(_ target: String, in directory: String) -> PullRequest? {
+        guard let tool else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.currentDirectoryURL = URL(fileURLWithPath: directory)
-        process.arguments = ["pr", "view", branch, "--json", fields]
+        process.arguments = ["pr", "view", target, "--json", fields]
         var environment = ProcessInfo.processInfo.environment
         // Nobody is there to answer a question.
         environment["GH_PROMPT_DISABLED"] = "1"
