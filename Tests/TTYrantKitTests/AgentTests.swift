@@ -134,6 +134,29 @@ import Testing
         #expect(roster["pane-1"]?.question == nil)
     }
 
+    @Test func aClearedSessionLeftIdleDoesNotCallForTheUser() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#))
+        roster.apply(try event(#"{"hook_event_name":"Stop","last_assistant_message":"Done."}"#))
+        roster.markSeen(paneID: "pane-1")
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"clear"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear"}"#))
+        #expect(roster["pane-1"]?.state == .idle)
+
+        // A minute at the empty prompt: Claude says it is idle, and it is.
+        roster.apply(try event(#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#))
+        #expect(roster["pane-1"]?.state == .idle)
+        #expect(roster.needingAttention.isEmpty)
+    }
+
+    @Test func anIdlePromptEndsATurnWhoseStopNeverCame() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#))
+        roster.apply(try event(#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#))
+        #expect(roster["pane-1"]?.state == .done)
+        #expect(roster.needingAttention == ["pane-1"])
+    }
+
     @Test func aPermissionRequestBlocksUntilTheSessionMovesOn() throws {
         var roster = AgentRoster()
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit"}"#))
