@@ -34,6 +34,11 @@ public struct PostgresDriver: DatabaseDriver {
     public var databaseField: String? { "dbname" }
     public var serverDatabase: String? { "postgres" }
 
+    public var capabilities: DriverCapabilities {
+        DriverCapabilities(
+            truncateOptions: [.restartIdentity, .cascade], dropOptions: [.cascade], hasTransactionalDDL: true)
+    }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings
         kept.values["password"] = nil
@@ -128,6 +133,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     let summary: String
     let database: String?
+    /// As libpq numbers it: 180004 for 18.4.
+    let serverVersion: Int32
 
     private static let sqlStateCanceled = "57014"
     /// Rows fetched at a time, so a result past its limit is noticed early.
@@ -157,6 +164,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         let server = Self.text(PQparameterStatus(opened, "server_version"))
         let host = Self.text(PQhost(opened))
         database = Self.text(PQdb(opened))
+        serverVersion = PQserverVersion(opened)
         summary =
             "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(Self.text(PQport(opened)))"
             + "/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
@@ -198,7 +206,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             left join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
             order by n.nspname, c.relname, a.attnum
             """
-        let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        let (rows, routines) = try await onQueue {
+            (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+        }
         let kinds = ["r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"]
         var schemas: [CatalogNode] = []
         for row in rows {
@@ -216,6 +226,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                     CatalogNode(name: column, kind: "column", detail: row[4]))
             }
         }
+        for index in schemas.indices { schemas[index].children += routines[schemas[index].name] ?? [] }
         return schemas
     }
 
@@ -299,18 +310,20 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     // MARK: On the queue
 
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { continuation.resume(with: Result { try body() }) }
         }
     }
 
-    private func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    var transactionStatus: PGTransactionStatusType { PQtransactionStatus(connection) }
+
+    func runBlocking(_ sql: String, rowLimit: Int, isCancelable: Bool = true) throws -> [QueryResult] {
         guard let connection else {
             throw DatabaseError(kind: .connection, message: "The connection is closed.")
         }
         lock.withLock {
-            canceler = PQcancelCreate(connection)
+            canceler = isCancelable ? PQcancelCreate(connection) : nil
             cancelWasSent = false
             userCanceled = false
         }

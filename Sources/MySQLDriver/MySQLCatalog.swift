@@ -1,0 +1,305 @@
+import DatabaseDriver
+import Foundation
+
+/// What a database's tables, views and routines are made of, from
+/// `information_schema`, and the statements that make them, from
+/// `SHOW CREATE`.
+///
+/// The rows of `information_schema` are read whole and by name: MySQL and
+/// MariaDB, and versions of each, do not have all the same columns.
+extension MySQLConnection {
+    func describe(_ table: CatalogObject) async throws -> TableDescription {
+        try await reading { try self.description(of: table) }
+    }
+
+    func ddl(for object: CatalogObject) async throws -> String {
+        try await reading {
+            let name = Self.qualified(object.schema, object.name)
+            let statements: [String]
+            switch object.kind {
+            case .table:
+                statements = try [self.created("TABLE", name)] + self.triggers(of: object).map(\.definition)
+            case .view: statements = [try self.created("VIEW", name)]
+            case .function: statements = [try self.created("FUNCTION", name)]
+            case .procedure: statements = [try self.created("PROCEDURE", name)]
+            case .materializedView, .foreignTable:
+                throw DatabaseError(kind: .query, message: "MySQL has no \(object.kind.rawValue)s.")
+            }
+            return statements.map { $0 + ";\n" }.joined(separator: "\n")
+        }
+    }
+
+    /// The functions and procedures of the database it is on.
+    func routines() throws -> [CatalogNode] {
+        let parameters = try records(
+            """
+            SELECT * FROM information_schema.PARAMETERS
+            WHERE SPECIFIC_SCHEMA = DATABASE() AND ORDINAL_POSITION > 0 ORDER BY ORDINAL_POSITION
+            """)
+        // A function and a procedure may share a name.
+        let byRoutine = Dictionary(grouping: parameters) { [$0["ROUTINE_TYPE"], $0["SPECIFIC_NAME"]] }
+        return try records(
+            """
+            SELECT ROUTINE_NAME, ROUTINE_TYPE, SPECIFIC_NAME, DTD_IDENTIFIER FROM information_schema.ROUTINES
+            WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE IN ('FUNCTION', 'PROCEDURE')
+            ORDER BY ROUTINE_NAME, ROUTINE_TYPE
+            """
+        ).map { routine in
+            let arguments = (byRoutine[[routine["ROUTINE_TYPE"], routine["SPECIFIC_NAME"]]] ?? []).map { parameter in
+                let mode = parameter["PARAMETER_MODE"].flatMap { $0 == "IN" ? nil : $0 }
+                return [mode, parameter["PARAMETER_NAME"], parameter["DTD_IDENTIFIER"]].compactMap { $0 }
+                    .joined(separator: " ")
+            }
+            let isProcedure = routine["ROUTINE_TYPE"] == "PROCEDURE"
+            return CatalogNode(
+                name: routine["ROUTINE_NAME"] ?? "", kind: isProcedure ? "procedure" : "function",
+                detail: isProcedure ? nil : routine["DTD_IDENTIFIER"], signature: arguments.joined(separator: ", "))
+        }
+    }
+
+    // MARK: Asking
+
+    private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withTaskCancellationHandler {
+            try await onQueue(body)
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    /// The rows by column name, in upper case, without the ones that are NULL.
+    private func records(_ sql: String) throws -> [[String: String]] {
+        guard let result = try runBlocking(sql, rowLimit: .max).first else { return [] }
+        let names = result.columns.map { $0.name.uppercased() }
+        return result.rows.map { row in
+            Dictionary(zip(names, row).compactMap { name, value in value.map { (name, $0) } }, uniquingKeysWith: { $1 })
+        }
+    }
+
+    /// What `SHOW CREATE` says, in the one column that holds the statement.
+    private func created(_ kind: String, _ name: String) throws -> String {
+        let record = try records("SHOW CREATE \(kind) \(name)").first ?? [:]
+        let column = kind == "TRIGGER" ? "SQL ORIGINAL STATEMENT" : "CREATE \(kind)"
+        // NULL for a routine whose body this user may not read.
+        guard let statement = record[column] else {
+            throw DatabaseError(kind: .query, message: "The server does not let this user see how \(name) is defined.")
+        }
+        // A body of one statement, made in a run of several, is kept with the
+        // semicolon that ended it. A second one after it would be an error.
+        var end = statement.endIndex
+        while end > statement.startIndex {
+            let before = statement.index(before: end)
+            guard statement[before] == ";" || statement[before].isWhitespace else { break }
+            end = before
+        }
+        return String(statement[..<end])
+    }
+
+    private static func qualified(_ schema: String?, _ name: String) -> String {
+        func quoted(_ name: String) -> String { "`" + name.replacingOccurrences(of: "`", with: "``") + "`" }
+        return (schema.map { quoted($0) + "." } ?? "") + quoted(name)
+    }
+
+    /// In hexadecimal, which reads the same whatever the session's SQL mode
+    /// makes of backslashes.
+    private static func literal(_ text: String) -> String {
+        "_utf8mb4 X'" + text.utf8.map { String(format: "%02X", $0) }.joined() + "'"
+    }
+
+    // MARK: Reading a table
+
+    private func description(of table: CatalogObject) throws -> TableDescription {
+        let schema = table.schema.map(Self.literal) ?? "DATABASE()"
+        let name = Self.literal(table.name)
+        let here = "TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(name)"
+        guard let about = try records("SELECT * FROM information_schema.TABLES WHERE \(here)").first else {
+            throw DatabaseError(kind: .query, message: "There is no \(table.kind.rawValue) \(table.name).")
+        }
+        let isView = about["TABLE_TYPE"]?.hasSuffix("VIEW") == true
+        let collation = about["TABLE_COLLATION"]
+
+        var description = TableDescription(
+            columns: try records("SELECT * FROM information_schema.COLUMNS WHERE \(here) ORDER BY ORDINAL_POSITION")
+                .map { column($0, tableCollation: collation) })
+        // A view's comment is the word VIEW.
+        description.comment = isView ? nil : about["TABLE_COMMENT"].flatMap(Self.unlessEmpty)
+        if let engine = about["ENGINE"] {
+            description.options.append(.init(id: "engine", label: "Engine", value: engine))
+        }
+        if let collation {
+            // A collation's name starts with its character set's.
+            let charset = String(collation.prefix { $0 != "_" })
+            description.options.append(.init(id: "charset", label: "Character Set", value: charset))
+            description.options.append(.init(id: "collation", label: "Collation", value: collation))
+        }
+
+        let constraints = try records("SELECT * FROM information_schema.TABLE_CONSTRAINTS WHERE \(here)")
+        let enforcing = Set(
+            constraints.filter { ["PRIMARY KEY", "UNIQUE"].contains($0["CONSTRAINT_TYPE"]) }
+                .compactMap { $0["CONSTRAINT_NAME"] })
+        description.indexes = try indexes(here, enforcing: enforcing)
+        for (place, index) in description.indexes.enumerated() where index.constraint != nil {
+            let columns = index.parts.compactMap { part -> String? in
+                guard case .column(let column) = part.term, part.prefixLength == nil else { return nil }
+                return column
+            }
+            if index.name == "PRIMARY" {
+                description.primaryKey = .init(
+                    name: index.name,
+                    columns: index.parts.compactMap { if case .column(let column) = $0.term { column } else { nil } })
+            } else if columns.count == index.parts.count {
+                description.uniqueConstraints.append(.init(name: index.name, columns: columns))
+            } else {
+                // Unique on part of a column, or on an expression, is only an index.
+                description.indexes[place].constraint = nil
+            }
+        }
+        description.checks = try checks(constraints, schema: schema, table: table.name)
+        description.foreignKeys = try foreignKeys(schema: schema, table: name)
+        description.triggers = try triggers(of: table)
+        return description
+    }
+
+    private static func unlessEmpty(_ text: String) -> String? { text.isEmpty ? nil : text }
+
+    private func column(_ record: [String: String], tableCollation: String?) -> TableDescription.Column {
+        let extra = record["EXTRA"] ?? ""
+        let words = extra.uppercased()
+        let type = record["COLUMN_TYPE"] ?? ""
+        let generation: TableDescription.Column.Generation? =
+            if words.contains("AUTO_INCREMENT") {
+                .autoIncrement
+            } else if let expression = record["GENERATION_EXPRESSION"].flatMap(Self.unlessEmpty) {
+                .expression(expressionText(expression), isStored: words.contains("STORED") || words.contains("PERSISTENT"))
+            } else {
+                nil
+            }
+        let onUpdate = extra.range(of: "on update ", options: .caseInsensitive).map { String(extra[$0.upperBound...]) }
+        return .init(
+            name: record["COLUMN_NAME"] ?? "", type: type, isNullable: record["IS_NULLABLE"] == "YES",
+            defaultValue: generation == nil
+                ? record["COLUMN_DEFAULT"].flatMap { defaultValue($0, type: type, isExpression: words.contains("DEFAULT_GENERATED")) }
+                : nil,
+            generation: generation, onUpdate: onUpdate,
+            collation: record["COLLATION_NAME"].flatMap { $0 == tableCollation ? nil : $0 },
+            comment: record["COLUMN_COMMENT"].flatMap(Self.unlessEmpty))
+    }
+
+    /// The default as SQL. MariaDB gives it so; MySQL gives a constant as
+    /// its bare value.
+    private func defaultValue(_ value: String, type: String, isExpression: Bool) -> String? {
+        if isMariaDB { return value == "NULL" ? nil : value }
+        if isExpression {
+            // Only the current time may stand without parentheses.
+            return value.uppercased().hasPrefix("CURRENT_TIMESTAMP") ? value : "(\(expressionText(value)))"
+        }
+        let word = type.lowercased().prefix { $0.isLetter }
+        // MySQL 5.7 does not mark it as an expression; no date is written so.
+        if ["timestamp", "datetime"].contains(word), value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }
+        let numbers = ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "year"]
+        if numbers.contains(String(word)) || word == "bit" { return value }
+        if ["binary", "varbinary"].contains(word), value.hasPrefix("0x") { return value }
+        return "'" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
+    /// An expression as SQL: MySQL keeps it with its quotes and backslashes
+    /// escaped once more.
+    private func expressionText(_ stored: String) -> String {
+        guard !isMariaDB else { return stored }
+        var text = ""
+        var isEscaped = false
+        for character in stored {
+            if isEscaped {
+                text.append(character == "n" ? "\n" : character == "r" ? "\r" : character)
+                isEscaped = false
+            } else if character == "\\" {
+                isEscaped = true
+            } else {
+                text.append(character)
+            }
+        }
+        return text
+    }
+
+    private func indexes(_ here: String, enforcing: Set<String>) throws -> [TableDescription.Index] {
+        var indexes: [TableDescription.Index] = []
+        let rows = try records(
+            "SELECT * FROM information_schema.STATISTICS WHERE \(here) ORDER BY INDEX_NAME, SEQ_IN_INDEX")
+        for row in rows {
+            let name = row["INDEX_NAME"] ?? ""
+            if indexes.last?.name != name {
+                indexes.append(
+                    .init(
+                        name: name, parts: [], isUnique: row["NON_UNIQUE"] == "0",
+                        method: (row["INDEX_TYPE"] ?? "").lowercased(), constraint: enforcing.contains(name) ? name : nil,
+                        comment: row["INDEX_COMMENT"].flatMap(Self.unlessEmpty)))
+            }
+            // A spatial index says 32 for a length it does not have.
+            let length = row["INDEX_TYPE"] == "SPATIAL" ? nil : row["SUB_PART"].flatMap { Int($0) }
+            indexes[indexes.count - 1].parts.append(
+                .init(
+                    row["COLUMN_NAME"].map { .column($0) } ?? .expression(expressionText(row["EXPRESSION"] ?? "")),
+                    isDescending: row["COLLATION"] == "D", prefixLength: length))
+        }
+        return indexes
+    }
+
+    private func checks(_ constraints: [[String: String]], schema: String, table: String) throws -> [TableDescription.Check] {
+        let checks = constraints.filter { $0["CONSTRAINT_TYPE"] == "CHECK" }
+        // MySQL before 8.0.16 has neither checks nor the table that lists them.
+        guard !checks.isEmpty else { return [] }
+        let clauses = try records(
+            "SELECT * FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = \(schema)"
+        // MariaDB's names are only each table's own, and it says which table.
+        ).filter { $0["TABLE_NAME"] == nil || $0["TABLE_NAME"] == table }
+        return checks.map { check in
+            let name = check["CONSTRAINT_NAME"] ?? ""
+            let clause = clauses.first { $0["CONSTRAINT_NAME"] == name }?["CHECK_CLAUSE"] ?? ""
+            return .init(name: name, expression: expressionText(clause), isEnforced: check["ENFORCED"] != "NO")
+        }.sorted { $0.name < $1.name }
+    }
+
+    private func foreignKeys(schema: String, table: String) throws -> [TableDescription.ForeignKey] {
+        let rules = try records(
+            """
+            SELECT * FROM information_schema.REFERENTIAL_CONSTRAINTS
+            WHERE CONSTRAINT_SCHEMA = \(schema) AND TABLE_NAME = \(table)
+            """)
+        var keys: [TableDescription.ForeignKey] = []
+        let rows = try records(
+            """
+            SELECT * FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(table) AND REFERENCED_TABLE_NAME IS NOT NULL
+            ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION
+            """)
+        for row in rows {
+            let name = row["CONSTRAINT_NAME"] ?? ""
+            if keys.last?.name != name {
+                let rule = rules.first { $0["CONSTRAINT_NAME"] == name }
+                keys.append(
+                    .init(
+                        name: name, columns: [], referencedSchema: row["REFERENCED_TABLE_SCHEMA"],
+                        referencedTable: row["REFERENCED_TABLE_NAME"] ?? "", referencedColumns: [],
+                        onDelete: rule?["DELETE_RULE"] ?? "NO ACTION", onUpdate: rule?["UPDATE_RULE"] ?? "NO ACTION"))
+            }
+            keys[keys.count - 1].columns.append(row["COLUMN_NAME"] ?? "")
+            keys[keys.count - 1].referencedColumns.append(row["REFERENCED_COLUMN_NAME"] ?? "")
+        }
+        return keys
+    }
+
+    /// In the order they run, which making them again in turn keeps.
+    private func triggers(of table: CatalogObject) throws -> [TableDescription.Trigger] {
+        try records(
+            """
+            SELECT * FROM information_schema.TRIGGERS
+            WHERE EVENT_OBJECT_SCHEMA = \(table.schema.map(Self.literal) ?? "DATABASE()")
+              AND EVENT_OBJECT_TABLE = \(Self.literal(table.name))
+            ORDER BY EVENT_MANIPULATION, ACTION_TIMING, ACTION_ORDER
+            """
+        ).map { row in
+            let name = row["TRIGGER_NAME"] ?? ""
+            return .init(name: name, definition: try created("TRIGGER", Self.qualified(row["TRIGGER_SCHEMA"], name)))
+        }
+    }
+}

@@ -16,6 +16,8 @@ private struct MemoryDriver: DatabaseDriver {
         SQLDialect(keywords: ["select", "from"], identifierQuotes: [.init("`", "`"), .init("[", "]")])
     }
 
+    var capabilities: DriverCapabilities { DriverCapabilities(truncateOptions: [.cascade], hasTransactionalDDL: true) }
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         guard let name = settings["name"] else {
             throw DatabaseError(kind: .connection, message: "A name is needed.")
@@ -51,6 +53,18 @@ private struct MemoryDriver: DatabaseDriver {
 
         func catalog() async throws -> [CatalogNode] {
             tables.keys.sorted().map { CatalogNode(name: $0, kind: "table") }
+                + [CatalogNode(name: "peel", kind: "function", detail: "text", signature: "fruit text")]
+        }
+
+        func describe(_ table: CatalogObject) async throws -> TableDescription {
+            guard tables[table.name] != nil else { throw DatabaseError(kind: .query, message: "no such table") }
+            return TableDescription(columns: [.init(name: "value", type: "text")])
+        }
+
+        func ddl(for object: CatalogObject) async throws -> String {
+            if object.kind.isRoutine { return "create function \(object.name)(\(object.signature ?? ""));\n" }
+            let columns = try await describe(object).columns.map { "\($0.name) \($0.type)" }
+            return "create table \(object.name) (\(columns.joined(separator: ", ")));\n"
         }
     }
 }
@@ -73,7 +87,26 @@ private struct MemoryDriver: DatabaseDriver {
         #expect(results.count == 1)
         #expect(results[0].rows == [["apple"], [nil]])
         #expect(results[0].isCutShort)
-        #expect(try await connection.catalog() == [CatalogNode(name: "fruit", kind: "table")])
+        #expect(try await connection.catalog().first == CatalogNode(name: "fruit", kind: "table"))
+    }
+
+    /// From what the catalog lists to what it is made of and how it is
+    /// written, with no word of any one database.
+    @Test func whatTheCatalogListsCanBeDescribedAndDefined() async throws {
+        let driver = try #require(registry.driver("memory"))
+        #expect(driver.capabilities.truncateOptions == [.cascade])
+        #expect(driver.capabilities.dropOptions.isEmpty)
+        #expect(driver.capabilities.hasTransactionalDDL)
+
+        let connection = try await driver.connect(ConnectionSettings(["name": "pantry"]))
+        let objects = try await connection.catalog().compactMap { CatalogObject($0) }
+        #expect(objects.map(\.kind) == [.table, .function])
+        #expect(objects.map(\.kind.isRoutine) == [false, true])
+        #expect(try await connection.describe(objects[0]).columns.map(\.name) == ["value"])
+        #expect(try await connection.ddl(for: objects[0]) == "create table fruit (value text);\n")
+        #expect(try await connection.ddl(for: objects[1]) == "create function peel(fruit text);\n")
+        #expect(CatalogObject(CatalogNode(name: "value", kind: "column")) == nil)
+        #expect(CatalogObject(CatalogNode(name: "public", kind: "schema")) == nil)
     }
 
     @Test func anErrorSaysWhereInTheQueryItIs() async throws {

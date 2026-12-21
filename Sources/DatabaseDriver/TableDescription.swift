@@ -1,0 +1,272 @@
+/// One thing in a database that can be described, defined or dropped, named
+/// in full: what `DatabaseConnection.describe` and `ddl` are asked about.
+public struct CatalogObject: Hashable, Sendable {
+    /// The raw value is the word `CatalogNode.kind` uses.
+    public enum Kind: String, Hashable, Sendable {
+        case table
+        case foreignTable = "foreign table"
+        case view
+        case materializedView = "materialized view"
+        case function
+        case procedure
+
+        public var isRoutine: Bool { self == .function || self == .procedure }
+    }
+
+    public var kind: Kind
+    /// The schema it is in; nil for the one unqualified names land in, and
+    /// for a driver without schemas.
+    public var schema: String?
+    public var name: String
+    /// A function's or procedure's arguments, exactly as its `CatalogNode`
+    /// gives them: where names are overloaded, they say which one is meant.
+    public var signature: String?
+
+    public init(kind: Kind, schema: String? = nil, name: String, signature: String? = nil) {
+        self.kind = kind
+        self.schema = schema
+        self.name = name
+        self.signature = signature
+    }
+
+    /// What a node of the catalog stands for; nil for a schema or a column.
+    public init?(_ node: CatalogNode, schema: String? = nil) {
+        guard let kind = Kind(rawValue: node.kind) else { return nil }
+        self.init(kind: kind, schema: schema, name: node.name, signature: node.signature)
+    }
+}
+
+/// What a table is made of. Names are plain, not quoted; types, defaults and
+/// expressions are SQL, as the database writes them.
+public struct TableDescription: Equatable, Sendable {
+    public struct Column: Equatable, Sendable {
+        /// Where a column's value comes from when it is not a plain default.
+        public enum Generation: Equatable, Sendable {
+            /// Computed from other columns.
+            case expression(String, isStored: Bool)
+            /// `GENERATED ... AS IDENTITY`; `always` refuses a value given.
+            case identity(always: Bool)
+            /// MySQL's `AUTO_INCREMENT`.
+            case autoIncrement
+        }
+
+        public var name: String
+        public var type: String
+        public var isNullable: Bool
+        /// The default as an SQL expression, a string in its quotes.
+        public var defaultValue: String?
+        public var generation: Generation?
+        /// What an update that does not name the column sets it to: MySQL's
+        /// `ON UPDATE CURRENT_TIMESTAMP`.
+        public var onUpdate: String?
+        /// The collation, where it is not the one the column would get anyway.
+        public var collation: String?
+        public var comment: String?
+
+        public init(
+            name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil,
+            generation: Generation? = nil, onUpdate: String? = nil, collation: String? = nil, comment: String? = nil
+        ) {
+            self.name = name
+            self.type = type
+            self.isNullable = isNullable
+            self.defaultValue = defaultValue
+            self.generation = generation
+            self.onUpdate = onUpdate
+            self.collation = collation
+            self.comment = comment
+        }
+    }
+
+    /// A primary key or a unique constraint.
+    public struct Key: Equatable, Sendable {
+        public var name: String
+        public var columns: [String]
+        /// The constraint in the database's own words, which may say more
+        /// (`DEFERRABLE`, `INCLUDE`); nil where the database gives none.
+        public var definition: String?
+
+        public init(name: String, columns: [String], definition: String? = nil) {
+            self.name = name
+            self.columns = columns
+            self.definition = definition
+        }
+    }
+
+    public struct Check: Equatable, Sendable {
+        public var name: String
+        public var expression: String
+        public var isEnforced: Bool
+        /// As `Key.definition`.
+        public var definition: String?
+
+        public init(name: String, expression: String, isEnforced: Bool = true, definition: String? = nil) {
+            self.name = name
+            self.expression = expression
+            self.isEnforced = isEnforced
+            self.definition = definition
+        }
+    }
+
+    public struct ForeignKey: Equatable, Sendable {
+        public var name: String
+        public var columns: [String]
+        /// The schema of the table it points at; in MySQL, its database.
+        public var referencedSchema: String?
+        public var referencedTable: String
+        public var referencedColumns: [String]
+        /// `NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL` or `SET DEFAULT`.
+        public var onDelete: String
+        public var onUpdate: String
+        /// As `Key.definition`.
+        public var definition: String?
+
+        public init(
+            name: String, columns: [String], referencedSchema: String? = nil, referencedTable: String,
+            referencedColumns: [String], onDelete: String = "NO ACTION", onUpdate: String = "NO ACTION",
+            definition: String? = nil
+        ) {
+            self.name = name
+            self.columns = columns
+            self.referencedSchema = referencedSchema
+            self.referencedTable = referencedTable
+            self.referencedColumns = referencedColumns
+            self.onDelete = onDelete
+            self.onUpdate = onUpdate
+            self.definition = definition
+        }
+    }
+
+    public struct Index: Equatable, Sendable {
+        /// One thing the index is ordered by.
+        public struct Part: Equatable, Sendable {
+            public enum Term: Equatable, Sendable {
+                case column(String)
+                case expression(String)
+            }
+
+            public var term: Term
+            public var isDescending: Bool
+            /// How much of the column is indexed, where not all of it is (MySQL).
+            public var prefixLength: Int?
+
+            public init(_ term: Term, isDescending: Bool = false, prefixLength: Int? = nil) {
+                self.term = term
+                self.isDescending = isDescending
+                self.prefixLength = prefixLength
+            }
+        }
+
+        public var name: String
+        public var parts: [Part]
+        /// Columns kept in the index but not ordered by.
+        public var includedColumns: [String]
+        public var isUnique: Bool
+        /// `btree`, `gin`, `fulltext` and so on, in lower case.
+        public var method: String
+        /// The condition of an index on only some rows.
+        public var predicate: String?
+        /// The constraint this index enforces, which goes when that does;
+        /// nil for an index that stands by itself.
+        public var constraint: String?
+        public var comment: String?
+        /// As `Key.definition`.
+        public var definition: String?
+
+        public init(
+            name: String, parts: [Part], includedColumns: [String] = [], isUnique: Bool = false, method: String,
+            predicate: String? = nil, constraint: String? = nil, comment: String? = nil, definition: String? = nil
+        ) {
+            self.name = name
+            self.parts = parts
+            self.includedColumns = includedColumns
+            self.isUnique = isUnique
+            self.method = method
+            self.predicate = predicate
+            self.constraint = constraint
+            self.comment = comment
+            self.definition = definition
+        }
+    }
+
+    public struct Trigger: Equatable, Sendable {
+        public var name: String
+        /// Its `CREATE TRIGGER` statement.
+        public var definition: String
+        public var isEnabled: Bool
+        /// The function it runs, for a database whose triggers have no body.
+        public var function: CatalogObject?
+
+        public init(name: String, definition: String, isEnabled: Bool = true, function: CatalogObject? = nil) {
+            self.name = name
+            self.definition = definition
+            self.isEnabled = isEnabled
+            self.function = function
+        }
+    }
+
+    /// Something said of the whole table that differs from one kind of
+    /// database to the next, such as MySQL's engine.
+    public struct Option: Equatable, Sendable {
+        /// What it is called in code, such as `engine`.
+        public var id: String
+        /// What the user reads, such as `Engine`.
+        public var label: String
+        public var value: String
+
+        public init(id: String, label: String, value: String) {
+            self.id = id
+            self.label = label
+            self.value = value
+        }
+    }
+
+    public var columns: [Column]
+    public var primaryKey: Key?
+    public var uniqueConstraints: [Key]
+    public var checks: [Check]
+    public var foreignKeys: [ForeignKey]
+    /// Every index, those that enforce a constraint included.
+    public var indexes: [Index]
+    public var triggers: [Trigger]
+    public var comment: String?
+    public var options: [Option]
+
+    public init(
+        columns: [Column], primaryKey: Key? = nil, uniqueConstraints: [Key] = [], checks: [Check] = [],
+        foreignKeys: [ForeignKey] = [], indexes: [Index] = [], triggers: [Trigger] = [], comment: String? = nil,
+        options: [Option] = []
+    ) {
+        self.columns = columns
+        self.primaryKey = primaryKey
+        self.uniqueConstraints = uniqueConstraints
+        self.checks = checks
+        self.foreignKeys = foreignKeys
+        self.indexes = indexes
+        self.triggers = triggers
+        self.comment = comment
+        self.options = options
+    }
+}
+
+/// What a kind of database can do that another cannot, as data, so the app
+/// offers only what will work.
+public struct DriverCapabilities: Equatable, Sendable {
+    /// A word a `TRUNCATE` or `DROP` may end with.
+    public enum Option: String, Equatable, Sendable {
+        case restartIdentity = "RESTART IDENTITY"
+        case cascade = "CASCADE"
+    }
+
+    /// In the order the statement takes them.
+    public var truncateOptions: [Option]
+    public var dropOptions: [Option]
+    /// Whether a transaction can take back a `CREATE`, `ALTER` or `DROP`.
+    public var hasTransactionalDDL: Bool
+
+    public init(truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false) {
+        self.truncateOptions = truncateOptions
+        self.dropOptions = dropOptions
+        self.hasTransactionalDDL = hasTransactionalDDL
+    }
+}

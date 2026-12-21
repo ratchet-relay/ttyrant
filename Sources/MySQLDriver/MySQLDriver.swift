@@ -32,6 +32,10 @@ public struct MySQLDriver: DatabaseDriver {
     public var urlSchemes: [String] { ["mysql", "mariadb"] }
     public var databaseField: String? { "database" }
 
+    /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
+    /// table always counts from 1 again, so neither is offered.
+    public var capabilities: DriverCapabilities { DriverCapabilities() }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings
         kept.values["password"] = nil
@@ -231,6 +235,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     let summary: String
     let database: String?
+    let isMariaDB: Bool
 
     /// The library sets up its own state once, before the first connection.
     static let libraryReady: Void = { _ = mysql_server_init(0, nil, nil) }()
@@ -250,7 +255,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             mysql_free_result(mysql_store_result(mysql))
         }
         let server = Self.text(mysql_get_server_info(mysql))
-        let product = server.localizedCaseInsensitiveContains("mariadb") ? "MariaDB" : "MySQL"
+        isMariaDB = server.localizedCaseInsensitiveContains("mariadb")
+        let product = isMariaDB ? "MariaDB" : "MySQL"
         let version = server.split(separator: "-").first.map(String.init) ?? server
         let port = endpoint.port == 0 ? mysql.pointee.port : endpoint.port
         let place = endpoint.usesSocket ? "local" : "\(Self.text(mysql.pointee.host)):\(port)"
@@ -286,7 +292,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// The tables and views of the database it is on, each with its
-    /// columns. MySQL has no schemas inside a database, so they are the top
+    /// columns, then its functions and procedures. MySQL has no schemas inside a database, so they are the top
     /// of the tree.
     func catalog() async throws -> [CatalogNode] {
         let sql = """
@@ -297,7 +303,9 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             WHERE t.TABLE_SCHEMA = DATABASE()
             ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION
             """
-        let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        let (rows, routines) = try await onQueue {
+            (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+        }
         var tables: [CatalogNode] = []
         for row in rows {
             guard let table = row[0] else { continue }
@@ -308,7 +316,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
                 tables[tables.count - 1].children.append(CatalogNode(name: column, kind: "column", detail: row[3]))
             }
         }
-        return tables
+        return tables + routines
     }
 
     func reasonToStayOpen() async -> String? {
@@ -353,7 +361,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     // MARK: On the queue
 
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { continuation.resume(with: Result { try body() }) }
         }
@@ -380,7 +388,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    private func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
         let mysql = try open()
         startRunning()
         defer { lock.withLock { isRunning = false } }

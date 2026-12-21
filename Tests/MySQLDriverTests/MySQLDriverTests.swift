@@ -447,6 +447,177 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    // MARK: Descriptions and DDL
+
+    /// A database of a test's own, dropped and made again.
+    private func freshDatabase(_ name: String) async throws -> any DatabaseConnection {
+        let connection = try await connect()
+        _ = try await connection.run("drop database if exists \(name); create database \(name)", rowLimit: 1)
+        await connection.close()
+        return try await connect { $0["database"] = name }
+    }
+
+    private static let needs = "create table customers (region int, id int, primary key (region, id));"
+    private static let table = #"""
+        create table `Order ``Lines` (
+          id bigint unsigned not null auto_increment primary key,
+          name varchar(40) not null default 'it''s \\ odd' comment 'odd ''name'' x',
+          code varchar(20) character set latin1 default '7',
+          size int default 7, flags bit(3) default b'101', raw binary(2) default 'ab', bare text,
+          made timestamp(6) not null default current_timestamp(6) on update current_timestamp(6),
+          token varchar(60) default (concat('a''b', '\\', repeat('x', 3))),
+          price decimal(10,2), total decimal(12,2) as (price * 2) stored, label varchar(50) as (concat(name, '\'')),
+          region int, customer int,
+          constraint price_check check (price > 0), constraint name_check check (name <> 'it''s') not enforced,
+          constraint to_customer foreign key (region, customer) references customers (region, id)
+            on delete cascade on update set null,
+          unique key by_name (name), unique key by_start (bare(10)),
+          key mixed (size desc, (lower(name))) comment 'an index', fulltext key words (bare)
+        ) engine = InnoDB default charset = utf8mb4 collate = utf8mb4_bin comment = 'what''s in an order';
+        create trigger second_one before insert on `Order ``Lines` for each row
+          begin set new.size = 1; set new.region = null; end;
+        create trigger after_it before insert on `Order ``Lines` for each row set new.code = 'x;y'
+        """#
+    private static let object = CatalogObject(kind: .table, name: "Order `Lines")
+
+    @Test func aTableIsDescribedInFull() async throws {
+        let connection = try await freshDatabase("described")
+        _ = try await connection.run(Self.needs + Self.table, rowLimit: 1)
+        let table = try await connection.describe(Self.object)
+        let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
+        #expect(
+            columns["id"]
+                == .init(name: "id", type: "bigint unsigned", isNullable: false, generation: .autoIncrement))
+        #expect(
+            columns["name"]
+                == .init(
+                    name: "name", type: "varchar(40)", isNullable: false, defaultValue: #"'it''s \\ odd'"#,
+                    comment: "odd 'name' x"))
+        #expect(columns["code"]?.defaultValue == "'7'")
+        #expect(columns["code"]?.collation == "latin1_swedish_ci")
+        #expect(columns["size"]?.defaultValue == "7")
+        #expect(columns["flags"]?.defaultValue == "b'101'")
+        #expect(columns["raw"]?.defaultValue == "0x6162")
+        #expect(columns["bare"] == .init(name: "bare", type: "text"))
+        #expect(columns["made"]?.defaultValue == "CURRENT_TIMESTAMP(6)")
+        #expect(columns["made"]?.onUpdate == "CURRENT_TIMESTAMP(6)")
+        guard case .expression(let total, isStored: true)? = columns["total"]?.generation else {
+            Issue.record("total is not generated")
+            return
+        }
+        #expect(total == "(`price` * 2)")
+
+        // Every default and expression is SQL the server takes as it is.
+        for column in table.columns {
+            if let value = column.defaultValue, column.onUpdate == nil {
+                _ = try await connection.run(
+                    "alter table `Order ``Lines` alter column `\(column.name)` set default \(value)", rowLimit: 1)
+            }
+            if case .expression(let expression, _)? = column.generation {
+                _ = try await connection.run("select \(expression) from `Order ``Lines`", rowLimit: 1)
+            }
+        }
+        #expect(try await connection.describe(Self.object) == table)
+
+        #expect(table.primaryKey == .init(name: "PRIMARY", columns: ["id"]))
+        // Unique on part of a column is an index and no more.
+        #expect(table.uniqueConstraints == [.init(name: "by_name", columns: ["name"])])
+        #expect(table.checks.map(\.name) == ["name_check", "price_check"])
+        #expect(table.checks.map(\.isEnforced) == [false, true])
+        #expect(table.checks[1].expression == "(`price` > 0)")
+        _ = try await connection.run("select \(table.checks[0].expression) from `Order ``Lines`", rowLimit: 1)
+        #expect(
+            table.foreignKeys == [
+                .init(
+                    name: "to_customer", columns: ["region", "customer"], referencedSchema: "described",
+                    referencedTable: "customers", referencedColumns: ["region", "id"], onDelete: "CASCADE",
+                    onUpdate: "SET NULL")
+            ])
+
+        let indexes = Dictionary(uniqueKeysWithValues: table.indexes.map { ($0.name, $0) })
+        let mixed = try #require(indexes["mixed"])
+        #expect(mixed.parts == [.init(.column("size"), isDescending: true), .init(.expression("lower(`name`)"))])
+        #expect(mixed.comment == "an index" && mixed.method == "btree" && !mixed.isUnique && mixed.constraint == nil)
+        #expect(indexes["by_start"]?.parts == [.init(.column("bare"), prefixLength: 10)])
+        #expect(indexes["by_start"]?.isUnique == true)
+        #expect(indexes["by_start"]?.constraint == nil)
+        #expect(indexes["by_name"]?.constraint == "by_name")
+        #expect(indexes["words"]?.method == "fulltext")
+        #expect(indexes["PRIMARY"]?.constraint == "PRIMARY")
+
+        // As they run, not by name.
+        #expect(table.triggers.map(\.name) == ["second_one", "after_it"])
+        #expect(table.triggers[1].definition.contains("set new.code = 'x;y'"))
+        #expect(table.comment == "what's in an order")
+        #expect(
+            table.options == [
+                .init(id: "engine", label: "Engine", value: "InnoDB"),
+                .init(id: "charset", label: "Character Set", value: "utf8mb4"),
+                .init(id: "collation", label: "Collation", value: "utf8mb4_bin"),
+            ])
+        await connection.close()
+    }
+
+    @Test func aTablesDDLMakesItAgain() async throws {
+        let connection = try await freshDatabase("ddl_table")
+        _ = try await connection.run(Self.needs + Self.table, rowLimit: 1)
+        let ddl = try await connection.ddl(for: Self.object)
+        let copy = try await freshDatabase("ddl_table_copy")
+        _ = try await copy.run(Self.needs + ddl, rowLimit: 1)
+        // Made from its own words, a column says the character set its collation implies.
+        let again = try await copy.ddl(for: Self.object).replacingOccurrences(of: " CHARACTER SET utf8mb4", with: "")
+        #expect(again == ddl, "\(again)\n\(ddl)")
+        // The same but for the database its key points into, which is its own.
+        var original = try await connection.describe(Self.object)
+        original.foreignKeys[0].referencedSchema = "ddl_table_copy"
+        let described = try await copy.describe(Self.object)
+        #expect(described == original, "\(described.triggers)\n\(original.triggers)")
+        // Another database's table can be asked for by name.
+        let elsewhere = CatalogObject(kind: .table, schema: "ddl_table", name: "Order `Lines")
+        #expect(try await copy.ddl(for: elsewhere) == ddl)
+        await copy.close()
+        await connection.close()
+    }
+
+    @Test func viewsAndRoutinesAreListedAndMadeAgain() async throws {
+        let connection = try await freshDatabase("ddl_others")
+        _ = try await connection.run(
+            """
+            create table orders (id int primary key);
+            create view recent as select id from orders where id > 5;
+            create function same(a int, b varchar(40)) returns int deterministic return a;
+            create procedure same(in a int, inout b decimal(10,2), out c text) begin set b = 1; set c = 'x;y'; end;
+            create procedure tidy() select 1
+            """, rowLimit: 1)
+        let catalog = try await connection.catalog()
+        #expect(catalog.map(\.name) == ["orders", "recent", "same", "same", "tidy"])
+        #expect(catalog.map(\.kind) == ["table", "view", "function", "procedure", "procedure"])
+        #expect(
+            catalog.map(\.signature)
+                == [nil, nil, "a int, b varchar(40)", "a int, INOUT b decimal(10,2), OUT c text", ""])
+        #expect(catalog[2].detail == "int")
+
+        #expect(try await connection.describe(CatalogObject(kind: .view, name: "recent")).columns.map(\.name) == ["id"])
+        for node in catalog where node.kind != "table" {
+            let object = try #require(CatalogObject(node))
+            let ddl = try await connection.ddl(for: object)
+            _ = try await connection.run("drop \(node.kind) \(node.name)", rowLimit: 1)
+            _ = try await connection.run(ddl, rowLimit: 1)
+            let again = try await connection.ddl(for: object)
+            #expect(again == ddl, "\(again)\n\(ddl)")
+        }
+        let error = await #expect(throws: DatabaseError.self) {
+            try await connection.describe(CatalogObject(kind: .table, name: "it's gone"))
+        }
+        #expect(error?.message == "There is no table it's gone.")
+        #expect(await connection.reasonToStayOpen() == nil)
+        await connection.close()
+    }
+
+    @Test func itOffersNothingItsStatementsWouldIgnore() {
+        #expect(driver.capabilities == DriverCapabilities())
+    }
+
     @Test func theDialectSaysWhatIsParticularToMySQL() {
         let dialect = driver.dialect
         #expect(dialect.identifierQuotes == [SQLDialect.QuotePair("`", "`")])

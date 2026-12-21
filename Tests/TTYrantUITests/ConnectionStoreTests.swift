@@ -53,6 +53,8 @@ private final class FakeConnection: DatabaseConnection, @unchecked Sendable {
             CatalogNode(name: "sales", kind: "schema"),
         ]
     }
+    func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+    func ddl(for object: CatalogObject) async throws -> String { "" }
     func close() async {
         if lock.withLock({ () -> Bool in defer { isOpen = false }; return isOpen }) { ledger.closed() }
     }
@@ -389,6 +391,20 @@ private struct FakeDriver: DatabaseDriver {
         let (connection, secrets) = model.result
         #expect(connection.values == ["host": "h"])
         #expect(secrets == ["password": "new"])
+    }
+}
+
+@MainActor @Suite struct ListedCatalogTests {
+    /// Read with the rest, but not shown among the tables.
+    @Test func functionsAndProceduresAreNotListedYet() {
+        let store = ConnectionStore(registry: DriverRegistry([]), secrets: MemorySecrets(), fileURL: nil)
+        let table = CatalogNode(name: "orders", kind: "table")
+        let routine = CatalogNode(name: "add", kind: "function", signature: "a integer")
+        let procedure = CatalogNode(name: "tidy", kind: "procedure", signature: "")
+        let schema = CatalogNode(name: "shop", kind: "schema", children: [table, routine, procedure])
+        #expect(
+            ConnectionsPanelModel(store: store).listed([schema, table, routine, procedure], on: "s")
+                == [CatalogNode(name: "shop", kind: "schema", children: [table]), table])
     }
 }
 
