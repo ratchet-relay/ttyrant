@@ -22,6 +22,20 @@ import Testing
         return turn
     }
 
+    /// The file keeps whole seconds: a turn in memory, started part way
+    /// through one, is found in it all the same.
+    @Test func aTurnInMemoryIsFoundAmongTheSavedOnes() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [turn(1, "one", at: 100.75), turn(2, "two", at: 200.25)])
+            .save(in: dir)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.turns.first?.started != Date(timeIntervalSince1970: 100.75))
+        #expect(saved.index(ofTurnStarted: Date(timeIntervalSince1970: 100.75)) == 0)
+        #expect(saved.index(ofTurnStarted: Date(timeIntervalSince1970: 200.25)) == 1)
+        #expect(saved.index(ofTurnStarted: Date(timeIntervalSince1970: 300)) == nil)
+    }
+
     @Test func savesAndLoadsASessionsTurns() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }

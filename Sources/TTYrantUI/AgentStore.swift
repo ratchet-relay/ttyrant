@@ -49,6 +49,14 @@ final class AgentStore {
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var sweeping: Task<Void, Never>?
+    /// The turns the user removed this run. By session and start, not by
+    /// number: a new Claude in the pane numbers its turns from one again.
+    private(set) var removedTurns: Set<RemovedTurn> = []
+    struct RemovedTurn: Hashable {
+        var pane: String
+        var session: String?
+        var started: Date
+    }
 
     /// `defaults` remembers each model's context window, and `archive` is
     /// where turns are saved; neither in tests unless given.
@@ -545,9 +553,28 @@ final class AgentStore {
         guard let archive else { return }
         Self.archiveQueue.async {
             guard var saved = TurnArchive.load(sessionID: session, from: archive),
-                let index = saved.turns.firstIndex(where: { $0.started == started })
+                let index = saved.index(ofTurnStarted: started)
             else { return }
             saved.turns[index].reviewed = reviewed
+            try? saved.save(in: archive)
+        }
+    }
+
+    /// Removes a turn from its agent and from where it is saved. A review
+    /// tab open on it closes, as it watches `removedTurns`.
+    func remove(turn id: Int, paneID: String) {
+        var removed: Agent.Turn?
+        change { removed = $0.remove(turn: id, paneID: paneID) }
+        guard let removed else { return }
+        removedTurns.insert(RemovedTurn(pane: paneID, session: removed.sessionID, started: removed.started))
+        // The save that follows rewrites the session without it, but none
+        // follows for a session left with no turns: its file goes here.
+        guard let archive, let session = removed.sessionID else { return }
+        Self.archiveQueue.async {
+            guard var saved = TurnArchive.load(sessionID: session, from: archive),
+                let index = saved.index(ofTurnStarted: removed.started)
+            else { return }
+            saved.turns.remove(at: index)
             try? saved.save(in: archive)
         }
     }

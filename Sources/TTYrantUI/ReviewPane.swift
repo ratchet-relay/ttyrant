@@ -36,6 +36,8 @@ final class ReviewModel {
     var background = Color.black
 
     @ObservationIgnored private weak var store: AgentStore?
+    /// Called once the user has removed the turn from the Agents panel.
+    @ObservationIgnored var onRemoved: () -> Void = {}
     /// The working tree each repository's diffs were read against.
     @ObservationIgnored private var loadedAfter: [String: String] = [:]
     @ObservationIgnored private var loading = 0
@@ -64,13 +66,19 @@ final class ReviewModel {
         store?.roster[agentPane]?.turns.first { $0.id == turnID }
     }
 
+    private var isRemoved: Bool {
+        store?.removedTurns.contains(.init(pane: agentPane, session: turn.sessionID, started: turn.started)) == true
+    }
+
     /// Looks again whenever the agents change, while the turn is still known.
     private func observe() {
         withObservationTracking {
             _ = live
+            _ = store?.removedTurns
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
+                if self.isRemoved { return self.onRemoved() }
                 self.sync()
                 self.observe()
             }
@@ -228,6 +236,7 @@ final class ReviewPane: NSObject, Pane {
         hosting = NSHostingView(rootView: ReviewView(model: model))
         hosting.sizingOptions = []
         super.init()
+        model.onRemoved = { [weak self] in self?.onClose?() }
         padded.contentInset = 0
         padded.content = hosting
         apply(appearance)

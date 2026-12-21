@@ -65,7 +65,8 @@ struct AgentDetailView: View {
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
                             markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
-                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) }, font: model.font)
+                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
+                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) }, font: model.font)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -94,6 +95,8 @@ private struct AgentDetailBody: View {
     var markReviewed: (Int, Bool) -> Void = { _, _ in }
     /// Marks every turn that waits for review reviewed.
     var markAllReviewed: () -> Void = {}
+    /// Removes a turn, by its number.
+    var remove: (Int) -> Void = { _ in }
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
 
@@ -158,7 +161,7 @@ private struct AgentDetailBody: View {
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(
                                 turn: turn, now: now, font: font, review: { review(turn.id, $0) },
-                                markReviewed: { markReviewed(turn.id, $0) })
+                                markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) })
                             // The turn below was asked in a session `/clear` ended.
                             if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
                                 SessionDivider()

@@ -142,6 +142,20 @@ import Testing
         #expect(roster["p"]?.toReview == 1)
     }
 
+    @Test func aFinishedTurnCanBeRemovedButNotARunningOne() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"two"}"#))
+        let ids = try #require(roster["p"]?.turns.map(\.id))
+
+        #expect(roster.remove(turn: ids[1], paneID: "p") == nil)
+        #expect(roster.remove(turn: ids[0], paneID: "p")?.prompt == "one")
+        #expect(roster["p"]?.turns.map(\.prompt) == ["two"])
+        #expect(roster.remove(turn: ids[0], paneID: "p") == nil)
+        #expect(roster.remove(turn: ids[1], paneID: "elsewhere") == nil)
+    }
+
     @Test func turnsAreCapped() throws {
         var roster = AgentRoster()
         for index in 0..<(Agent.turnHistory + 5) {

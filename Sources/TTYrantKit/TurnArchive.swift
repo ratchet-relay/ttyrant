@@ -55,6 +55,13 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         try Self.format.stamped(encoder.encode(self)).write(to: url, options: .atomic)
     }
 
+    /// Where the turn that began at `started` is among the saved ones. The
+    /// file keeps whole seconds, so a turn in memory matches to the second.
+    public func index(ofTurnStarted started: Date) -> Int? {
+        let second = started.timeIntervalSince1970.rounded(.down)
+        return turns.firstIndex { $0.started.timeIntervalSince1970.rounded(.down) == second }
+    }
+
     /// Deletes the files whose session's transcript is gone, and every file
     /// not written in `maxAge`. Gives the names of the files deleted.
     @discardableResult
