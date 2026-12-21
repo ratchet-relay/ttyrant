@@ -1,0 +1,41 @@
+name: Close issues fixed on a release branch
+
+# GitHub closes the issue a pull request names with "Fixes", "Closes" or "Resolves" only
+# when the pull request merges into the default branch. One merged into a release branch
+# closes its issues here, with a comment naming the pull request.
+#
+# pull_request_target runs this file as it is on the release branch, with a token that can
+# write issues. It never checks out the pull request's code; the body is read as data only.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: ['release/**']
+
+permissions:
+  issues: write
+
+jobs:
+  close:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close the issues the pull request fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # "Fixes #12", "closes: #12", "Resolved #12": the numbers, each once.
+          issues=$(printf '%s\n%s\n' "$TITLE" "$BODY" \
+            | grep -oiE '(^|[^[:alnum:]])(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' \
+            | grep -oE '[0-9]+$' | sort -un)
+          for issue in $issues; do
+            # Only an open issue: a number that is a pull request, or is not there, is skipped.
+            state=$(gh api "repos/$GH_REPO/issues/$issue" --jq 'if .pull_request then "pull request" else .state end' 2>/dev/null) || continue
+            [ "$state" = open ] || continue
+            gh issue close "$issue" --reason completed --comment "Done in PR $NUMBER, merged into $BASE."
+          done
