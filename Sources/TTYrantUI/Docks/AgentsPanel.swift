@@ -16,6 +16,8 @@ final class AgentsPanelModel {
     var clearPercent = Appearance.defaultAgentClearPercent
     /// How many lines of what an agent is doing its row shows.
     var activityLines = Appearance.defaultAgentActivityLines
+    /// Whether a row says how many of its turns are left to review.
+    var showsReviewCount = true
     /// The agent clicked last: the one the detail shows when the active
     /// pane has none.
     var selectedPane: String?
@@ -112,7 +114,8 @@ struct AgentsPanelView: View {
                                 AgentRow(
                                     agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
                                     isCurrent: agent.paneID == model.activePane, isDueClear: model.isDueClear(agent),
-                                    activityLines: model.activityLines, textFont: model.font,
+                                    activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
+                                    textFont: model.font,
                                     select: {
                                         model.selectedPane = agent.paneID
                                         model.onSelect(agent.paneID)
@@ -313,6 +316,8 @@ private struct AgentRow: View {
     let isDueClear: Bool
     /// The lines kept for what it is doing.
     let activityLines: Int
+    /// Whether it says how many of its turns are left to review.
+    var showsReviewCount = true
     /// The panel's font, which Claude's Markdown is set in.
     var textFont = NSFont.systemFont(ofSize: 13)
     let select: () -> Void
@@ -354,7 +359,7 @@ private struct AgentRow: View {
                     .monospacedDigit()
                     .foregroundStyle(Color.ink(0.5))
                 let toReview = agent.toReview
-                if toReview > 0 {
+                if showsReviewCount, toReview > 0 {
                     Spacer(minLength: 4)
                     Text("\(toReview) to review")
                         .monospacedDigit()
