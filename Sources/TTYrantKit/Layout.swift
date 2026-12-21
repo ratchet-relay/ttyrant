@@ -136,30 +136,42 @@ public enum DockEdge: String, Codable, Sendable, CaseIterable {
     case left, right, bottom
 }
 
-/// A strip of panels on one edge of the window. Panels are named; what a
-/// name shows is the presentation layer's business.
-public struct Dock: Equatable, Codable, Sendable {
+/// One of a dock's two places for panels. A side dock shows its upper slot
+/// above its lower one; the bottom dock has only the upper slot, its tabs.
+public enum DockSlot: String, Codable, Sendable, CaseIterable {
+    case upper, lower
+}
+
+/// Where a panel lives: an edge, and a slot on it.
+public struct DockPlace: Hashable, Sendable, CustomStringConvertible {
+    public let edge: DockEdge
+    public let slot: DockSlot
+
+    /// The bottom dock has one slot: any other there is its upper one.
+    public init(_ edge: DockEdge, _ slot: DockSlot = .upper) {
+        self.edge = edge
+        self.slot = edge == .bottom ? .upper : slot
+    }
+
+    public var description: String { "\(edge.rawValue).\(slot.rawValue)" }
+}
+
+/// The panels of one slot, and which of them shows. One shows at a time.
+public struct DockGroup: Equatable, Codable, Sendable {
     public var panels: [String] = []
     public var selectedPanel: String?
     public var isVisible = false
-    /// Width, or height for the bottom dock, in points.
-    public var length: Double = 260
 
-    public init() {}
-
-    /// Shows `panel`, or hides the dock when that panel is the one on show.
-    /// What a panel's shortcut does to a panel that can hold the keyboard:
-    /// show it with the keyboard, give it the keyboard where it is, or, when
-    /// it already has the keyboard, hide it.
-    public enum ShortcutStep: Equatable, Sendable {
-        case showWithKeyboard, takeKeyboard, hide
+    public init(panels: [String] = [], selectedPanel: String? = nil, isVisible: Bool = false) {
+        self.panels = panels
+        self.selectedPanel = selectedPanel
+        self.isVisible = isVisible
     }
 
-    public func shortcutStep(for panel: String, panelHasKeyboard: Bool) -> ShortcutStep {
-        guard isVisible, selectedPanel == panel else { return .showWithKeyboard }
-        return panelHasKeyboard ? .hide : .takeKeyboard
-    }
+    /// The panel on show, if any.
+    public var shown: String? { isVisible ? selectedPanel : nil }
 
+    /// Shows `panel`, or hides the slot when that panel is the one on show.
     public mutating func toggle(_ panel: String) {
         guard panels.contains(panel) else { return }
         if isVisible && selectedPanel == panel {
@@ -168,6 +180,73 @@ public struct Dock: Equatable, Codable, Sendable {
             selectedPanel = panel
             isVisible = true
         }
+    }
+}
+
+/// The panels on one edge of the window. Panels are named; what a name
+/// shows is the presentation layer's business.
+///
+/// The upper slot's fields are the dock's own, as they were before docks
+/// had two slots, so that files written then still read.
+public struct Dock: Equatable, Codable, Sendable {
+    public var panels: [String] = []
+    public var selectedPanel: String?
+    public var isVisible = false
+    /// Width, or height for the bottom dock, in points.
+    public var length: Double = 260
+    /// A side dock's lower slot. Nil reads as an empty one.
+    public var lower: DockGroup?
+    /// The upper slot's share of a side dock's height while both slots show.
+    public var upperShare: Double?
+
+    public init(length: Double = 260) {
+        self.length = length
+    }
+
+    public subscript(slot: DockSlot) -> DockGroup {
+        get {
+            switch slot {
+            case .upper: DockGroup(panels: panels, selectedPanel: selectedPanel, isVisible: isVisible)
+            case .lower: lower ?? DockGroup()
+            }
+        }
+        set {
+            switch slot {
+            case .upper:
+                panels = newValue.panels
+                selectedPanel = newValue.selectedPanel
+                isVisible = newValue.isVisible
+            case .lower:
+                lower = newValue == DockGroup() ? nil : newValue
+            }
+        }
+    }
+
+    /// The slot that holds `panel`.
+    public func slot(of panel: String) -> DockSlot? {
+        DockSlot.allCases.first { self[$0].panels.contains(panel) }
+    }
+
+    /// True while either slot shows a panel.
+    public var isOpen: Bool { DockSlot.allCases.contains { self[$0].isVisible } }
+
+    /// What a panel's shortcut does to a panel that can hold the keyboard:
+    /// show it with the keyboard, give it the keyboard where it is, or, when
+    /// it already has the keyboard, hide it.
+    public enum ShortcutStep: Equatable, Sendable {
+        case showWithKeyboard, takeKeyboard, hide
+    }
+
+    public func shortcutStep(for panel: String, panelHasKeyboard: Bool) -> ShortcutStep {
+        guard let slot = slot(of: panel), self[slot].shown == panel else { return .showWithKeyboard }
+        return panelHasKeyboard ? .hide : .takeKeyboard
+    }
+
+    /// Shows `panel` in its slot, or hides the slot when that panel is the
+    /// one on show there.
+    public mutating func toggle(_ panel: String) {
+        guard let slot = slot(of: panel) else { return }
+        self[slot].toggle(panel)
     }
 }
 
@@ -403,5 +482,118 @@ public struct WindowLayout: Equatable, Codable, Sendable {
             selectedWorkspace = workspaces[min(index, workspaces.count - 1)].id
         }
         return workspace
+    }
+}
+
+// MARK: Panels
+
+extension WindowLayout {
+    /// Where `panel` lives, if any dock holds it.
+    public func place(of panel: String) -> DockPlace? {
+        for edge in DockEdge.allCases {
+            if let slot = docks[edge]?.slot(of: panel) { return DockPlace(edge, slot) }
+        }
+        return nil
+    }
+
+    /// True while `panel` is on show, wherever it lives.
+    public func isShowing(_ panel: String) -> Bool {
+        guard let place = place(of: panel) else { return false }
+        return docks[place.edge]?[place.slot].shown == panel
+    }
+
+    /// The panels on show, by where they are.
+    public var shownPanels: [DockPlace: String] {
+        var shown: [DockPlace: String] = [:]
+        for (edge, dock) in docks {
+            for slot in DockSlot.allCases {
+                if let panel = dock[slot].shown { shown[DockPlace(edge, slot)] = panel }
+            }
+        }
+        return shown
+    }
+
+    /// Shows `panel` where it lives, or hides it when it is on show.
+    public mutating func togglePanel(_ panel: String) {
+        guard let place = place(of: panel) else { return }
+        docks[place.edge]?[place.slot].toggle(panel)
+    }
+
+    /// Shows `panel` where it lives.
+    public mutating func showPanel(_ panel: String) {
+        guard let place = place(of: panel) else { return }
+        docks[place.edge]?[place.slot].selectedPanel = panel
+        docks[place.edge]?[place.slot].isVisible = true
+    }
+
+    /// Hides `panel` when it is on show.
+    public mutating func hidePanel(_ panel: String) {
+        guard let place = place(of: panel), isShowing(panel) else { return }
+        docks[place.edge]?[place.slot].isVisible = false
+    }
+
+    /// Moves `panel` to `place`, at `index` among the panels there (counted
+    /// without it). A panel on show stays on show in its new place; the slot
+    /// it leaves closes.
+    public mutating func movePanel(_ panel: String, to place: DockPlace, at index: Int) {
+        guard let from = self.place(of: panel) else { return }
+        var source = docks[from.edge]?[from.slot] ?? DockGroup()
+        let wasShown = source.shown == panel
+        source.panels.removeAll { $0 == panel }
+        if source.selectedPanel == panel {
+            source.selectedPanel = source.panels.first
+            source.isVisible = false
+        }
+        docks[from.edge]?[from.slot] = source
+
+        var dock = docks[place.edge] ?? Dock()
+        var target = dock[place.slot]
+        target.panels.insert(panel, at: min(max(index, 0), target.panels.count))
+        if wasShown {
+            target.selectedPanel = panel
+            target.isVisible = true
+        } else if target.selectedPanel == nil {
+            target.selectedPanel = panel
+        }
+        dock[place.slot] = target
+        docks[place.edge] = dock
+    }
+
+    /// Makes the docks hold exactly `panels`, each once: a panel no dock
+    /// holds goes to the place it starts in, one this build does not know
+    /// is dropped, and each slot shows one of its own panels or nothing.
+    /// Used on whatever a file or another window handed over.
+    public mutating func arrangePanels(_ panels: [(id: String, home: DockPlace)]) {
+        let known = Set(panels.map(\.id))
+        var seen = Set<String>()
+        for edge in DockEdge.allCases {
+            guard var dock = docks[edge] else { continue }
+            if edge == .bottom, let lower = dock.lower {
+                // The bottom dock has one slot.
+                dock.panels += lower.panels
+                dock.lower = nil
+            }
+            for slot in DockSlot.allCases {
+                var group = dock[slot]
+                group.panels = group.panels.filter { known.contains($0) && seen.insert($0).inserted }
+                dock[slot] = group
+            }
+            docks[edge] = dock
+        }
+        for (id, home) in panels where !seen.contains(id) {
+            var dock = docks[home.edge] ?? Dock()
+            dock[home.slot].panels.append(id)
+            docks[home.edge] = dock
+        }
+        for edge in DockEdge.allCases {
+            guard var dock = docks[edge] else { continue }
+            for slot in DockSlot.allCases {
+                var group = dock[slot]
+                if !group.panels.contains(group.selectedPanel ?? "") { group.selectedPanel = group.panels.first }
+                if group.selectedPanel == nil { group.isVisible = false }
+                dock[slot] = group
+            }
+            docks[edge] = dock
+        }
     }
 }
