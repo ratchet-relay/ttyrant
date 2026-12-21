@@ -33,8 +33,10 @@ import Testing
             environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"],
             directory: nil, columns: 80, rows: 24)
         let process = try PTYProcess(launch, callbackQueue: DispatchQueue(label: "pty-test"), onOutput: { _ in }, onExit: { _ in })
+        // Until it calls exec, the job is a copy of the shell and has the
+        // shell's name: wait for the program itself.
         var name: String?
-        for _ in 0..<40 where name == nil {
+        for _ in 0..<80 where name != "sleep" {
             try await Task.sleep(for: .milliseconds(25))
             name = process.foregroundJobName
         }
