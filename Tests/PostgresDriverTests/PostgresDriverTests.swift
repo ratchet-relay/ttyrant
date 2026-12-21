@@ -618,6 +618,74 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// Since version 17 a partition has its parent's identity column, and
+    /// may not bring one of its own when it is attached.
+    @Test func aPartitionLeavesTheIdentityToItsParent() async throws {
+        let parent = "create table events (id bigint generated always as identity, at date) partition by range (at)"
+        let connection = try await freshDatabase("ddl_identity")
+        _ = try await connection.run(
+            "\(parent); create table events_2026 partition of events for values from ('2026-01-01') to ('2027-01-01')",
+            rowLimit: 1)
+        let part = CatalogObject(kind: .table, schema: "public", name: "events_2026")
+        let ddl = try await expectSame(part, on: connection, in: "ddl_identity_copy", needs: parent)
+        #expect(!ddl.contains("IDENTITY"))
+        let whole = CatalogObject(kind: .table, schema: "public", name: "events")
+        #expect(try await connection.ddl(for: whole).contains("GENERATED ALWAYS AS IDENTITY"))
+        await connection.close()
+    }
+
+    /// Run in another session, whose temporary schema has another name.
+    @Test func aTemporaryTableIsMadeAgain() async throws {
+        func table(on connection: any DatabaseConnection) async throws -> CatalogObject {
+            let schema = try await connection.run(
+                "select nspname from pg_namespace where oid = pg_my_temp_schema()", rowLimit: 1).first?.rows.first?.first
+            return CatalogObject(kind: .table, schema: try #require(schema ?? nil), name: "scratch")
+        }
+        let connection = try await freshDatabase("ddl_temporary")
+        _ = try await connection.run(
+            """
+            create temporary table scratch (id serial, note text);
+            create index by_note on scratch (note); comment on index by_note is 'an index'
+            """, rowLimit: 1)
+        let ddl = try await connection.ddl(for: try await table(on: connection))
+        let copy = try await connect()
+        _ = try await copy.run(ddl, rowLimit: 1)
+        let again = try await copy.ddl(for: try await table(on: copy))
+        #expect(again == ddl, "\(again)\n\(ddl)")
+        await copy.close()
+        await connection.close()
+    }
+
+    /// Stopped while it waits to look a table up, reading a definition must
+    /// not take the user's transaction with it.
+    @Test func stoppingALookupKeepsTheTransaction() async throws {
+        let connection = try await freshDatabase("ddl_stopped")
+        var settings = try #require(TestServer.shared).settings
+        settings["dbname"] = "ddl_stopped"
+        let blocker = try await driver.connect(settings)
+        _ = try await connection.run("create table kept (id int); begin; insert into kept values (1)", rowLimit: 1)
+        _ = try await blocker.run("begin; lock table pg_catalog.pg_class in access exclusive mode", rowLimit: 1)
+        let reading = Task { try await connection.ddl(for: CatalogObject(kind: .table, schema: "public", name: "kept")) }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let error = await #expect(throws: DatabaseError.self) { try await reading.value }
+        #expect(error?.kind == .canceled)
+        _ = try await blocker.run("rollback", rowLimit: 1)
+        #expect(try await connection.run("select id from kept", rowLimit: 1).first?.rows == [["1"]])
+        _ = try await connection.run("commit", rowLimit: 1)
+        await blocker.close()
+        await connection.close()
+    }
+
+    /// The server's own thousands are not read each time the panel is.
+    @Test func theCatalogLeavesOutTheServersOwnRoutines() async throws {
+        let connection = try await connect()
+        let system = try await connection.catalog().filter { driver.isSystemSchema($0.name) }
+        #expect(system.contains { $0.name == "pg_catalog" && !$0.children.isEmpty })
+        #expect(system.allSatisfy { $0.children.allSatisfy { $0.signature == nil } })
+        await connection.close()
+    }
+
     /// Reading leaves the session, and the transaction it is in, alone.
     @Test func readingADefinitionLeavesTheSessionAsItWas() async throws {
         let connection = try await freshDatabase("ddl_session")

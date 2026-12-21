@@ -40,7 +40,7 @@ extension MySQLConnection {
         let byRoutine = Dictionary(grouping: parameters) { [$0["ROUTINE_TYPE"], $0["SPECIFIC_NAME"]] }
         return try records(
             """
-            SELECT * FROM information_schema.ROUTINES
+            SELECT ROUTINE_NAME, ROUTINE_TYPE, SPECIFIC_NAME, DTD_IDENTIFIER FROM information_schema.ROUTINES
             WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE IN ('FUNCTION', 'PROCEDURE')
             ORDER BY ROUTINE_NAME, ROUTINE_TYPE
             """
@@ -138,8 +138,7 @@ extension MySQLConnection {
             constraints.filter { ["PRIMARY KEY", "UNIQUE"].contains($0["CONSTRAINT_TYPE"]) }
                 .compactMap { $0["CONSTRAINT_NAME"] })
         description.indexes = try indexes(here, enforcing: enforcing)
-        for index in description.indexes where index.constraint != nil {
-            // A key on part of a column, or on an expression, is only an index.
+        for (place, index) in description.indexes.enumerated() where index.constraint != nil {
             let columns = index.parts.compactMap { part -> String? in
                 guard case .column(let column) = part.term, part.prefixLength == nil else { return nil }
                 return column
@@ -150,6 +149,9 @@ extension MySQLConnection {
                     columns: index.parts.compactMap { if case .column(let column) = $0.term { column } else { nil } })
             } else if columns.count == index.parts.count {
                 description.uniqueConstraints.append(.init(name: index.name, columns: columns))
+            } else {
+                // Unique on part of a column, or on an expression, is only an index.
+                description.indexes[place].constraint = nil
             }
         }
         description.checks = try checks(constraints, schema: schema, table: table.name)
@@ -192,6 +194,8 @@ extension MySQLConnection {
             return value.uppercased().hasPrefix("CURRENT_TIMESTAMP") ? value : "(\(expressionText(value)))"
         }
         let word = type.lowercased().prefix { $0.isLetter }
+        // MySQL 5.7 does not mark it as an expression; no date is written so.
+        if ["timestamp", "datetime"].contains(word), value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }
         let numbers = ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "year"]
         if numbers.contains(String(word)) || word == "bit" { return value }
         if ["binary", "varbinary"].contains(word), value.hasPrefix("0x") { return value }

@@ -318,12 +318,12 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     var transactionStatus: PGTransactionStatusType { PQtransactionStatus(connection) }
 
-    func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    func runBlocking(_ sql: String, rowLimit: Int, isCancelable: Bool = true) throws -> [QueryResult] {
         guard let connection else {
             throw DatabaseError(kind: .connection, message: "The connection is closed.")
         }
         lock.withLock {
-            canceler = PQcancelCreate(connection)
+            canceler = isCancelable ? PQcancelCreate(connection) : nil
             cancelWasSent = false
             userCanceled = false
         }

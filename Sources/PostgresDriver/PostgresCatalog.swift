@@ -7,8 +7,7 @@ import Foundation
 extension PostgresConnection {
     func describe(_ table: CatalogObject) async throws -> TableDescription {
         try await reading {
-            let relation = try self.relation(table)
-            return try self.withFullNames { try self.parts(of: relation).description }
+            try self.withFullNames(find: { try self.relation(table) }) { try self.parts(of: $0).description }
         }
     }
 
@@ -16,20 +15,21 @@ extension PostgresConnection {
     /// its triggers run, without which it could not be made, and with its row
     /// security, without which it would show more than it should. What else
     /// it refers to (its schema, types, other tables, the roles its policies
-    /// name) must be there. Owners, privileges and extended statistics are
-    /// not written.
+    /// name) must be there. Not written: owners, privileges, extended
+    /// statistics, rules, replica identity, a column's storage and
+    /// statistics settings, and the type a typed table is of.
     func ddl(for object: CatalogObject) async throws -> String {
         try await reading {
             if object.kind.isRoutine {
-                var routine = object
-                // Asked now: the path is empty once names are full.
-                if routine.schema == nil {
-                    routine.schema = try self.rows("select pg_catalog.current_schema()").first?[0]
-                }
-                return try self.withFullNames { [routine] in try self.routineDDL(routine) }
+                return try self.withFullNames(find: {
+                    var routine = object
+                    if routine.schema == nil {
+                        routine.schema = try self.rows("select pg_catalog.current_schema()").first?[0]
+                    }
+                    return routine
+                }) { try self.routineDDL($0) }
             }
-            let relation = try self.relation(object)
-            return try self.withFullNames {
+            return try self.withFullNames(find: { try self.relation(object) }) { relation in
                 let parts = try self.parts(of: relation)
                 switch parts.kind {
                 case "v", "m": return try self.viewDDL(parts)
@@ -40,13 +40,14 @@ extension PostgresConnection {
     }
 
     /// The functions and procedures of each schema, by its name. Aggregates
-    /// are left out: the server has no definition to give for one.
+    /// are left out: the server has no definition to give for one. So are
+    /// the server's own, over three thousand of them.
     func routines() throws -> [String: [CatalogNode]] {
         // `prokind` came with procedures, in version 11.
         let kind =
             serverVersion >= 110000
             ? "p.prokind::text" : "case when p.proisagg then 'a' when p.proiswindow then 'w' else 'f' end"
-        let rows = try withFullNames {
+        let rows = try withFullNames(find: {}) {
             try self.rows(
                 """
                 select * from (
@@ -54,6 +55,7 @@ extension PostgresConnection {
                          pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
                          pg_catalog.pg_get_function_result(p.oid)
                   from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname not in ('pg_catalog', 'information_schema')
                 ) r where kind <> 'a' order by nspname, proname, arguments
                 """)
         }
@@ -84,17 +86,23 @@ extension PostgresConnection {
     /// Reads with nothing on the search path, so the server writes every
     /// name outside `pg_catalog` with its schema, whatever the session's own
     /// path; and on one snapshot. Leaves the session, and a transaction it
-    /// is in, as they were.
-    private func withFullNames<T>(_ body: () throws -> T) throws -> T {
+    /// is in, as they were, also when it fails or is stopped: so what must
+    /// be looked up on the session's own path is `find`'s to do, in here.
+    private func withFullNames<Found, T>(find: () throws -> Found, _ body: (Found) throws -> T) throws -> T {
         let isInTransaction = transactionStatus == PQTRANS_INTRANS
-        _ = try rows(isInTransaction ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only")
+        // Not to be stopped themselves: that would fail the transaction, or leave it open.
+        _ = try runBlocking(
+            isInTransaction ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only",
+            rowLimit: 0, isCancelable: false)
         defer {
-            _ = try? rows(
+            _ = try? runBlocking(
                 isInTransaction
-                    ? "rollback to savepoint ttyrant_catalog; release savepoint ttyrant_catalog" : "rollback")
+                    ? "rollback to savepoint ttyrant_catalog; release savepoint ttyrant_catalog" : "rollback",
+                rowLimit: 0, isCancelable: false)
         }
+        let found = try find()
         _ = try rows("set local search_path = ''")
-        return try body()
+        return try body(found)
     }
 
     /// The oid of a table or view.
@@ -359,7 +367,7 @@ extension PostgresConnection {
     private func readIndexes(_ parts: inout Parts) throws {
         let rows = try rows(
             """
-            select c.relname, quote_ident(n.nspname) || '.' || quote_ident(c.relname), i.indisunique, m.amname,
+            select c.relname, c.oid::regclass::text, i.indisunique, m.amname,
                    pg_get_expr(i.indpred, i.indrelid), k.conname, pg_get_indexdef(c.oid),
                    obj_description(c.oid, 'pg_class'),
                    (select json_agg(json_build_object(
@@ -371,7 +379,6 @@ extension PostgresConnection {
                     left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[place - 1]
                       and a.attnum <> 0)
             from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am m on m.oid = c.relam
-            join pg_namespace n on n.oid = c.relnamespace
             left join pg_constraint k
               on k.conindid = c.oid and k.conrelid = i.indrelid and k.contype in ('p', 'u', 'x')
             where i.indrelid = \(parts.oid) order by c.relname
@@ -499,7 +506,7 @@ extension PostgresConnection {
         let owned = table.sequences.filter { !$0.isIdentity }
         for sequence in owned {
             statements.append(
-                "CREATE SEQUENCE \(sequence.name)" + (sequence.type == "bigint" ? "" : " AS \(sequence.type)")
+                "CREATE \(table.persistence == "t" ? "TEMPORARY " : "")SEQUENCE \(sequence.name)" + (sequence.type == "bigint" ? "" : " AS \(sequence.type)")
                     + (sequence.options.isEmpty ? "" : " " + sequence.options))
         }
 
@@ -557,8 +564,11 @@ extension PostgresConnection {
         case .expression(let expression, let isStored)?:
             line += " GENERATED ALWAYS AS (\(expression)) \(isStored ? "STORED" : "VIRTUAL")"
         case .identity(let always)?:
-            line += " GENERATED \(always ? "ALWAYS" : "BY DEFAULT") AS IDENTITY"
-            if let options = identity?.options, !options.isEmpty { line += " (\(options))" }
+            // Without a sequence it is a partition's, and its parent's to give when it is attached.
+            if let identity {
+                line += " GENERATED \(always ? "ALWAYS" : "BY DEFAULT") AS IDENTITY"
+                if !identity.options.isEmpty { line += " (\(identity.options))" }
+            }
         case .autoIncrement?, nil:
             if let value = described.defaultValue { line += " DEFAULT \(value)" }
         }

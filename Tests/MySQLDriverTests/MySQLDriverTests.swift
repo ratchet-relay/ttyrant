@@ -540,6 +540,8 @@ struct MySQLDriverTests {
         #expect(mixed.comment == "an index" && mixed.method == "btree" && !mixed.isUnique && mixed.constraint == nil)
         #expect(indexes["by_start"]?.parts == [.init(.column("bare"), prefixLength: 10)])
         #expect(indexes["by_start"]?.isUnique == true)
+        #expect(indexes["by_start"]?.constraint == nil)
+        #expect(indexes["by_name"]?.constraint == "by_name")
         #expect(indexes["words"]?.method == "fulltext")
         #expect(indexes["PRIMARY"]?.constraint == "PRIMARY")
 
