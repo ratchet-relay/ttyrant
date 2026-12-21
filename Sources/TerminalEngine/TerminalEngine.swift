@@ -38,6 +38,9 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// colors, as output that draws them again when fed back. Nil when
     /// there is nothing.
     func transcript(maxLines: Int) -> String?
+    /// Finds the file a Command-clicked path means, given the path and the
+    /// shell's folder: an absolute path, or nil for the engine's own rules.
+    func setLinkResolver(_ resolver: (@MainActor (String, String?) -> String?)?)
 }
 
 public struct TerminalCursor: Equatable, Sendable {
