@@ -9,17 +9,21 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// Claude's transcript of the session: once it is gone, so is the file.
     public var transcriptPath: String?
     public var turns: [Agent.Turn]
+    /// The URLs of the pull requests the session worked on, oldest first.
+    /// Nil in files saved before they were kept.
+    public var pullRequests: [String]?
 
-    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn]) {
+    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
         self.turns = turns
+        self.pullRequests = pullRequests
     }
 
     public static let format = FileFormat(
         name: "agent turns",
         migrations: [
-            // 1 to 2: a turn may hold `comments`. The shape of the rest is unchanged; the
+            // 1 to 2: a turn may hold `comments`, and the file `pullRequests`. The shape of the rest is unchanged; the
             // version goes up so a build that does not know them will not save over them.
             { _ in },
         ])
