@@ -1,0 +1,78 @@
+# Releasing TTYrant
+
+`main` holds the next minor version, and every pull request targets it unless this
+page says otherwise. A branch `release/X.Y` holds the patches to a minor version
+that is out. Only the latest minor version gets patches.
+
+| Tag | Released from |
+|---|---|
+| `vX.Y.0` | `main` |
+| `vX.Y.1`, `vX.Y.2`, ... | `release/X.Y` |
+
+Pushing the tag starts `.github/workflows/release.yml`, which tests, builds, signs
+and publishes the release. The tag is the version, so no commit sets it. The
+workflow refuses a tag that is not on its branch or not above every earlier
+version. Only repository admins can push `v*` tags.
+
+## Release a minor version
+
+```sh
+git fetch origin
+git tag -a v0.4.0 -m "TTYrant 0.4.0" origin/main
+git push origin v0.4.0
+```
+
+Once it is published, cut its branch from the tag, at the latest when the first
+patch is needed:
+
+```sh
+git push origin 'v0.4.0^{commit}:refs/heads/release/0.4'
+```
+
+## Release a patch
+
+1. Merge the fix into `main` with a pull request, as usual.
+2. Cherry-pick the merged commit onto a branch from `release/X.Y`, and open a pull
+   request into `release/X.Y`:
+
+   ```sh
+   git fetch origin
+   git worktree add --no-track -b bugfix/<description>-in-0.4 ../ttyrant-<suffix> origin/release/0.4
+   cd ../ttyrant-<suffix>
+   git cherry-pick -x <commit on main>
+   git push -u origin HEAD
+   gh pr create --base release/0.4
+   ```
+
+   `-x` adds a line naming the commit on `main`. Keep it when the pull request is
+   squashed.
+3. When the fixes are in, tag the branch:
+
+   ```sh
+   git fetch origin
+   git tag -a v0.4.1 -m "TTYrant 0.4.1" origin/release/0.4
+   git push origin v0.4.1
+   ```
+
+### When the fix does not fit both branches
+
+- If the cherry-pick conflicts, or applies but breaks the build or a test, adapt it
+  in the pull request into `release/X.Y` and say there what differs from `main`.
+- If it needs other work from `main`, write a smaller fix for `release/X.Y`
+  instead of bringing that work along.
+- If the bug is only in `release/X.Y`, fix it there alone and say so in the pull
+  request. GitHub closes issues only for pull requests into `main`, so close the
+  issue by hand.
+- If the patch cannot wait for `main`, fix `release/X.Y` first and open an issue
+  for `main` in the next minor version's milestone, so that version does not bring
+  the bug back.
+
+Where the bug can be tested, put a test for it on both branches.
+
+### No new file versions in a patch
+
+A patch never adds a migration to a `FileFormat` (see
+`Sources/TTYrantKit/FileFormat.swift`). `main` may already use the next version
+number for a different change. The next minor version would then take the patch's
+file for its own and skip a migration the file needs. Fix the bug without changing
+the format, or release the next minor version sooner.
