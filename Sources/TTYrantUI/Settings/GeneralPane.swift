@@ -22,12 +22,14 @@ struct GeneralPane: View {
         SettingsPage(section: .general) {
             Section {
                 LabeledContent("Version", value: updater.version)
-                if updater.isRunning {
-                    if let waiting = updater.waiting {
-                        LabeledContent("TTYrant \(waiting) is available") {
-                            Button("Install…") { updater.checkNow() }
-                        }
+                if let waiting = updater.waiting {
+                    LabeledContent("TTYrant \(waiting) is available") {
+                        Button("Install…") { updater.checkNow() }
                     }
+                }
+                // A development build shows the controls too, turned off, and
+                // the footer says why.
+                Group {
                     Toggle("Check for updates automatically", isOn: checks)
                     Toggle("Download and install updates automatically", isOn: installs)
                         .disabled(!updater.checksAutomatically)
@@ -39,6 +41,7 @@ struct GeneralPane: View {
                         }
                     }
                 }
+                .disabled(!updater.isRunning)
             } header: {
                 Text("Updates")
             } footer: {
