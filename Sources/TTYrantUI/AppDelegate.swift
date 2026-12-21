@@ -455,14 +455,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 NSApp.keyWindow?.performClose(nil)
             }
+        case .broadcastInput: activeController?.toggleBroadcastBar()
         case .focusNextPane: activeController?.focusNeighbor(offset: 1)
         case .focusPreviousPane: activeController?.focusNeighbor(offset: -1)
-        case .clear: activePane?.clear()
+        case .clear:
+            // From the broadcast bar, every pane it sends to.
+            if activeController?.clearBroadcastTargets() != true { activePane?.clear() }
         // Text views keep their own history; a terminal has none.
         case .undo: editAction({ _ in }, otherwise: Selector(("undo:")))
         case .redo: editAction({ _ in }, otherwise: Selector(("redo:")))
         case .copy: editAction({ $0.engine.copySelection() }, otherwise: #selector(NSText.copy(_:)))
-        case .paste: editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
+        case .paste:
+            if activeController?.pasteToBroadcastTargets() != true {
+                editAction({ $0.engine.paste() }, otherwise: #selector(NSText.paste(_:)))
+            }
         case .selectAll: editAction({ $0.engine.selectAll() }, otherwise: #selector(NSText.selectAll(_:)))
         // What a shell's line editor, and Claude's, take for these: ctrl+A,
         // ctrl+E and ctrl+U.
@@ -609,7 +615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
@@ -643,5 +649,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSMenuItem()
         item.submenu = submenu
         return item
+    }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    /// Every item stays enabled, as before; the broadcast item is checked while the selected tab's bar is open.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.representedObject as? String == ActionID.broadcastInput.rawValue {
+            item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
+        }
+        return true
     }
 }

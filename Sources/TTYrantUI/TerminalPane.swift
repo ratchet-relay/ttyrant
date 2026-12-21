@@ -35,6 +35,16 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         get { padded.showsFocus }
         set { padded.showsFocus = newValue }
     }
+    /// The pane's number in its tab's broadcast bar, and whether the bar
+    /// sends to it; nil while the bar is closed.
+    var broadcastChip: (number: Int, isTarget: Bool)? {
+        get { padded.broadcastChip }
+        set { padded.broadcastChip = newValue }
+    }
+    var onBroadcastChipClick: (() -> Void)? {
+        get { padded.onBroadcastChipClick }
+        set { padded.onBroadcastChipClick = newValue }
+    }
     var isBusy: Bool { hasForegroundJob }
     var busyWith: String? { process?.foregroundJobName }
     var savedKind: String? { nil }
@@ -50,6 +60,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onPromptStarted = nil
         onTerminate = nil
         onCommandChange = nil
+        onBroadcastChipClick = nil
     }
 
     /// Typed at the shell's first prompt, then forgotten.
@@ -305,6 +316,30 @@ final class PaddedView: NSView {
 
     private let focusRing = CAShapeLayer()
 
+    /// In the top right corner while the tab's broadcast bar is open.
+    var broadcastChip: (number: Int, isTarget: Bool)? {
+        didSet {
+            guard let broadcastChip else {
+                chip?.removeFromSuperview()
+                chip = nil
+                return
+            }
+            let chip = chip ?? BroadcastChip()
+            if chip.superview == nil {
+                chip.onClick = { [weak self] in self?.onBroadcastChipClick?() }
+                // Over the terminal's own layer, as the focus ring is.
+                chip.layer?.zPosition = 2
+                addSubview(chip)
+                self.chip = chip
+                needsLayout = true
+            }
+            chip.number = broadcastChip.number
+            chip.isTarget = broadcastChip.isTarget
+        }
+    }
+    var onBroadcastChipClick: (() -> Void)?
+    private var chip: BroadcastChip?
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -338,6 +373,10 @@ final class PaddedView: NSView {
         // corners do not cut into it.
         let line = bounds.insetBy(dx: 2.5, dy: 2.5)
         focusRing.frame = bounds
+        if let chip {
+            let size = BroadcastChip.size
+            chip.frame = NSRect(x: bounds.maxX - size.width - 6, y: bounds.maxY - size.height - 6, width: size.width, height: size.height)
+        }
         focusRing.path = line.width > 12 && line.height > 12
             ? CGPath(roundedRect: line, cornerWidth: 6, cornerHeight: 6, transform: nil) : nil
     }

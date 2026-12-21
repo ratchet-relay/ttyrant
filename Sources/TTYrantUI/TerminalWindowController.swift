@@ -17,6 +17,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var paneNames: [String] { layout.panes.map(\.rawValue.uuidString) }
     private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
+    /// Each tab's broadcast bar, while the app runs: never saved.
+    private var broadcasts: [TabID: Broadcast] = [:]
+    private lazy var broadcastBar = makeBroadcastBar()
     /// How commands ended in tabs out of view, by pane, until their tab is shown.
     private var unseenCommands: [PaneID: CommandOutcome] = [:]
     /// Ticks once a second while the active pane runs a command, to count it up in the status bar.
@@ -401,6 +404,127 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
+    // MARK: Broadcast
+
+    private func makeBroadcastBar() -> BroadcastBar {
+        let bar = BroadcastBar(frame: .zero)
+        bar.onSend = { [weak self] line in self?.broadcastLine(line) }
+        bar.onControl = { [weak self] byte in
+            self?.eachTarget { $0.send(text: String(UnicodeScalar(byte))) }
+        }
+        bar.onKey = { [weak self] event in self?.eachTarget { $0.engine.type(event) } }
+        bar.onToggle = { [weak self] id in self?.toggleTarget(id) }
+        bar.onLiveChange = { [weak self] live in self?.updateBroadcast { $0.isLive = live } }
+        bar.onClose = { [weak self] in self?.closeBroadcastBar() }
+        bar.onOlder = { [weak self] draft in
+            var line: String?
+            self?.updateBroadcast { line = $0.older(than: draft) }
+            return line
+        }
+        bar.onNewer = { [weak self] in
+            var line: String?
+            self?.updateBroadcast { line = $0.newer() }
+            return line
+        }
+        return bar
+    }
+
+    /// Changes the selected tab's broadcast, without drawing it again.
+    private func updateBroadcast(_ change: (inout Broadcast) -> Void) {
+        guard let id = layout.selectedTab else { return }
+        var broadcast = broadcasts[id] ?? Broadcast()
+        change(&broadcast)
+        broadcasts[id] = broadcast
+        showBroadcast()
+    }
+
+    /// The selected tab's terminal panes, in order.
+    private func terminalPanes(of tab: Tab) -> [(id: PaneID, pane: TerminalPane)] {
+        tab.panes.compactMap { id in (panes[id] as? TerminalPane).map { (id, $0) } }
+    }
+
+    /// The bar and the panes' chips, as the selected tab's broadcast says.
+    private func showBroadcast() {
+        guard let tab = layout.selected else { return }
+        let terminals = terminalPanes(of: tab)
+        guard var broadcast = broadcasts[tab.id], broadcast.isOpen else {
+            terminals.forEach { $0.pane.broadcastChip = nil }
+            return
+        }
+        broadcast.keep(only: terminals.map(\.id))
+        broadcasts[tab.id] = broadcast
+        var shown: [BroadcastBar.Pane] = []
+        for (index, terminal) in terminals.enumerated() {
+            let isTarget = broadcast.isTarget(terminal.id)
+            terminal.pane.broadcastChip = (index + 1, isTarget)
+            terminal.pane.onBroadcastChipClick = { [weak self] in self?.toggleTarget(terminal.id) }
+            shown.append(.init(id: terminal.id, number: index + 1, title: terminal.pane.title, isTarget: isTarget))
+        }
+        broadcastBar.show(shown, live: broadcast.isLive)
+    }
+
+    private func toggleTarget(_ id: PaneID) {
+        updateBroadcast { $0.toggle(id) }
+    }
+
+    /// Runs `body` on each pane the selected tab's bar sends to; a beep when there is none.
+    private func eachTarget(_ body: (TerminalPane) -> Void) {
+        guard let tab = layout.selected, let broadcast = broadcasts[tab.id] else { return }
+        let targets = terminalPanes(of: tab).filter { broadcast.isTarget($0.id) }
+        guard !targets.isEmpty else { return NSSound.beep() }
+        targets.forEach { body($0.pane) }
+    }
+
+    private func broadcastLine(_ line: String) {
+        updateBroadcast { $0.sent(line) }
+        eachTarget { $0.send(text: line + "\r") }
+    }
+
+    /// Opens the selected tab's broadcast bar and gives it the keyboard; a
+    /// second time, while the bar has it, closes the bar.
+    func toggleBroadcastBar() {
+        guard let tab = layout.selected, !isHeldBySheet else { return }
+        if broadcasts[tab.id]?.isOpen == true {
+            if broadcastBar.hasKeyboard {
+                closeBroadcastBar()
+            } else {
+                broadcastBar.takeKeyboard()
+            }
+            return
+        }
+        broadcasts[tab.id, default: Broadcast()].isOpen = true
+        refresh()
+        broadcastBar.takeKeyboard()
+    }
+
+    private func closeBroadcastBar() {
+        guard let id = layout.selectedTab else { return }
+        broadcasts[id]?.isOpen = false
+        refresh()
+    }
+
+    /// Whether the selected tab's broadcast bar is open.
+    var isBroadcastBarOpen: Bool { layout.selectedTab.flatMap { broadcasts[$0]?.isOpen } ?? false }
+
+    /// Clears the panes the bar sends to, when the bar has the keyboard.
+    func clearBroadcastTargets() -> Bool {
+        guard broadcastBar.hasKeyboard else { return false }
+        eachTarget { $0.clear() }
+        return true
+    }
+
+    /// Pastes into the panes the bar sends to, when the bar has the
+    /// keyboard in live mode. In line mode the field takes the paste.
+    func pasteToBroadcastTargets() -> Bool {
+        guard broadcastBar.hasKeyboard, let id = layout.selectedTab, broadcasts[id]?.isLive == true else {
+            return false
+        }
+        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            eachTarget { $0.engine.paste(text: text) }
+        }
+        return true
+    }
+
     /// A command started or ended. One that ended in a tab out of view
     /// marks the tab, until the tab is shown.
     private func commandChanged(in id: PaneID, _ pane: TerminalPane) {
@@ -490,6 +614,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Follows the keyboard: the pane that takes it becomes its tab's active pane.
     private func responderChanged() {
+        // The broadcast bar may have taken the keyboard, or given it back.
+        showFocusRings()
         guard let responder = window?.firstResponder as? NSView, let tab = layout.selected,
             let id = tab.panes.first(where: { panes[$0].map { responder.isDescendant(of: $0.view) } ?? false }),
             id != tab.activePane
@@ -521,6 +647,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func removeTab(_ id: TabID, remember: Bool = false) {
         if remember, let closed = closedTab(id) { app?.remember(closed) }
         guard let tab = layout.remove(id) else { return }
+        broadcasts[id] = nil
         tab.panes.forEach {
             panes.removeValue(forKey: $0)?.terminate()
             unseenCommands[$0] = nil
@@ -1154,10 +1281,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// A window left with no tabs closes.
     func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane])? {
         guard let tab = layout.remove(id) else { return nil }
+        // A tab moved to another window leaves its broadcast bar behind.
+        broadcasts[id] = nil
         var moved: [PaneID: any Pane] = [:]
         for paneID in tab.panes {
             guard let pane = panes.removeValue(forKey: paneID) else { continue }
             pane.releaseOwner()
+            (pane as? TerminalPane)?.broadcastChip = nil
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
@@ -1187,14 +1317,38 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let tree = treeViews[tab.id] ?? makeTreeView(for: tab.id)
         tree.render(tab.root) { [panes] in panes[$0]?.view }
 
-        if tree.superview !== center {
-            center.subviews.forEach { $0.removeFromSuperview() }
-            tree.frame = center.bounds
-            center.addSubview(tree)
-        }
+        placeInCenter(tree, bar: broadcasts[tab.id]?.isOpen == true)
         tab.panes.forEach { panes[$0]?.viewDidAttach() }
         focusActivePane()
         updateTitles()
+    }
+
+    /// Which pane typing goes to, marked only where there is a choice, and
+    /// on none while the broadcast bar has the keyboard: typing goes to the
+    /// panes the bar picks then, not to the one used last.
+    private func showFocusRings() {
+        guard let tab = layout.selected else { return }
+        let barHasKeyboard = broadcasts[tab.id]?.isOpen == true && broadcastBar.hasKeyboard
+        for id in tab.panes {
+            panes[id]?.showsFocus = tab.panes.count > 1 && id == tab.activePane && !barHasKeyboard
+        }
+    }
+
+    /// The selected tab's panes, over its broadcast bar when that is open.
+    private func placeInCenter(_ tree: SplitTreeView, bar showsBar: Bool) {
+        let wanted: [NSView] = showsBar ? [tree, broadcastBar] : [tree]
+        center.subviews.filter { !wanted.contains($0) }.forEach { $0.removeFromSuperview() }
+        let barHeight = showsBar ? BroadcastBar.height : 0
+        let treeFrame = NSRect(
+            x: 0, y: barHeight, width: center.bounds.width, height: max(center.bounds.height - barHeight, 0))
+        if tree.superview !== center || tree.frame != treeFrame {
+            tree.frame = treeFrame
+            if tree.superview !== center { center.addSubview(tree) }
+        }
+        guard showsBar else { return }
+        broadcastBar.frame = NSRect(x: 0, y: 0, width: center.bounds.width, height: barHeight)
+        broadcastBar.autoresizingMask = [.width, .maxYMargin]
+        if broadcastBar.superview !== center { center.addSubview(broadcastBar) }
     }
 
     private func makeTreeView(for id: TabID) -> SplitTreeView {
@@ -1215,9 +1369,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             attention.count, color: (attention.values.max() ?? .unread).color, panel: Self.agentsPanel)
         window?.title = activePane?.title ?? "TTYrant"
         // Which pane types go to is marked only where there is a choice.
-        if let tab = layout.selected {
-            for id in tab.panes { panes[id]?.showsFocus = tab.panes.count > 1 && id == tab.activePane }
-        }
+        showFocusRings()
+        showBroadcast()
         updateStatusBar()
         updateWorkspaces()
     }
