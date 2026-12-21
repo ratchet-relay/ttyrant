@@ -102,6 +102,15 @@ public struct Appearance: Equatable, Sendable {
     public var databaseIdleMinutes = Appearance.defaultDatabaseIdleMinutes
     public static let defaultDatabaseIdleMinutes = 5.0
     public static let databaseIdleMinutesRange = 1.0...1440.0
+    /// Rows a query tab shows when the query does not end in its own LIMIT.
+    public var databaseRowLimit = Appearance.defaultDatabaseRowLimit
+    public static let defaultDatabaseRowLimit = 1_000
+    public static let databaseRowLimitRange = 1...1_000_000
+    /// Rows a query tab shows at most, whatever LIMIT the query ends in:
+    /// every row is held in memory as text for the grid.
+    public var databaseMaxRows = Appearance.defaultDatabaseMaxRows
+    public static let defaultDatabaseMaxRows = 100_000
+    public static let databaseMaxRowsRange = 1...10_000_000
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -254,11 +263,27 @@ public struct Appearance: Equatable, Sendable {
                 }
             }
         }
-        if let database = object["database"] as? [String: Any], let minutes = database["idleMinutes"] as? Double {
-            if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
-                databaseIdleMinutes = minutes
-            } else {
-                problems.append("database.idleMinutes must be 0, or between 1 and 1440.")
+        if let database = object["database"] as? [String: Any] {
+            if let minutes = database["idleMinutes"] as? Double {
+                if minutes == 0 || Self.databaseIdleMinutesRange.contains(minutes) {
+                    databaseIdleMinutes = minutes
+                } else {
+                    problems.append("database.idleMinutes must be 0, or between 1 and 1440.")
+                }
+            }
+            if let rows = database["rowLimit"] as? Int {
+                if Self.databaseRowLimitRange.contains(rows) {
+                    databaseRowLimit = rows
+                } else {
+                    problems.append("database.rowLimit must be between 1 and 1000000.")
+                }
+            }
+            if let rows = database["maxRows"] as? Int {
+                if Self.databaseMaxRowsRange.contains(rows) {
+                    databaseMaxRows = rows
+                } else {
+                    problems.append("database.maxRows must be between 1 and 10000000.")
+                }
             }
         }
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
@@ -450,6 +475,8 @@ public struct Appearance: Equatable, Sendable {
     public var withDefaultDatabases: Appearance {
         var copy = self
         copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
+        copy.databaseRowLimit = Self.defaultDatabaseRowLimit
+        copy.databaseMaxRows = Self.defaultDatabaseMaxRows
         return copy
     }
 
@@ -511,9 +538,11 @@ public struct Appearance: Equatable, Sendable {
             connections["openCurrentDatabase"] = connectionsOpenCurrentDatabase
         }
         if !connections.isEmpty { object["connections"] = connections }
-        if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes {
-            object["database"] = ["idleMinutes": databaseIdleMinutes]
-        }
+        var database: [String: Any] = [:]
+        if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes { database["idleMinutes"] = databaseIdleMinutes }
+        if databaseRowLimit != Self.defaultDatabaseRowLimit { database["rowLimit"] = databaseRowLimit }
+        if databaseMaxRows != Self.defaultDatabaseMaxRows { database["maxRows"] = databaseMaxRows }
+        if !database.isEmpty { object["database"] = database }
         if copyOnSelect { object["selection"] = ["copy": true] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }

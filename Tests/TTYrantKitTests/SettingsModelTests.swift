@@ -492,3 +492,21 @@ import Testing
         #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("idleMinutes"))
     }
 }
+
+@Suite struct DatabaseRowSettingTests {
+    @Test func theRowLimitsAreReadCheckedAndWrittenOnlyWhenChanged() {
+        #expect(Appearance().databaseRowLimit == 1_000 && Appearance().databaseMaxRows == 100_000)
+        let read = Appearance(json: Data(#"{"database": {"rowLimit": 250, "maxRows": 5000}}"#.utf8))
+        #expect(read.databaseRowLimit == 250 && read.databaseMaxRows == 5_000 && read.problems.isEmpty)
+        let bad = Appearance(json: Data(#"{"database": {"rowLimit": 0, "maxRows": 99999999}}"#.utf8))
+        #expect(bad.databaseRowLimit == 1_000 && bad.databaseMaxRows == 100_000 && bad.problems.count == 2)
+        var changed = Appearance()
+        changed.databaseRowLimit = 5_000
+        changed.databaseMaxRows = 500_000
+        let again = Appearance(json: changed.encoded())
+        #expect(again.databaseRowLimit == 5_000 && again.databaseMaxRows == 500_000 && again.databaseIdleMinutes == 5)
+        #expect(changed.withDefaultDatabases == Appearance())
+        let plain = String(decoding: Appearance().encoded(), as: UTF8.self)
+        #expect(!plain.contains("rowLimit") && !plain.contains("maxRows"))
+    }
+}
