@@ -32,6 +32,7 @@ final class TableDesignModel {
     enum Page: String, CaseIterable {
         case columns = "Columns"
         case foreignKeys = "Foreign Keys"
+        case constraints = "Constraints"
     }
 
     private(set) var place: TablePlace
@@ -53,6 +54,9 @@ final class TableDesignModel {
     var pickedForeignKeys: Set<TableDesign.ForeignKey.ID> = []
     /// The foreign key whose name the grid is to put the keyboard in.
     var foreignKeyToEdit: TableDesign.ForeignKey.ID?
+    /// As for the foreign keys, of the unique and check constraints.
+    var pickedConstraints: Set<TableDesign.Constraint.ID> = []
+    var constraintToEdit: TableDesign.Constraint.ID?
     /// The rows picked in the grid, for the toolbar to act on.
     var selection: Set<TableDesign.Row.ID> = []
     /// The one row picked, whose details show under the grid.
@@ -156,6 +160,7 @@ final class TableDesignModel {
         isHalfApplied = false
         selection = []
         pickedForeignKeys = []
+        pickedConstraints = []
         readCatalog = nil
         loadTablesIfNeeded()
         phase = .ready
@@ -170,6 +175,7 @@ final class TableDesignModel {
             design = TableDesign(creating: place.object)
             selection = []
             pickedForeignKeys = []
+            pickedConstraints = []
             problem = nil
         } else {
             load()
@@ -289,7 +295,6 @@ final class TableDesignModel {
     }
 
     func text(in field: ForeignKeyField, of key: TableDesign.ForeignKey) -> String {
-        func names(_ ids: [TableDesign.Row.ID]) -> String { ids.compactMap { design[$0]?.name }.joined(separator: ", ") }
         return switch (field, key.value.reference) {
         case (.name, _): key.value.name
         case (.columns, _): names(key.value.columns)
@@ -303,16 +308,21 @@ final class TableDesignModel {
         }
     }
 
-    /// Something to pick in a cell. Picking a column that is in takes it out.
-    struct ForeignKeyChoice {
-        var title: String
-        var isPicked: Bool
-        /// The schema whose menu it is in, when not the table's own.
-        var group: String?
-        var pick: @MainActor () -> Void
+    private func names(_ ids: [TableDesign.Row.ID]) -> String {
+        ids.compactMap { design[$0]?.name }.joined(separator: ", ")
     }
 
-    func choices(in field: ForeignKeyField, of id: TableDesign.ForeignKey.ID) -> [ForeignKeyChoice] {
+    /// The table's own columns, to put in a key or take out. `pick` makes
+    /// what sets the key's columns.
+    private func ownColumns(
+        _ picked: [TableDesign.Row.ID], _ pick: ([TableDesign.Row.ID]) -> @MainActor () -> Void
+    ) -> [DesignChoice] {
+        design.rows.filter { (!$0.isDropped && !$0.column.name.isEmpty) || picked.contains($0.id) }.map { row in
+            DesignChoice(title: row.column.name, isPicked: picked.contains(row.id), pick: pick(picked.toggling(row.id)))
+        }
+    }
+
+    func choices(in field: ForeignKeyField, of id: TableDesign.ForeignKey.ID) -> [DesignChoice] {
         guard let value = design[foreignKey: id] else { return [] }
         func change(_ change: @escaping (inout TableDesign.ForeignKey.Value) -> Void) -> @MainActor () -> Void {
             {
@@ -323,16 +333,13 @@ final class TableDesignModel {
         }
         func own(
             _ picked: [TableDesign.Row.ID], _ set: @escaping (inout TableDesign.ForeignKey.Value, [TableDesign.Row.ID]) -> Void
-        ) -> [ForeignKeyChoice] {
-            design.rows.filter { (!$0.isDropped && !$0.column.name.isEmpty) || picked.contains($0.id) }.map { row in
-                ForeignKeyChoice(
-                    title: row.column.name, isPicked: picked.contains(row.id), pick: change { set(&$0, picked.toggling(row.id)) })
-            }
+        ) -> [DesignChoice] {
+            ownColumns(picked) { columns in change { set(&$0, columns) } }
         }
-        func actions(_ path: WritableKeyPath<TableDesign.ForeignKey.Value, String>) -> [ForeignKeyChoice] {
+        func actions(_ path: WritableKeyPath<TableDesign.ForeignKey.Value, String>) -> [DesignChoice] {
             let (all, now) = (capabilities.foreignKeyActions, value[keyPath: path])
             return (all.contains(now) ? all : all + [now]).map { action in
-                ForeignKeyChoice(title: action, isPicked: action == now, pick: change { $0[keyPath: path] = action })
+                DesignChoice(title: action, isPicked: action == now, pick: change { $0[keyPath: path] = action })
             }
         }
         switch field {
@@ -347,7 +354,7 @@ final class TableDesignModel {
             case .table(let schema, let name, let picked)?:
                 let known = referencedTable(schema, name)?.columns ?? []
                 return (known + picked.filter { !known.contains($0) }).map { column in
-                    ForeignKeyChoice(
+                    DesignChoice(
                         title: column, isPicked: picked.contains(column),
                         pick: change { $0.reference = .table(schema: schema, name: name, columns: picked.toggling(column)) })
                 }
@@ -355,7 +362,7 @@ final class TableDesignModel {
         case .table:
             var isItself = false
             if case .itself? = value.reference { isItself = true }
-            let itself = ForeignKeyChoice(title: isNew ? "This table" : design.table.name, isPicked: isItself) {
+            let itself = DesignChoice(title: isNew ? "This table" : design.table.name, isPicked: isItself) {
                 self.point(id, at: nil)
             }
             return [itself]
@@ -364,7 +371,7 @@ final class TableDesignModel {
                     if case .table(let schema, let name, _)? = value.reference {
                         isPicked = referencedTable(schema, name) == table
                     }
-                    return ForeignKeyChoice(title: table.name, isPicked: isPicked, group: isHere(table.schema) ? nil : table.schema) {
+                    return DesignChoice(title: table.name, isPicked: isPicked, group: isHere(table.schema) ? nil : table.schema) {
                         self.point(id, at: table)
                     }
                 }
@@ -396,6 +403,51 @@ final class TableDesignModel {
             guard let self, let columns = read?.description?.primaryKey?.columns, design[foreignKey: id]?.reference == empty
             else { return }
             edit { $0[foreignKey: id]?.reference = .table(schema: schema, name: table.name, columns: columns) }
+        }
+    }
+
+    // MARK: Unique and check constraints
+
+    func addConstraint() {
+        guard phase == .ready, !isHalfApplied else { return }
+        edit { pickedConstraints = [$0.addConstraint()] }
+        constraintToEdit = pickedConstraints.first
+    }
+
+    private var pickedOnes: [TableDesign.Constraint] { design.constraints.filter { pickedConstraints.contains($0.id) } }
+    /// As `keepsSelection`.
+    var keepsConstraints: Bool { !pickedOnes.isEmpty && pickedOnes.allSatisfy(\.isDropped) }
+    var canEditConstraints: Bool { phase == .ready && !isHalfApplied && !pickedOnes.isEmpty }
+
+    func dropConstraints() {
+        guard canEditConstraints else { return }
+        let (ids, keeps) = (pickedOnes.map(\.id), keepsConstraints)
+        edit { design in ids.forEach { keeps ? design.keepConstraint($0) : design.dropConstraint($0) } }
+        pickedConstraints.formIntersection(design.constraints.map(\.id))
+    }
+
+    func text(in field: ConstraintField, of constraint: TableDesign.Constraint) -> String {
+        let value = constraint.value
+        return switch field {
+        case .name: value.name
+        case .kind: value.kind.rawValue
+        case .columns: value.kind == .unique ? names(value.columns) : ""
+        case .expression: value.kind == .check ? value.expression : ""
+        }
+    }
+
+    func choices(in field: ConstraintField, of id: TableDesign.Constraint.ID) -> [DesignChoice] {
+        guard let value = design[constraint: id] else { return [] }
+        switch field {
+        case .name, .expression: return []
+        case .kind:
+            return TableDesign.Constraint.Kind.allCases.map { kind in
+                DesignChoice(title: kind.rawValue, isPicked: kind == value.kind) {
+                    self.edit { $0[constraint: id]?.kind = kind }
+                }
+            }
+        case .columns:
+            return ownColumns(value.columns) { columns in { self.edit { $0[constraint: id]?.columns = columns } } }
         }
     }
 
@@ -678,7 +730,7 @@ extension TableDescription.Column.Generation {
     var isCounter: Bool { expression == nil }
 }
 
-/// A tab that designs one table: its columns, its primary key and its foreign keys.
+/// A tab that designs one table: its columns, its keys and its constraints.
 @MainActor
 final class TableDesignPane: NSObject, Pane {
     static let kind = "design"
