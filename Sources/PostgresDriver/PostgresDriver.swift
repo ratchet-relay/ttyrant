@@ -39,6 +39,37 @@ public struct PostgresDriver: DatabaseDriver {
             truncateOptions: [.restartIdentity, .cascade], dropOptions: [.cascade], hasTransactionalDDL: true)
     }
 
+    public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
+        switch kind {
+        case .table, .foreignTable: nil
+        case .view: "CREATE VIEW \(name) AS\nSELECT 1 AS id;\n"
+        case .materializedView: "CREATE MATERIALIZED VIEW \(name) AS\nSELECT 1 AS id;\n"
+        case .function:
+            """
+            CREATE FUNCTION \(name)(a integer, b integer)
+            RETURNS integer
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                RETURN a + b;
+            END;
+            $$;
+
+            """
+        case .procedure:
+            """
+            CREATE PROCEDURE \(name)(a integer)
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                RAISE NOTICE 'a is %', a;
+            END;
+            $$;
+
+            """
+        }
+    }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings
         kept.values["password"] = nil

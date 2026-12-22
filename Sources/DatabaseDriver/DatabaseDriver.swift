@@ -28,12 +28,21 @@ public protocol DatabaseDriver: Sendable {
     /// when none is named and the driver's own default is not there.
     var serverDatabase: String? { get }
 
+    /// Whether a database's tables are in schemas. The top of `catalog()` is
+    /// then its schemas; otherwise it is the tables themselves.
+    var hasSchemas: Bool { get }
+
     /// Whether a schema in the catalog is the server's own, such as its
     /// system tables, which the schema browser hides unless asked.
     func isSystemSchema(_ name: String) -> Bool
 
     /// What its statements can do that not every database's can.
     var capabilities: DriverCapabilities { get }
+
+    /// A statement that makes a new object of this kind, for the user to fill
+    /// in: it runs as it is. `name` is SQL, quoted and qualified as need be.
+    /// Nil for a kind there is none for.
+    func template(creating kind: CatalogObject.Kind, named name: String) -> String?
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
@@ -46,8 +55,10 @@ extension DatabaseDriver {
     public var urlSchemes: [String] { [] }
     public var databaseField: String? { nil }
     public var serverDatabase: String? { nil }
+    public var hasSchemas: Bool { true }
     public func isSystemSchema(_ name: String) -> Bool { false }
     public var capabilities: DriverCapabilities { DriverCapabilities() }
+    public func template(creating kind: CatalogObject.Kind, named name: String) -> String? { nil }
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.

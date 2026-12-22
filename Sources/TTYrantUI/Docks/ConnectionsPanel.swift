@@ -13,7 +13,8 @@ final class ConnectionsPanelModel {
     let store: ConnectionStore
     var font = NSFont.systemFont(ofSize: 13)
     var selected: String?
-    /// Open rows, by path: a connection's id, then names below it joined by `/`.
+    /// Open rows, by path: a connection's id, then the names of the rows below
+    /// it, folders among them, joined by `/`.
     var expanded: Set<String> = []
     /// Whether a database's system schemas are listed.
     var showsSystemSchemas = false
@@ -23,19 +24,31 @@ final class ConnectionsPanelModel {
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
 
-    /// What of a catalog is listed: all of it, or what is not the server's
-    /// own. Functions and procedures wait for folders of their own (issue 138).
+    /// What of a catalog is listed: all of it, or what is not the server's own.
     func listed(_ catalog: [CatalogNode], on id: String) -> [CatalogNode] {
-        func isRoutine(_ node: CatalogNode) -> Bool { CatalogObject(node)?.kind.isRoutine == true }
-        let catalog = catalog.filter { !isRoutine($0) }.map { node in
-            var node = node
-            node.children.removeAll(where: isRoutine)
-            return node
-        }
-        guard !showsSystemSchemas, let saved = store.saved.connection(id), let driver = store.driver(of: saved) else {
-            return catalog
-        }
+        guard !showsSystemSchemas, let driver = driver(of: id) else { return catalog }
         return catalog.filter { !driver.isSystemSchema($0.name) }
+    }
+
+    /// The folders a schema has, or a database without schemas. An empty one
+    /// shows too, but for the functions of a system schema: those are not
+    /// read, so an empty folder would say there are none.
+    func folders(_ nodes: [CatalogNode], schema: String?, on id: String) -> [CatalogFolder] {
+        guard let schema, driver(of: id)?.isSystemSchema(schema) == true else { return CatalogFolder.allCases }
+        return CatalogFolder.allCases.filter { $0 != .functions || !$0.contents(of: nodes).isEmpty }
+    }
+
+    /// What Create offers in a folder: what the driver has a statement for,
+    /// and nothing in a system schema.
+    func creatable(in folder: CatalogFolder, schema: String?, on id: String) -> [CatalogObject.Kind] {
+        guard let driver = driver(of: id), schema.map(driver.isSystemSchema) != true else { return [] }
+        return folder.kinds.filter { driver.template(creating: $0, named: "x") != nil }
+    }
+
+    func hasSchemas(_ id: String) -> Bool { driver(of: id)?.hasSchemas ?? true }
+
+    private func driver(of id: String) -> (any DatabaseDriver)? {
+        store.saved.connection(id).flatMap(store.driver)
     }
 
     /// The connection's own database has been listed: opened if the
@@ -52,6 +65,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onOpenQuery: (String, String?) -> Void = { _, _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, the schema if it has them, and what to create.
+    @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}
 
     init(store: ConnectionStore) {
@@ -92,7 +107,8 @@ final class ConnectionsPanelModel {
     /// A query ran there: the connection and its database are turned on
     /// and opened, whatever was off before, and so are the schemas it
     /// named (`named`: every name written before a dot, of which only the
-    /// schemas count), or the `current` one when it named none.
+    /// schemas count), or the `current` one when it named none, each down to
+    /// its tables.
     func reveal(_ id: String, database: String?, named: [String], current: String?) {
         guard store.saved.connection(id) != nil else { return }
         switch store.state(id) {
@@ -103,10 +119,17 @@ final class ConnectionsPanelModel {
         }
         if let database { expanded.insert("\(id)/\(database)") }
         whenRead(id, database) { [weak self] catalog in
+            guard let self else { return }
+            let root = "\(id)/\(database ?? "")"
+            guard hasSchemas(id) else {
+                expanded.insert(CatalogFolder.tables.path(under: root))
+                return
+            }
             let schemas = Set(catalog.map(\.name))
             let opened = named.filter(schemas.contains)
             for schema in opened.isEmpty ? [current].compactMap({ $0 }) : opened {
-                self?.expanded.insert([id, database ?? "", schema].joined(separator: "/"))
+                expanded.insert("\(root)/\(schema)")
+                expanded.insert(CatalogFolder.tables.path(under: "\(root)/\(schema)"))
             }
         }
     }
@@ -147,6 +170,38 @@ final class ConnectionsPanelModel {
     private func collapse(under path: String) {
         expanded = expanded.filter { $0 != path && !$0.hasPrefix(path + "/") }
     }
+}
+
+/// What a schema's contents are grouped in, or those of a database without
+/// schemas. The raw value is what the row says.
+enum CatalogFolder: String, CaseIterable {
+    case tables = "Tables"
+    case views = "Views"
+    case functions = "Functions"
+
+    /// What goes in it, in the order Create offers them.
+    var kinds: [CatalogObject.Kind] {
+        switch self {
+        case .tables: [.table, .foreignTable]
+        case .views: [.view, .materializedView]
+        case .functions: [.function, .procedure]
+        }
+    }
+
+    /// Drawn as the first of its kinds is.
+    var style: CatalogIcon.Style { CatalogIcon.style(CatalogNode(name: rawValue, kind: kinds[0].rawValue)) }
+
+    func contents(of nodes: [CatalogNode]) -> [CatalogNode] {
+        nodes.filter { node in CatalogObject.Kind(rawValue: node.kind).map(kinds.contains) == true }
+    }
+
+    func path(under parent: String) -> String { "\(parent)/\(rawValue)" }
+}
+
+extension CatalogNode {
+    /// Tells it from the others in its folder: functions can share a name, and
+    /// so can a function and a procedure.
+    var rowName: String { signature.map { "\(kind) \(name)(\($0))" } ?? name }
 }
 
 /// The arrow that folds a row, and the only thing that does. A row
@@ -477,16 +532,22 @@ private struct CatalogContents: View {
             .padding(.vertical, 4)
         case .loaded(let all)?:
             let catalog = model.listed(all, on: connection)
-            if catalog.isEmpty {
+            let path = "\(connection)/\(database ?? "")"
+            if !model.hasSchemas(connection) {
+                FolderRows(
+                    model: model, connection: connection, database: database, schema: nil, nodes: catalog, parent: path,
+                    depth: depth)
+            } else if catalog.isEmpty {
                 Text("Nothing here")
                     .foregroundStyle(Color.ink(0.5))
                     .padding(.leading, indent(depth))
                     .frame(minHeight: 22)
-            }
-            ForEach(Keyed.under("\(connection)/\(database ?? "")", catalog, name: \.name)) { keyed in
-                let node = keyed.value
-                CatalogRow(
-                    model: model, connection: connection, database: database, node: node, parents: [], depth: depth)
+            } else {
+                ForEach(Keyed.under(path, catalog, name: \.name)) { keyed in
+                    SchemaRow(
+                        model: model, connection: connection, database: database, node: keyed.value, path: keyed.id,
+                        depth: depth)
+                }
             }
         }
     }
@@ -517,42 +578,174 @@ private struct FailureText: View {
     }
 }
 
-/// One thing in a database, and what is in it when it is open.
-private struct CatalogRow: View {
+/// What a row of a database's tree is drawn on: its indent, its fill, and a
+/// click that selects it.
+private struct TreeRow: ViewModifier {
+    let model: ConnectionsPanelModel
+    let path: String
+    let depth: Int
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 2 + CGFloat(depth) * indentStep)
+            .padding(.trailing, 6)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .simultaneousGesture(TapGesture().onEnded { model.selected = path })
+    }
+}
+
+private struct RowTitle: View {
+    let text: String
+    let isSelected: Bool
+
+    var body: some View {
+        Text(text)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundStyle(Color.ink(isSelected ? 0.97 : 0.8))
+    }
+}
+
+private struct CopyNameButton: View {
+    let name: String
+
+    var body: some View {
+        Button("Copy Name") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(name, forType: .string)
+        }
+    }
+}
+
+/// A schema, and its folders when it is open.
+private struct SchemaRow: View {
     let model: ConnectionsPanelModel
     let connection: String
     let database: String?
     let node: CatalogNode
-    /// The names above it, outermost first, under the connection.
-    let parents: [String]
+    let path: String
     let depth: Int
-    @State private var isHovered = false
 
-    private var path: String { ([connection, database ?? ""] + parents + [node.name]).joined(separator: "/") }
     private var isOpen: Bool { model.expanded.contains(path) }
-    /// Tables and views open in a query tab; a column or a schema does not.
-    private var opensAsTable: Bool { !node.children.isEmpty && node.children.allSatisfy { $0.children.isEmpty } }
-    /// A schema, or whatever else holds tables: drawn with a lamp, not a chevron.
-    private var isContainer: Bool { parents.isEmpty && !opensAsTable && node.kind != "table" && node.kind != "view" }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Chevron(isOpen: isOpen) { model.toggle(path: path) }
+            HStack(spacing: 4) {
+                // Lit while open, in its own color: open is not connected.
+                LampIcon(icon: .cube, lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                    .help(CatalogIcon.meaning(node))
+                RowTitle(text: node.name, isSelected: model.selected == path)
+                Spacer(minLength: 0)
+            }
+            // A double click opens it; only the chevron folds.
+            .opensOnDoubleClick(minHeight: 22) { model.expanded.insert(path) }
+        }
+        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .contextMenu { CopyNameButton(name: node.name) }
+        .help("\(node.kind) \(node.name)")
+
+        if isOpen {
+            FolderRows(
+                model: model, connection: connection, database: database, schema: node.name, nodes: node.children,
+                parent: path, depth: depth + 1)
+        }
+    }
+}
+
+/// The folders of a schema, or of a database without schemas.
+private struct FolderRows: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let schema: String?
+    let nodes: [CatalogNode]
+    let parent: String
+    let depth: Int
+
+    var body: some View {
+        let folders = model.folders(nodes, schema: schema, on: connection)
+        ForEach(Keyed.under(parent, folders, name: \.rawValue)) { keyed in
+            FolderRow(
+                model: model, connection: connection, database: database, schema: schema, folder: keyed.value,
+                nodes: nodes, path: keyed.id, depth: depth)
+        }
+    }
+}
+
+private struct FolderRow: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let schema: String?
+    let folder: CatalogFolder
+    /// All its schema holds, of which it shows its own kinds.
+    let nodes: [CatalogNode]
+    let path: String
+    let depth: Int
+
+    private var isOpen: Bool { model.expanded.contains(path) }
+
+    var body: some View {
+        let contents = folder.contents(of: nodes)
+        HStack(spacing: 4) {
+            Chevron(isOpen: isOpen, isShown: !contents.isEmpty) { model.toggle(path: path) }
+            HStack(spacing: 4) {
+                IconView(folder.style.icon)
+                    .foregroundStyle(Color(nsColor: folder.style.color))
+                RowTitle(text: folder.rawValue, isSelected: model.selected == path)
+                Spacer(minLength: 0)
+            }
+            .opensOnDoubleClick(minHeight: 22) { if !contents.isEmpty { model.expanded.insert(path) } }
+        }
+        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .contextMenu {
+            ForEach(model.creatable(in: folder, schema: schema, on: connection), id: \.self) { kind in
+                Button("Create \(kind.rawValue.capitalized)…") { model.onCreate(connection, database, schema, kind) }
+            }
+        }
+        .help(contents.isEmpty ? "No \(folder.rawValue.lowercased())" : folder.rawValue)
+
+        if isOpen {
+            ForEach(Keyed.under(path, contents, name: \.rowName)) { keyed in
+                CatalogRow(
+                    model: model, connection: connection, database: database, schema: schema, node: keyed.value,
+                    path: keyed.id, depth: depth + 1)
+            }
+        }
+    }
+}
+
+/// A table, a view or a function, or a column of one, and its columns when
+/// it is open.
+private struct CatalogRow: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let schema: String?
+    let node: CatalogNode
+    let path: String
+    let depth: Int
+
+    private var isOpen: Bool { model.expanded.contains(path) }
+    /// Tables and views open in a query tab; a function or a column does not.
+    private var opensAsTable: Bool { CatalogObject(node).map { !$0.kind.isRoutine } ?? false }
+    /// Its name as it reads: a function's or procedure's with its arguments.
+    private var title: String { node.name + (node.signature.map { "(\($0))" } ?? "") }
 
     var body: some View {
         HStack(spacing: 4) {
             Chevron(isOpen: isOpen, isShown: !node.children.isEmpty) { model.toggle(path: path) }
             HStack(spacing: 4) {
-                if isContainer {
-                    // A schema is lit while open, in its own color: open is not connected.
-                    LampIcon(icon: .cube, lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
-                        .help(CatalogIcon.meaning(node))
-                } else {
-                    let style = CatalogIcon.style(node)
-                    IconView(style.icon)
-                        .foregroundStyle(Color(nsColor: style.color))
-                        .help(CatalogIcon.meaning(node))
-                }
-                Text(node.name)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
+                let style = CatalogIcon.style(node)
+                IconView(style.icon)
+                    .foregroundStyle(Color(nsColor: style.color))
+                    .help(CatalogIcon.meaning(node))
+                RowTitle(text: title, isSelected: model.selected == path)
                 if let detail = node.detail {
                     Text(detail)
                         .lineLimit(1)
@@ -561,46 +754,29 @@ private struct CatalogRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            // A double click opens a table in a query tab and a schema in the
-            // tree; only the chevron folds.
-            .opensOnDoubleClick(minHeight: 22) {
-                if opensAsTable {
-                    openTable()
-                } else if isContainer, !node.children.isEmpty {
-                    model.expanded.insert(path)
-                }
-            }
+            // A double click opens a table in a query tab; only the chevron folds.
+            .opensOnDoubleClick(minHeight: 22) { if opensAsTable { openTable() } }
         }
-        .padding(.leading, 2 + CGFloat(depth) * indentStep)
-        .padding(.trailing, 6)
-        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-        .simultaneousGesture(TapGesture().onEnded { model.selected = path })
+        .modifier(TreeRow(model: model, path: path, depth: depth))
         .contextMenu {
             if opensAsTable {
                 Button("Open in Query Tab", action: openTable)
             }
-            Button("Copy Name") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(node.name, forType: .string)
-            }
+            CopyNameButton(name: node.name)
         }
-        .help(node.detail.map { "\(node.name): \($0)" } ?? "\(node.kind) \(node.name)")
+        .help(node.detail.map { "\(title): \($0)" } ?? "\(node.kind) \(title)")
 
         if isOpen {
             ForEach(Keyed.under(path, node.children, name: \.name)) { keyed in
-                let child = keyed.value
                 CatalogRow(
-                    model: model, connection: connection, database: database, node: child,
-                    parents: parents + [node.name], depth: depth + 1)
+                    model: model, connection: connection, database: database, schema: schema, node: keyed.value,
+                    path: keyed.id, depth: depth + 1)
             }
         }
     }
 
     private func openTable() {
-        model.onOpenTable(connection, database, parents.last, node.name)
+        model.onOpenTable(connection, database, schema, node.name)
     }
 }
 
@@ -668,7 +844,7 @@ struct LampIcon: View {
     }
 }
 
-/// How a table, a view or a column is drawn: an icon and a color that say
+/// How a table, a view, a function or a column is drawn: an icon and a color that say
 /// what it is, and for a column what kind of value it holds.
 enum CatalogIcon {
     struct Style: Equatable {
@@ -695,6 +871,8 @@ enum CatalogIcon {
         case "view": Style(icon: .pictureInPicture, color: viewColor)
         case "materialized view": Style(icon: .layers, color: .systemIndigo)
         case "foreign table": Style(icon: .link, color: .systemOrange)
+        case "function": Style(icon: .function, color: .systemMint)
+        case "procedure": Style(icon: .procedure, color: .systemBrown)
         case "column": style(valueKind(node.detail ?? ""))
         default: Style(icon: .circle, color: .systemGray)
         }

@@ -614,6 +614,21 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    @Test func aTemplateRunsAsItIs() async throws {
+        let connection = try await freshDatabase("templates")
+        let kinds: [CatalogObject.Kind] = [.view, .function, .procedure]
+        for (index, kind) in kinds.enumerated() {
+            let sql = try #require(driver.template(creating: kind, named: "`t \(index)`"))
+            _ = try await connection.run(sql, rowLimit: 1)
+        }
+        let made = try await connection.catalog()
+        #expect(made.map(\.name) == ["t 0", "t 1", "t 2"])
+        #expect(made.map(\.kind) == kinds.map(\.rawValue))
+        #expect(!driver.hasSchemas && driver.template(creating: .table, named: "t") == nil)
+        #expect(driver.template(creating: .materializedView, named: "t") == nil)
+        await connection.close()
+    }
+
     @Test func itOffersNothingItsStatementsWouldIgnore() {
         #expect(driver.capabilities == DriverCapabilities())
     }
