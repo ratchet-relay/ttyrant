@@ -23,8 +23,11 @@ final class ConnectionsPanelModel {
     /// Connections turned on from the panel whose own database is still to
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
-    /// Bumped when a key selects a row, for the tree to scroll to it.
+    /// Bumped when a key or the search selects a row, for the tree to scroll to it.
     var keyMoves = 0
+    /// The `keyMoves` the tree last scrolled for: behind when a row was
+    /// selected while the panel was not on show.
+    @ObservationIgnored fileprivate var followedMoves = 0
     /// What was typed to find a row, and when its last letter was.
     @ObservationIgnored var typed = ""
     @ObservationIgnored var typedAt = Date.distantPast
@@ -176,6 +179,13 @@ final class ConnectionsPanelModel {
         }
     }
 
+    /// Selects a row, opening those above it. It connects and reads nothing.
+    func show(_ path: String, under parents: [String]) {
+        expanded.formUnion(parents)
+        selected = path
+        keyMoves += 1
+    }
+
     /// Runs `then` with a database's catalog once it is read, reading it
     /// when the connection is on and nobody has asked yet, even with the
     /// panel hidden. Given up when it fails or the connection goes off.
@@ -239,6 +249,9 @@ extension CatalogNode {
     /// Tells it from the others in its folder: functions can share a name, and
     /// so can a function and a procedure.
     var rowName: String { signature.map { "\(kind) \(name)(\($0))" } ?? name }
+
+    /// Its name as it reads: a function's or procedure's with its arguments.
+    var title: String { name + (signature.map { "(\($0))" } ?? "") }
 }
 
 /// The arrow that folds a row, and the only thing a click folds it by. A row
@@ -339,14 +352,22 @@ struct ConnectionsPanelView: View {
     }
 }
 
-/// Scrolls to the row a key selected. A view of its own, so that a key
+/// Scrolls to the row a key or the search selected. A view of its own, so that a key
 /// draws only what it changes.
 private struct KeyFollower: View {
     let model: ConnectionsPanelModel
     let scroll: (String) -> Void
 
     var body: some View {
-        Color.clear.onChange(of: model.keyMoves) { if let selected = model.selected { scroll(selected) } }
+        Color.clear
+            .onChange(of: model.keyMoves, follow)
+            .onAppear(perform: follow)
+    }
+
+    private func follow() {
+        guard model.followedMoves != model.keyMoves else { return }
+        model.followedMoves = model.keyMoves
+        if let selected = model.selected { scroll(selected) }
     }
 }
 
@@ -827,8 +848,6 @@ private struct CatalogRow: View {
     private var table: CatalogObject? {
         object.flatMap { CatalogFolder.tables.kinds.contains($0.kind) ? $0 : nil }
     }
-    /// Its name as it reads: a function's or procedure's with its arguments.
-    private var title: String { node.name + (node.signature.map { "(\($0))" } ?? "") }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -838,7 +857,7 @@ private struct CatalogRow: View {
                 IconView(style.icon)
                     .foregroundStyle(Color(nsColor: style.color))
                     .help(CatalogIcon.meaning(node))
-                RowTitle(text: title, isSelected: model.selected == row.id)
+                RowTitle(text: node.title, isSelected: model.selected == row.id)
                 if let detail = node.detail {
                     Text(detail)
                         .lineLimit(1)
@@ -870,7 +889,7 @@ private struct CatalogRow: View {
                 }
             }
         }
-        .help(node.detail.map { "\(title): \($0)" } ?? "\(node.kind) \(title)")
+        .help(node.detail.map { "\(node.title): \($0)" } ?? "\(node.kind) \(node.title)")
     }
 }
 
