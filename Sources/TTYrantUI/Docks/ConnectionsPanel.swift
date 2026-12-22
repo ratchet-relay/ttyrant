@@ -107,6 +107,9 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onNew: () -> Void = {}
     @ObservationIgnored var onEdit: (String) -> Void = { _ in }
     @ObservationIgnored var onRemove: (String) -> Void = { _ in }
+    /// Disconnect was chosen on a connection, or on one of its databases. The
+    /// tabs on it are asked about before it is turned off.
+    @ObservationIgnored var onDisconnect: (String, String?) -> Void = { _, _ in }
     /// A connection's id, the database when it is not the connection's own,
     /// and the schema when the row is one or in one.
     @ObservationIgnored var onOpenQuery: (String, String?, String?) -> Void = { _, _, _ in }
@@ -499,7 +502,7 @@ private struct ConnectionRow: View {
                 } else {
                     Button("Refresh") { model.store.refresh(connection.id) }
                         .disabled(!isConnected)
-                    Button("Disconnect") { model.disconnect(connection.id) }
+                    Button("Disconnect") { model.onDisconnect(connection.id, nil) }
                 }
                 Divider()
             }
@@ -594,7 +597,7 @@ private struct DatabaseRow: View {
             } else {
                 Button("Refresh") { model.store.reread(connection, database: database) }
                     .disabled(model.store.catalog(connection, database: database) == nil)
-                Button("Disconnect") { model.closeDatabase(connection, database) }
+                Button("Disconnect") { model.onDisconnect(connection, database) }
             }
             Divider()
             Button("New Query Tab") { model.onOpenQuery(connection, database, nil) }

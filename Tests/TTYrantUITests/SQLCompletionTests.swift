@@ -47,22 +47,49 @@ private func texts(
 
 @Suite struct SQLCompletionTests {
     @Test(arguments: [
-        "select * from or|", "select * from customers c join or|", "insert into or|", "update or|", "delete from or|",
-        "select * from customers, or|", "select 1; select * from or|", "drop table or|",
-        "select * from customers c join orders o on c.id = o.id, or|",
+        "insert into or|", "update or|", "delete from or|", "drop table or|",
     ])
     func tablesComeWhereATableGoes(_ sql: String) {
         #expect(texts(sql) == ["orders", "order_totals"])
     }
 
+    @Test(arguments: [
+        "select * from or|", "select * from customers c join or|", "select * from customers, or|",
+        "select 1; select * from or|", "select * from customers c join orders o on c.id = o.id, or|",
+        "delete from customers using or|",
+    ])
+    func functionsComeAfterTheTablesAQueryReads(_ sql: String) {
+        #expect(texts(sql) == ["orders", "order_totals", "orders_of()"])
+        // MySQL selects from no function.
+        #expect(texts(sql, .mysql) == ["orders", "order_totals"])
+    }
+
+    @Test func aFunctionReadAsATableIsACall() {
+        #expect(complete("select * from orders_|")?.items.first?.caretFromEnd == 1)
+        #expect(texts("select * from orders_|(1)") == ["orders_of"])
+        #expect(texts("select * from public.orders_|") == ["orders_of()"])
+        #expect(texts("select * from wo|") == ["sales.won()"])
+        #expect(texts("delete from sales.|") == ["leads"])
+        // The server's own that give rows, and no others.
+        #expect(texts("select * from generate_se|") == ["generate_series()"])
+        #expect(texts("select * from tou|") == [] && texts("select * from tid|") == [])
+        #expect(texts("select * from orders_of(1) wh|").first == "where")
+    }
+
+    @Test func callIsOfferedInBothDialects() {
+        #expect(texts("cal|") == ["call"] && texts("CAL|", .mysql) == ["CALL"])
+        // Still a plain name where a name goes.
+        #expect(SQLDialect.postgres.identifier("call") == "call")
+    }
+
     @Test func tablesOfOtherSchemasBringTheirSchemaAndSchemasComeAfter() {
         #expect(texts("select * from lea|") == ["sales.leads"])
         #expect(texts("select * from sal|") == ["sales"])
-        #expect(texts("select * from sales.|") == ["leads"])
+        #expect(texts("select * from sales.|") == ["leads", "won()"])
         #expect(texts("select * from pg_c|") == ["pg_catalog"])
         #expect(texts("select * from pg_catalog.pg|") == ["pg_class"])
         // Where names land is not known: every one says its schema.
-        #expect(texts("select * from orders|", names: names(schema: nil)) == ["public.orders"])
+        #expect(texts("select * from orders|", names: names(schema: nil)) == ["public.orders", "public.orders_of()"])
         #expect(texts("select * from lea|", names: names(schema: "sales")) == ["leads"])
     }
 
@@ -133,12 +160,15 @@ private func texts(
         #expect(own?.text == "orders_of()" && own?.caretFromEnd == 1 && own?.detail == "(customer integer) → integer")
         #expect(complete("select sales.w|")?.items.map(\.text) == ["won()"])
         #expect(texts("select wo|") == ["sales.won()"])
+        // One that is written with its schema says which.
+        #expect(complete("select wo|")?.items.first?.detail == "sales · () → bigint")
+        #expect(complete("select * from wo|")?.items.first?.detail == "sales · () → bigint")
+        #expect(complete("select sales.w|")?.items.first?.detail == "() → bigint")
         // Only a trigger calls it.
         #expect(!texts("select tou|").contains("touch()"))
         #expect(texts("call ti|") == ["tidy()"])
         #expect(texts("call public.|") == ["tidy()"])
         #expect(!texts("select tid|").contains("tidy()"))
-        #expect(texts("select * from orders_|") == [])
     }
 
     @Test func aNameOfTheUsersOwnIsLeftAlone() {
@@ -166,7 +196,7 @@ private func texts(
     @Test func quotedNamesStayQuoted() {
         #expect(texts("select * from od|") == ["\"Odd Name\""])
         #expect(texts("select * from \"Od|") == ["\"Odd Name\""])
-        #expect(texts("select * from \"or|") == ["\"orders\"", "\"order_totals\""])
+        #expect(texts("select * from \"or|") == ["\"orders\"", "\"order_totals\"", "\"orders_of\"()"])
         #expect(texts("select \"Odd Name\".| from \"Odd Name\"") == ["\"Mixed\"", "plain"])
         // The rest of the text is not taken into the open name, and a closing quote is.
         #expect(texts("select \"pl| from \"orders\"") == ["\"placed_at\""])
@@ -318,11 +348,13 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         for character in text { editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
     }
     private func press(_ selector: Selector) { editor.doCommand(by: selector) }
+    /// A key press is an event of its own, and undo goes by events.
+    private func nextEvent() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
     private var offered: [String] { editor.completions.completion?.items.map(\.text) ?? [] }
 
     @Test func returnAndTabAcceptWhatIsSelected() {
         type("select * from ord")
-        #expect(offered == ["orders", "order_totals"])
+        #expect(offered == ["orders", "order_totals", "orders_of()"])
         press(#selector(NSResponder.moveDown(_:)))
         press(#selector(NSResponder.insertNewline(_:)))
         #expect(editor.string == "select * from order_totals")
@@ -365,6 +397,78 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         type(")")
         #expect(editor.string == "select x, round(coalesce(a, 0))")
         #expect(editor.selectedRange().location == 31)
+    }
+
+    @Test func deletingAnOpeningParenthesisTakesTheOneFilledInAlong() {
+        func accept(_ text: String) {
+            type(text)
+            press(#selector(NSResponder.insertTab(_:)))
+        }
+        accept("select roun")
+        accept("coales")
+        #expect(editor.string == "select round(coalesce())")
+        nextEvent()
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select round(coalesce)")
+        editor.undoManager?.undo()
+        #expect(editor.string == "select round(coalesce())")
+
+        // With something between them, and the closing one stepped over.
+        editor.selectAll(nil)
+        accept("select roun")
+        accept("coales")
+        type("a, 0))")
+        #expect(editor.string == "select round(coalesce(a, 0))")
+        editor.setSelectedRange(NSRange(location: 13, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select roundcoalesce(a, 0)")
+        #expect(editor.selectedRange() == NSRange(location: 12, length: 0))
+        // The one inside is still known, from the other side as well.
+        editor.setSelectedRange(NSRange(location: 20, length: 0))
+        press(#selector(NSResponder.deleteForward(_:)))
+        #expect(editor.string == "select roundcoalescea, 0")
+    }
+
+    @Test func parenthesesTheUserWroteGoTogetherOnlyWhenEmpty() {
+        type("select ()")
+        editor.setSelectedRange(NSRange(location: 8, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select ")
+        type("(1)")
+        editor.setSelectedRange(NSRange(location: 8, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select 1)")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select 1)")
+    }
+
+    @Test func optionDeleteStopsAtAMark() {
+        func left(_ text: String, times: Int = 1) -> String {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            for _ in 0..<times { press(#selector(NSResponder.deleteWordBackward(_:))) }
+            return editor.string
+        }
+        #expect(left("from identity.customer_users") == "from identity.")
+        #expect(left("from identity.customer_users", times: 2) == "from identity")
+        #expect(left("from identity.customer_users", times: 3) == "from ")
+        #expect(left("from orders  ") == "from ")
+        #expect(left("a = 'b'") == "a = 'b")
+        #expect(left("id::uuid") == "id::")
+        #expect(left("a\n  b") == "a\n  ")
+        #expect(left("a\n  ") == "a\n")
+        #expect(left("a\n") == "a")
+        #expect(left("nombre_año") == "")
+        #expect(left("") == "")
+        // The parenthesis is a mark like any other, and takes its other half.
+        editor.string = "select count()"
+        editor.setSelectedRange(NSRange(location: 13, length: 0))
+        nextEvent()
+        press(#selector(NSResponder.deleteWordBackward(_:)))
+        #expect(editor.string == "select count")
+        editor.undoManager?.undo()
+        #expect(editor.string == "select count()")
     }
 
     @Test func aParenthesisThatClosesSomethingElseIsTyped() {
@@ -477,8 +581,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
 
     @Test func acceptingIsUndoneByItself() {
         type("select * from ord")
-        // A key press is an event of its own, and undo goes by events.
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        nextEvent()
         #expect(editor.completions.isOpen)
         press(#selector(NSResponder.insertNewline(_:)))
         #expect(editor.string == "select * from orders")
@@ -489,7 +592,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     @Test func arrowsGoRoundAndOnlyWhileItIsOpen() {
         type("select * from ord")
         press(#selector(NSResponder.moveUp(_:)))
-        #expect(editor.completions.selected?.text == "order_totals")
+        #expect(editor.completions.selected?.text == "orders_of()")
         press(#selector(NSResponder.moveDown(_:)))
         #expect(editor.completions.selected?.text == "orders")
         #expect(editor.selectedRange().location == 17)
@@ -527,7 +630,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         press(#selector(NSResponder.deleteBackward(_:)))
         type("e")
         press(#selector(NSResponder.deleteBackward(_:)))
-        #expect(offered == ["orders", "order_totals"])
+        #expect(offered == ["orders", "order_totals", "orders_of()"])
         editor.setSelectedRange(NSRange(location: 3, length: 0))
         #expect(!editor.completions.isOpen)
         editor.setSelectedRange(NSRange(location: 17, length: 0))

@@ -102,6 +102,13 @@ final class TableDesignModel {
     var name: String { place.table ?? (design.table.name.isEmpty ? "New table" : design.table.name) }
     var canReview: Bool { phase == .ready && !isHalfApplied && isEdited }
 
+    /// Whether the table is on a saved connection, and in that database of it
+    /// when one is given.
+    func isOn(_ connection: String, database: String?) -> Bool {
+        place.connection == connection
+            && (database == nil || (place.database ?? store?.ownDatabase(of: connection)) == database)
+    }
+
     /// Such as `app.public on Production`.
     var whereItIs: String {
         let container = [place.database, place.schema].compactMap { $0 }.joined(separator: ".")

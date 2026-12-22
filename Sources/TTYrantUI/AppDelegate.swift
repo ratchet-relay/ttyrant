@@ -18,14 +18,14 @@ public enum TTYrantApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [TerminalWindowController] = []
-    private var closedTabs = ClosedTabs()
+    private(set) var closedTabs = ClosedTabs()
     private let store = KeybindingStore()
     var keybindings: Keybindings { store.keybindings }
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
     let agents = AgentStore(defaults: .standard, archive: TurnArchive.standardDirectory)
     /// The saved database connections, for the Connections panel of each window.
-    let connections = ConnectionStore()
+    let connections: ConnectionStore
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore, agents: agents,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
@@ -34,6 +34,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shownProblems: [String] = []
     /// The docks of the window closed last, for the next window when none is open.
     private var lastDocks: [DockEdge: Dock]?
+
+    /// Tests hand over a store of their own.
+    init(connections: ConnectionStore) {
+        self.connections = connections
+        super.init()
+    }
+
+    override convenience init() { self.init(connections: ConnectionStore()) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
@@ -340,6 +348,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Every window's tabs, one window's before the others'.
     private func tabSource(first: TerminalWindowController?) -> TabSearchSource {
         TabSearchSource(tabs: windows(first: first).flatMap { $0.searchableTabs() }) { [weak self] in self?.reveal(pane: $0) }
+    }
+
+    /// Every window, `first` before the others.
+    func allWindows(first: TerminalWindowController) -> [TerminalWindowController] {
+        [first] + controllers.filter { $0 !== first }
     }
 
     private func windows(first: TerminalWindowController?) -> [TerminalWindowController] {

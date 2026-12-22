@@ -22,6 +22,11 @@ final class SavedQueryStore {
     /// What was found in each place a panel has shown.
     private var listed: [Place: [SavedQuery]] = [:]
 
+    /// Moves a folder to the Trash; tests put it elsewhere.
+    @ObservationIgnored var moveToTrash: (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }
+
     init(files: SavedQueryFiles?) {
         self.files = files
     }
@@ -44,6 +49,15 @@ final class SavedQueryStore {
     private func load(_ place: Place) {
         let found = files?.queries(connection: place.connection, database: place.database) ?? []
         if listed[place] != found { listed[place] = found }
+    }
+
+    /// How many a connection has, in all of its databases.
+    func count(connection: String) -> Int { files?.count(connection: connection) ?? 0 }
+
+    /// Moves all of a connection's queries to the Trash.
+    func trash(connection: String, named name: String) throws {
+        try files?.trash(connection: connection, named: name, with: moveToTrash)
+        listed = listed.filter { $0.key.connection != connection }
     }
 
     func exists(_ query: SavedQuery) -> Bool { files?.exists(query) ?? false }
