@@ -306,6 +306,56 @@ import TerminalEngine
         #expect(terminal.getSelection() == "500")
     }
 
+    /// What a search found is yellow with dark text through more output, and
+    /// goes back to the selection's own colors at the next key or click.
+    @Test func whatASearchFoundIsYellowUntilTheNextKeyOrClick() throws {
+        let engine = engine()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = engine.view
+        let terminal = try #require(engine.view as? TerminalView)
+        let own = [terminal.selectedTextBackgroundColor, terminal.selectedTextForegroundColor]
+        let found: [NSColor] = [.findHighlightColor, .black]
+        func colors() -> [NSColor] { [terminal.selectedTextBackgroundColor, terminal.selectedTextForegroundColor] }
+        #expect(own != found)
+        feed(engine, (0..<900).map { "line \($0) needle" })
+        let line = try #require(engine.lineReader()().first { $0.text == "line 500 needle" })
+
+        #expect(engine.reveal(9..<15, of: line))
+        #expect(colors() == found)
+        // More than the scrollback has room for, so the rows move.
+        feed(engine, (900..<1_300).map { "line \($0) needle" })
+        #expect(colors() == found)
+        #expect(terminal.getSelection() == "needle")
+        _ = engine.scrollToPrompt(forward: false)
+        #expect(colors() == found)
+
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 100, y: 100), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{F700}", charactersIgnoringModifiers: "\u{F700}", isARepeat: false, keyCode: 126))
+        let left = try mouse(.leftMouseDown), right = try mouse(.rightMouseDown), other = try mouse(.otherMouseDown)
+        let ends: [(String, () -> Void)] = [
+            ("key", { terminal.keyDown(with: key) }), ("click", { terminal.mouseDown(with: left) }),
+            ("right click", { terminal.rightMouseDown(with: right) }), ("middle click", { terminal.otherMouseDown(with: other) }),
+            ("select all", { engine.selectAll() }), ("find", { engine.performFind(.showFindInterface) }),
+            ("paste", { engine.paste(text: "x") }),
+        ]
+        for (name, end) in ends {
+            #expect(engine.reveal(9..<15, of: line), "\(name)")
+            #expect(colors() == found, "\(name)")
+            end()
+            #expect(colors() == own, "\(name)")
+        }
+
+        // Gone from the buffer: nothing is marked.
+        #expect(!engine.reveal(0..<4, of: TerminalLine(text: "line 3 needle", row: 3)))
+        #expect(colors() == own)
+    }
+
     /// A pane that comes into view takes another width: its lines wrap anew
     /// and are on other rows.
     @Test func aLineReadIsFoundAgainAfterAResize() throws {
