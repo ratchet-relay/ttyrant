@@ -150,29 +150,26 @@ struct AgentsPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    // The times in state tick; nothing else changes by itself.
-                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(agents) { agent in
-                                AgentRow(
-                                    agent: agent, git: model.store.git[agent.paneID], now: timeline.date,
-                                    isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
-                                    meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
-                                    usageColors: model.usageColors,
-                                    activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
-                                    textFont: model.font,
-                                    select: {
-                                        model.selectedPane = agent.paneID
-                                        model.onSelect(agent.paneID)
-                                    },
-                                    answer: { model.store.answer(approval: $0, allow: $1) },
-                                    markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(agents) { agent in
+                            AgentRow(
+                                agent: agent, git: model.store.git[agent.paneID],
+                                isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
+                                meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
+                                usageColors: model.usageColors,
+                                activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
+                                textFont: model.font,
+                                select: {
+                                    model.selectedPane = agent.paneID
+                                    model.onSelect(agent.paneID)
+                                },
+                                answer: { model.store.answer(approval: $0, allow: $1) },
+                                markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
                         }
-                        .font(font)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 8)
                     }
+                    .font(font)
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 8)
                 }
             }
         }
@@ -258,6 +255,25 @@ enum AgentTime {
         if seconds < 60 { return "\(seconds)s" }
         if seconds < 3600 { return "\(seconds / 60)m" }
         return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
+    }
+}
+
+/// How long something has run, counting up each second until it ends. Only
+/// this ticks: a clock around more draws all of it again every second.
+struct ElapsedTime: View {
+    let since: Date
+    var until: Date?
+
+    var body: some View {
+        if let until {
+            text(at: until)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { text(at: $0.date) }
+        }
+    }
+
+    private func text(at date: Date) -> some View {
+        Text(AgentTime.elapsed(date.timeIntervalSince(since))).monospacedDigit()
     }
 }
 
@@ -400,7 +416,6 @@ struct ClearBadge: View {
 private struct AgentRow: View {
     let agent: Agent
     let git: AgentGit?
-    let now: Date
     /// Whether it runs in the pane that has the keyboard.
     let isCurrent: Bool
     let dueClear: String?
@@ -449,8 +464,7 @@ private struct AgentRow: View {
                 Text(agent.stateLabel)
                     .foregroundStyle(agent.stateTextColor)
                     .help(agent.stateHelp)
-                Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
-                    .monospacedDigit()
+                ElapsedTime(since: agent.since)
                     .foregroundStyle(Color.ink(0.5))
                 let toReview = agent.toReview
                 if showsReviewCount, toReview > 0 {
@@ -547,7 +561,8 @@ extension AgentRow {
                 Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
             }
         case .message(let message):
-            MarkdownView.preview(message, font: textFont, codeFont: .monospacedSystemFont(ofSize: textFont.pointSize - 1, weight: .regular))
+            MarkdownPreview(markdown: message, font: textFont)
+                .equatable()
                 .lineLimit(lines)
                 .truncationMode(.tail)
                 .foregroundStyle(Color.ink(0.6))

@@ -59,29 +59,27 @@ struct AgentDetailView: View {
             if let agent = model.detailed {
                 ScrollViewReader { scroller in
                     ScrollView {
-                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                            AgentDetailBody(
-                                agent: agent, git: model.store.git[agent.paneID],
-                                pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
-                                earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
-                                gitHubNote: model.store.gitHubNote(for: agent),
-                                isCheckingGitHub: model.store.isCheckingGitHub,
-                                checkGitHub: { model.store.checkGitHub() },
-                                dismissGitHubNote: { model.store.dismissGitHubNote() }, now: timeline.date,
-                                dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
-                                meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
-                                refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
-                                answer: { model.store.answer(approval: $0, allow: $1) },
-                                review: { model.onReview(agent.paneID, $0, $1) },
-                                markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
-                                markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
-                                remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
-                                clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font,
-                                found: model.found, foldFound: model.foldFound)
-                                .font(font)
-                                .padding(.horizontal, 14)
-                                .padding(.bottom, 14)
-                        }
+                        AgentDetailBody(
+                            agent: agent, git: model.store.git[agent.paneID],
+                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                            earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
+                            gitHubNote: model.store.gitHubNote(for: agent),
+                            isCheckingGitHub: model.store.isCheckingGitHub,
+                            checkGitHub: { model.store.checkGitHub() },
+                            dismissGitHubNote: { model.store.dismissGitHubNote() },
+                            dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
+                            meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
+                            refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
+                            answer: { model.store.answer(approval: $0, allow: $1) },
+                            review: { model.onReview(agent.paneID, $0, $1) },
+                            markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
+                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
+                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
+                            clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font,
+                            found: model.found, foldFound: model.foldFound)
+                            .font(font)
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 14)
                     }
                     .task(id: model.foundCount) {
                         guard model.found != nil else { return }
@@ -113,7 +111,6 @@ private struct AgentDetailBody: View {
     var isCheckingGitHub = false
     var checkGitHub: () -> Void = {}
     var dismissGitHubNote: () -> Void = {}
-    let now: Date
     let dueClear: String?
     /// How far its context has come toward the `/clear` mark.
     var meter: Double?
@@ -170,8 +167,7 @@ private struct AgentDetailBody: View {
                         HStack {
                             Text(subagent.type ?? "Subagent").foregroundStyle(Color.ink(0.85))
                             Spacer()
-                            Text(AgentTime.elapsed(now.timeIntervalSince(subagent.since)))
-                                .monospacedDigit()
+                            ElapsedTime(since: subagent.since)
                                 .foregroundStyle(Color.ink(0.5))
                         }
                     }
@@ -248,7 +244,7 @@ private struct AgentDetailBody: View {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(
-                                turn: turn, now: now, font: font, review: { review(turn.id, $0) },
+                                turn: turn, font: font, review: { review(turn.id, $0) },
                                 markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
                                 found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
                             // The turn below was asked in a session `/clear` ended.
@@ -277,8 +273,7 @@ private struct AgentDetailBody: View {
                         .foregroundStyle(
                             agent.state == .idle || agent.state == .working ? Color.ink(0.65) : agent.stateColor)
                         .help(agent.stateHelp)
-                    Text(AgentTime.elapsed(now.timeIntervalSince(agent.since)))
-                        .monospacedDigit()
+                    ElapsedTime(since: agent.since)
                         .foregroundStyle(Color.ink(0.5))
                 }
                 .fixedSize()
