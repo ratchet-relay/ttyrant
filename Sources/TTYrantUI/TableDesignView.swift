@@ -293,7 +293,8 @@ private struct SQLPreview: NSViewRepresentable {
 }
 
 /// The server's collations, down to those with what is typed in their name:
-/// there can be hundreds. One not in the list can be typed.
+/// there can be hundreds. One not in the list can be typed. The list opens
+/// only when asked to: an open one holds the main thread until it closes.
 struct CollationPicker: NSViewRepresentable {
     @Binding var name: String
     let names: [String]
@@ -324,7 +325,7 @@ struct CollationPicker: NSViewRepresentable {
     final class Coordinator: NSObject, NSComboBoxDataSource, NSComboBoxDelegate {
         var picker: CollationPicker
         private(set) var shown: [String]
-        /// The list opens for what is typed, not to show everything.
+        /// Something was typed since the list was last picked from or left.
         private var isTyping = false
 
         init(_ picker: CollationPicker) {
@@ -350,7 +351,10 @@ struct CollationPicker: NSViewRepresentable {
         func comboBoxSelectionDidChange(_ notification: Notification) {
             guard let box = notification.object as? NSComboBox, shown.indices.contains(box.indexOfSelectedItem) else { return }
             picker.name = shown[box.indexOfSelectedItem]
+            isTyping = false
         }
+
+        func controlTextDidEndEditing(_ notification: Notification) { isTyping = false }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let box = notification.object as? NSComboBox else { return }
@@ -358,8 +362,6 @@ struct CollationPicker: NSViewRepresentable {
             show(text.isEmpty ? picker.names : picker.names.filter { $0.localizedCaseInsensitiveContains(text) }, in: box)
             picker.name = text
             isTyping = true
-            box.cell?.setAccessibilityExpanded(!shown.isEmpty && !text.isEmpty)
-            isTyping = false
         }
     }
 }

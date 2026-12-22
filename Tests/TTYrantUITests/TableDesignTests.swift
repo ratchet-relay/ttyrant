@@ -536,10 +536,13 @@ private struct ServerDriver: DatabaseDriver {
         box.stringValue = "de"
         list.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: box))
         #expect(list.shown == ["de_DE"] && name == "de")
+        // Opened after typing, it lists what is typed.
+        list.comboBoxWillPopUp(Notification(name: NSComboBox.willPopUpNotification, object: box))
+        #expect(list.shown == ["de_DE"])
         box.delegate = list
         box.selectItem(at: 0)
         #expect(name == "de_DE")
-        // Opened by its arrow, it lists them all.
+        // Opened again after a pick, it lists them all.
         list.comboBoxWillPopUp(Notification(name: NSComboBox.willPopUpNotification, object: box))
         #expect(list.shown.count == 3)
     }
