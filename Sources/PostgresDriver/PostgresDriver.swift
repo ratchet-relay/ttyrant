@@ -301,7 +301,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             order by n.nspname, c.relname, a.attnum
             """
         let (rows, routines) = try await onQueue {
-            (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+            let status = self.transactionStatus
+            // Never again in a transaction the error ended: every statement is refused there.
+            return try Self.readingAgain(if: { self.transactionStatus == status }) {
+                (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+            }
         }
         let kinds = ["r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"]
         var schemas: [CatalogNode] = []

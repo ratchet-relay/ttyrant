@@ -124,6 +124,23 @@ extension PostgresConnection {
 
     // MARK: Asking
 
+    /// What the server says when something it is describing was dropped since
+    /// the read began: "cache lookup failed for type 1234" (an internal
+    /// error) and "invalid internal value for enum: 1234".
+    private static let droppedMeanwhile: Set<String?> = ["XX000", "22P03"]
+
+    /// Reads again, at once, when something was dropped during the read: the
+    /// drop is done by then, so the next read does not see it. An error that
+    /// stays is thrown after the last of `tries`.
+    static func readingAgain<T>(tries: Int = 5, if canRead: () -> Bool = { true }, _ read: () throws -> T) throws -> T {
+        for _ in 1..<tries {
+            do {
+                return try read()
+            } catch let error as DatabaseError where droppedMeanwhile.contains(error.code) && canRead() {}
+        }
+        return try read()
+    }
+
     private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withTaskCancellationHandler {
             try await onQueue(body)
