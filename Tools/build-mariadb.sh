@@ -9,7 +9,10 @@
 #
 # Connector/C is LGPL-2.1-or-later. The exact source archive this builds
 # from is kept as Vendor/mariadb/mariadb-connector-c-<version>-src.tar.gz,
-# and each release offers it next to the disk images.
+# and each release offers it next to the disk images, with the changes made
+# to it: mariadb-connector-c-<version>-ttyrant.patch, which says what each is
+# for. For a newer version, see whether it still needs them, and name the file
+# for that version.
 #
 # usage: Tools/build-mariadb.sh [directory holding already downloaded sources]
 set -eu
@@ -24,6 +27,7 @@ macos=14.0
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/Vendor/mariadb"
 ssl="$root/Vendor/openssl/openssl.xcframework/macos-arm64_x86_64"
+changes="$out/mariadb-connector-c-$connector-ttyrant.patch"
 openssl=$(sed -n 's/^OpenSSL //p' "$root/Vendor/openssl/VERSIONS")
 # Without doubled slashes, so the prefix map below matches the paths the
 # compiler records.
@@ -55,6 +59,10 @@ for arch in arm64 x86_64; do
 
     echo "== MariaDB Connector/C $connector, $arch"
     tar -xzf "$work/$file" -C "$build"
+    patch -d "$build/mariadb-connector-c-$connector-src" -p1 --fuzz=0 --silent <"$changes" || {
+        echo "$changes does not apply" >&2
+        exit 1
+    }
     # Plugins are built in (STATIC) or left out (OFF), never loaded from
     # disk: caching_sha2_password and sha256_password for MySQL 8 and later,
     # client_ed25519 and parsec for MariaDB. Out: dialog (PAM prompts),
@@ -134,7 +142,7 @@ source="$work/arm64/mariadb-connector-c-$connector-src"
 } > "$out/LICENSE-MariaDB-Connector-C.txt"
 cat > "$out/VERSIONS" <<VERSIONS
 Built by Tools/build-mariadb.sh. Do not edit by hand.
-MariaDB Connector/C $connector
+MariaDB Connector/C $connector, changed by mariadb-connector-c-$connector-ttyrant.patch
 linked with OpenSSL $openssl from Vendor/openssl and the system zlib
 macOS $macos and later, arm64 and x86_64
 VERSIONS

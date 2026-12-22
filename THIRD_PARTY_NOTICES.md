@@ -15,8 +15,10 @@ license, and all of them are compatible with the GPL-3.0.
 | [Iconaut](https://github.com/iconaut-design/icons) | 2.8.0 | MIT | `Sources/TTYrantUI/Resources/Icons`, the app's icons | [`Vendor/iconaut/LICENSE`](Vendor/iconaut/LICENSE) |
 
 How SwiftTerm differs from upstream is described in
-[`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). OpenSSL, libpq
-and MariaDB Connector/C are built from unmodified source by
+[`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). OpenSSL and libpq
+are built from unmodified source, and MariaDB Connector/C from source changed by
+[`Vendor/mariadb/mariadb-connector-c-3.4.12-ttyrant.patch`](Vendor/mariadb/mariadb-connector-c-3.4.12-ttyrant.patch),
+which keeps passwords from servers without TLS, by
 `Tools/build-openssl.sh`, `Tools/build-libpq.sh` and `Tools/build-mariadb.sh`;
 their versions are recorded in [`Vendor/openssl/VERSIONS`](Vendor/openssl/VERSIONS),
 [`Vendor/libpq/VERSIONS`](Vendor/libpq/VERSIONS) and
@@ -26,8 +28,8 @@ files of the set, fetched by `Tools/fetch-icons.sh`; their version is recorded i
 
 MariaDB Connector/C is under the GNU Lesser General Public License 2.1 or later.
 The exact source it is built from is kept at
-`Vendor/mariadb/mariadb-connector-c-3.4.12-src.tar.gz`, and every release offers
-that archive for download next to its disk images. TTYrant's own source, which
+`Vendor/mariadb/mariadb-connector-c-3.4.12-src.tar.gz`, beside the patch, and every
+release offers both for download next to its disk images. TTYrant's own source, which
 the library can be relinked with, is this repository.
 
 The app carries these license texts, and its own, in

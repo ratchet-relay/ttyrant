@@ -178,6 +178,44 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// A server that offers no TLS never sees the password itself, and one that
+    /// had to have TLS is refused before anyone signs in. Each time an account
+    /// of its own: a server that remembers one asks for less.
+    @Test(arguments: ["caching_sha2_password", "sha256_password"])
+    func aPasswordIsNeverSentInPlainText(plugin: String) async throws {
+        let server = try #require(TestServer.shared)
+        let serverPort = try #require(UInt16(server.port))
+        let password = "correct-horse-battery"
+        let admin = try await connect()
+        func attempt(_ mode: String?) async throws -> (error: DatabaseError?, user: String, sent: Data) {
+            let user = "plain_" + UUID().uuidString.prefix(8).lowercased()
+            _ = try await admin.run("CREATE USER '\(user)'@'%' IDENTIFIED WITH \(plugin) BY '\(password)'", rowLimit: 1)
+            let proxy = try #require(PlainTextProxy(to: serverPort))
+            let query = mode.map { "?ssl-mode=\($0)" } ?? ""
+            var failure: DatabaseError?
+            do {
+                let url = "mysql://\(user):\(password)@127.0.0.1:\(proxy.port)/\(query)"
+                await (try driver.connect(ConnectionSettings(["url": url]))).close()
+            } catch {
+                failure = error as? DatabaseError
+            }
+            return (failure, user, proxy.sent())
+        }
+        for mode in [nil, "DISABLED"] {
+            let (error, user, sent) = try await attempt(mode)
+            #expect(error == nil, "\(mode ?? "default")")
+            #expect(sent.range(of: Data(user.utf8)) != nil)
+            #expect(sent.range(of: Data(password.utf8)) == nil, "\(mode ?? "default") sent the password")
+        }
+        for mode in ["REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"] {
+            let (error, user, sent) = try await attempt(mode)
+            #expect(error?.kind == .connection, "\(mode)")
+            #expect(sent.range(of: Data(user.utf8)) == nil, "\(mode) signed in")
+            #expect(sent.range(of: Data(password.utf8)) == nil, "\(mode) sent the password")
+        }
+        await admin.close()
+    }
+
     @Test func aPathForAHostIsASocket() async throws {
         let server = try #require(TestServer.shared)
         let connection = try await connect { $0["host"] = server.socket; $0["port"] = nil }
