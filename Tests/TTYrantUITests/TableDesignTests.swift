@@ -21,6 +21,9 @@ private struct ServerDriver: DatabaseDriver {
         ])
         var ran: [String] = []
         var described = 0
+        var catalog: [CatalogNode] = []
+        /// What other tables are made of, by name.
+        var others: [String: TableDescription] = [:]
         var open = 0
         var failure: DatabaseError?
         /// Statements wait until they are canceled.
@@ -31,6 +34,7 @@ private struct ServerDriver: DatabaseDriver {
     let dialect = SQLDialect(keywords: [])
     let connectionFields: [ConnectionField] = []
     let databaseField: String? = "db"
+    var hasSchemas = true
     var isAtomic = true
     var capabilities = DriverCapabilities(canDesignTables: true)
     let state = OSAllocatedUnfairLock(initialState: State())
@@ -61,9 +65,10 @@ private struct ServerDriver: DatabaseDriver {
                 $0.failure = $0.failure ?? DatabaseError(kind: .canceled, message: "stopped")
             }
         }
-        func catalog() async throws -> [CatalogNode] { [] }
+        func catalog() async throws -> [CatalogNode] { state.withLock { $0.catalog } }
         func describe(_ table: CatalogObject) async throws -> TableDescription {
             try state.withLock {
+                if let other = $0.others[table.name] { return other }
                 $0.described += 1
                 guard let table = $0.table else { throw DatabaseError(kind: .query, message: "There is no table.") }
                 return table
@@ -545,6 +550,108 @@ private struct ServerDriver: DatabaseDriver {
         // Opened again after a pick, it lists them all.
         list.comboBoxWillPopUp(Notification(name: NSComboBox.willPopUpNotification, object: box))
         #expect(list.shown.count == 3)
+    }
+
+    // MARK: Foreign keys
+
+    @Test func aForeignKeyIsPickedFromTheCatalog() async throws {
+        let driver = ServerDriver(capabilities: PostgresDriver().capabilities)
+        @Sendable nonisolated func table(_ name: String, _ columns: [String]) -> CatalogNode {
+            CatalogNode(name: name, kind: "table", children: columns.map { CatalogNode(name: $0, kind: "column") })
+        }
+        driver.state.withLock {
+            $0.catalog = [
+                CatalogNode(name: "crm", kind: "schema", children: [table("people", ["id", "name"])]),
+                CatalogNode(
+                    name: "shop", kind: "schema",
+                    children: [
+                        table("customers", ["code", "id"]), table("orders", ["id", "note"]), CatalogNode(name: "v", kind: "view"),
+                    ]),
+            ]
+            $0.others["customers"] = TableDescription(columns: [], primaryKey: .init(name: "k", columns: ["id"]))
+        }
+        kept.append(store(driver))
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: Appearance())
+        let model = pane.model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        defer { window.close() }
+        pane.viewDidAttach()
+        await waitFor { model.phase == .ready }
+        model.page = .foreignKeys
+        await waitFor { !model.referencedTables.isEmpty }
+        #expect(model.referencedTables.map(\.name) == ["people", "customers"])
+        model.addForeignKey()
+        let id = try #require(model.pickedForeignKeys.first)
+
+        var found: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            found = find(pane.view)
+            return found?.delegate is ForeignKeyGrid && found?.numberOfRows == 1
+        }
+        let shown = try #require(found)
+        let grid = try #require(shown.delegate as? ForeignKeyGrid)
+        func cell(_ field: ForeignKeyField) -> ForeignKeyCell? {
+            shown.view(atColumn: ForeignKeyField.allCases.firstIndex(of: field)!, row: 0, makeIfNecessary: true) as? ForeignKeyCell
+        }
+        // The keyboard goes to the new key's name.
+        await waitFor { ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(.name) }
+        (window.firstResponder as? NSTextView)?.insertText("to_customer", replacementRange: NSRange(location: 0, length: 0))
+        #expect(model.design[foreignKey: id]?.name == "to_customer")
+
+        func pick(_ title: String, _ field: ForeignKeyField, in group: String? = nil) throws {
+            var menu = grid.menu(for: field, of: id)
+            if let group { menu = try #require(menu.item(withTitle: group)?.submenu) }
+            try #require(menu.item(withTitle: title) as? ForeignKeyMenuItem).pick()
+        }
+        #expect(grid.menu(for: .referencedColumns, of: id).items.map(\.isEnabled) == [false])
+        try pick("note", .columns)
+        #expect(grid.menu(for: .table, of: id).items.map(\.title) == ["orders", "crm", "customers"])
+        try pick("customers", .table)
+        // It points at the primary key unless told otherwise.
+        await waitFor { model.design[foreignKey: id]?.reference == .table(schema: "shop", name: "customers", columns: ["id"]) }
+        try pick("code", .referencedColumns)
+        #expect(model.preview.note == "The foreign key to_customer has 1 column but points at 2.")
+        try pick("code", .referencedColumns)
+        try pick("SET NULL", .onDelete)
+        #expect(model.preview.note == nil && model.design[foreignKey: id]?.onDelete == "SET NULL")
+        await waitFor { cell(.table)?.button?.title == "customers" && cell(.onDelete)?.button?.title == "SET NULL" }
+        #expect(cell(.columns)?.button?.title == "note" && cell(.referencedColumns)?.button?.title == "id")
+
+        try pick("people", .table, in: "crm")
+        #expect(model.text(in: .table, of: model.design.foreignKeys[0]) == "crm.people")
+        try pick("orders", .table)
+        #expect(model.design[foreignKey: id]?.reference == .itself([]))
+        model.dropForeignKeys()
+        #expect(!model.isEdited && model.pickedForeignKeys.isEmpty)
+    }
+
+    /// MySQL reads a key with its database, and its catalog has none:
+    /// picking the table a key already points at is no edit.
+    @Test func pickingTheSameTableChangesNothing() async throws {
+        let driver = ServerDriver(hasSchemas: false, capabilities: MySQLDriver().capabilities)
+        driver.state.withLock {
+            $0.catalog = [CatalogNode(name: "people", kind: "table"), CatalogNode(name: "orders", kind: "table")]
+            $0.table?.foreignKeys = [
+                .init(name: "k", columns: ["id"], referencedSchema: "app", referencedTable: "people", referencedColumns: ["id"])
+            ]
+        }
+        kept.append(store(driver))
+        let model = TableDesignModel(place: TablePlace(connection: "s", database: "app", table: "orders"), store: kept.last)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        model.page = .foreignKeys
+        await waitFor { model.referencedTables.map(\.name) == ["people"] }
+        #expect(model.text(in: .table, of: model.design.foreignKeys[0]) == "people")
+        let people = try #require(model.choices(in: .table, of: 0).first { $0.title == "people" })
+        #expect(people.isPicked && people.group == nil)
+        people.pick()
+        #expect(!model.isEdited)
     }
 
     // MARK: The split

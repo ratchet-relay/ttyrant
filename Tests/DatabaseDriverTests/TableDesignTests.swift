@@ -141,4 +141,96 @@ import Testing
         #expect(design.rows.isEmpty && design.key.isEmpty)
         #expect(design.addColumn() != id)
     }
+
+    // MARK: Foreign keys
+
+    @Test func aForeignKeyFollowsItsColumns() throws {
+        var design = design
+        #expect(design.foreignKeys.map(\.value.reference) == [.itself([0, 1])])
+        design[2]?.name = "above"
+        design[0]?.name = "number"
+        // Renamed columns alone change no key.
+        #expect(try TableChanges(design.draft()).foreignKeys.changed.isEmpty)
+        design[foreignKey: 0]?.onDelete = "CASCADE"
+        let changed = try #require(try TableChanges(design.draft()).foreignKeys.changed.first)
+        #expect(changed.new.columns == ["above", "line"] && changed.new.referencedColumns == ["number", "line"])
+        #expect(changed.old.columns == changed.new.columns && changed.old.referencedColumns == changed.new.referencedColumns)
+        #expect(changed.new.onDelete == "CASCADE" && changed.new.referencedSchema == nil)
+        design[foreignKey: 0]?.onDelete = "NO ACTION"
+        design[2]?.name = "parent"
+        design[0]?.name = "id"
+        #expect(!design.isEdited)
+    }
+
+    @Test func foreignKeysAreAddedDroppedAndKept() throws {
+        var design = design
+        let id = design.addForeignKey(
+            .init(name: "to_notes", columns: [3], reference: .table(schema: "other", name: "notes", columns: ["body"]), onUpdate: "CASCADE"))
+        design.dropForeignKey(0)
+        #expect(design.isEdited)
+        let changes = try TableChanges(design.draft()).foreignKeys
+        #expect(changes.dropped.map(\.name) == ["to_self"] && changes.changed.isEmpty)
+        #expect(
+            changes.added == [
+                .init(
+                    name: "to_notes", columns: ["note"], referencedSchema: "other", referencedTable: "notes",
+                    referencedColumns: ["body"], onUpdate: "CASCADE")
+            ])
+        design.keepForeignKey(0)
+        design.dropForeignKey(id)
+        #expect(!design.isEdited && design.foreignKeys.count == 1)
+    }
+
+    @Test func aForeignKeyMovedOffADroppedColumnStays() throws {
+        var design = design
+        design.drop(2)
+        #expect(design.isGone(design.foreignKeys[0]) && design.warnings.contains { $0.contains("foreign key to_self") })
+        #expect(try design.draft().foreignKeys.isEmpty)
+        design[foreignKey: 0]?.columns = [3, 1]
+        #expect(!design.isGone(design.foreignKeys[0]) && !design.warnings.contains { $0.contains("foreign key") })
+        #expect(try design.draft().foreignKeys.map(\.value.columns) == [["note", "line"]])
+        // The user's own drop is no surprise to warn of, and outlasts the column's.
+        design.dropForeignKey(0)
+        design.keep(2)
+        #expect(design.isGone(design.foreignKeys[0]) && design.warnings.isEmpty)
+    }
+
+    @Test func aHalfMadeForeignKeySaysWhatIsMissing() {
+        var design = design
+        let id = design.addForeignKey()
+        #expect(design.problem == "The new foreign key needs a column.")
+        design[foreignKey: id]?.name = "k"
+        design[foreignKey: id]?.columns = [2, 3]
+        #expect(design.problem == "The foreign key k needs a table to point at.")
+        design[foreignKey: id]?.reference = .table(schema: nil, name: "t", columns: [])
+        #expect(design.problem == "The foreign key k needs a column to point at.")
+        design[foreignKey: id]?.reference = .table(schema: nil, name: "t", columns: ["a"])
+        #expect(design.problem == "The foreign key k has 2 columns but points at 1.")
+        design[foreignKey: id]?.columns = [3]
+        #expect(design.problem == nil)
+        design[foreignKey: id]?.name = "to_self"
+        #expect(design.problem == "Two foreign keys are called to_self.")
+        design[foreignKey: id]?.name = ""
+        #expect(design.problem == nil)
+        design.drop(3)
+        #expect(design.problem == "The new foreign key uses the column note, which is dropped.")
+        design.keep(3)
+        design[foreignKey: 0]?.name = " "
+        #expect(design.problem == "A foreign key has no name.")
+    }
+
+    @Test func aNewTableCanPointAtItself() throws {
+        var design = TableDesign(creating: CatalogObject(kind: .table, schema: "shop", name: ""))
+        let (id, parent) = (design.addColumn(.init(name: "id", type: "int")), design.addColumn(.init(name: "up", type: "int")))
+        let extra = design.addColumn(.init(name: "x", type: "int"))
+        design.setInKey(id, true)
+        design.addForeignKey(.init(columns: [parent, extra], reference: .itself([id])))
+        // Named after the key was made; and a new column taken out leaves the key.
+        design.table.name = "tree"
+        design.drop(extra)
+        #expect(
+            try design.draft().foreignKeys.map(\.value) == [
+                .init(name: "", columns: ["up"], referencedSchema: "shop", referencedTable: "tree", referencedColumns: ["id"])
+            ])
+    }
 }

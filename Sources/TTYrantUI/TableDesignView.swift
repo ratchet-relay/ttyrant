@@ -38,18 +38,18 @@ struct TableDesignView: View {
             ToolButton(icon: .save, help: "Show the SQL, then run it (⌘S)") { model.review() }
                 .disabled(!model.canReview)
             Divider().frame(height: 18).padding(.horizontal, 4)
-            ToolButton(icon: .addCircle, help: "Add a column", color: .green) { model.addColumn() }
-                .disabled(model.phase != .ready || model.isHalfApplied)
-            ToolButton(
-                icon: model.keepsSelection ? .undo : .subtractCircle,
-                help: model.keepsSelection ? "Keep the selected columns" : "Drop the selected columns",
-                color: model.keepsSelection ? nil : .red
-            ) { model.dropSelection() }
-                .disabled(!model.canEditSelection)
-            ToolButton(icon: .key, help: "Put the selected columns in the primary key, or take them out", color: .orange) {
-                model.keySelection()
+            Picker("Show", selection: $model.page) {
+                ForEach(TableDesignModel.Page.allCases, id: \.self) { Text($0.rawValue) }
             }
-            .disabled(!model.canKeySelection)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .disabled(model.phase != .ready)
+            Divider().frame(height: 18).padding(.horizontal, 4)
+            switch model.page {
+            case .columns: columnTools
+            case .foreignKeys: foreignKeyTools
+            }
             Divider().frame(height: 18).padding(.horizontal, 4)
             if model.isNew, model.phase == .ready {
                 TextField("Table name", text: Binding(
@@ -70,6 +70,32 @@ struct TableDesignView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var columnTools: some View {
+        ToolButton(icon: .addCircle, help: "Add a column", color: .green) { model.addColumn() }
+            .disabled(model.phase != .ready || model.isHalfApplied)
+        ToolButton(
+            icon: model.keepsSelection ? .undo : .subtractCircle,
+            help: model.keepsSelection ? "Keep the selected columns" : "Drop the selected columns",
+            color: model.keepsSelection ? nil : .red
+        ) { model.dropSelection() }
+            .disabled(!model.canEditSelection)
+        ToolButton(icon: .key, help: "Put the selected columns in the primary key, or take them out", color: .orange) {
+            model.keySelection()
+        }
+        .disabled(!model.canKeySelection)
+    }
+
+    @ViewBuilder private var foreignKeyTools: some View {
+        ToolButton(icon: .addCircle, help: "Add a foreign key", color: .green) { model.addForeignKey() }
+            .disabled(model.phase != .ready || model.isHalfApplied)
+        ToolButton(
+            icon: model.keepsForeignKeys ? .undo : .subtractCircle,
+            help: model.keepsForeignKeys ? "Keep the selected foreign keys" : "Drop the selected foreign keys",
+            color: model.keepsForeignKeys ? nil : .red
+        ) { model.dropForeignKeys() }
+            .disabled(!model.canEditForeignKeys)
     }
 
     @ViewBuilder private var notice: some View {
@@ -165,6 +191,16 @@ private struct DesignFields: View {
     @Bindable var model: TableDesignModel
 
     var body: some View {
+        switch model.page {
+        case .columns: columns
+        case .foreignKeys:
+            ForeignKeyGridView(
+                model: model, design: model.design, selection: model.pickedForeignKeys, keyToEdit: model.foreignKeyToEdit,
+                isLocked: model.isHalfApplied, font: model.font, text: model.text, background: model.background)
+        }
+    }
+
+    private var columns: some View {
         VStack(spacing: 0) {
             TableDesignGridView(
                 model: model, design: model.design, selection: model.selection, rowToEdit: model.rowToEdit,

@@ -314,13 +314,16 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var typesWithLength: [Set<String>]
     /// Those that can have a number of decimals too.
     public var typesWithDecimals: Set<String>
+    /// What a foreign key can do when the row it points at goes or changes.
+    public var foreignKeyActions: [String]
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
         canDesignTables: Bool = false, identityTypes: Set<String> = [], autoIncrementTypes: Set<String> = [],
         onUpdateTypes: Set<String> = [], collatedTypes: Set<String> = [], columnTypes: [String] = [],
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
-        typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = []
+        typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
+        foreignKeyActions: [String] = []
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -337,6 +340,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.typeAliases = typeAliases
         self.typesWithLength = typesWithLength
         self.typesWithDecimals = typesWithDecimals
+        self.foreignKeyActions = foreignKeyActions
     }
 }
 

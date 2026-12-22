@@ -85,7 +85,9 @@ public struct MySQLDriver: DatabaseDriver {
                 ["char", "varchar"], ["binary", "varbinary"], ["bit"], ["decimal"], ["float", "double"],
                 ["datetime", "timestamp", "time"], ["tinyint"],
             ],
-            typesWithDecimals: ["decimal", "float", "double"])
+            typesWithDecimals: ["decimal", "float", "double"],
+            // InnoDB refuses SET DEFAULT.
+            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
