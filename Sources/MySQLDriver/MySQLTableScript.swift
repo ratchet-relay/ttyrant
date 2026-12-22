@@ -211,7 +211,13 @@ private struct MySQLTableWriter {
         if index.method == "hash" { line += "USING HASH " }
         line += "(\(parts.joined(separator: ", ")))"
         if let comment = index.comment { line += " COMMENT \(MySQLConnection.string(comment))" }
-        if let attributes = index.attributes { line += " \(attributes)" }
+        if var attributes = index.attributes {
+            // Only a full-text index has a parser, and one may have been that before.
+            if index.method != "fulltext" {
+                attributes = attributes.replacingOccurrences(of: " ?WITH PARSER `[^`]+`", with: "", options: .regularExpression)
+            }
+            if !attributes.isEmpty { line += " \(attributes)" }
+        }
         return line
     }
 

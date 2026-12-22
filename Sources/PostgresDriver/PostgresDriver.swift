@@ -79,7 +79,8 @@ public struct PostgresDriver: DatabaseDriver {
             ],
             typesWithLength: [["character", "bpchar"], ["bit"], ["numeric"], ["timestamp", "time", "interval"]],
             typesWithDecimals: ["numeric"],
-            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"])
+            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
+            indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

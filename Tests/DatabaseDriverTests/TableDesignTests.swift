@@ -318,4 +318,107 @@ import Testing
         #expect(draft.uniqueConstraints.map(\.value) == [.init(name: "", columns: ["a"])])
         #expect(draft.checks.map(\.value) == [.init(name: "c", expression: "a > 0")])
     }
+
+    // MARK: Indexes
+
+    @Test func indexesAreChangedAndRenamed() throws {
+        var design = design
+        // Those of the keys are not listed.
+        #expect(design.indexes.map(\.value.name) == ["by_note", "lower_note"])
+        design[3]?.name = "text"
+        #expect(try TableChanges(design.draft()).indexes.changed.isEmpty)
+        design[index: 0] = .init(
+            name: "By Text", parts: [.init(.column(3), isDescending: true), .init(.column(1))], isUnique: true)
+        design[index: 1]?.method = "hash"
+        let changes = try TableChanges(design.draft())
+        #expect(changes.indexes.changed.map(\.old.name) == ["by_note", "lower_note"])
+        #expect(
+            changes.indexes.changed.map(\.new) == [
+                .init(
+                    name: "By Text", parts: [.init(.column("text"), isDescending: true), .init(.column("line"))],
+                    isUnique: true, method: "btree"),
+                .init(name: "lower_note", parts: [.init(.expression("lower(note)"))], method: "hash"),
+            ])
+        #expect(changes.indexes.dropped.isEmpty && changes.indexes.added.isEmpty)
+    }
+
+    @Test func indexesAreAddedDroppedAndKept() throws {
+        var design = design
+        let id = design.addIndex(.init(parts: [.init(.column(2))], method: "gin"))
+        design.dropIndex(0)
+        let changes = try TableChanges(design.draft())
+        #expect(changes.indexes.dropped.map(\.name) == ["by_note"])
+        #expect(changes.indexes.added == [.init(name: "", parts: [.init(.column("parent"))], method: "gin")])
+        design.dropIndex(id)
+        design.keepIndex(0)
+        #expect(!design.isEdited && design.indexes.count == 2)
+    }
+
+    @Test func anIndexMovedOffADroppedColumnStays() throws {
+        var design = design
+        design.drop(3)
+        #expect(design.isGone(design.indexes[0]) && !design.isGone(design.indexes[1]))
+        design[index: 0]?.parts = [.init(.column(2))]
+        #expect(!design.isGone(design.indexes[0]))
+        #expect(try design.draft().indexes.first { $0.original?.name == "by_note" }?.value.parts == [.init(.column("parent"))])
+        #expect(!design.warnings.contains { $0.contains("by_note") })
+        // The user's own drop is not warned of.
+        #expect(design.warnings.contains { $0.contains("lower_note") })
+        design.dropIndex(1)
+        #expect(!design.warnings.contains { $0.contains("lower_note") })
+    }
+
+    @Test func whatAnIndexKeepsFollowsItsColumns() throws {
+        var description = description
+        description.indexes.append(
+            .init(
+                name: "some", parts: [.init(.column("id"))], includedColumns: ["note"], method: "btree", predicate: "line > 0",
+                comment: "a comment"))
+        description.indexes.append(
+            .init(name: "apart", parts: [.init(.column("line"))], method: "gist", constraint: "apart"))
+        var design = TableDesign(editing: table, description)
+        design[3]?.name = "text"
+        design[index: 2]?.isUnique = true
+        // One of another constraint can only be dropped.
+        design[index: 3]?.method = "btree"
+        let changes = try TableChanges(design.draft())
+        #expect(
+            changes.indexes.changed.map(\.new) == [
+                .init(
+                    name: "some", parts: [.init(.column("id"))], includedColumns: ["text"], isUnique: true, method: "btree",
+                    predicate: "line > 0", comment: "a comment")
+            ])
+        design.dropIndex(3)
+        #expect(try TableChanges(design.draft()).indexes.dropped.map(\.name) == ["apart"])
+        design.drop(3)
+        #expect(design.isGone(design.indexes[2]))
+    }
+
+    @Test func aHalfMadeIndexSaysWhatIsMissing() {
+        var design = design
+        let id = design.addIndex()
+        #expect(design.problem == "The new index needs a column.")
+        design[index: id]?.parts = [.init(.column(2))]
+        #expect(design.problem == nil)
+        design[index: id]?.name = "by_note"
+        #expect(design.problem == "Two indexes are called by_note.")
+        design[index: id]?.name = "one_note"
+        #expect(design.problem == "An index and a unique constraint are both called one_note.")
+        design.dropConstraint(0)
+        #expect(design.problem == nil)
+        design[index: id]?.name = " "
+        design.drop(2)
+        #expect(design.problem == "The new index uses the column parent, which is dropped.")
+        design.keep(2)
+        design[index: 0]?.name = ""
+        #expect(design.problem == "An index has no name.")
+    }
+
+    @Test func aNewTableHasItsIndexes() throws {
+        var design = TableDesign(creating: CatalogObject(kind: .table, schema: nil, name: "t"))
+        let (a, b) = (design.addColumn(.init(name: "a", type: "int")), design.addColumn(.init(name: "b", type: "int")))
+        design.addIndex(.init(name: "i", parts: [.init(.column(b)), .init(.column(a))]))
+        design.drop(b)
+        #expect(try design.draft().indexes.map(\.value) == [.init(name: "i", parts: [.init(.column("a"))], method: "btree")])
+    }
 }

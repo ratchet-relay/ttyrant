@@ -32,8 +32,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries
   saved per database as plain `.sql` files, SQL highlighting, a result grid, and
-  export to CSV or JSON. Create and change tables, with their foreign keys and
-  their unique and check constraints, in a designer tab that shows its SQL
+  export to CSV or JSON. Create and change tables, with their indexes, foreign
+  keys and unique and check constraints, in a designer tab that shows its SQL
   before it runs. MySQL tabs reach MariaDB servers too. A connection can go
   through an SSH tunnel, opened with your own `ssh` and its config.
 - **Plain-text config.** Settings, keybindings and themes live in

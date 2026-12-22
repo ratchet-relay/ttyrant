@@ -87,7 +87,9 @@ public struct MySQLDriver: DatabaseDriver {
             ],
             typesWithDecimals: ["decimal", "float", "double"],
             // InnoDB refuses SET DEFAULT.
-            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"])
+            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"],
+            // InnoDB makes a hash index a btree one, and says nothing.
+            indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true)
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
