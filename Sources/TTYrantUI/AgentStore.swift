@@ -172,6 +172,7 @@ final class AgentStore {
         // and then during one.
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
+        loadSubagent(event)
         loadGit(pane: event.paneID, now: ends, at: date)
         loadPulls(pane: event.paneID, now: ends || !event.pullRequestURLs.isEmpty, at: date)
         snapshot(after: event, at: date)
@@ -434,6 +435,31 @@ final class AgentStore {
             let usage = TranscriptUsage(path: transcript)
             await self?.loadedUsage(pane, transcript, usage, reader)
         }
+    }
+
+    /// The subagents whose files are being read.
+    @ObservationIgnored private var subagentsLoading: Set<String> = []
+
+    /// Reads what Claude's file on a subagent says of it. The file is not
+    /// there yet when the subagent starts, so it is looked for as the
+    /// subagent works and as it stops, until it has been read.
+    private func loadSubagent(_ event: AgentEvent) {
+        let pane = event.paneID
+        guard event.name != "SubagentStart", let id = event.subagentID, let transcript = event.transcriptPath,
+            let known = roster[pane]?.turns.last(where: { $0.subagents.contains { $0.id == id } })?
+                .subagents.first(where: { $0.id == id }),
+            known.description == nil, known.model == nil, subagentsLoading.insert(id).inserted
+        else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let file = SubagentFile(subagent: id, transcript: transcript)
+            await self?.loadedSubagent(file, id: id, pane: pane)
+        }
+    }
+
+    private func loadedSubagent(_ file: SubagentFile?, id: String, pane: String) {
+        subagentsLoading.remove(id)
+        guard let file else { return }
+        change { $0.note(file, subagent: id, paneID: pane) }
     }
 
     private func loadedUsage(_ pane: String, _ transcript: String, _ usage: TranscriptUsage?, _ reader: ContextReader) {

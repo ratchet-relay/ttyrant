@@ -57,6 +57,34 @@ import TTYrantKit
         #expect(AgentStore.archives(of: agent).first { $0.sessionID == "s0" }?.pullRequests == ["https://github.com/o/r/pull/7"])
     }
 
+    /// The file is not there when the subagent starts, only once it works.
+    @Test func aSubagentsFileIsReadOnceItIsThere() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appendingPathComponent("s/subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let store = AgentStore()
+        func apply(_ name: String) {
+            var event = event(name, pane: "p")
+            event.subagentID = name == "UserPromptSubmit" ? nil : "a"
+            event.subagentType = "Plan"
+            event.transcriptPath = dir.appendingPathComponent("s.jsonl").path
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart")
+        try Data(#"{"description":"Plan it","model":"claude-haiku-5-5"}"#.utf8)
+            .write(to: folder.appendingPathComponent("agent-a.meta.json"))
+        apply("SubagentStop")
+        for _ in 0..<200 where store.roster["p"]?.turns.first?.subagents.first?.model == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let subagent = try #require(store.roster["p"]?.turns.first?.subagents.first)
+        #expect(subagent.description == "Plan it")
+        #expect(subagent.model == "Haiku 5.5")
+        #expect(!subagent.isRunning)
+    }
+
     @Test func anAgentCallsForTheUserUnlessTheyAreLooking() {
         let store = AgentStore()
         var called: [String] = []

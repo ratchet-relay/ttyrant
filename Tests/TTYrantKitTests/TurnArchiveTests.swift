@@ -53,7 +53,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 4)
+        #expect(raw?["version"] as? Int == 5)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -117,7 +117,7 @@ import Testing
     @Test func aVersion1FileIsUpgraded() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(TurnArchive.format.currentVersion == 4)
+        #expect(TurnArchive.format.currentVersion == 5)
         let url = dir.appendingPathComponent("s1.json")
         try Data(Self.version1.utf8).write(to: url)
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
@@ -128,8 +128,35 @@ import Testing
         #expect(saved.turns[0].parts.first?.reverted == nil)
         #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["version"] as? Int == 4)
+        #expect(object["version"] as? Int == 5)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
+    }
+
+    /// Version 4, in the shape builds before subagents were kept wrote it:
+    /// frozen, never to be edited.
+    static let version4 = #"""
+        {"name":"Build","sessionID":"s1","transcriptPath":"/t.jsonl","turns":[{"end":"finished",\
+        "ended":"1970-01-01T00:01:50Z","id":1,"looked":true,"prompt":"one","reviewed":false,"sessionID":"s1",\
+        "snapshots":[],"started":"1970-01-01T00:01:40Z","toolCount":2,"tools":[\
+        {"date":"1970-01-01T00:01:41Z","detail":"make","failed":true,"id":1,"isSubagent":false,"name":"Bash"},\
+        {"date":"1970-01-01T00:01:42Z","detail":"x","failed":false,"id":2,"isSubagent":true,"name":"Grep"}],\
+        "touched":[],"worktrees":[]}],"version":4}
+        """#.replacingOccurrences(of: "\\\n", with: "")
+
+    @Test func aVersion4FileIsUpgradedWithNoSubagents() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version4.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        let turn = try #require(saved.turns.first)
+        #expect(turn.subagents.isEmpty)
+        #expect(turn.promptID == nil)
+        #expect(turn.tools.map(\.isSubagent) == [false, true])
+        #expect(turn.tools.map(\.subagentID) == [nil, nil])
+        #expect(turn.tools.map(\.failed) == [true, false])
+        #expect(saved.name == "Build")
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 4)) == Data(Self.version4.utf8))
     }
 
     @Test func aFileANewerBuildWroteIsLeftAlone() throws {

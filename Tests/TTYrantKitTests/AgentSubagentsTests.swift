@@ -1,0 +1,164 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+/// The events are as Claude Code 2.1.356 sends them, cut to what is read.
+@Suite struct AgentSubagentsTests {
+    private let start = Date(timeIntervalSince1970: 1000)
+
+    private func apply(_ json: String, to roster: inout AgentRoster, at seconds: TimeInterval) throws {
+        let event = try #require(AgentEvent(paneID: "p", payload: Data(json.utf8)))
+        roster.apply(event, at: start + seconds)
+    }
+
+    @Test func aTurnKeepsItsSubagentsEachWithItsCalls() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"go","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","agent_type":"Explore","prompt_id":"1"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"b","agent_type":"Plan","prompt_id":"1"}"#, to: &roster, at: 2)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Bash","tool_input":{"command":"one"}}"#, to: &roster, at: 3)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"b","tool_name":"Bash","tool_input":{"command":"two"}}"#, to: &roster, at: 4)
+        // The failure is a's, though b made the latest call of that tool.
+        try apply(#"{"hook_event_name":"PostToolUseFailure","agent_id":"a","tool_name":"Bash"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","background_tasks":[]}"#, to: &roster, at: 6)
+
+        let agent = try #require(roster["p"])
+        // Only what still runs is listed as running.
+        #expect(agent.subagents.map(\.id) == ["b"])
+        #expect(agent.state == .working)
+        let turn = try #require(agent.turns.first)
+        #expect(turn.subagents.map(\.type) == ["Explore", "Plan"])
+        #expect(turn.subagents.map(\.started) == [start + 1, start + 2])
+        #expect(turn.subagents.map(\.ended) == [start + 6, nil])
+        #expect(turn.subagents.map { $0.tools.map(\.line) } == [["Bash: one"], ["Bash: two"]])
+        #expect(turn.subagents.map { $0.tools.map(\.failed) } == [[true], [false]])
+        #expect(turn.tools.map(\.subagentID) == ["a", "b"])
+        #expect(turn.tools.map(\.failed) == [true, false])
+    }
+
+    /// One in the background goes on after its turn, and a workflow starts
+    /// its later agents then: both are the turn's whose prompt they name.
+    @Test func aSubagentThatOutlastsItsTurnStaysWithIt() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"Stop"}"#, to: &roster, at: 2)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read","prompt_id":"1"}"#, to: &roster, at: 3)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"b","prompt_id":"1"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &roster, at: 6)
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: 7)
+        let turns = try #require(roster["p"]).turns
+        #expect(turns.map { $0.subagents.map(\.id) } == [["a", "b"], []])
+        #expect(turns[0].subagents[0].tools.map(\.name) == ["Read", "Grep"])
+        #expect(turns[0].subagents[0].ended == start + 7)
+
+        // Its turn removed, a new one goes to no other.
+        roster.remove(turn: turns[0].id, paneID: "p")
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"c","prompt_id":"1"}"#, to: &roster, at: 8)
+        #expect(roster["p"]?.turns.map(\.subagents.count) == [0])
+        #expect(roster["p"]?.subagents.map(\.id) == ["b", "c"])
+    }
+
+    @Test func oneSentMoreWorkRunsAgain() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        for second in [1.0, 3.0] {
+            try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: second)
+            #expect(roster["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+            try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: second + 1)
+        }
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"2"}"#, to: &roster, at: 6)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read"}"#, to: &roster, at: 7)
+        let turns = try #require(roster["p"]).turns
+        #expect(turns.map { $0.subagents.map(\.ended) } == [[start + 4], [nil]])
+        #expect(turns.map { $0.subagents.map(\.toolCount) } == [[0], [1]])
+    }
+
+    /// Claude's own helpers stop without having started.
+    @Test func aStopWithNoStartLeavesNothing() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"x","agent_type":"","prompt_id":"1"}"#, to: &roster, at: 1)
+        #expect(roster["p"]?.turns.first?.subagents.isEmpty == true)
+    }
+
+    @Test func aNewSessionEndsThemAndACompactionDoesNot() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"SessionStart","source":"compact"}"#, to: &roster, at: 2)
+        #expect(roster["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+        try apply(#"{"hook_event_name":"SessionStart","source":"clear"}"#, to: &roster, at: 3)
+        #expect(roster["p"]?.turns[0].subagents.map(\.ended) == [start + 3])
+    }
+
+    @Test func onlyTheLatestCallsAreKeptAndAllAreCounted() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a"}"#, to: &roster, at: 1)
+        for _ in 0..<(Agent.Subagent.toolHistory + 5) {
+            try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read"}"#, to: &roster, at: 2)
+        }
+        let subagent = try #require(roster["p"]?.turns.first?.subagents.first)
+        #expect(subagent.tools.count == Agent.Subagent.toolHistory)
+        #expect(subagent.toolCount == Agent.Subagent.toolHistory + 5)
+    }
+
+    @Test func savedTurnsKeepTheirSubagentsAndOneSavedRunningIsOver() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-subagents-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","session_id":"s","prompt_id":"1"}"#, to: &roster, at: 0)
+        for id in ["a", "b"] {
+            try apply(#"{"hook_event_name":"SubagentStart","agent_id":"\#(id)","agent_type":"Plan"}"#, to: &roster, at: 1)
+        }
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read"}"#, to: &roster, at: 5)
+        let turns = try #require(roster["p"]).turns
+        try TurnArchive(sessionID: "s", transcriptPath: nil, turns: turns).save(in: dir)
+        let saved = try #require(TurnArchive.load(sessionID: "s", from: dir))
+        #expect(saved.turns == turns)
+
+        var later = AgentRoster()
+        try apply(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s"}"#, to: &later, at: 90)
+        later.restore(saved, paneID: "p")
+        #expect(later["p"]?.turns[0].subagents.map(\.ended) == [start + 5, start + 1])
+        #expect(later["p"]?.subagents.isEmpty == true)
+    }
+
+    @Test func itsFileGivesItsDescriptionAndModel() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-subagents-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let run = dir.appendingPathComponent("s/subagents/workflows/wf_1")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        try Data(#"{"agentType":"Plan","description":"Plan it","model":"claude-haiku-5-5","finished":true}"#.utf8)
+            .write(to: dir.appendingPathComponent("s/subagents/agent-a.meta.json"))
+        try Data(#"{"agentType":"workflow-subagent","description":"Verify","model":"inherit"}"#.utf8)
+            .write(to: run.appendingPathComponent("agent-b.meta.json"))
+        let transcript = dir.appendingPathComponent("s.jsonl").path
+        let plan = try #require(SubagentFile(subagent: "a", transcript: transcript))
+        let verify = try #require(SubagentFile(subagent: "b", transcript: transcript))
+        #expect(plan.description == "Plan it")
+        #expect(plan.model == "Haiku 5.5")
+        #expect(verify.inheritsModel)
+        #expect(SubagentFile(subagent: "c", transcript: transcript) == nil)
+        #expect(SubagentFile(subagent: "../agent-a", transcript: transcript) == nil)
+        #expect(SubagentFile(data: Data("no".utf8)) == nil)
+
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","model":"claude-opus-5-5"}"#, to: &roster, at: 0)
+        for id in ["a", "b"] {
+            try apply(#"{"hook_event_name":"SubagentStart","agent_id":"\#(id)","agent_type":"Plan"}"#, to: &roster, at: 1)
+        }
+        // Without its file, its type alone.
+        #expect(roster["p"]?.subagents.map(\.title) == ["Plan", "Plan"])
+        #expect(roster["p"]?.subagents.map(\.subtitle) == [nil, nil])
+        roster.note(plan, subagent: "a", paneID: "p")
+        roster.note(verify, subagent: "b", paneID: "p")
+        let agent = try #require(roster["p"])
+        #expect(agent.subagents.map(\.title) == ["Plan it", "Verify"])
+        #expect(agent.subagents.map(\.subtitle) == ["Plan · Haiku 5.5", "Plan · Opus 5.5"])
+        #expect(agent.turns[0].subagents.map(\.model) == ["Haiku 5.5", "Opus 5.5"])
+    }
+}

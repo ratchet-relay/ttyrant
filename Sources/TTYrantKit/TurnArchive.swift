@@ -48,6 +48,12 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // 3 to 4: the file may hold `name`, `branches`, `pullRequestTitles` and
             // `openedPullRequests`. Nothing else changes.
             { _ in },
+            // 4 to 5: a turn has `subagents`, none known in those saved before, and may hold `promptID`; a tool call
+            // may hold `subagentID`.
+            { body in
+                guard let turns = body["turns"] as? [[String: Any]] else { return }
+                body["turns"] = turns.map { $0.merging(["subagents": [Any]()]) { saved, _ in saved } }
+            },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.
