@@ -679,7 +679,7 @@ final class AgentStore {
     private func restore(session: String, pane: String) {
         guard let archive else { return }
         Self.archiveQueue.async { [weak self] in
-            guard let saved = TurnArchive.load(sessionID: session, from: archive), !saved.turns.isEmpty else { return }
+            guard let saved = TurnArchive.load(sessionID: session, from: archive) else { return }
             Task { @MainActor in self?.restored(saved, pane: pane) }
         }
     }
@@ -712,13 +712,15 @@ final class AgentStore {
         saving?.cancel()
         saving = nil
         guard let archive else { return }
-        let archives = unsaved.compactMap { roster[$0] }.flatMap(Self.archives)
+        let agents = unsaved.compactMap { roster[$0] }
+        let archives = agents.flatMap(Self.archives)
         unsaved = []
-        guard !archives.isEmpty else { return }
+        guard !agents.isEmpty else { return }
         let write: @Sendable () -> Void = {
             for saved in archives {
                 do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
             }
+            for agent in agents { Self.saveTurnless(of: agent, in: archive) }
         }
         if synchronously { Self.archiveQueue.sync(execute: write) } else { Self.archiveQueue.async(execute: write) }
     }
@@ -736,7 +738,23 @@ final class AgentStore {
         }
     }
 
-    /// A session with saved turns that Claude can still resume.
+    /// Saves what is known of an agent's sessions that have no turns, as
+    /// when the user removed them. Added to what is in the file, never in
+    /// place of it: a session just resumed may not have its turns back yet.
+    private nonisolated static func saveTurnless(of agent: Agent, in archive: URL) {
+        let withTurns = Set(agent.turns.compactMap(\.sessionID))
+        for session in Set(agent.sessionPullRequests.keys).union(agent.sessionDetails.keys).subtracting(withTurns) {
+            let was = TurnArchive.load(sessionID: session, from: archive)
+            var saved = was ?? TurnArchive(sessionID: session, transcriptPath: nil, turns: [])
+            saved.merge(
+                details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
+                transcriptPath: agent.transcripts[session])
+            guard saved != was else { continue }
+            do { try saved.save(in: archive) } catch { NSLog("Could not save the session \(session): \(error)") }
+        }
+    }
+
+    /// A saved session that Claude can still resume.
     struct PastSession: Sendable {
         var id: String
         var transcript: String
@@ -781,8 +799,10 @@ final class AgentStore {
         let name = saved.name ?? name ?? TranscriptUsage(path: transcript)?.sessionName ?? ""
         saved.name = name.isEmpty ? nil : name
         let last = saved.turns.last
+        // With its turns removed, the transcript says when it was last at work.
+        let written = last == nil ? try? FileManager.default.attributesOfItem(atPath: transcript)[.modificationDate] as? Date : nil
         return PastSession(
-            id: saved.sessionID, transcript: transcript, name: name, ended: last?.ended ?? last?.started,
+            id: saved.sessionID, transcript: transcript, name: name, ended: last?.ended ?? last?.started ?? written,
             record: SessionRecord(saved))
     }
 
@@ -859,9 +879,8 @@ final class AgentStore {
     }
 
     /// Notes turns the user removed, and takes them out of their sessions'
-    /// files. The save that follows rewrites a session without them, but
-    /// none follows for a session left with no turns: its file, and the
-    /// pull requests kept in it, go here.
+    /// files. A session left with none keeps its name, branches and pull
+    /// requests, so it can still be found and resumed.
     private func forgetSaved(_ removed: [(paneID: String, turn: Agent.Turn)]) {
         for (pane, turn) in removed {
             removedTurns.insert(RemovedTurn(pane: pane, session: turn.sessionID, started: turn.started))

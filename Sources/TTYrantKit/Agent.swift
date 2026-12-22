@@ -334,9 +334,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
     /// Each session's details, by session id, kept as its pull requests are.
     public internal(set) var sessionDetails: [String: SessionDetails] = [:]
-    /// Every session it has something of: its own, and those before a `/clear`.
+    /// The sessions its pane still shows: its own, and those before a
+    /// `/clear` with turns left.
     public var heldSessions: Set<String> {
-        Set(turns.compactMap(\.sessionID)).union(sessionPullRequests.keys).union([sessionID].compactMap { $0 })
+        Set(turns.compactMap(\.sessionID)).union([sessionID].compactMap { $0 })
     }
 
     /// One prompt and the work Claude did for it.

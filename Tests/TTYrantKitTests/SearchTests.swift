@@ -93,9 +93,14 @@ import Testing
         let agent = try #require(roster["p"])
         #expect(agent.sessionDetails["s0"]?.name == "Zero")
         #expect(agent.sessionDetails["s1"] == nil)
-        #expect(agent.heldSessions == ["s0", "s1"])
-        // Still found in the pane that holds it.
-        #expect(SessionRecord(agent).matchNames(SearchQuery("166"))?.detail == "PR 166 · Search it all")
+        // With no turns left, the earlier session is not the pane's to show.
+        #expect(agent.heldSessions == ["s1"])
+        #expect(SessionRecord(agent).matchNames(SearchQuery("166")) == nil)
+        var holding = agent
+        holding.turns = [turn("zero")]
+        holding.turns[0].sessionID = "s0"
+        #expect(holding.heldSessions == ["s0", "s1"])
+        #expect(SessionRecord(holding).matchNames(SearchQuery("166"))?.detail == "PR 166 · Search it all")
 
         var other = AgentRoster()
         other.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s0"}"#))

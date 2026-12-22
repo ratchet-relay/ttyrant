@@ -165,6 +165,41 @@ import TTYrantKit
         #expect(revealed == "p")
     }
 
+    /// Its finished turns removed and then a `/clear`: the session is still
+    /// found by its pull request, and resumed, not looked for in the pane.
+    @Test func aSessionWhoseTurnsWereRemovedIsStillFound() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let transcript = dir.appendingPathComponent("t.jsonl")
+        try Data(#"{"type":"ai-title","aiTitle":"Build the panel"}"#.utf8).write(to: transcript)
+        let session = UUID().uuidString.lowercased()
+        let store = AgentStore(archive: dir.appendingPathComponent("turns"))
+        func apply(_ fields: [String: Any]) throws {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        try apply(["hook_event_name": "SessionStart", "source": "startup", "session_id": session, "transcript_path": transcript.path])
+        try apply(["hook_event_name": "UserPromptSubmit", "prompt": "drop the popover", "session_id": session])
+        try apply([
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": session,
+            "tool_input": ["command": "gh pr create"], "tool_response": ["stdout": "https://github.com/o/r/pull/166"],
+        ])
+        try apply(["hook_event_name": "Stop", "session_id": session])
+        store.saveNow(synchronously: true)
+        #expect(store.removeFinishedTurns() == 1)
+        try apply(["hook_event_name": "SessionStart", "source": "clear", "session_id": UUID().uuidString])
+        store.saveNow(synchronously: true)
+
+        #expect(AgentSearchSource(store: store) { _ in }.results(for: SearchQuery("166")).isEmpty)
+        let past = PastSessionSearchSource(store: store) { _ in }
+        let found = await past.slowResults(for: SearchQuery("166"))
+        #expect(found.map(\.id) == ["session:" + session])
+        #expect(found.first?.title == "Build the panel")
+        // What was asked is gone with the turn.
+        #expect(await past.slowResults(for: SearchQuery("popover")).isEmpty)
+    }
+
     @Test func thePanelTakesTheKeyboardAndGrowsWithItsList() {
         #expect(SearchPanel.height(rows: 0) == SearchPanel.height(rows: 1))
         #expect(SearchPanel.height(rows: 50) == SearchPanel.height(rows: SearchPanel.visibleRows))

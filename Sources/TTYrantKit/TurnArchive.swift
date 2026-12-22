@@ -90,12 +90,34 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         return try? decoder.decode(TurnArchive.self, from: body)
     }
 
-    /// Saves the turns, or deletes the file when there are none. A file a
-    /// newer build wrote is left alone.
+    /// Whether there is anything to keep: turns, or what says which session
+    /// it was once the user has removed them.
+    public var isEmpty: Bool {
+        turns.isEmpty && name == nil && (pullRequests ?? []).isEmpty && (branches ?? []).isEmpty
+    }
+
+    /// Adds what is known of the session now to what was saved, dropping
+    /// nothing. The turns stay as they are.
+    public mutating func merge(details: Agent.SessionDetails?, pullRequests urls: [String], transcriptPath path: String?) {
+        transcriptPath = path ?? transcriptPath
+        let saved = pullRequests ?? []
+        let pulls = saved + urls.filter { !saved.contains($0) }
+        pullRequests = pulls.isEmpty ? nil : pulls
+        guard let details else { return }
+        name = details.name ?? name
+        let known = branches ?? []
+        let all = known + details.branches.filter { !known.contains($0) }
+        branches = all.isEmpty ? nil : all
+        let titles = (pullRequestTitles ?? [:]).merging(details.pullRequestTitles) { $1 }
+        pullRequestTitles = titles.isEmpty ? nil : titles
+    }
+
+    /// Saves the session, or deletes its file when there is nothing to keep.
+    /// A file a newer build wrote is left alone.
     public func save(in directory: URL = standardDirectory) throws {
         guard let url = Self.url(for: sessionID, in: directory) else { return }
         guard Self.format.allowsWriting(over: try? Data(contentsOf: url)) else { return }
-        if turns.isEmpty {
+        if isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
         }

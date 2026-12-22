@@ -213,7 +213,7 @@ extension SessionRecord {
     /// A pane's agent: its session, and those before a `/clear` it still holds.
     public init(_ agent: Agent, branch: String? = nil, titles: [String: String] = [:]) {
         // The current session's come last, where a match is looked for first.
-        let sessions = agent.sessionPullRequests.keys.filter { $0 != agent.sessionID ?? "" }.sorted() + [agent.sessionID ?? ""]
+        let sessions = agent.heldSessions.filter { $0 != agent.sessionID }.sorted() + [agent.sessionID ?? ""]
         var pulls: [Pull] = []
         for session in sessions {
             for url in agent.sessionPullRequests[session] ?? [] where !pulls.contains(where: { $0.url == url }) {
