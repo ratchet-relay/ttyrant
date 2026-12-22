@@ -1893,6 +1893,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
+    /// Shows a row of the Connections panel and gives the tree the keyboard:
+    /// Return then opens a table, and Escape goes back to the pane.
+    func reveal(connectionsRow path: String, under parents: [String]) {
+        window?.makeKeyAndOrderFront(nil)
+        layout.showPanel(Self.connectionsPanel)
+        showDocks()
+        connectionsModel.show(path, under: parents)
+        keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
+    }
+
     /// Every tab of the window for the search, the shown workspace's first.
     func searchableTabs() -> [SearchableTab] {
         let attention = app?.agents.roster.attention ?? [:]

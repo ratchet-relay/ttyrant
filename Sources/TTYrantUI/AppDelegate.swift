@@ -297,11 +297,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSearch() {
         if searchPanel.isOpen { return searchPanel.close() }
         let model = SearchModel(
-            prompt: "Search agents, sessions and tabs",
+            prompt: "Search agents, sessions, tabs and databases",
             sources: [
                 AgentSearchSource(store: agents) { [weak self] in self?.reveal(pane: $0) },
                 tabSource(first: activeController),
                 PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
+                // Last: a server can hold many things of one name.
+                DatabaseSearchSource(store: connections, showsSystemSchemas: appearance.connectionsShowSystemSchemas) {
+                    [weak self] path, parents in
+                    guard let self else { return }
+                    (activeController ?? openWindow()).reveal(connectionsRow: path, under: parents)
+                },
             ])
         searchPanel.show(model, over: activeController?.window)
     }

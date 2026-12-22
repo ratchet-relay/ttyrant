@@ -27,6 +27,23 @@ import Testing
         #expect(SearchQuery("  ").isEmpty)
     }
 
+    @Test func aDatabaseObjectIsFoundByItsOwnName() throws {
+        func score(_ text: String, _ name: String = "orders") -> SearchScore? {
+            SearchQuery(text).score(object: name, in: ["shop", "app", "Staging"])
+        }
+        #expect(score("ORDERS")?.closeness == 3)
+        #expect(score("ord")?.closeness == 2)
+        #expect(score("orders staging") != nil)
+        #expect(score("orders live") == nil)
+        // What it is in does not find it alone.
+        #expect(score("staging") == nil)
+        #expect(score("shop app") == nil)
+        #expect(score("shop.orders")?.closeness == 3)
+        #expect(score("shop.")?.closeness == 2)
+        #expect(score("app.orders") == nil)
+        #expect(SearchQuery("orders").score(object: "orders", in: [])?.closeness == 3)
+    }
+
     @Test func theVeryPullRequestOutranksNamesAndTexts() throws {
         let asked = SessionRecord(title: "a", pulls: [pull])
         let named = SessionRecord(title: "Look at 166")

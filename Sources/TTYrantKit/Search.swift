@@ -44,6 +44,16 @@ public struct SearchQuery: Equatable, Sendable {
             title == whole ? 3 : title.hasPrefix(whole) ? 2 : words.allSatisfy { title.contains($0) } ? 1 : 0
         return SearchScore(.name, closeness: closeness)
     }
+
+    /// How well something in a database answers the query: nil unless its own
+    /// name holds a word, as `places`, what it is in from the inside out,
+    /// would find all there is in them. A query with a dot is matched
+    /// against the name with the innermost before it, as SQL writes it.
+    public func score(object name: String, in places: [String]) -> SearchScore? {
+        let title = text.contains(".") ? (places.prefix(1) + [name]).joined(separator: ".") : name
+        guard words.contains(where: { range(of: $0, in: title) != nil }) else { return nil }
+        return score(names: [title] + places)
+    }
 }
 
 /// How well a result answers a query. The kind of match counts first.
