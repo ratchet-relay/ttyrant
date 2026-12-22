@@ -12,11 +12,9 @@ import TTYrantKit
 final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabBarDelegate {
     private(set) var layout = WindowLayout() {
         didSet {
-            if layout.panes != oldValue.panes { app?.panesMoved() }
+            if layout.paneGroups() != oldValue.paneGroups() { app?.panesMoved() }
         }
     }
-    /// This window's panes in order, by the names agents know them by.
-    var paneNames: [String] { layout.panes.map(\.rawValue.uuidString) }
     private var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
     /// Each tab's broadcast bar, while the app runs: never saved.
@@ -219,6 +217,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onDesignTable = { [weak self] in self?.openDesign($0, database: $1, of: $2) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
+        agentsModel.onMove = { [weak self] in self?.app?.move($0) }
         agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
         agentsModel.onClearFinishedOf = { [weak self] pane in
             self?.clearFinishedTurns(of: self?.app?.agents.roster[pane])
@@ -1142,8 +1141,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Moves a tab into another workspace; the window keeps showing what it
     /// showed, unless the move emptied that workspace.
-    func moveTab(_ id: TabID, toWorkspace target: WorkspaceID) {
-        layout.move(id, toWorkspace: target)
+    func moveTab(_ id: TabID, toWorkspace target: WorkspaceID, at index: Int? = nil) {
+        layout.move(id, toWorkspace: target, at: index)
         refresh()
     }
 

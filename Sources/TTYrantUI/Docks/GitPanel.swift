@@ -502,6 +502,8 @@ struct PanelHeaderButton: View {
     let help: String
     /// How far the icon is turned.
     var angle = Angle.zero
+    /// Whether what it switches is on: drawn in the accent color then.
+    var isOn = false
     let action: () -> Void
 
     var body: some View {
@@ -512,9 +514,10 @@ struct PanelHeaderButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.ink(0.72))
+        .foregroundStyle(isOn ? Color.accentColor : Color.ink(0.72))
         .help(help)
         .accessibilityLabel(help)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 

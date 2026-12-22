@@ -297,7 +297,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A window's panes moved, came or went: the agents list follows them.
     func panesMoved() {
-        agents.setPaneOrder(controllers.flatMap(\.paneNames))
+        agents.setGroups(controllers.enumerated().flatMap { $1.layout.paneGroups(window: $0) })
+    }
+
+    /// Moves a tab in whichever window has it, as a drag in the Agents panel asks.
+    func move(_ move: TabMove) {
+        controllers.first { $0.layout.tab(move.tab) != nil }?
+            .moveTab(move.tab, toWorkspace: move.workspace, at: move.index)
     }
 
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
