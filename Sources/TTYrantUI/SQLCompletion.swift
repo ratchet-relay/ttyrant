@@ -593,7 +593,9 @@ private struct Finder {
     private mutating func add(routine: CatalogNode, owner: String? = nil) {
         let signature = routine.signature ?? ""
         let written = routine.parameters.map { $0.map(SQLParameterHint.text).joined(separator: ", ") } ?? signature
-        let detail = ["(\(written))", routine.detail].compactMap { $0 }.joined(separator: " → ")
+        let arguments = ["(\(written))", routine.detail].compactMap { $0 }.joined(separator: " → ")
+        // The schema first, where long arguments do not push it out of sight.
+        let detail = [owner, arguments].compactMap { $0 }.joined(separator: " · ")
         let count = found.count
         add(routine, detail: detail, owner: owner)
         if found.count > count { call(count, takesArguments: !signature.isEmpty) }

@@ -160,6 +160,10 @@ private func texts(
         #expect(own?.text == "orders_of()" && own?.caretFromEnd == 1 && own?.detail == "(customer integer) → integer")
         #expect(complete("select sales.w|")?.items.map(\.text) == ["won()"])
         #expect(texts("select wo|") == ["sales.won()"])
+        // One that is written with its schema says which.
+        #expect(complete("select wo|")?.items.first?.detail == "sales · () → bigint")
+        #expect(complete("select * from wo|")?.items.first?.detail == "sales · () → bigint")
+        #expect(complete("select sales.w|")?.items.first?.detail == "() → bigint")
         // Only a trigger calls it.
         #expect(!texts("select tou|").contains("touch()"))
         #expect(texts("call ti|") == ["tidy()"])
