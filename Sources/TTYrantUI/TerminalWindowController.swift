@@ -599,15 +599,25 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The statements that make a table, a view or a function, in a new query
     /// tab. They do not run by themselves.
     func openDDL(_ connection: String, database: String?, of object: CatalogObject) {
-        guard let store = app?.connections else { return }
+        guard let store = app?.connections, let driver = store.saved.connection(connection)?.driver else { return }
         Task { [weak self] in
             do {
                 let ddl = try await store.ddl(connection, database: database, for: object)
-                self?.newQueryTab(connection: connection, database: database, schema: object.schema, text: ddl)
+                self?.show(ddl: ddl, of: object, driver: driver)
             } catch {
                 Confirm.tell("Could not read the DDL of “\(object.name)”.", detail: ConnectionStore.describe(error))
             }
         }
+    }
+
+    private func show(ddl: String, of object: CatalogObject, driver: String) {
+        let id = PaneID()
+        let pane = DDLPane(
+            name: object.name, ddl: ddl, driver: driver, connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        panes[id] = pane
+        wire(pane, id)
+        layout.insert(Tab(pane: id))
+        refresh()
     }
 
     /// A table from the Connections panel: its first rows, in a new query tab.
@@ -1043,6 +1053,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
         {
             return design
+        }
+        if was?.kind == DDLPane.kind,
+            let ddl = DDLPane(
+                settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        {
+            return ddl
         }
         // A pane saved as a kind this build does not know, by a later one,
         // comes back as a shell in its place so the tabs and splits stay as
@@ -1774,6 +1790,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if app?.agents.roster[tab.activePane.rawValue.uuidString] != nil { return .agent }
         if panes[tab.activePane] is ReviewPane { return .review }
         if panes[tab.activePane] is TableDesignPane { return .design }
+        if panes[tab.activePane] is DDLPane { return .ddl }
         return panes[tab.activePane] is QueryPane ? .query : .terminal
     }
 

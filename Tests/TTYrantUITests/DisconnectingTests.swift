@@ -61,7 +61,7 @@ private struct FakeServer: DatabaseDriver {
             return [CatalogNode(name: "public", kind: "schema", children: [CatalogNode(name: "orders", kind: "table")])]
         }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
-        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func ddl(for object: CatalogObject) async throws -> String { "select * from \(object.name)" }
         func close() async {}
     }
 }
@@ -307,6 +307,41 @@ private struct FakeServer: DatabaseDriver {
         try #require(review).cancel()
         await window.disconnect("s", database: nil)
         #expect(answers.asked.last == "discard fresh" && designs(window).isEmpty)
+        finish(window)
+    }
+
+    @Test func aDDLTabIsReadOnlyAndOnNoConnection() async throws {
+        await turnOn("app")
+        let window = window()
+        window.openDDL("s", database: "app", of: CatalogObject(kind: .table, schema: "public", name: "orders"))
+        await wait { window.activePane is DDLPane }
+        let pane = try #require(window.activePane as? DDLPane)
+        let text = try #require(pane.keyView as? QueryTextView)
+        #expect(pane.title == "orders · DDL" && text.string == "select * from orders")
+        #expect(!text.isEditable && text.isSelectable)
+        // Colored as the driver's SQL.
+        let keyword = text.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        #expect(keyword == text.colors?.keyword)
+        text.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        text.setSelectedRange(NSRange(location: 6, length: 0))
+        text.deleteBackward(nil)
+        text.deleteWordBackward(nil)
+        text.complete(nil)
+        #expect(text.string == "select * from orders" && !text.completions.isOpen)
+
+        // Neither has anything to do with it.
+        await window.disconnect("s", database: nil)
+        await window.removeConnection("s")
+        #expect(window.activePane === pane && answers.asked.count == 1)
+
+        let saved = try #require(pane.savedSettings)
+        let again = try #require(DDLPane(settings: saved, connections: store, appearance: Appearance()))
+        #expect(again.title == pane.title && again.savedSettings == saved)
+        #expect(DDLPane(settings: [:], connections: store, appearance: Appearance()) == nil)
+
+        window.closeActivePane()
+        window.reopen(try #require(app.closedTabs.tabs.last))
+        #expect((window.activePane as? DDLPane)?.savedSettings == saved)
         finish(window)
     }
 

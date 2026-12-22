@@ -295,12 +295,7 @@ final class QueryPane: NSObject, Pane {
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
-        editor.font = appearance.font
-        editor.textColor = text
-        editor.colors = SQLColors(appearance)
-        editor.backgroundColor = background
-        editor.insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
-        editorScroll.backgroundColor = background
+        editor.apply(appearance)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
@@ -1169,27 +1164,7 @@ final class QueryPane: NSObject, Pane {
         editor.onRun = { [weak self] in self?.run() }
         editor.onCancel = { [weak self] in self?.cancel() }
         editor.names = { [weak self] in self?.completionNames ?? .init() }
-        editor.isRichText = false
-        editor.allowsUndo = true
-        editor.usesFindBar = true
-        editor.isIncrementalSearchingEnabled = true
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.isContinuousSpellCheckingEnabled = false
-        editor.isGrammarCheckingEnabled = false
-        editor.smartInsertDeleteEnabled = false
-        editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
-        editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = false
-        editor.autoresizingMask = [.width]
-        editor.textContainer?.widthTracksTextView = true
-        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        editorScroll.documentView = editor
-        editorScroll.hasVerticalScroller = true
-        editorScroll.autohidesScrollers = true
-        editorScroll.borderType = .noBorder
+        editor.fill(editorScroll)
 
         resultPicker.isHidden = true
         resultPicker.controlSize = .small
@@ -1610,6 +1585,44 @@ final class QueryTextView: NSTextView {
         updateHint()
     }
 
+    // MARK: Setting up
+
+    /// Makes it a plain SQL editor that scrolls in `scroll`.
+    func fill(_ scroll: NSScrollView) {
+        isRichText = false
+        allowsUndo = true
+        usesFindBar = true
+        isIncrementalSearchingEnabled = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        smartInsertDeleteEnabled = false
+        textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        autoresizingMask = [.width]
+        textContainer?.widthTracksTextView = true
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        scroll.documentView = self
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+    }
+
+    /// The theme's font and colors, for it and what it scrolls in.
+    func apply(_ appearance: Appearance) {
+        let text = NSColor(hex: appearance.textHex) ?? .textColor
+        font = appearance.font
+        textColor = text
+        colors = SQLColors(appearance)
+        backgroundColor = appearance.backgroundColor
+        insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
+        enclosingScrollView?.backgroundColor = appearance.backgroundColor
+    }
+
     // MARK: Completing
 
     /// Keeps them where they are in the text through a change to it, and
@@ -1766,7 +1779,7 @@ final class QueryTextView: NSTextView {
         let cursor = selectedRange()
         var names = names?() ?? .init()
         if !assistance.completesObjects { names.catalog = [] }
-        guard assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
+        guard isEditable, assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
             cursor.length == 0,
             let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),
             found.range.location != dismissed

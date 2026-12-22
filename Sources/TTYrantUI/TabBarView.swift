@@ -9,6 +9,7 @@ struct TabBarItem: Equatable {
         case query
         case review
         case design
+        case ddl
     }
 
     let id: TabID
@@ -32,6 +33,7 @@ extension TabBarItem.Kind {
         case .agent: "Agent"
         case .review: "Review"
         case .design: "Table"
+        case .ddl: "DDL"
         }
     }
 
@@ -42,6 +44,7 @@ extension TabBarItem.Kind {
         case .agent: .sparkle
         case .review: .taskList
         case .design: .table
+        case .ddl: .document
         }
     }
 
