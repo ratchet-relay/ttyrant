@@ -568,14 +568,18 @@ private struct FakeDriver: DatabaseDriver {
         #expect(model(PostgresDriver()).folders([], schema: "pg_catalog", on: "s") == [.tables, .views])
     }
 
-    /// Tables wait for the table designer (issue 144).
-    @Test func createOffersWhatTheDriverHasAStatementFor() {
+    @Test func createOffersWhatTheDriverCanMake() {
         let postgres = model(PostgresDriver()), mysql = model(MySQLDriver())
-        #expect(postgres.creatable(in: .tables, schema: "public", on: "s").isEmpty)
+        #expect(postgres.creatable(in: .tables, schema: "public", on: "s") == [.table])
+        #expect(postgres.creatable(in: .tables, schema: "pg_catalog", on: "s").isEmpty)
         #expect(postgres.creatable(in: .views, schema: "public", on: "s") == [.view, .materializedView])
         #expect(postgres.creatable(in: .functions, schema: "public", on: "s") == [.function, .procedure])
         #expect(postgres.creatable(in: .views, schema: "pg_catalog", on: "s").isEmpty)
-        #expect(mysql.creatable(in: .tables, schema: nil, on: "s").isEmpty)
+        #expect(mysql.creatable(in: .tables, database: "app", schema: nil, on: "s") == [.table])
+        #expect(mysql.creatable(in: .tables, database: "mysql", schema: nil, on: "s").isEmpty)
+        let orders = CatalogObject(kind: .table, name: "orders")
+        #expect(mysql.canDesign(orders, database: "app", on: "s") && !mysql.canDesign(orders, database: "sys", on: "s"))
+        #expect(!postgres.canDesign(CatalogObject(kind: .foreignTable, schema: "public", name: "far"), database: "app", on: "s"))
         #expect(mysql.creatable(in: .views, schema: nil, on: "s") == [.view])
         #expect(mysql.creatable(in: .functions, schema: nil, on: "s") == [.function, .procedure])
     }
@@ -584,12 +588,11 @@ private struct FakeDriver: DatabaseDriver {
 @Suite struct CatalogIconTests {
     /// A busy lamp breathes between full and a third, never out.
     @Test func aBusyLampPulsesBetweenFullAndAThird() {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
-        let samples = stride(from: 0.0, to: 1.2, by: 0.01).map { LampIcon.pulse(at: start + $0) }
+        let samples = stride(from: 0.0, to: 1.2, by: 0.01).map { Pulse.opacity(at: $0) }
         #expect(abs(samples[0] - 1) < 0.001)
-        #expect(abs(LampIcon.pulse(at: start + 0.6) - 1.0 / 3) < 0.001)
+        #expect(abs(Pulse.opacity(at: 0.6) - 1.0 / 3) < 0.001)
         #expect(samples.allSatisfy { $0 >= 1.0 / 3 - 0.001 && $0 <= 1.001 })
-        #expect(abs(LampIcon.pulse(at: start + 1.2) - LampIcon.pulse(at: start)) < 0.001)
+        #expect(abs(Pulse.opacity(at: 1.2) - Pulse.opacity(at: 0)) < 0.001)
     }
 
     @Test func aColumnsIconFollowsWhatItHolds() {

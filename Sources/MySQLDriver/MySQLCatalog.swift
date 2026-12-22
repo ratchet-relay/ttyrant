@@ -12,6 +12,12 @@ extension MySQLConnection {
         try await reading { try self.description(of: table) }
     }
 
+    func columnChoices() async throws -> ColumnChoices {
+        let sql = "SELECT DISTINCT COLLATION_NAME FROM information_schema.COLLATIONS ORDER BY COLLATION_NAME"
+        let names = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
+        return ColumnChoices(collations: names.map { .init(name: $0, sql: $0) })
+    }
+
     func ddl(for object: CatalogObject) async throws -> String {
         try await reading {
             let name = Self.qualified(object.schema, object.name)

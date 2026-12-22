@@ -1,0 +1,692 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import MySQLDriver
+import os
+import PostgresDriver
+import SwiftUI
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+private struct ServerDriver: DatabaseDriver {
+    struct State {
+        var table: TableDescription? = TableDescription(columns: [
+            .init(name: "id", type: "int", isNullable: false), .init(name: "note", type: "text"),
+        ])
+        var ran: [String] = []
+        var described = 0
+        var catalog: [CatalogNode] = []
+        /// What other tables are made of, by name.
+        var others: [String: TableDescription] = [:]
+        var open = 0
+        var failure: DatabaseError?
+        /// Statements wait until they are canceled.
+        var waits = false
+    }
+    var id = "server"
+    let name = "Server"
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields: [ConnectionField] = []
+    let databaseField: String? = "db"
+    var hasSchemas = true
+    var isAtomic = true
+    var capabilities = DriverCapabilities(canDesignTables: true)
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func script(for draft: TableDraft) throws -> TableScript {
+        TableScript(statements: ["one", "two"], isAtomic: isAtomic)
+    }
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        state.withLock { $0.open += 1 }
+        return Connection(state: state)
+    }
+
+    struct Connection: DatabaseConnection {
+        let summary = "Server"
+        let state: OSAllocatedUnfairLock<State>
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            while state.withLock({ $0.waits }) { try? await Task.sleep(for: .milliseconds(5)) }
+            return try state.withLock {
+                if let failure = $0.failure { throw failure }
+                $0.ran.append(sql)
+                $0.table = TableDescription(columns: [.init(name: "made", type: "int")])
+                return []
+            }
+        }
+        func cancel() {
+            state.withLock {
+                $0.waits = false
+                $0.failure = $0.failure ?? DatabaseError(kind: .canceled, message: "stopped")
+            }
+        }
+        func catalog() async throws -> [CatalogNode] { state.withLock { $0.catalog } }
+        func describe(_ table: CatalogObject) async throws -> TableDescription {
+            try state.withLock {
+                if let other = $0.others[table.name] { return other }
+                $0.described += 1
+                guard let table = $0.table else { throw DatabaseError(kind: .query, message: "There is no table.") }
+                return table
+            }
+        }
+        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func columnChoices() async throws -> ColumnChoices {
+            ColumnChoices(
+                collations: [.init(name: "C", sql: "pg_catalog.\"C\""), .init(name: "de_DE", sql: "pg_catalog.\"de_DE\"")],
+                computesOnRead: false)
+        }
+        func close() async { state.withLock { $0.open -= 1 } }
+    }
+}
+
+@MainActor
+@Suite final class TableDesignTabTests {
+    /// Stores a tab only holds weakly.
+    private var kept: [ConnectionStore] = []
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
+    }
+
+    private func store(_ driver: ServerDriver) -> ConnectionStore {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "server", values: [:]))
+        return store
+    }
+
+    /// A tab that has read `orders` and had a column renamed, and its review.
+    private func review(_ driver: ServerDriver, _ store: ConnectionStore) async throws -> (TableDesignModel, TableDesignReview) {
+        let model = TableDesignModel(place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), store: store)
+        #expect(model.phase == .waiting && driver.state.withLock { $0.described } == 0)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        #expect(!model.canReview)
+        model.edit { $0[1]?.name = "remark" }
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        #expect(driver.state.withLock { $0.ran }.isEmpty)
+        return (model, try #require(shown))
+    }
+
+    @Test func nothingRunsBeforeTheReviewSaysSo() async throws {
+        let driver = ServerDriver()
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        var closed = 0
+        review.onClose = { closed += 1 }
+        review.run()
+        review.run()
+        await waitFor { model.design.rows.map(\.column.name) == ["made"] }
+        #expect(driver.state.withLock { $0.ran } == ["BEGIN;\none;\ntwo;\nCOMMIT;\n"])
+        #expect(closed == 1 && !model.isEdited && model.phase == .ready)
+        await waitFor { driver.state.withLock { $0.open } == 0 }
+    }
+
+    @Test func aTableChangedMeanwhileIsLeftAlone() async throws {
+        let driver = ServerDriver()
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        driver.state.withLock { $0.table?.columns.append(.init(name: "theirs", type: "int")) }
+        review.run()
+        await waitFor { review.failure != nil }
+        #expect(review.failure?.contains("changed after this tab read it") == true && review.phase == .asking)
+        #expect(driver.state.withLock { $0.ran }.isEmpty && model.isEdited)
+        await waitFor { driver.state.withLock { $0.open } == 0 }
+    }
+
+    @Test func afterARefusalTheEditsStay() async throws {
+        let driver = ServerDriver()
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        driver.state.withLock { $0.failure = DatabaseError(kind: .query, message: "no", resultsBefore: [QueryResult(), QueryResult()]) }
+        review.run()
+        await waitFor { review.failure == "no" }
+        #expect(review.phase == .asking && model.canReview && !model.isHalfApplied)
+    }
+
+    @Test func halfAppliedItMustBeReadAgain() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        driver.state.withLock { $0.failure = DatabaseError(kind: .query, message: "no", resultsBefore: [QueryResult()]) }
+        review.run()
+        await waitFor { review.phase == .halfApplied }
+        #expect(review.failure == "no\n1 of 2 statements ran and cannot be taken back.")
+        #expect(model.isHalfApplied && !model.canReview)
+        model.confirm = { _, _ in false }
+        model.reload()
+        #expect(model.isHalfApplied && model.isEdited)
+        model.confirm = { _, _ in true }
+        model.reload()
+        await waitFor { model.phase == .ready }
+        #expect(!model.isHalfApplied && !model.isEdited)
+    }
+
+    @Test func theFirstStatementRefusedChangesNothing() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        driver.state.withLock { $0.failure = DatabaseError(kind: .query, message: "no") }
+        review.run()
+        await waitFor { review.failure == "no" }
+        #expect(review.phase == .asking && model.canReview)
+    }
+
+    @Test func stoppingWaitsForTheDatabase() async throws {
+        let driver = ServerDriver()
+        let store = store(driver)
+        let (model, review) = try await review(driver, store)
+        var closed = 0
+        review.onClose = { closed += 1 }
+        driver.state.withLock { $0.waits = true }
+        review.run()
+        await waitFor { review.phase == .running }
+        review.cancel()
+        #expect(review.phase == .stopping && closed == 0)
+        await waitFor { closed == 1 }
+        #expect(model.isEdited && driver.state.withLock { $0.ran }.isEmpty)
+    }
+
+    @Test func aNewTableBecomesTheOneMade() async throws {
+        let driver = ServerDriver()
+        let store = store(driver)
+        let pane = TableDesignPane(place: TablePlace(connection: "s", database: "app"), connections: store, appearance: Appearance())
+        #expect(pane.title == "New table" && pane.savedSettings == ["connection": "s", "database": "app"])
+        pane.viewDidAttach()
+        let model = pane.model
+        #expect(model.phase == .ready && !model.isEdited)
+        model.edit { $0.table.name = "fresh" }
+        #expect(pane.title == "• fresh")
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        #expect(shown == nil && model.problem == "Add a column first.")
+        model.addColumn()
+        let id = try #require(model.selected)
+        model.edit { $0[id] = .init(name: "a", type: "int") }
+        model.review()
+        try #require(shown).run()
+        await waitFor { model.phase == .ready && !model.isNew }
+        #expect(pane.title == "fresh" && driver.state.withLock { $0.described } == 1)
+
+        // Saved, it comes back on its table and reads it only when looked at.
+        let settings = try #require(pane.savedSettings)
+        #expect(settings["table"] == "fresh")
+        let restored = try #require(TableDesignPane(settings: settings, connections: store, appearance: Appearance()))
+        #expect(restored.model.place == model.place && restored.model.phase == .waiting)
+        restored.viewDidAttach()
+        await waitFor { restored.model.phase == .ready }
+        #expect(TableDesignPane(settings: [:], connections: store, appearance: Appearance()) == nil)
+    }
+
+    @Test func aTableThatIsGoneSaysSo() async {
+        let driver = ServerDriver()
+        driver.state.withLock { $0.table = nil }
+        let store = store(driver)
+        let model = TableDesignModel(place: TablePlace(connection: "s", table: "gone"), store: store)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .failed("There is no table.") }
+        #expect(!model.isEdited && !model.canReview)
+    }
+
+    @Test func aGeneratedColumnHasNoDefault() async {
+        kept.append(store(ServerDriver()))
+        let model = TableDesignModel(place: TablePlace(connection: "s"), store: kept.last)
+        model.edit { $0.addColumn(.init(name: "a", type: "int", defaultValue: "1")) }
+        #expect(model.sources(0) == [.plain, .stored, .virtual])
+        // What the server cannot do is not offered once that is known.
+        model.loadIfNeeded()
+        model.loadIfNeeded()
+        await waitFor { model.sources(0) == [.plain, .stored] }
+        model.source(0).wrappedValue = .stored
+        model.expression(0).wrappedValue = "b * 2"
+        model.source(0).wrappedValue = .virtual
+        #expect(model.design[0]?.generation == .expression("b * 2", isStored: false) && model.design[0]?.defaultValue == nil)
+        model.text(0, \.comment).wrappedValue = "x"
+        model.text(0, \.comment).wrappedValue = ""
+        #expect(model.design[0]?.comment == nil)
+    }
+
+    /// One tab for each table, which asks before its edits go, and comes
+    /// back without them.
+    @Test func aWindowKeepsOneTabForATable() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let orders = CatalogObject(kind: .table, schema: "shop", name: "orders")
+        controller.openDesign("gone", database: "app", of: orders)
+        controller.newTab(directory: nil)
+        controller.openDesign("gone", database: "app", of: orders)
+        #expect(controller.layout.tabs.count == 3)
+        controller.openDesign("gone", database: "other", of: orders)
+        #expect(controller.layout.tabs.count == 4)
+
+        controller.connectionsModel.onCreate("gone", "app", "shop", .view)
+        #expect(controller.layout.tabs.count == 4)
+        controller.connectionsModel.onDesignTable("gone", "app", orders)
+        let pane = try #require(controller.activePane as? TableDesignPane)
+        #expect(pane.model.place == TablePlace(connection: "gone", database: "app", schema: "shop", table: "orders"))
+
+        let saved = try #require(controller.snapshot(logging: false))
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(saved))
+        #expect((copy.activePane as? TableDesignPane)?.model.place == pane.model.place)
+    }
+
+    @Test func closingAsksAboutUnappliedChanges() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        controller.openDesign(TablePlace(connection: "gone", database: "app"))
+        let pane = try #require(controller.activePane as? TableDesignPane)
+        #expect(controller.unappliedDesigns.isEmpty)
+        pane.model.edit { $0.table.name = "fresh" }
+        #expect(controller.unappliedDesigns == ["fresh"])
+        // Save shows what is wrong; it does not reach for a query tab.
+        controller.saveActiveQuery()
+
+        var asked: [String] = []
+        controller.queryPrompts.discardDesign = { asked.append($0); return false }
+        controller.closeActivePane()
+        #expect(asked == ["fresh"] && controller.layout.tabs.count == 2)
+        controller.queryPrompts.discardDesign = { asked.append($0); return true }
+        controller.closeActivePane()
+        #expect(asked == ["fresh", "fresh"] && controller.layout.tabs.count == 1)
+    }
+
+    // MARK: The grid
+
+    /// A tab in a window, on a table with Postgres's types.
+    private func grid() async throws -> (pane: TableDesignPane, table: NSTableView, window: NSWindow) {
+        let driver = ServerDriver(capabilities: PostgresDriver().capabilities)
+        driver.state.withLock {
+            $0.table = TableDescription(
+                columns: [
+                    .init(name: "id", type: "bigint", isNullable: false),
+                    .init(name: "price", type: "numeric(10,2)", isNullable: false, defaultValue: "0"),
+                    .init(name: "code", type: "character varying(20)", comment: "as printed"),
+                    .init(name: "made", type: "timestamp with time zone"), .init(name: "note", type: "text"),
+                ], primaryKey: .init(name: "k", columns: ["id"]))
+        }
+        kept.append(store(driver))
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: Appearance())
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = pane.view
+        pane.viewDidAttach()
+        var table: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            table = find(pane.view)
+            return table?.numberOfRows == 5
+        }
+        return (pane, try #require(table), window)
+    }
+
+    private func find(_ view: NSView) -> NSTableView? {
+        (view as? NSTableView) ?? view.subviews.lazy.compactMap(find).first
+    }
+
+    private func cell(_ table: NSTableView, _ row: Int, _ field: TableDesignField) -> TableDesignCell? {
+        table.view(atColumn: TableDesignField.allCases.firstIndex(of: field)!, row: row, makeIfNecessary: true) as? TableDesignCell
+    }
+
+    private func texts(_ table: NSTableView, _ row: Int) -> [String] {
+        [.name, .type, .length, .decimals, .defaultValue, .comment].map { cell(table, row, $0)?.textField?.stringValue ?? "?" }
+    }
+
+    @Test func theGridShowsTypesInParts() async throws {
+        let (pane, table, window) = try await grid()
+        defer { window.close() }
+        #expect(texts(table, 0) == ["id", "bigint", "", "", "", ""])
+        #expect(texts(table, 1) == ["price", "numeric", "10", "2", "0", ""])
+        #expect(texts(table, 2) == ["code", "character varying", "20", "", "", "as printed"])
+        #expect(texts(table, 3) == ["made", "timestamp with time zone", "", "", "", ""])
+        #expect(cell(table, 0, .length)?.textField?.isEditable == false && cell(table, 2, .length)?.textField?.isEditable == true)
+        #expect(cell(table, 0, .key)?.button?.title == "1" && cell(table, 0, .notNull)?.button?.isEnabled == false)
+        #expect(cell(table, 2, .notNull)?.button?.state == .off)
+        #expect(!pane.model.isEdited)
+    }
+
+    @Test func typingTabbingAndEscape() async throws {
+        let (pane, table, window) = try await grid()
+        defer { window.close() }
+        let grid = try #require(table.delegate as? TableDesignGrid)
+        func type(_ text: String) throws {
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        func press(_ command: Selector) { window.firstResponder?.doCommand(by: command) }
+
+        grid.edit(2, .name)
+        #expect(pane.model.selected == 2)
+        try type("sku")
+        #expect(pane.model.design[2]?.name == "sku" && pane.title == "• orders")
+        press(#selector(NSResponder.insertTab(_:)))
+        // Completed as it is typed, a type loses nothing of its length.
+        try type("ch")
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.string == "character varying" && editor.selectedRange() == NSRange(location: 2, length: 15))
+        #expect(pane.model.design[2]?.type == "character varying(20)")
+        try type("char")
+        #expect(pane.model.design[2]?.type == "character(20)")
+        press(#selector(NSResponder.insertTab(_:)))
+        try type("8")
+        #expect(pane.model.design[2]?.type == "character(8)")
+        // Decimals are none of its business: on to the default.
+        press(#selector(NSResponder.insertTab(_:)))
+        try type("'x'")
+        #expect(pane.model.design[2]?.defaultValue == "'x'")
+        press(#selector(NSResponder.cancelOperation(_:)))
+        #expect(pane.model.design[2]?.defaultValue == nil && window.firstResponder === table)
+        #expect(pane.model.design[2]?.type == "character(8)")
+        // Written another way, it is the type it was.
+        grid.edit(0, .type)
+        try type("int8")
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(pane.model.design[0]?.type == "bigint" && pane.model.design.rows[0].original == pane.model.design[0])
+        await waitFor { texts(table, 0)[1] == "bigint" }
+    }
+
+    @Test func aTypeIsCompletedAsItIsTyped() async throws {
+        let (pane, table, window) = try await grid()
+        defer { window.close() }
+        let grid = try #require(table.delegate as? TableDesignGrid)
+        grid.edit(4, .type)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        func press(_ command: Selector) { editor.doCommand(by: command) }
+        func add(_ text: String) { editor.insertText(text, replacementRange: editor.selectedRange()) }
+        editor.selectAll(nil)
+        add("t")
+        #expect(editor.string == "text")
+        add("i")
+        #expect(editor.string == "timestamp with time zone" && pane.model.design[4]?.type == "timestamp with time zone")
+        press(#selector(NSResponder.moveDown(_:)))
+        #expect(editor.string == "timestamp without time zone" && pane.model.design[4]?.type == "timestamp without time zone")
+        press(#selector(NSResponder.moveUp(_:)))
+        press(#selector(NSResponder.moveUp(_:)))
+        #expect(editor.string != "timestamp with time zone" && editor.string.hasPrefix("ti"))
+        // Taking away what was completed does not bring it back.
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "ti")
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "t")
+        // What no type starts with is left as it is.
+        editor.selectAll(nil)
+        add("my_type")
+        #expect(editor.string == "my_type" && pane.model.design[4]?.type == "my_type")
+        editor.selectAll(nil)
+        add("num")
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(pane.model.design[4]?.type == "numeric")
+        #expect((window.firstResponder as? NSTextView)?.delegate === cell(table, 4, .length)?.textField)
+    }
+
+    @Test func theToolbarActsOnTheRowsPicked() async throws {
+        let (pane, table, window) = try await grid()
+        defer { window.close() }
+        let model = pane.model
+        table.selectRowIndexes([1, 2], byExtendingSelection: false)
+        #expect(model.selection == [1, 2] && model.selected == nil)
+        model.keySelection()
+        #expect(model.design.key == [0, 1, 2])
+        model.keySelection()
+        #expect(model.design.key == [0])
+        model.dropSelection()
+        #expect(model.design.rows.filter(\.isDropped).map(\.id) == [1, 2] && model.keepsSelection && !model.canKeySelection)
+        await waitFor { cell(table, 1, .name)?.textField?.isEditable == false }
+        model.dropSelection()
+        #expect(!model.isEdited)
+
+        #expect(model.preview.note == "Nothing has been changed.")
+        model.addColumn()
+        #expect(model.preview.note == "A column has no name.")
+        // The keyboard goes to the new row's name.
+        await waitFor { table.numberOfRows == 6 && ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(table, 5, .name) }
+        model.type("x", in: .name, of: 5, from: model.design.rows[5].column)
+        model.type("numeric(4,1)", in: .type, of: 5, from: model.design.rows[5].column)
+        #expect(model.preview.sql == "BEGIN;\none;\ntwo;\nCOMMIT;\n" && model.preview.note == nil)
+        // A new row dropped is gone, and no longer picked.
+        model.dropSelection()
+        #expect(model.design.rows.count == 5 && model.selection.isEmpty)
+    }
+
+    // MARK: Under the grid
+
+    @Test func theBoxOffersWhatTheTypeCanHave() async throws {
+        let (pane, _, window) = try await grid()
+        defer { window.close() }
+        let model = pane.model
+        #expect(model.sources(0) == [.plain, .identityAlways, .identityByDefault, .stored])
+        #expect(model.sources(4) == [.plain, .stored])
+        let rows = model.design.rows
+        #expect(model.hasCollation(rows[2].column) && model.hasCollation(rows[4].column) && !model.hasCollation(rows[0].column))
+        #expect(!model.canUpdateToNow(rows[3].column))
+
+        let collation = model.collation(4)
+        collation.wrappedValue = ""
+        #expect(!model.isEdited)
+        collation.wrappedValue = "de_DE"
+        #expect(model.design[4]?.collation == "pg_catalog.\"de_DE\"" && collation.wrappedValue == "de_DE")
+        collation.wrappedValue = "mine"
+        #expect(model.design[4]?.collation == "mine" && collation.wrappedValue == "mine")
+        // A type without one loses it, and has it back when typed back.
+        let start = try #require(model.design[4])
+        model.type("integer", in: .type, of: 4, from: start)
+        #expect(model.design[4]?.collation == nil)
+        model.type("text", in: .type, of: 4, from: start)
+        #expect(model.design[4]?.collation == "mine")
+    }
+
+    /// MySQL refuses the current time to other decimals than the column has.
+    @Test func updatingToNowFollowsThePrecision() throws {
+        kept.append(store(ServerDriver(capabilities: MySQLDriver().capabilities)))
+        let model = TableDesignModel(place: TablePlace(connection: "s"), store: kept.last)
+        model.edit { $0.addColumn(.init(name: "at", type: "datetime(6)")) }
+        #expect(model.canUpdateToNow(model.design.rows[0].column) && model.sources(0) == [.plain, .stored, .virtual])
+        model.updatesToNow(0).wrappedValue = true
+        #expect(model.design[0]?.onUpdate == "CURRENT_TIMESTAMP(6)")
+        model.type("", in: .length, of: 0, from: try #require(model.design[0]))
+        #expect(model.design[0]?.onUpdate == "CURRENT_TIMESTAMP")
+        model.type("int", in: .type, of: 0, from: try #require(model.design[0]))
+        #expect(model.design[0]?.onUpdate == nil && model.sources(0).contains(.autoIncrement))
+    }
+
+    /// MySQL's `decimal` alone keeps no decimals; Postgres's `numeric` keeps all.
+    @Test func aTypeThatNeedsALengthIsNotSavedWithout() throws {
+        func model(_ driver: any DatabaseDriver, _ type: String) throws -> TableDesignModel {
+            kept.append(store(ServerDriver(capabilities: driver.capabilities)))
+            let model = TableDesignModel(place: TablePlace(connection: "s"), store: kept.last)
+            model.edit {
+                $0.table.name = "t"
+                $0.addColumn(.init(name: "price", type: type))
+            }
+            return model
+        }
+        for type in ["decimal", "numeric", "decimal unsigned", "varchar"] {
+            let model = try model(MySQLDriver(), type)
+            #expect(model.preview.sql.isEmpty && model.preview.note?.hasPrefix("The column price needs a length") == true, "\(type)")
+            model.review()
+            #expect(model.problem?.hasPrefix("The column price needs a length") == true, "\(type)")
+            model.type("12", in: .length, of: 0, from: try #require(model.design[0]))
+            #expect(model.preview.note == nil && !model.preview.sql.isEmpty, "\(type)")
+        }
+        for type in ["numeric", "character varying"] {
+            #expect(try model(PostgresDriver(), type).preview.note == nil, "\(type)")
+        }
+    }
+
+    @Test func theCollationListNarrowsAsItIsTyped() throws {
+        var name = "C"
+        let picker = CollationPicker(name: Binding(get: { name }, set: { name = $0 }), names: ["C", "de_DE", "en_US"])
+        let list = CollationPicker.Coordinator(picker)
+        let box = NSComboBox()
+        box.usesDataSource = true
+        box.dataSource = list
+        box.stringValue = "de"
+        list.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: box))
+        #expect(list.shown == ["de_DE"] && name == "de")
+        // Opened after typing, it lists what is typed.
+        list.comboBoxWillPopUp(Notification(name: NSComboBox.willPopUpNotification, object: box))
+        #expect(list.shown == ["de_DE"])
+        box.delegate = list
+        box.selectItem(at: 0)
+        #expect(name == "de_DE")
+        // Opened again after a pick, it lists them all.
+        list.comboBoxWillPopUp(Notification(name: NSComboBox.willPopUpNotification, object: box))
+        #expect(list.shown.count == 3)
+    }
+
+    // MARK: Foreign keys
+
+    @Test func aForeignKeyIsPickedFromTheCatalog() async throws {
+        let driver = ServerDriver(capabilities: PostgresDriver().capabilities)
+        @Sendable nonisolated func table(_ name: String, _ columns: [String]) -> CatalogNode {
+            CatalogNode(name: name, kind: "table", children: columns.map { CatalogNode(name: $0, kind: "column") })
+        }
+        driver.state.withLock {
+            $0.catalog = [
+                CatalogNode(name: "crm", kind: "schema", children: [table("people", ["id", "name"])]),
+                CatalogNode(
+                    name: "shop", kind: "schema",
+                    children: [
+                        table("customers", ["code", "id"]), table("orders", ["id", "note"]), CatalogNode(name: "v", kind: "view"),
+                    ]),
+            ]
+            $0.others["customers"] = TableDescription(columns: [], primaryKey: .init(name: "k", columns: ["id"]))
+        }
+        kept.append(store(driver))
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: Appearance())
+        let model = pane.model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        defer { window.close() }
+        pane.viewDidAttach()
+        await waitFor { model.phase == .ready }
+        model.page = .foreignKeys
+        await waitFor { !model.referencedTables.isEmpty }
+        #expect(model.referencedTables.map(\.name) == ["people", "customers"])
+        model.addForeignKey()
+        let id = try #require(model.pickedForeignKeys.first)
+
+        var found: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            found = find(pane.view)
+            return found?.delegate is ForeignKeyGrid && found?.numberOfRows == 1
+        }
+        let shown = try #require(found)
+        let grid = try #require(shown.delegate as? ForeignKeyGrid)
+        func cell(_ field: ForeignKeyField) -> ForeignKeyCell? {
+            shown.view(atColumn: ForeignKeyField.allCases.firstIndex(of: field)!, row: 0, makeIfNecessary: true) as? ForeignKeyCell
+        }
+        // The keyboard goes to the new key's name.
+        await waitFor { ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(.name) }
+        (window.firstResponder as? NSTextView)?.insertText("to_customer", replacementRange: NSRange(location: 0, length: 0))
+        #expect(model.design[foreignKey: id]?.name == "to_customer")
+
+        func pick(_ title: String, _ field: ForeignKeyField, in group: String? = nil) throws {
+            var menu = grid.menu(for: field, of: id)
+            if let group { menu = try #require(menu.item(withTitle: group)?.submenu) }
+            try #require(menu.item(withTitle: title) as? ForeignKeyMenuItem).pick()
+        }
+        #expect(grid.menu(for: .referencedColumns, of: id).items.map(\.isEnabled) == [false])
+        try pick("note", .columns)
+        #expect(grid.menu(for: .table, of: id).items.map(\.title) == ["orders", "crm", "customers"])
+        try pick("customers", .table)
+        // It points at the primary key unless told otherwise.
+        await waitFor { model.design[foreignKey: id]?.reference == .table(schema: "shop", name: "customers", columns: ["id"]) }
+        try pick("code", .referencedColumns)
+        #expect(model.preview.note == "The foreign key to_customer has 1 column but points at 2.")
+        try pick("code", .referencedColumns)
+        try pick("SET NULL", .onDelete)
+        #expect(model.preview.note == nil && model.design[foreignKey: id]?.onDelete == "SET NULL")
+        await waitFor { cell(.table)?.button?.title == "customers" && cell(.onDelete)?.button?.title == "SET NULL" }
+        #expect(cell(.columns)?.button?.title == "note" && cell(.referencedColumns)?.button?.title == "id")
+
+        try pick("people", .table, in: "crm")
+        #expect(model.text(in: .table, of: model.design.foreignKeys[0]) == "crm.people")
+        try pick("orders", .table)
+        #expect(model.design[foreignKey: id]?.reference == .itself([]))
+        model.dropForeignKeys()
+        #expect(!model.isEdited && model.pickedForeignKeys.isEmpty)
+    }
+
+    /// MySQL reads a key with its database, and its catalog has none:
+    /// picking the table a key already points at is no edit.
+    @Test func pickingTheSameTableChangesNothing() async throws {
+        let driver = ServerDriver(hasSchemas: false, capabilities: MySQLDriver().capabilities)
+        driver.state.withLock {
+            $0.catalog = [CatalogNode(name: "people", kind: "table"), CatalogNode(name: "orders", kind: "table")]
+            $0.table?.foreignKeys = [
+                .init(name: "k", columns: ["id"], referencedSchema: "app", referencedTable: "people", referencedColumns: ["id"])
+            ]
+        }
+        kept.append(store(driver))
+        let model = TableDesignModel(place: TablePlace(connection: "s", database: "app", table: "orders"), store: kept.last)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        model.page = .foreignKeys
+        await waitFor { model.referencedTables.map(\.name) == ["people"] }
+        #expect(model.text(in: .table, of: model.design.foreignKeys[0]) == "people")
+        let people = try #require(model.choices(in: .table, of: 0).first { $0.title == "people" })
+        #expect(people.isPicked && people.group == nil)
+        people.pick()
+        #expect(!model.isEdited)
+    }
+
+    // MARK: The split
+
+    private func splitView(in view: NSView) -> NSSplitView? {
+        view as? NSSplitView ?? view.subviews.lazy.compactMap { self.splitView(in: $0) }.first
+    }
+
+    @Test func theDividerStaysWhereItIsPut() async throws {
+        let (pane, _, window) = try await grid()
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 900, height: 700))
+        func share() async throws -> CGFloat {
+            try? await Task.sleep(for: .milliseconds(150))
+            pane.view.layoutSubtreeIfNeeded()
+            let split = try #require(splitView(in: pane.view))
+            return split.arrangedSubviews[0].frame.height / split.bounds.height
+        }
+        #expect(abs(try await share() - 0.5) < 0.02)
+        let split = try #require(splitView(in: pane.view))
+        split.setPosition(split.bounds.height * 0.35, ofDividerAt: 0)
+        #expect(abs(try await share() - 0.35) < 0.02)
+        // The first edit puts SQL where the note was, and taking it back the note.
+        pane.model.edit { $0[2]?.name = "sku" }
+        #expect(abs(try await share() - 0.35) < 0.02)
+        pane.model.selection = [2]
+        #expect(abs(try await share() - 0.35) < 0.02)
+        pane.model.edit { $0[2]?.name = "code" }
+        #expect(!pane.model.isEdited)
+        #expect(abs(try await share() - 0.35) < 0.02)
+        // Nor does another size of window or reading the table again move it.
+        window.setContentSize(NSSize(width: 900, height: 500))
+        #expect(abs(try await share() - 0.35) < 0.02)
+        pane.model.load()
+        await waitFor { pane.model.phase == .ready }
+        #expect(abs(try await share() - 0.35) < 0.02)
+    }
+}

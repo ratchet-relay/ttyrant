@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security problems privately, through GitHub:
-[report a vulnerability](https://github.com/willfitch/ttyrant/security/advisories/new).
+[report a vulnerability](https://github.com/ratchet-relay/ttyrant/security/advisories/new).
 Don't open a public issue.
 
 Include what you found, how to reproduce it, the TTYrant version, and what an

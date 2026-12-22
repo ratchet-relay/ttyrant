@@ -916,6 +916,220 @@ struct PostgresDriverTests {
 
     private static let orders = CatalogObject(kind: .table, schema: "shop", name: "Order Lines")
 
+    /// What the designer tab does: rows edited, and what rests on a dropped
+    /// column dropped with it.
+    @Test func aDesignIsApplied() async throws {
+        let connection = try await freshDatabase("design_rows")
+        let table = CatalogObject(kind: .table, schema: "public", name: "New One")
+        var new = TableDesign(creating: table)
+        let id = new.addColumn(.init(name: "id", type: "bigint", generation: .identity(always: true)))
+        for name in ["a", "b", "c", "d"] { new.addColumn(.init(name: name, type: "integer", comment: "it's \(name)")) }
+        new.setInKey(id, true)
+        _ = try await connection.run(try driver.script(for: new.draft()).sql, rowLimit: 1)
+        _ = try await connection.run(
+            """
+            alter table "New One" add unique (a) include (d), add check (c > 0), add foreign key (b) references "New One" (id);
+            create index by_c on "New One" (c); create index lower_c on "New One" ((c + 1));
+            insert into "New One" (a, b, c, d) values (1, 1, 1, 1)
+            """, rowLimit: 1)
+        let before = try await connection.describe(table)
+        // The tab compares the two to see whether somebody changed the table.
+        #expect(try await connection.describe(table) == before)
+
+        var design = TableDesign(editing: table, before)
+        #expect(!design.isEdited)
+        design[1]?.name = "b"
+        design[2]?.name = "a"
+        design.drop(3)
+        design.drop(4)
+        design.addColumn(.init(name: "c", type: "text", isNullable: false, defaultValue: "'new'"))
+        #expect(design.warnings.count == 4)
+        _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+        let made = try await connection.describe(table)
+        #expect(made.columns.map(\.name) == ["id", "b", "a", "c"])
+        #expect(made.columns[1].comment == "it's a")
+        #expect(made.primaryKey?.columns == ["id"] && made.uniqueConstraints.isEmpty && made.checks.isEmpty)
+        #expect(made.foreignKeys.map(\.columns) == [["a"]])
+        #expect(made.indexes.map(\.name) == ["New One_pkey"])
+        #expect(try await connection.run("select * from \"New One\"", rowLimit: 5).first?.rows == [["1", "1", "1", "new"]])
+        await connection.close()
+    }
+
+    /// The designer's foreign keys: each made, changed and dropped, then read back.
+    @Test func foreignKeysAreDesigned() async throws {
+        let connection = try await freshDatabase("design_foreign_keys")
+        _ = try await connection.run(
+            """
+            create table customers (id int primary key);
+            create table "Bills" (shop int, number int, primary key (shop, number))
+            """, rowLimit: 1)
+        func table(_ name: String) -> CatalogObject { CatalogObject(kind: .table, schema: "public", name: name) }
+        func apply(_ design: TableDesign) async throws -> (TableDesign, [String: TableDescription.ForeignKey]) {
+            let sql = try driver.script(for: design.draft()).sql
+            // The first action offered is the one a key has already.
+            if !sql.isEmpty { _ = try await connection.run(sql, rowLimit: 1) }
+            let made = try await connection.describe(design.table)
+            return (TableDesign(editing: design.table, made), Dictionary(uniqueKeysWithValues: made.foreignKeys.map { ($0.name, $0) }))
+        }
+
+        var new = TableDesign(creating: table("Orders"))
+        let id = new.addColumn(.init(name: "id", type: "int"))
+        new.setInKey(id, true)
+        for name in ["parent", "customer", "shop", "number"] { new.addColumn(.init(name: name, type: "int")) }
+        new.addForeignKey(.init(name: "to_self", columns: [1], reference: .itself([id]), onDelete: "SET NULL"))
+        new.addForeignKey(
+            .init(columns: [2], reference: .table(schema: "public", name: "customers", columns: ["id"])))
+        var (design, keys) = try await apply(new)
+        #expect(keys.count == 2)
+        #expect(keys["to_self"]?.referencedColumns == ["id"] && keys["to_self"]?.onDelete == "SET NULL")
+        let unnamed = try #require(design.foreignKeys.first { $0.value.name != "to_self" })
+        #expect(unnamed.value.columns == [2])
+
+        // Every action offered is taken and read back as it was picked.
+        for action in driver.capabilities.foreignKeyActions {
+            design[foreignKey: unnamed.id]?.onDelete = action
+            design[foreignKey: unnamed.id]?.onUpdate = action
+            (design, keys) = try await apply(design)
+            let key = try #require(keys[unnamed.value.name])
+            #expect(key.onDelete == action && key.onUpdate == action)
+            #expect(design.foreignKeys.contains { $0.id == unnamed.id && $0.value.name == key.name })
+        }
+
+        // Renamed, moved to two columns of another table, beside renamed columns and a new key.
+        design[1]?.name = "above"
+        design[3]?.name = "store"
+        let extra = design.addColumn(.init(name: "extra", type: "int"))
+        design[foreignKey: unnamed.id] = .init(
+            name: "To Bills", columns: [3, 4], reference: .table(schema: "public", name: "Bills", columns: ["shop", "number"]),
+            onDelete: "CASCADE")
+        design.addForeignKey(.init(name: "extra_up", columns: [extra], reference: .itself([id])))
+        (design, keys) = try await apply(design)
+        #expect(Set(keys.keys) == ["to_self", "To Bills", "extra_up"])
+        #expect(keys["to_self"]?.columns == ["above"] && keys["to_self"]?.onDelete == "SET NULL")
+        let bills = try #require(keys["To Bills"])
+        #expect(bills.columns == ["store", "number"] && bills.referencedTable == "Bills")
+        #expect(bills.referencedColumns == ["shop", "number"] && bills.onDelete == "CASCADE" && bills.onUpdate == "NO ACTION")
+
+        for key in design.foreignKeys where key.value.name != "To Bills" { design.dropForeignKey(key.id) }
+        (design, keys) = try await apply(design)
+        #expect(Array(keys.keys) == ["To Bills"] && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        await connection.close()
+    }
+
+    /// A collation picked from the list is read back as the one picked.
+    @Test func aCollationIsPickedFromTheServers() async throws {
+        let connection = try await freshDatabase("design_collations")
+        _ = try await connection.run(
+            "create schema \"Odd one\"; create collation \"Odd one\".\"My C\" from \"C\"; create table t (a int)", rowLimit: 1)
+        let choices = try await connection.columnChoices()
+        #expect(choices.collations.first { $0.name == "C" }?.sql == "pg_catalog.\"C\"")
+        #expect(choices.collations.first { $0.name == "Odd one.My C" }?.sql == "\"Odd one\".\"My C\"")
+        #expect(!choices.collations.contains { $0.name == "default" })
+        #expect(Set(choices.collations.map(\.name)).count == choices.collations.count)
+        let table = CatalogObject(kind: .table, schema: "public", name: "t")
+        var design = TableDesign(editing: table, try await connection.describe(table))
+        let picked = Array(choices.collations.prefix(40)) + choices.collations.suffix(5)
+        for (index, collation) in picked.enumerated() {
+            design.addColumn(.init(name: "c\(index)", type: "text", collation: collation.sql))
+        }
+        _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+        #expect(try await connection.describe(table).columns.dropFirst().map(\.collation) == picked.map(\.sql))
+        // What is offered on this server works on it, and only that.
+        let works = (try? await connection.run("create table v (a int, b int generated always as (a) virtual)", rowLimit: 1)) != nil
+        #expect(choices.computesOnRead == works)
+        await connection.close()
+    }
+
+    /// The designer's grid takes a type apart, and writes it from the parts.
+    @Test func aTypeTakenApartIsStillItself() async throws {
+        let connection = try await freshDatabase("design_type_parts")
+        let types = [
+            "varchar(20)", "varchar", "char(3)", "bpchar", "\"char\"", "numeric(10,2)", "numeric(5)", "numeric", "numeric(3,-2)",
+            "timestamp(3)", "timestamptz(6)", "timestamptz", "timetz(2)", "time", "interval(3)", "interval day to second(3)",
+            "interval year", "bit(4)", "varbit(9)", "varchar(7)[]", "timestamptz(2)[]", "int4[][]", "float8", "float4", "bool",
+            "int2", "int8", "uuid", "jsonb", "name", "text",
+        ]
+        let made = { (name: String, types: [String]) in
+            _ = try await connection.run(
+                "create table \(name) (" + types.enumerated().map { "c\($0) \($1)" }.joined(separator: ", ") + ")", rowLimit: 1)
+            return try await connection.describe(CatalogObject(kind: .table, schema: "public", name: name)).columns.map(\.type)
+        }
+        let first = try await made("first", types)
+        let again = first.map { driver.capabilities.parts(of: $0).type }
+        #expect(again == first)
+        #expect(try await made("again", again) == first, "\(again)")
+        // As the grid writes a name it completed.
+        let offered = driver.capabilities.columnTypes + (driver.capabilities.otherColumnTypes + driver.capabilities.typeAliases.keys)
+            .map { driver.capabilities.parts(ColumnTypeParts(name: ""), renamed: $0).type }
+        #expect(try await made("offered", offered).count == offered.count)
+        await connection.close()
+    }
+
+    /// Every way to drop a column of a key of several.
+    @Test func aColumnOfAKeyOfSeveralIsDropped() async throws {
+        let connection = try await freshDatabase("design_keys")
+        let table = CatalogObject(kind: .table, schema: "public", name: "t")
+        func remade() async throws -> TableDesign {
+            _ = try await connection.run(
+                """
+                drop table if exists t;
+                create table t (a int, b int, c int, d int, primary key (a, b), constraint c_d unique (c, d), constraint to_self foreign key (c, d) references t (a, b) not valid);
+                insert into t (a, b, c, d) values (1, 2, 1, 2)
+                """, rowLimit: 1)
+            return TableDesign(editing: table, try await connection.describe(table))
+        }
+        func apply(_ design: TableDesign) async throws -> TableDescription {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return try await connection.describe(table)
+        }
+
+        // Dropped, with nothing said of the key: that goes whole.
+        var design = try await remade()
+        #expect(design.key == [0, 1])
+        design.drop(1)
+        var made = try await apply(design)
+        #expect(made.primaryKey == nil && made.columns.map(\.name) == ["a", "c", "d"])
+
+        // Taken out of the key first, and the other way around.
+        design = try await remade()
+        design.setInKey(1, false)
+        design.drop(1)
+        made = try await apply(design)
+        #expect(made.primaryKey?.columns == ["a"] && made.columns.count == 3)
+        design = try await remade()
+        design.drop(0)
+        design.setInKey(1, true)
+        design[1]?.name = "a"
+        made = try await apply(design)
+        #expect(made.primaryKey?.columns == ["a"] && made.columns.map(\.name) == ["a", "c", "d"])
+
+        // The unique constraint and the foreign key of two columns go whole.
+        design = try await remade()
+        #expect(!design.isEdited)
+        design.drop(3)
+        #expect(design.warnings.contains("The unique constraint c_d is dropped with its column."))
+        #expect(design.warnings.contains("The foreign key to_self is dropped with its column."))
+        made = try await apply(design)
+        #expect(made.uniqueConstraints.isEmpty && made.foreignKeys.isEmpty && made.primaryKey?.columns == ["a", "b"])
+
+        // A column the key only includes.
+        for picksAgain in [false, true] {
+            _ = try await connection.run(
+                "drop table t; create table t (a int, b int, c int, constraint k primary key (a, b) include (c))", rowLimit: 1)
+            design = TableDesign(editing: table, try await connection.describe(table))
+            design.drop(2)
+            #expect(design.key.isEmpty)
+            if picksAgain {
+                design.setInKey(0, true)
+                design.setInKey(1, true)
+            }
+            made = try await apply(design)
+            #expect(made.primaryKey?.columns == (picksAgain ? ["a", "b"] : nil) && made.columns.count == 2)
+        }
+        await connection.close()
+    }
+
     private func shop(_ name: String) async throws -> any DatabaseConnection {
         let connection = try await freshDatabase(name)
         _ = try await connection.run(Self.shopNeeds + Self.shopTable, rowLimit: 1)

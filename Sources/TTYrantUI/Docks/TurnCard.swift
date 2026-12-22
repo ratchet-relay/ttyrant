@@ -7,7 +7,6 @@ import TTYrantKit
 /// own; a click on a file goes straight to that file's change there.
 struct TurnCard: View {
     let turn: Agent.Turn
-    let now: Date
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
     /// Reviews the turn, at a file when one was clicked.
@@ -50,11 +49,12 @@ struct TurnCard: View {
             files
             failures
             if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                let codeFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
                 if found != nil {
+                    let codeFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
                     MarkdownView(text: message, font: font, codeFont: codeFont, found: found, isTarget: foundPlace == .message)
                 } else {
-                    MarkdownView.preview(message, font: font, codeFont: codeFont)
+                    MarkdownPreview(markdown: message, font: font)
+                        .equatable()
                         .lineLimit(3)
                         .foregroundStyle(Color.ink(0.6))
                         .help(message)
@@ -125,8 +125,7 @@ struct TurnCard: View {
         HStack(spacing: 6) {
             let (label, color) = Self.label(turn)
             Text(label).foregroundStyle(color)
-            Text(AgentTime.elapsed((turn.ended ?? now).timeIntervalSince(turn.started)))
-                .monospacedDigit()
+            ElapsedTime(since: turn.started, until: turn.ended)
             if turn.toolCount > 0 {
                 Text("·")
                 Text(turn.toolCount == 1 ? "1 tool call" : "\(turn.toolCount) tool calls").monospacedDigit()

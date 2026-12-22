@@ -46,11 +46,22 @@ final class ConnectionsPanelModel {
         return CatalogFolder.allCases.filter { $0 != .functions || !$0.contents(of: nodes).isEmpty }
     }
 
-    /// What Create offers in a folder: what the driver has a statement for,
-    /// and nothing in a system schema.
-    func creatable(in folder: CatalogFolder, schema: String?, on id: String) -> [CatalogObject.Kind] {
+    /// What Create offers in a folder: tables where the driver can design
+    /// them, else what it has a statement for, and nothing in a system schema.
+    func creatable(
+        in folder: CatalogFolder, database: String? = nil, schema: String?, on id: String
+    ) -> [CatalogObject.Kind] {
         guard let driver = driver(of: id), schema.map(driver.isSystemSchema) != true else { return [] }
-        return folder.kinds.filter { driver.template(creating: $0, named: "x") != nil }
+        return folder.kinds.filter {
+            if $0 == .table, driver.capabilities.canDesignTables { return database.map(driver.isSystemDatabase) != true }
+            return driver.template(creating: $0, named: "x") != nil
+        }
+    }
+
+    /// Whether a table can be opened in the designer.
+    func canDesign(_ table: CatalogObject, database: String?, on id: String) -> Bool {
+        table.kind == .table && driver(of: id)?.capabilities.canDesignTables == true
+            && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
     /// Whether Truncate and Drop are offered: not in a schema or a database
@@ -106,6 +117,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onViewDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, and the table to open in the designer.
+    @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and what to create.
     @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}
@@ -585,6 +598,12 @@ private struct DatabaseRow: View {
             }
             Divider()
             Button("New Query Tab") { model.onOpenQuery(connection, database, nil) }
+            // With schemas, a table is created in one of those.
+            if !model.hasSchemas(connection),
+                model.creatable(in: .tables, database: database, schema: nil, on: connection).contains(.table)
+            {
+                Button("Create Table…") { model.onCreate(connection, database, nil, .table) }
+            }
             CopyNameButton(name: database)
         }
         .accessibilityAddTraits(model.selected == path ? .isSelected : [])
@@ -764,7 +783,7 @@ private struct FolderRow: View {
         .contextMenu {
             NewQueryButton(model: model, row: row)
             CreateButtons(
-                model: model, row: row, kinds: model.creatable(in: folder, schema: row.schema, on: row.connection))
+                model: model, row: row, kinds: model.creatable(in: folder, database: row.database, schema: row.schema, on: row.connection))
             RefreshButton(model: model, row: row)
         }
         .help(contents.isEmpty ? "No \(folder.rawValue.lowercased())" : folder.rawValue)
@@ -874,6 +893,9 @@ private struct CatalogRow: View {
             if opensAsTable {
                 Button(table == nil ? "Open in Query Tab" : "Open Table") { model.activate(row) }
             }
+            if let table, model.canDesign(table, database: row.database, on: row.connection) {
+                Button("Design Table…") { model.onDesignTable(row.connection, row.database, table) }
+            }
             NewQueryButton(model: model, row: row)
             if let object {
                 Button("View DDL") { model.onViewDDL(row.connection, row.database, object) }
@@ -934,9 +956,8 @@ struct LampIcon: View {
     var body: some View {
         // A busy lamp breathes, unless motion is to be kept down: then it is steady.
         if lamp == .busy, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                glyph.opacity(Self.pulse(at: context.date))
-            }
+            // The icon itself, unseen, keeps its size and its baseline.
+            glyph.hidden().overlay { PulsingMark(shape: .icon(icon), color: lamp.color).allowsHitTesting(false) }
         } else {
             glyph
         }
@@ -947,13 +968,6 @@ struct LampIcon: View {
             .frame(width: 18)
             .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
             .animation(.easeOut(duration: 0.2), value: lamp)
-    }
-
-    /// From full to a third and back, every 1.2 seconds.
-    static func pulse(at date: Date) -> Double {
-        let period = 1.2
-        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-        return 2.0 / 3 + cos(phase * 2 * .pi) / 3
     }
 }
 

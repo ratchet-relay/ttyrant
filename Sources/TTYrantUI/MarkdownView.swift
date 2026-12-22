@@ -122,13 +122,35 @@ private struct MarkdownBlocksView: View {
     }
 }
 
-extension MarkdownView {
-    /// Markdown in one flow for a preview: its bold, code and links set as
-    /// such, its tables and lists read as lines.
-    static func preview(_ markdown: String, font: NSFont, codeFont: NSFont) -> Text {
-        text(MarkdownBlock.preview(markdown), font: font, codeFont: codeFont)
+/// Markdown in one flow for a preview: its bold, code and links set as
+/// such, its tables and lists read as lines. A view of its own and equatable,
+/// so the Markdown is parsed again only when the text, the font or the theme
+/// changes, and not whenever the view around it is drawn.
+struct MarkdownPreview: View, Equatable {
+    let markdown: String
+    /// Never changed once made, so `==` may read it from any thread.
+    nonisolated(unsafe) let font: NSFont
+
+    #if DEBUG
+    /// The Markdown of each preview built, for the tests.
+    @MainActor static var built: [String] = []
+    #endif
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.markdown == other.markdown && one.font == other.font
     }
 
+    var body: some View {
+        #if DEBUG
+        let _ = Self.built.append(markdown)
+        #endif
+        MarkdownView.text(
+            MarkdownBlock.preview(markdown), font: font,
+            codeFont: .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular))
+    }
+}
+
+extension MarkdownView {
     /// A block's runs, each set as Markdown asked.
     static func text(_ runs: [MarkdownRun], font: NSFont, codeFont: NSFont, found: SearchQuery? = nil) -> Text {
         var styled = AttributedString()

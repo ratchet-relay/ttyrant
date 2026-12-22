@@ -1,0 +1,425 @@
+/// A table's columns, primary key and foreign keys as they are being edited,
+/// one row for each column. `draft()` says what they come to. Unlike `TableDraft` it can
+/// be halfway: a name half typed, two columns of one name.
+public struct TableDesign: Equatable, Sendable {
+    public struct Row: Equatable, Sendable, Identifiable {
+        /// The same for as long as the design lasts, whatever the column is called.
+        public let id: Int
+        /// The column in the database; nil for a new one.
+        public let original: TableDescription.Column?
+        public var column: TableDescription.Column
+        /// Whether a column the database has is to go.
+        public fileprivate(set) var isDropped = false
+    }
+
+    /// A foreign key as it is being edited. It holds the table's own columns
+    /// by their rows, so it follows them to a new name.
+    public struct ForeignKey: Equatable, Sendable, Identifiable {
+        /// What a key points at.
+        public enum Reference: Equatable, Sendable {
+            /// The table being designed.
+            case itself([Row.ID])
+            case table(schema: String?, name: String, columns: [String])
+        }
+
+        public struct Value: Equatable, Sendable {
+            /// Blank for a new one the server is to name.
+            public var name = ""
+            public var columns: [Row.ID] = []
+            /// Nil until a table is picked.
+            public var reference: Reference?
+            public var onDelete = "NO ACTION"
+            public var onUpdate = "NO ACTION"
+
+            public init(
+                name: String = "", columns: [Row.ID] = [], reference: Reference? = nil, onDelete: String = "NO ACTION",
+                onUpdate: String = "NO ACTION"
+            ) {
+                self.name = name
+                self.columns = columns
+                self.reference = reference
+                self.onDelete = onDelete
+                self.onUpdate = onUpdate
+            }
+        }
+
+        public let id: Int
+        /// The key in the database; nil for a new one.
+        public let original: TableDescription.ForeignKey?
+        /// What `value` was before any edit.
+        fileprivate let start: Value?
+        public fileprivate(set) var value: Value
+        /// Whether the user dropped it. One may also go with a column: see `isGone`.
+        public fileprivate(set) var isDropped = false
+
+        fileprivate var isChanged: Bool { value != start }
+        fileprivate var label: String { value.name.isBlank ? "The new foreign key" : "The foreign key \(value.name)" }
+    }
+
+    /// Its name can be changed only while the table is not made.
+    public var table: CatalogObject
+    /// Nil for a table that is to be made.
+    public let original: TableDescription?
+    public private(set) var rows: [Row] = []
+    /// The rows of the primary key, in its order.
+    public private(set) var key: [Row.ID] = []
+    private let originalKey: [Row.ID]
+    /// The key that went with a dropped column, to bring back if every
+    /// column of it is kept after all. Nil once the user makes another.
+    private var lostKey: [Row.ID]?
+    private var nextID = 0
+    public private(set) var foreignKeys: [ForeignKey] = []
+    private var nextForeignKeyID = 0
+
+    /// A new table.
+    public init(creating table: CatalogObject) {
+        self.table = table
+        original = nil
+        originalKey = []
+    }
+
+    /// A table that is there, not yet changed.
+    public init(editing table: CatalogObject, _ description: TableDescription) {
+        self.table = table
+        original = description
+        rows = description.columns.enumerated().map { Row(id: $0, original: $1, column: $1) }
+        nextID = rows.count
+        let ids = Dictionary(rows.map { ($0.column.name, $0.id) }, uniquingKeysWith: { first, _ in first })
+        originalKey = (description.primaryKey?.columns ?? []).compactMap { ids[$0] }
+        key = originalKey
+        foreignKeys = description.foreignKeys.enumerated().map { place, key in
+            let referenced = key.referencedColumns.compactMap { ids[$0] }
+            let isItself = key.points(at: table) && referenced.count == key.referencedColumns.count
+            let value = ForeignKey.Value(
+                name: key.name, columns: key.columns.compactMap { ids[$0] },
+                reference: isItself
+                    ? .itself(referenced)
+                    : .table(schema: key.referencedSchema, name: key.referencedTable, columns: key.referencedColumns),
+                onDelete: key.onDelete, onUpdate: key.onUpdate)
+            return ForeignKey(id: place, original: key, start: value, value: value)
+        }
+        nextForeignKeyID = foreignKeys.count
+    }
+
+    /// Whether there is anything to lose.
+    public var isEdited: Bool {
+        guard original != nil else { return !rows.isEmpty || !foreignKeys.isEmpty || !table.name.isEmpty }
+        return key != originalKey || rows.contains { $0.isDropped || $0.original != $0.column }
+            || foreignKeys.contains { $0.isDropped || $0.isChanged }
+    }
+
+    // MARK: Editing
+
+    public subscript(id: Row.ID) -> TableDescription.Column? {
+        get { rows.first { $0.id == id }?.column }
+        set {
+            guard let newValue, let place = rows.firstIndex(where: { $0.id == id }) else { return }
+            rows[place].column = newValue
+        }
+    }
+
+    @discardableResult
+    public mutating func addColumn(_ column: TableDescription.Column = .init(name: "", type: "")) -> Row.ID {
+        defer { nextID += 1 }
+        rows.append(Row(id: nextID, original: nil, column: column))
+        return nextID
+    }
+
+    /// Takes a new column out, and marks one the database has to be dropped.
+    /// A primary key it is in goes whole, as what is left of it need not tell
+    /// the rows apart. To keep a shorter one, the user says so: takes the
+    /// column out of the key first, or picks a key again after.
+    public mutating func drop(_ id: Row.ID) {
+        guard let place = rows.firstIndex(where: { $0.id == id }) else { return }
+        guard let column = rows[place].original else {
+            rows.remove(at: place)
+            key.removeAll { $0 == id }
+            for place in foreignKeys.indices {
+                foreignKeys[place].value.columns.removeAll { $0 == id }
+                if case .itself(let columns)? = foreignKeys[place].value.reference {
+                    foreignKeys[place].value.reference = .itself(columns.filter { $0 != id })
+                }
+            }
+            return
+        }
+        rows[place].isDropped = true
+        // One the key only includes takes it along too, in the database.
+        let isIncluded = key == originalKey && keyIndexes(of: original?.primaryKey).contains { $0.uses(column.name) }
+        if !key.isEmpty, key.contains(id) || isIncluded {
+            lostKey = key
+            key = []
+        }
+    }
+
+    /// Keeps a column that was to be dropped, and the key that went with it
+    /// unless there is another by now.
+    public mutating func keep(_ id: Row.ID) {
+        guard let place = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[place].isDropped = false
+        guard let lostKey else { return }
+        let dropped = rows.filter(\.isDropped)
+        let isWhole = dropped.allSatisfy { row in
+            !lostKey.contains(row.id)
+                && !(lostKey == originalKey
+                    && keyIndexes(of: original?.primaryKey).contains { $0.uses(row.original?.name ?? "") })
+        }
+        guard isWhole else { return }
+        key = lostKey
+        self.lostKey = nil
+    }
+
+    /// Adds a column at the end of the primary key, or takes it out.
+    public mutating func setInKey(_ id: Row.ID, _ isIn: Bool) {
+        lostKey = nil
+        key.removeAll { $0 == id }
+        if isIn, rows.contains(where: { $0.id == id && !$0.isDropped }) { key.append(id) }
+    }
+
+    // MARK: Foreign keys
+
+    public subscript(foreignKey id: ForeignKey.ID) -> ForeignKey.Value? {
+        get { foreignKeys.first { $0.id == id }?.value }
+        set {
+            guard let newValue, let place = foreignKeys.firstIndex(where: { $0.id == id }) else { return }
+            foreignKeys[place].value = newValue
+        }
+    }
+
+    @discardableResult
+    public mutating func addForeignKey(_ value: ForeignKey.Value = .init()) -> ForeignKey.ID {
+        defer { nextForeignKeyID += 1 }
+        foreignKeys.append(ForeignKey(id: nextForeignKeyID, original: nil, start: nil, value: value))
+        return nextForeignKeyID
+    }
+
+    /// Takes a new key out, and marks one the database has to be dropped.
+    public mutating func dropForeignKey(_ id: ForeignKey.ID) {
+        guard let place = foreignKeys.firstIndex(where: { $0.id == id }) else { return }
+        if foreignKeys[place].original == nil {
+            foreignKeys.remove(at: place)
+        } else {
+            foreignKeys[place].isDropped = true
+        }
+    }
+
+    public mutating func keepForeignKey(_ id: ForeignKey.ID) {
+        guard let place = foreignKeys.firstIndex(where: { $0.id == id }) else { return }
+        foreignKeys[place].isDropped = false
+    }
+
+    /// Whether a key is to go: dropped, or there now and on a column that is
+    /// dropped. A new one on such a column is a `problem` instead.
+    public func isGone(_ key: ForeignKey) -> Bool {
+        key.isDropped || (key.original != nil && droppedColumn(of: key) != nil)
+    }
+
+    private func droppedColumn(of key: ForeignKey) -> String? {
+        var ids = key.value.columns
+        if case .itself(let columns)? = key.value.reference { ids += columns }
+        return rows.first { $0.isDropped && ids.contains($0.id) }?.column.name
+    }
+
+    private var foreignKeyProblem: String? {
+        let kept = foreignKeys.filter { !isGone($0) }
+        // Those not touched are the database's own, and right as they are.
+        for key in kept where key.isChanged {
+            if key.original != nil, key.value.name.isBlank { return "A foreign key has no name." }
+            if let column = droppedColumn(of: key) { return "\(key.label) uses the column \(column), which is dropped." }
+            if key.value.columns.isEmpty { return "\(key.label) needs a column." }
+            let referenced: Int
+            switch key.value.reference {
+            case nil: return "\(key.label) needs a table to point at."
+            case .itself(let columns)?: referenced = columns.count
+            case .table(_, _, let columns)?: referenced = columns.count
+            }
+            if referenced == 0 { return "\(key.label) needs a column to point at." }
+            let count = key.value.columns.count
+            if referenced != count {
+                return "\(key.label) has \(count) column\(count == 1 ? "" : "s") but points at \(referenced)."
+            }
+        }
+        var names: Set<String> = []
+        if let twice = kept.map(\.value.name).first(where: { !$0.isBlank && !names.insert($0).inserted }) {
+            return "Two foreign keys are called \(twice)."
+        }
+        return nil
+    }
+
+    /// The key by the names its columns have now.
+    private func description(of key: ForeignKey) -> TableDescription.ForeignKey {
+        let value = key.value
+        var made = key.original ?? .init(name: "", columns: [], referencedTable: "", referencedColumns: [])
+        made.name = value.name.isBlank ? "" : value.name
+        made.columns = value.columns.compactMap { self[$0]?.name }
+        made.onDelete = value.onDelete
+        made.onUpdate = value.onUpdate
+        switch value.reference {
+        case .itself(let columns)?:
+            if case .itself? = key.start?.reference {} else { made.referencedSchema = table.schema }
+            made.referencedTable = table.name
+            made.referencedColumns = columns.compactMap { self[$0]?.name }
+        case .table(let schema, let name, let columns)?:
+            made.referencedSchema = schema
+            made.referencedTable = name
+            made.referencedColumns = columns
+        case nil: break
+        }
+        return made
+    }
+
+    // MARK: What it comes to
+
+    /// What is still missing, in the user's words; nil when it can be written.
+    public var problem: String? {
+        if table.name.isBlank { return "The table needs a name." }
+        let kept = rows.filter { !$0.isDropped }.map(\.column)
+        if kept.isEmpty { return original == nil ? "Add a column first." : "A table needs at least one column." }
+        if kept.contains(where: \.name.isBlank) { return "A column has no name." }
+        if let column = kept.first(where: \.type.isBlank) { return "The column \(column.name) needs a type." }
+        for column in kept {
+            if case .expression(let expression, _)? = column.generation, expression.isBlank {
+                return "The computed column \(column.name) needs an expression."
+            }
+        }
+        var names: Set<String> = []
+        if let twice = kept.first(where: { !names.insert($0.name).inserted }) {
+            return "Two columns are called \(twice.name)."
+        }
+        return foreignKeyProblem
+    }
+
+    /// The draft of it. What uses a dropped column is dropped as well.
+    public func draft() throws -> TableDraft {
+        if let problem { throw DatabaseError(kind: .query, message: problem) }
+        guard let original else {
+            var draft = TableDraft(creating: table)
+            draft.columns = rows.map { .init($0.column) }
+            if !key.isEmpty { draft.primaryKey = .init(.init(name: "", columns: keyColumns)) }
+            draft.foreignKeys = foreignKeys.map { .init(description(of: $0)) }
+            return draft
+        }
+
+        var draft = TableDraft(editing: table, original)
+        let dropped = droppedColumns
+        draft.columns.removeAll { dropped.contains($0.value.name) }
+        let keys = Set(droppedUniqueConstraints.map(\.name))
+        draft.uniqueConstraints.removeAll { keys.contains($0.value.name) }
+        let goneForeignKeys = Set(foreignKeys.filter(isGone).compactMap { $0.original?.name })
+        draft.foreignKeys.removeAll { goneForeignKeys.contains($0.value.name) }
+        let indexes = Set(droppedIndexes.map(\.name))
+        draft.indexes.removeAll { indexes.contains($0.value.name) }
+
+        let old = rows.filter { !$0.isDropped }.compactMap { row in row.original.map { ($0, row.column) } }
+        let renamed = old.filter { $0.0.name != $0.1.name }.map { (old: $0.0.name, new: $0.1.name) }
+        for step in TableChanges.renames(renamed) {
+            guard let place = draft.columns.firstIndex(where: { $0.value.name == step.old }) else { continue }
+            draft.renameColumn(at: place, to: step.new)
+        }
+        for (_, column) in old {
+            guard let place = draft.columns.firstIndex(where: { $0.value.name == column.name }) else { continue }
+            draft.columns[place].value = column
+        }
+        draft.columns += rows.filter { $0.original == nil }.map { .init($0.column) }
+
+        // One not touched has its columns' new names by now.
+        for key in foreignKeys where key.isChanged && !isGone(key) {
+            if let old = key.original {
+                guard let place = draft.foreignKeys.firstIndex(where: { $0.original?.name == old.name }) else { continue }
+                draft.foreignKeys[place].value = description(of: key)
+            } else {
+                draft.foreignKeys.append(.init(description(of: key)))
+            }
+        }
+
+        if key.isEmpty {
+            draft.primaryKey = nil
+        } else if let old = original.primaryKey, keyIndexes(of: old).contains(where: { index in
+            index.includedColumns.contains(where: dropped.contains)
+        }) {
+            // Made anew, not changed: the old one's definition includes a column that is gone.
+            draft.primaryKey = .init(.init(name: old.name, columns: keyColumns, comment: old.comment))
+        } else if draft.primaryKey != nil {
+            draft.primaryKey?.value.columns = keyColumns
+        } else {
+            draft.primaryKey = .init(.init(name: "", columns: keyColumns))
+        }
+        return draft
+    }
+
+    /// What goes along with the dropped columns, and what might: a sentence
+    /// for each, to read before the statements are run.
+    public var warnings: [String] {
+        guard let original, !droppedColumns.isEmpty else { return [] }
+        var warnings: [String] = []
+        if key.isEmpty, !originalKey.isEmpty { warnings.append("The primary key is dropped, and the table is left without one.") }
+        warnings += droppedUniqueConstraints.map { "The unique constraint \($0.name) is dropped with its column." }
+        warnings += droppedForeignKeys.map { "The foreign key \($0.name) is dropped with its column." }
+        warnings += droppedIndexes.map { "The index \($0.name) is dropped with its column." }
+        // Expressions are the database's to read: this only finds the name in them.
+        let gone = Set(droppedIndexes.map(\.name))
+        for column in droppedColumns.sorted() {
+            for check in original.checks where check.expression.mentions(column) {
+                warnings.append("The check \(check.name) mentions \(column): the database may drop it too.")
+            }
+            for index in original.indexes where !gone.contains(index.name) && index.expressions.contains(where: { $0.mentions(column) }) {
+                warnings.append("The index \(index.name) mentions \(column): the database may drop it too.")
+            }
+        }
+        return warnings
+    }
+
+    private var keyColumns: [String] { key.compactMap { self[$0]?.name } }
+    private var droppedColumns: Set<String> { Set(rows.filter(\.isDropped).compactMap { $0.original?.name }) }
+
+    private func keyIndexes(of key: TableDescription.Key?) -> [TableDescription.Index] {
+        guard let key else { return [] }
+        return original?.indexes.filter { $0.constraint == key.name } ?? []
+    }
+
+    private var droppedUniqueConstraints: [TableDescription.Key] {
+        let dropped = droppedColumns
+        return (original?.uniqueConstraints ?? []).filter { key in
+            !dropped.isDisjoint(with: key.columns)
+                || keyIndexes(of: key).contains { index in dropped.contains(where: index.uses) }
+        }
+    }
+
+    /// Those that go with a column, not those the user dropped.
+    private var droppedForeignKeys: [TableDescription.ForeignKey] {
+        foreignKeys.filter { !$0.isDropped && isGone($0) }.compactMap(\.original)
+    }
+
+    /// Not those of keys, which follow them.
+    private var droppedIndexes: [TableDescription.Index] {
+        let dropped = droppedColumns
+        let keys = Set(((original?.uniqueConstraints ?? []) + [original?.primaryKey].compactMap { $0 }).map(\.name))
+        return (original?.indexes ?? []).filter { index in
+            index.constraint.map(keys.contains) != true && dropped.contains(where: index.uses)
+        }
+    }
+}
+
+extension TableDescription.Index {
+    fileprivate func uses(_ column: String) -> Bool {
+        includedColumns.contains(column) || parts.contains { $0.term == .column(column) }
+    }
+    fileprivate var expressions: [String] {
+        parts.compactMap { if case .expression(let text) = $0.term { text } else { nil } } + [predicate].compactMap { $0 }
+    }
+}
+
+extension String {
+    fileprivate var isBlank: Bool { allSatisfy(\.isWhitespace) }
+
+    /// Whether a name stands in it as a word of its own.
+    fileprivate func mentions(_ name: String) -> Bool {
+        let (text, name) = (Array(lowercased()), Array(name.lowercased()))
+        guard !name.isEmpty, text.count >= name.count else { return false }
+        func isWord(_ place: Int) -> Bool {
+            text.indices.contains(place) && (text[place].isLetter || text[place].isNumber || text[place] == "_")
+        }
+        return (0...(text.count - name.count)).contains { start in
+            text[start..<(start + name.count)].elementsEqual(name) && !isWord(start - 1) && !isWord(start + name.count)
+        }
+    }
+}

@@ -318,15 +318,44 @@ final class ConnectionStore {
         }
     }
 
+    /// What a table is made of, and what its server has to make columns
+    /// with, on a connection of its own. No table is one still to be made.
+    /// Without the second a table can still be designed, so it may be nil.
+    func readForDesign(
+        _ id: String, database: String?, table: CatalogObject?
+    ) async throws -> (description: TableDescription?, choices: ColumnChoices?) {
+        let opened = try await open(id, database: database)
+        do {
+            var description: TableDescription?
+            if let table { description = try await opened.describe(table) }
+            let choices = try? await opened.columnChoices()
+            await opened.close()
+            return (description, choices)
+        } catch {
+            await opened.close()
+            throw error
+        }
+    }
+
+    /// What a database holds, read on a connection of its own. The panel's
+    /// tree does not change.
+    func readTables(_ id: String, database: String?) async throws -> [CatalogNode] {
+        try await Self.readCatalog(try await open(id, database: database))
+    }
+
     /// Runs a statement that changes what a database holds, on a connection
     /// of its own, then reads the database's catalog again. Returns once the
-    /// statement is done; the tree follows. `willSend` is called right before
-    /// the statement is sent: canceled before that, it never is.
+    /// statement is done; the tree follows. `check` is asked first, on the
+    /// same connection: nothing is sent when it throws. `willSend` is called
+    /// right before the statement is sent: canceled before that, it never is.
     func change(
-        _ id: String, database: String?, sql: String, willSend: @MainActor () -> Void = {}
+        _ id: String, database: String?, sql: String,
+        willSend: @MainActor () -> Void = {},
+        check: @MainActor (any DatabaseConnection) async throws -> Void = { _ in }
     ) async throws {
         let opened = try await open(id, database: database)
         do {
+            try await check(opened)
             try Task.checkCancellation()
             willSend()
             try await Self.runStoppably(sql, on: opened)
