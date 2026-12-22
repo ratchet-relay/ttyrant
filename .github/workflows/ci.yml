@@ -1,11 +1,19 @@
 name: CI
 
-# Every pull request builds the Swift package and runs its tests, and builds the app the way
-# Tools/install.sh does. The test job installs PostgreSQL and MySQL so the driver tests run
-# against servers of their own instead of skipping. Both jobs are required checks on main and
-# release/*. A new push to a pull request cancels its run still in progress. The merge queue
-# waits for both too, on the pull request as it would land on main: without the merge_group
-# trigger they would never run there, and nothing could merge. Manual runs work on any branch.
+# `test` builds the Swift package and runs its tests, on every pull request and again in the
+# merge queue, on the pull request as it would land on main. It installs PostgreSQL and MySQL
+# so the driver tests run against servers of their own instead of skipping. `app` builds the
+# app the way Tools/install.sh does. It is the slowest, so it waits for the merge queue, except
+# on a pull request that touches what most often breaks it or that goes to release/*, which has
+# no queue. Turn the queue off and nothing builds the app before a merge.
+#
+# Both are required checks on main and release/*. `changes` lets them skip what cannot affect
+# them, such as docs (Tools/ci-changes.sh). It skips the jobs and not the workflow: a skipped
+# job counts as passed, while a workflow that never starts leaves its checks waiting for good.
+# If `changes` fails, both run.
+#
+# A new push to a pull request cancels its run still in progress. Manual runs work on any
+# branch and run everything.
 #
 # The runner image and the Xcode version are pinned, so a new image cannot change the toolchain
 # under a pull request: raise them here, in a pull request of their own.
@@ -25,8 +33,36 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      app: ${{ steps.changes.outputs.app }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commits to compare with, without every version of every file.
+          fetch-depth: 0
+          filter: blob:none
+
+      # A pull request is checked out merged into its base, which is the first parent.
+      - name: See what changed
+        id: changes
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          set -o pipefail
+          git diff --name-only --no-renames "$BASE" HEAD | tee /dev/stderr | Tools/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -61,6 +97,10 @@ jobs:
 
   app:
     name: app
+    needs: changes
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.code != 'false' && (needs.changes.outputs.app != 'false'
+      || github.event_name != 'pull_request' || startsWith(github.base_ref, 'release/')) }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
