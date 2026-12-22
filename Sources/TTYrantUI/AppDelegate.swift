@@ -252,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var appearance: Appearance { appearanceStore.appearance }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        connections.queries.reload()
         controllers.first { $0.window?.isKeyWindow == true }?.markActivePaneSeen()
     }
 
@@ -286,6 +287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
     func reveal(pane id: String) {
         for controller in controllers where controller.reveal(pane: id) { return }
+    }
+
+    /// Brings the tab a saved query is open in to the front, in whatever
+    /// window. False when none has it open.
+    func reveal(query: SavedQuery) -> Bool {
+        controllers.contains { $0.reveal(query: query) }
     }
 
     /// Pastes text into a pane, in whatever window, and brings it forward;
@@ -420,6 +427,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openWindow()
             }
         case .newQueryTab: (activeController ?? openWindow()).newQueryTab()
+        case .saveQuery: activeController?.saveActiveQuery()
+        case .saveQueryAs: activeController?.saveActiveQuery(asNew: true)
         case .reopenClosedTab:
             guard let closed = closedTabs.takeLatest() else {
                 NSSound.beep()
@@ -630,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
@@ -669,12 +678,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuItemValidation {
     /// Every item stays enabled but Check for Updates…, which a build that
-    /// does not update itself turns off; the broadcast item is checked while
-    /// the selected tab's bar is open.
+    /// does not update itself turns off, and saving a query, whose keys go on
+    /// to the terminal when no query tab is active; the broadcast item is
+    /// checked while the selected tab's bar is open.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.representedObject as? String {
         case ActionID.broadcastInput.rawValue:
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
+        case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
+            return activeController?.activePane is QueryPane
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:

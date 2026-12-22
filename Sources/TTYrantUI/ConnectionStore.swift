@@ -98,6 +98,8 @@ final class ConnectionStore {
     private(set) var catalogs: [String: [String: Catalog]] = [:]
 
     @ObservationIgnored let registry: DriverRegistry
+    /// The queries saved with each connection's databases.
+    @ObservationIgnored let queries: SavedQueryStore
     @ObservationIgnored private let secrets: SecretStore
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private var file: WatchedFile?
@@ -114,11 +116,15 @@ final class ConnectionStore {
     /// How long a tab's connection may sit unused; nil keeps it.
     var idleTimeout: Duration? = .seconds(Appearance.defaultDatabaseIdleMinutes * 60)
 
-    /// `fileURL` nil keeps everything in memory, for tests.
+    /// `fileURL` nil keeps everything in memory, for tests. The queries are
+    /// in a folder beside that file.
     init(registry: DriverRegistry = Drivers.registry, secrets: SecretStore = KeychainSecrets(), fileURL: URL? = fileURL) {
         self.registry = registry
         self.secrets = secrets
         self.fileURL = fileURL
+        queries = SavedQueryStore(
+            files: (fileURL?.deletingLastPathComponent().appendingPathComponent("queries", isDirectory: true))
+                .map(SavedQueryFiles.init))
     }
 
     func start() {
@@ -135,6 +141,16 @@ final class ConnectionStore {
 
     func driver(of connection: SavedConnection) -> (any DatabaseDriver)? {
         registry.driver(connection.driver)
+    }
+
+    /// The database a connection is on when nothing names another, as far as
+    /// is known: the one saved with it, or the one the panel landed on.
+    func ownDatabase(of id: String) -> String? {
+        guard let connection = saved.connection(id), let driver = driver(of: connection) else { return nil }
+        guard let field = driver.databaseField else { return Self.onlyDatabase }
+        if let named = connection.values[field], !named.isEmpty { return named }
+        if case .connected(_, _, let current) = state(id) { return current }
+        return nil
     }
 
     // MARK: Editing

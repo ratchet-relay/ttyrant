@@ -63,6 +63,7 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onRemove: (String) -> Void = { _ in }
     /// A connection's id, and the database when it is not the connection's own.
     @ObservationIgnored var onOpenQuery: (String, String?) -> Void = { _, _ in }
+    @ObservationIgnored var onOpenSavedQuery: (SavedQuery) -> Void = { _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and what to create.
@@ -434,6 +435,7 @@ private struct ConnectionContents: View {
                 }
             } else {
                 CatalogContents(model: model, connection: connection.id, database: nil, depth: 1)
+                QueriesFolder(model: model, connection: connection.id, database: nil, depth: 1)
             }
         }
     }
@@ -507,6 +509,7 @@ private struct DatabaseRow: View {
         if isOpen {
             CatalogContents(model: model, connection: connection, database: database, depth: 2)
                 .onAppear { model.store.loadCatalog(connection, database: database) }
+            QueriesFolder(model: model, connection: connection, database: database, depth: 2)
         }
     }
 }
@@ -720,6 +723,71 @@ private struct FolderRow: View {
     }
 }
 
+/// The queries saved with a database, after its schemas. Shown whether or not
+/// the catalog could be read: they are files of the user's own.
+private struct QueriesFolder: View {
+    let model: ConnectionsPanelModel
+    let connection: String
+    let database: String?
+    let depth: Int
+
+    /// The empty part keeps it apart from a schema named Queries.
+    private var path: String { "\(connection)/\(database ?? "")//Queries" }
+    private var isOpen: Bool { model.expanded.contains(path) }
+
+    var body: some View {
+        let queries = model.store.queries.queries(connection: connection, database: database)
+        HStack(spacing: 4) {
+            Chevron(isOpen: isOpen, isShown: !queries.isEmpty) { model.toggle(path: path) }
+            HStack(spacing: 4) {
+                IconView(.document)
+                    .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
+                RowTitle(text: "Queries", isSelected: model.selected == path)
+                Spacer(minLength: 0)
+            }
+            .opensOnDoubleClick(minHeight: 22) { if !queries.isEmpty { model.expanded.insert(path) } }
+        }
+        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .help(queries.isEmpty ? "No saved queries" : "Saved queries")
+        .onAppear { model.store.queries.load(connection: connection, database: database) }
+
+        if isOpen {
+            ForEach(Keyed.under(path, queries, name: \.name)) { keyed in
+                SavedQueryRow(model: model, query: keyed.value, path: keyed.id, depth: depth + 1)
+            }
+        }
+    }
+}
+
+private struct SavedQueryRow: View {
+    let model: ConnectionsPanelModel
+    let query: SavedQuery
+    let path: String
+    let depth: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Chevron(isOpen: false, isShown: false) {}
+            HStack(spacing: 4) {
+                IconView(.document)
+                    .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
+                RowTitle(text: query.name, isSelected: model.selected == path)
+                Spacer(minLength: 0)
+            }
+            .opensOnDoubleClick(minHeight: 22) { model.onOpenSavedQuery(query) }
+        }
+        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .contextMenu {
+            Button("Open") { model.onOpenSavedQuery(query) }
+            if let files = model.store.queries.files {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.url(query)]) }
+            }
+            CopyNameButton(name: query.name)
+        }
+        .help("Saved query \(query.name)")
+    }
+}
+
 /// A table, a view or a function, or a column of one, and its columns when
 /// it is open.
 private struct CatalogRow: View {
@@ -857,6 +925,7 @@ enum CatalogIcon {
     }
 
     static let schemaColor = NSColor.systemTeal
+    static let queryColor = NSColor.systemGray
     /// A quiet violet: the system's purple outshines the rest of the tree.
     static let viewColor = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
