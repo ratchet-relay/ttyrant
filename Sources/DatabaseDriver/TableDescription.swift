@@ -62,10 +62,14 @@ public struct TableDescription: Equatable, Sendable {
         /// The collation, where it is not the one the column would get anyway.
         public var collation: String?
         public var comment: String?
+        /// What else it is declared with that no field here says, as SQL,
+        /// such as MySQL's `INVISIBLE`: kept when the column is changed.
+        public var attributes: String?
 
         public init(
             name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil,
-            generation: Generation? = nil, onUpdate: String? = nil, collation: String? = nil, comment: String? = nil
+            generation: Generation? = nil, onUpdate: String? = nil, collation: String? = nil, comment: String? = nil,
+            attributes: String? = nil
         ) {
             self.name = name
             self.type = type
@@ -75,6 +79,7 @@ public struct TableDescription: Equatable, Sendable {
             self.onUpdate = onUpdate
             self.collation = collation
             self.comment = comment
+            self.attributes = attributes
         }
     }
 
@@ -85,10 +90,14 @@ public struct TableDescription: Equatable, Sendable {
         /// The constraint in the database's own words, which may say more
         /// (`DEFERRABLE`, `INCLUDE`); nil where the database gives none.
         public var definition: String?
+        /// What is said of the constraint. A database that has comments only
+        /// on indexes gives it on the key's index instead.
+        public var comment: String?
 
-        public init(name: String, columns: [String], definition: String? = nil) {
+        public init(name: String, columns: [String], definition: String? = nil, comment: String? = nil) {
             self.name = name
             self.columns = columns
+            self.comment = comment
             self.definition = definition
         }
     }
@@ -99,9 +108,13 @@ public struct TableDescription: Equatable, Sendable {
         public var isEnforced: Bool
         /// As `Key.definition`.
         public var definition: String?
+        public var comment: String?
 
-        public init(name: String, expression: String, isEnforced: Bool = true, definition: String? = nil) {
+        public init(
+            name: String, expression: String, isEnforced: Bool = true, definition: String? = nil, comment: String? = nil
+        ) {
             self.name = name
+            self.comment = comment
             self.expression = expression
             self.isEnforced = isEnforced
             self.definition = definition
@@ -120,12 +133,14 @@ public struct TableDescription: Equatable, Sendable {
         public var onUpdate: String
         /// As `Key.definition`.
         public var definition: String?
+        public var comment: String?
 
         public init(
             name: String, columns: [String], referencedSchema: String? = nil, referencedTable: String,
             referencedColumns: [String], onDelete: String = "NO ACTION", onUpdate: String = "NO ACTION",
-            definition: String? = nil
+            definition: String? = nil, comment: String? = nil
         ) {
+            self.comment = comment
             self.name = name
             self.columns = columns
             self.referencedSchema = referencedSchema
@@ -172,11 +187,15 @@ public struct TableDescription: Equatable, Sendable {
         public var comment: String?
         /// As `Key.definition`.
         public var definition: String?
+        /// As `Column.attributes`.
+        public var attributes: String?
 
         public init(
             name: String, parts: [Part], includedColumns: [String] = [], isUnique: Bool = false, method: String,
-            predicate: String? = nil, constraint: String? = nil, comment: String? = nil, definition: String? = nil
+            predicate: String? = nil, constraint: String? = nil, comment: String? = nil, definition: String? = nil,
+            attributes: String? = nil
         ) {
+            self.attributes = attributes
             self.name = name
             self.parts = parts
             self.includedColumns = includedColumns
@@ -196,8 +215,13 @@ public struct TableDescription: Equatable, Sendable {
         public var isEnabled: Bool
         /// The function it runs, for a database whose triggers have no body.
         public var function: CatalogObject?
+        public var comment: String?
 
-        public init(name: String, definition: String, isEnabled: Bool = true, function: CatalogObject? = nil) {
+        public init(
+            name: String, definition: String, isEnabled: Bool = true, function: CatalogObject? = nil,
+            comment: String? = nil
+        ) {
+            self.comment = comment
             self.name = name
             self.definition = definition
             self.isEnabled = isEnabled

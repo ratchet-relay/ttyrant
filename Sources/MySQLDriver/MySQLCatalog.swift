@@ -95,8 +95,9 @@ extension MySQLConnection {
         return String(statement[..<end])
     }
 
-    private static func qualified(_ schema: String?, _ name: String) -> String {
-        func quoted(_ name: String) -> String { "`" + name.replacingOccurrences(of: "`", with: "``") + "`" }
+    static func quoted(_ name: String) -> String { "`" + name.replacingOccurrences(of: "`", with: "``") + "`" }
+
+    static func qualified(_ schema: String?, _ name: String) -> String {
         return (schema.map { quoted($0) + "." } ?? "") + quoted(name)
     }
 
@@ -138,6 +139,9 @@ extension MySQLConnection {
             constraints.filter { ["PRIMARY KEY", "UNIQUE"].contains($0["CONSTRAINT_TYPE"]) }
                 .compactMap { $0["CONSTRAINT_NAME"] })
         description.indexes = try indexes(here, enforcing: enforcing)
+        if description.indexes.contains(where: { $0.method == "fulltext" }) {
+            try readParsers(&description.indexes, from: created("TABLE", Self.qualified(table.schema, table.name)))
+        }
         for (place, index) in description.indexes.enumerated() where index.constraint != nil {
             let columns = index.parts.compactMap { part -> String? in
                 guard case .column(let column) = part.term, part.prefixLength == nil else { return nil }
@@ -174,7 +178,12 @@ extension MySQLConnection {
             } else {
                 nil
             }
-        let onUpdate = extra.range(of: "on update ", options: .caseInsensitive).map { String(extra[$0.upperBound...]) }
+        let onUpdate = extra.range(of: "on update ", options: .caseInsensitive).map {
+            extra[$0.upperBound...].replacingOccurrences(of: " INVISIBLE", with: "")
+        }
+        let attributes = [
+            record["SRS_ID"].map { "SRID \($0)" }, words.contains("INVISIBLE") ? "INVISIBLE" : nil,
+        ].compactMap { $0 }.joined(separator: " ")
         return .init(
             name: record["COLUMN_NAME"] ?? "", type: type, isNullable: record["IS_NULLABLE"] == "YES",
             defaultValue: generation == nil
@@ -182,7 +191,7 @@ extension MySQLConnection {
                 : nil,
             generation: generation, onUpdate: onUpdate,
             collation: record["COLLATION_NAME"].flatMap { $0 == tableCollation ? nil : $0 },
-            comment: record["COLUMN_COMMENT"].flatMap(Self.unlessEmpty))
+            comment: record["COLUMN_COMMENT"].flatMap(Self.unlessEmpty), attributes: Self.unlessEmpty(attributes))
     }
 
     /// The default as SQL. MariaDB gives it so; MySQL gives a constant as
@@ -199,7 +208,12 @@ extension MySQLConnection {
         let numbers = ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "year"]
         if numbers.contains(String(word)) || word == "bit" { return value }
         if ["binary", "varbinary"].contains(word), value.hasPrefix("0x") { return value }
-        return "'" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+        return Self.string(value)
+    }
+
+    /// A string in quotes, for where hexadecimal will not do.
+    static func string(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
     }
 
     /// An expression as SQL: MySQL keeps it with its quotes and backslashes
@@ -232,7 +246,9 @@ extension MySQLConnection {
                     .init(
                         name: name, parts: [], isUnique: row["NON_UNIQUE"] == "0",
                         method: (row["INDEX_TYPE"] ?? "").lowercased(), constraint: enforcing.contains(name) ? name : nil,
-                        comment: row["INDEX_COMMENT"].flatMap(Self.unlessEmpty)))
+                        comment: row["INDEX_COMMENT"].flatMap(Self.unlessEmpty),
+                        // MariaDB's word for it is IGNORED.
+                        attributes: row["IS_VISIBLE"] == "NO" ? "INVISIBLE" : row["IGNORED"] == "YES" ? "IGNORED" : nil))
             }
             // A spatial index says 32 for a length it does not have.
             let length = row["INDEX_TYPE"] == "SPATIAL" ? nil : row["SUB_PART"].flatMap { Int($0) }
@@ -242,6 +258,20 @@ extension MySQLConnection {
                     isDescending: row["COLLATION"] == "D", prefixLength: length))
         }
         return indexes
+    }
+
+    /// The parser a full-text index is made with, such as `ngram`, which only
+    /// the table's own statement tells, on the index's line.
+    private func readParsers(_ indexes: inout [TableDescription.Index], from statement: String) {
+        let lines = statement.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        for place in indexes.indices where indexes[place].method == "fulltext" {
+            let start = "FULLTEXT KEY \(Self.quoted(indexes[place].name)) "
+            guard let line = lines.first(where: { $0.hasPrefix(start) }),
+                let parser = line.range(of: "WITH PARSER `[^`]+`", options: .regularExpression)
+            else { continue }
+            indexes[place].attributes = [indexes[place].attributes, String(line[parser])].compactMap { $0 }
+                .joined(separator: " ")
+        }
     }
 
     private func checks(_ constraints: [[String: String]], schema: String, table: String) throws -> [TableDescription.Check] {

@@ -629,6 +629,226 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    // MARK: Changing a table
+
+    /// Runs what a draft makes of a table, and expects the table it asks
+    /// for, with nothing left to change. Returns the statements.
+    @discardableResult
+    private func apply(
+        to table: CatalogObject = MySQLDriverTests.object, on connection: any DatabaseConnection,
+        _ edit: (inout TableDraft) throws -> Void
+    ) async throws -> String {
+        var draft = TableDraft(editing: table, try await connection.describe(table))
+        try edit(&draft)
+        let script = try driver.script(for: draft)
+        #expect(!script.isAtomic)
+        do {
+            _ = try await connection.run(script.sql, rowLimit: 1)
+        } catch {
+            Issue.record("\(error)\n\(script.sql)")
+            return script.sql
+        }
+        let made = try await connection.describe(table)
+        #expect(Shape(made) == Shape(draft), "\(script.sql)")
+        #expect(try driver.script(for: TableDraft(editing: table, made)).statements.isEmpty)
+        return script.sql
+    }
+
+    private func orders(_ name: String) async throws -> any DatabaseConnection {
+        let connection = try await freshDatabase(name)
+        _ = try await connection.run(Self.needs + Self.table, rowLimit: 1)
+        return connection
+    }
+
+    @Test func aDesignedTableIsMade() async throws {
+        let connection = try await freshDatabase("design_new")
+        _ = try await connection.run(Self.needs, rowLimit: 1)
+        var draft = TableDraft(creating: CatalogObject(kind: .table, name: "New `One"))
+        draft.columns = [
+            .init(.init(name: "id", type: "int", isNullable: false, generation: .autoIncrement)),
+            .init(.init(name: "select", type: "varchar(40)", isNullable: false, defaultValue: #"'it''s \\'"#, comment: #"it's \ odd"#)),
+            .init(.init(name: "region", type: "int")), .init(.init(name: "customer", type: "int")),
+            .init(.init(name: "twice", type: "int", generation: .expression("(`region` * 2)", isStored: false))),
+            .init(.init(name: "made", type: "timestamp", defaultValue: "CURRENT_TIMESTAMP", onUpdate: "CURRENT_TIMESTAMP")),
+        ]
+        draft.primaryKey = .init(.init(name: "PRIMARY", columns: ["id"]))
+        draft.uniqueConstraints = [.init(.init(name: "new_unique", columns: ["region", "select"]))]
+        draft.checks = [.init(.init(name: "new_check", expression: "(`region` > 0)", isEnforced: false))]
+        draft.foreignKeys = [
+            .init(
+                .init(
+                    name: "new_foreign", columns: ["region", "customer"], referencedSchema: "design_new",
+                    referencedTable: "customers", referencedColumns: ["region", "id"], onDelete: "CASCADE", onUpdate: "RESTRICT"))
+        ]
+        draft.indexes = [
+            // The one the foreign key would otherwise be given.
+            .init(.init(name: "pair", parts: [.init(.column("region")), .init(.column("customer"))], method: "btree")),
+            .init(
+                .init(
+                    name: "mixed", parts: [.init(.expression("lower(`select`)")), .init(.column("region"), isDescending: true)],
+                    method: "btree", comment: "an index")),
+            .init(.init(name: "words", parts: [.init(.column("select"))], method: "fulltext", attributes: "WITH PARSER `ngram`")),
+        ]
+        draft.triggers = [
+            .init(.init(name: "touched", definition: "CREATE TRIGGER touched BEFORE INSERT ON `New ``One` FOR EACH ROW SET NEW.region = 1;"))
+        ]
+        draft.comment = "what's new"
+        draft.options = [
+            .init(id: "engine", label: "Engine", value: "InnoDB"),
+            .init(id: "charset", label: "Character Set", value: "utf8mb4"),
+            .init(id: "collation", label: "Collation", value: "utf8mb4_bin"),
+        ]
+        let script = try driver.script(for: draft)
+        _ = try await connection.run(script.sql, rowLimit: 1)
+        var made = try await connection.describe(draft.table)
+        #expect(made.triggers.map(\.name) == ["touched"])
+        made.triggers = []
+        draft.triggers = []
+        #expect(Shape(made) == Shape(draft), "\(script.sql)")
+        await connection.close()
+    }
+
+    @Test func columnsAreAddedDroppedRenamedAndChanged() async throws {
+        let connection = try await orders("design_columns")
+        _ = try await connection.run("alter table `Order ``Lines` add spot point srid 4326, add hidden int invisible", rowLimit: 1)
+        let sql = try await apply(on: connection) { draft in
+            func place(_ name: String) throws -> Int { try #require(draft.columns.firstIndex { $0.value.name == name }) }
+            draft.columns.removeAll { ["token", "label"].contains($0.value.name) }
+            draft.columns.append(.init(.init(name: "added", type: "int", isNullable: false, defaultValue: "4", comment: "new")))
+            try draft.columns[place("size")].value.type = "bigint"
+            try draft.columns[place("size")].value.defaultValue = nil
+            try draft.columns[place("name")].value.comment = nil
+            try draft.columns[place("code")].value.isNullable = false
+            try draft.columns[place("made")].value.onUpdate = nil
+            try draft.columns[place("total")].value.generation = .expression("(`price` * 3)", isStored: true)
+            try draft.columns[place("spot")].value.comment = "where"
+            try draft.columns[place("hidden")].value.type = "bigint"
+            // Two names that trade places, in the foreign key and out of it.
+            let (region, customer) = (try place("region"), try place("customer"))
+            draft.renameColumn(at: region, to: "between")
+            draft.renameColumn(at: customer, to: "region")
+            draft.renameColumn(at: region, to: "customer")
+        }
+        #expect(sql.contains("RENAME COLUMN `region` TO `customer`"))
+        #expect(sql.contains("SRID 4326") && sql.contains("INVISIBLE"))
+
+        // One takes the name of one that goes, and a check of the old name goes too.
+        try await apply(on: connection) { draft in
+            draft.columns.removeAll { $0.value.name == "added" }
+            draft.checks.removeAll { $0.value.name == "name_check" }
+            draft.uniqueConstraints = []
+            draft.indexes.removeAll { $0.value.name == "mixed" }
+            let name = try #require(draft.columns.firstIndex { $0.value.name == "name" })
+            draft.renameColumn(at: name, to: "added")
+        }
+        await connection.close()
+    }
+
+    @Test func keysAndIndexesAreAddedDroppedAndChanged() async throws {
+        let connection = try await orders("design_keys")
+        _ = try await connection.run(
+            """
+            alter table `Order ``Lines` add fulltext key grams (name) with parser ngram, alter index mixed invisible,
+              drop index by_name, add unique key by_name (name desc) comment 'names'
+            """, rowLimit: 1)
+        let sql = try await apply(on: connection) { draft in
+            func place(_ name: String) throws -> Int { try #require(draft.indexes.firstIndex { $0.value.name == name }) }
+            // The counter must be a key the whole time.
+            draft.primaryKey?.value.columns = ["id", "size"]
+            draft.columns[3].value.isNullable = false
+            draft.uniqueConstraints[0].value.columns = ["name", "region"]
+            try draft.indexes[place("mixed")].value.parts.removeLast()
+            try draft.indexes[place("grams")].value.comment = "said"
+            try draft.indexes[place("words")].value.name = "all words"
+            draft.indexes.removeAll { $0.value.name == "by_start" }
+            draft.indexes.append(.init(.init(name: "start", parts: [.init(.column("code"), prefixLength: 3)], method: "btree")))
+        }
+        #expect(sql.contains("DROP PRIMARY KEY") && sql.contains("ADD PRIMARY KEY (`id`, `size`)"))
+        #expect(sql.contains("ADD UNIQUE KEY `by_name` (`name` DESC, `region`) COMMENT 'names'"))
+        #expect(sql.contains("COMMENT 'an index' INVISIBLE"))
+        #expect(sql.contains("COMMENT 'said' WITH PARSER `ngram`"))
+        #expect(sql.contains("RENAME INDEX `words` TO `all words`"))
+        try await apply(on: connection) { draft in
+            draft.uniqueConstraints[0].value.name = "renamed"
+            draft.primaryKey = nil
+            draft.columns[0].value.generation = nil
+        }
+        await connection.close()
+    }
+
+    @Test func constraintsAreAddedDroppedAndChanged() async throws {
+        let connection = try await orders("design_constraints")
+        try await apply(on: connection) { draft in
+            draft.checks[0].value.isEnforced = true
+            draft.checks[1].value.expression = "(`price` > 1)"
+            draft.checks.append(.init(.init(name: "added", expression: "(`size` < 100)")))
+            draft.foreignKeys[0].value.onDelete = "RESTRICT"
+        }
+        try await apply(on: connection) { draft in
+            draft.checks.removeAll { $0.value.name == "price_check" }
+            draft.checks[0].value.name = "renamed"
+            draft.foreignKeys = []
+            draft.indexes.removeAll { $0.value.name == "to_customer" }
+        }
+        await connection.close()
+    }
+
+    @Test func optionsAndTheCommentAreChanged() async throws {
+        let connection = try await orders("design_options")
+        _ = try await connection.run("insert into `Order ``Lines` (name, bare, price) values ('é', 'ü', 2)", rowLimit: 1)
+        let sql = try await apply(on: connection) { draft in
+            draft.comment = nil
+            draft.options[2].value = "utf8mb4_0900_ai_ci"
+        }
+        // The columns that have the table's collation go along, and only they.
+        #expect(sql.contains("MODIFY COLUMN `name`") && !sql.contains("MODIFY COLUMN `code`"))
+        #expect(try await connection.run("select name, bare from `Order ``Lines`", rowLimit: 1).first?.rows == [["é", "ü"]])
+
+        _ = try await connection.run("create table plain (a int, b varchar(3))", rowLimit: 1)
+        try await apply(to: CatalogObject(kind: .table, name: "plain"), on: connection) { draft in
+            draft.options[0].value = "MyISAM"
+            draft.options[1].value = "latin1"
+            draft.options[2].value = "latin1_bin"
+        }
+        await connection.close()
+    }
+
+    /// The order they run in is part of what they do.
+    @Test func triggersKeepTheirOrder() async throws {
+        let connection = try await orders("design_triggers")
+        _ = try await connection.run("create trigger other before delete on `Order ``Lines` for each row set @a = 1", rowLimit: 1)
+        let sql = try await apply(on: connection) { draft in
+            let first = try #require(draft.triggers.firstIndex { $0.value.name == "second_one" })
+            draft.triggers[first].value.definition = draft.triggers[first].value.definition.replacingOccurrences(
+                of: "new.size = 1", with: "new.size = 2")
+        }
+        #expect(sql.contains("DROP TRIGGER `after_it`") && !sql.contains("`other`"))
+
+        var draft = TableDraft(editing: Self.object, try await connection.describe(Self.object))
+        let other = try #require(draft.triggers.firstIndex { $0.value.name == "other" })
+        draft.triggers[other].value.name = "another"
+        _ = try await connection.run(try driver.script(for: draft).sql, rowLimit: 1)
+        #expect(
+            Set(try await connection.describe(Self.object).triggers.map(\.name)) == ["another", "second_one", "after_it"])
+        try await apply(on: connection) { $0.triggers = [] }
+        await connection.close()
+    }
+
+    @Test func whatMySQLCannotDoIsRefused() {
+        func refused(_ change: (inout TableDraft) -> Void) {
+            var draft = TableDraft(
+                editing: CatalogObject(kind: .table, name: "t"), TableDescription(columns: [.init(name: "a", type: "int")]))
+            change(&draft)
+            #expect(throws: DatabaseError.self) { try driver.script(for: draft) }
+        }
+        refused { $0.columns[0].value.generation = .identity(always: true) }
+        refused { $0.indexes = [.init(.init(name: "i", parts: [.init(.column("a"))], method: "btree", predicate: "a > 1"))] }
+        refused { $0.options = [.init(id: "tablespace", label: "Tablespace", value: "x")] }
+        #expect(throws: DatabaseError.self) {
+            try driver.script(for: TableDraft(creating: CatalogObject(kind: .view, name: "v")))
+        }
+    }
+
     @Test func itOffersNothingItsStatementsWouldIgnore() {
         #expect(driver.capabilities == DriverCapabilities())
     }
@@ -683,5 +903,39 @@ private actor Batches {
         sizes.append(rows.count)
         self.names = names
         self.rows += rows
+    }
+}
+
+/// What a description says apart from the database's own words, in an order
+/// that does not depend on how it came to be.
+private struct Shape: Equatable {
+    var description: TableDescription
+
+    init(_ table: TableDescription) {
+        description = table
+        description.primaryKey?.definition = nil
+        for place in table.uniqueConstraints.indices { description.uniqueConstraints[place].definition = nil }
+        for place in table.checks.indices { description.checks[place].definition = nil }
+        for place in table.foreignKeys.indices { description.foreignKeys[place].definition = nil }
+        // A key's index is told by the key.
+        description.indexes = table.indexes.filter { $0.constraint == nil }.map { index in
+            var index = index
+            index.definition = nil
+            return index
+        }
+        description.uniqueConstraints.sort { $0.name < $1.name }
+        description.checks.sort { $0.name < $1.name }
+        description.foreignKeys.sort { $0.name < $1.name }
+        description.indexes.sort { $0.name < $1.name }
+    }
+
+    /// What a draft asks for.
+    init(_ draft: TableDraft) {
+        self.init(
+            TableDescription(
+                columns: draft.columns.map(\.value), primaryKey: draft.primaryKey?.value,
+                uniqueConstraints: draft.uniqueConstraints.map(\.value), checks: draft.checks.map(\.value),
+                foreignKeys: draft.foreignKeys.map(\.value), indexes: draft.indexes.map(\.value),
+                triggers: draft.triggers.map(\.value), comment: draft.comment, options: draft.options))
     }
 }
