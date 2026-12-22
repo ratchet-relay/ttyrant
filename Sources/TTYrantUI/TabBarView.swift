@@ -33,7 +33,7 @@ extension TabBarItem.Kind {
         }
     }
 
-    private var icon: Icon {
+    var icon: Icon {
         switch self {
         case .terminal: .terminal
         case .query: .database
@@ -52,6 +52,8 @@ protocol TabBarDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, close id: TabID)
     func tabBar(_ bar: TabBarView, move id: TabID, to index: Int)
     func tabBarNewTab(_ bar: TabBarView)
+    /// The count of tabs was clicked.
+    func tabBarSearchTabs(_ bar: TabBarView)
     /// The tab was dropped away from every tab bar, at a point on the screen.
     func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint)
     /// The tab was dropped on another window's tab bar.
@@ -177,7 +179,10 @@ final class TabBarView: NSView {
         addButton.action = #selector(addTab)
         addSubview(addButton)
 
-        listButton.onClick = { [weak self] in self?.showTabList() }
+        listButton.onClick = { [weak self] in
+            guard let self else { return }
+            delegate?.tabBarSearchTabs(self)
+        }
         listButton.isHidden = true
         addSubview(listButton)
 
@@ -218,16 +223,10 @@ final class TabBarView: NSView {
 
     @objc private func addTab() { delegate?.tabBarNewTab(self) }
 
-    private func showTabList() {
-        TabList.show(items: items, selected: selected, under: listButton) { [weak self] id in
-            guard let self else { return }
-            if id == selected {
-                revealSelected = true
-                needsLayout = true
-            } else {
-                delegate?.tabBar(self, select: id)
-            }
-        }
+    /// Scrolls the selected tab into view, as when it is chosen again.
+    func scrollToSelected() {
+        revealSelected = true
+        needsLayout = true
     }
 
     // A wheel or a swipe scrolls the tabs sideways.

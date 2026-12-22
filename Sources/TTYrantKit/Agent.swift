@@ -324,6 +324,20 @@ public struct Agent: Equatable, Identifiable, Sendable {
         }
         return found
     }
+    /// What else a session is searched by.
+    public struct SessionDetails: Equatable, Sendable {
+        public var name: String?
+        /// The branches its turns worked on, the default branch left out.
+        public var branches: [String] = []
+        /// Its pull requests' titles, by URL.
+        public var pullRequestTitles: [String: String] = [:]
+    }
+    /// Each session's details, by session id, kept as its pull requests are.
+    public internal(set) var sessionDetails: [String: SessionDetails] = [:]
+    /// Every session it has something of: its own, and those before a `/clear`.
+    public var heldSessions: Set<String> {
+        Set(turns.compactMap(\.sessionID)).union(sessionPullRequests.keys).union([sessionID].compactMap { $0 })
+    }
 
     /// One prompt and the work Claude did for it.
     public struct Turn: Codable, Equatable, Identifiable, Sendable {
@@ -459,6 +473,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
             let found = sessionPullRequests[archive.sessionID] ?? []
             sessionPullRequests[archive.sessionID] = saved + found.filter { !saved.contains($0) }
         }
+        var details = sessionDetails[archive.sessionID] ?? SessionDetails()
+        details.name = details.name ?? archive.name
+        let branches = archive.branches ?? []
+        details.branches = branches + details.branches.filter { !branches.contains($0) }
+        details.pullRequestTitles.merge(archive.pullRequestTitles ?? [:]) { found, _ in found }
+        if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
         var restored: [Turn] = []
@@ -688,7 +708,10 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func note(_ usage: TranscriptUsage, paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         if let model = usage.model { agents[index].model = ModelName.display(model) }
-        if let name = usage.sessionName { agents[index].sessionName = name }
+        if let name = usage.sessionName {
+            agents[index].sessionName = name
+            if let session = agents[index].sessionID { agents[index].sessionDetails[session, default: .init()].name = name }
+        }
         guard usage.tokens > 0 else { return }
         let window = agents[index].contextWindow ?? agents[index].model.flatMap { knownWindows[$0] }
         agents[index].contextPercent = usage.percent(ofWindow: window)
@@ -705,6 +728,16 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func note(pullRequests urls: [String], paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         agents[agent].note(pullRequests: urls)
+    }
+
+    /// The branches the current session has worked on, and what its pull
+    /// requests are called.
+    public mutating func note(branches: [String], pullRequestTitles: [String: String], paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }), let session = agents[agent].sessionID else { return }
+        var details = agents[agent].sessionDetails[session] ?? Agent.SessionDetails()
+        details.branches += branches.filter { !details.branches.contains($0) }
+        details.pullRequestTitles.merge(pullRequestTitles) { $1 }
+        if details != Agent.SessionDetails() { agents[agent].sessionDetails[session] = details }
     }
 
     /// The turn has been seen working in a working tree.
@@ -919,6 +952,7 @@ public struct AgentRoster: Equatable, Sendable {
             if event.reason == "startup" {
                 agent.turns = []
                 agent.sessionPullRequests = [:]
+                agent.sessionDetails = [:]
                 agent.roots = []
             }
             // A compaction can come in the middle of a turn; any other start

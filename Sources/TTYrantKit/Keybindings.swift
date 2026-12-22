@@ -3,6 +3,7 @@ import Foundation
 /// Everything the app can do, by name. Keybindings, menus and (later) the
 /// extension API all refer to actions by these ids.
 public enum ActionID: String, CaseIterable, Sendable {
+    case search = "app.search"
     case newWindow = "window.new"
     case newTab = "tab.new"
     case newQueryTab = "tab.newQuery"
@@ -68,6 +69,7 @@ public enum ActionID: String, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
+        case .search: "Search Everything…"
         case .newWindow: "New Window"
         case .newTab: "New Tab"
         case .newQueryTab: "New Query Tab"
@@ -130,6 +132,7 @@ public enum ActionID: String, CaseIterable, Sendable {
 
     public var defaultChord: String? {
         switch self {
+        case .search: "cmd+p"
         case .newWindow: "cmd+n"
         case .newTab: "cmd+t"
         case .newQueryTab: "cmd+opt+t"
@@ -206,7 +209,7 @@ extension ActionID {
         ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
-        ("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
+        ("View", [.search, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
     ]
 }

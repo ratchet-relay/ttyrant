@@ -1,0 +1,142 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+
+@Suite struct SearchTests {
+    private func turn(_ prompt: String, message: String? = nil, files: [String] = []) -> Agent.Turn {
+        var turn = Agent.Turn(id: 1, prompt: prompt, sessionID: "s", started: Date(timeIntervalSince1970: 1))
+        turn.message = message
+        var part = Agent.Turn.Part(root: "/r", before: "a")
+        part.files = files.map { GitSnapshot.File(path: $0, added: 1, deleted: 0) }
+        turn.snapshots = [part]
+        turn.touched = ["/r"]
+        return turn
+    }
+
+    private let pull = SessionRecord.Pull(url: "https://github.com/o/r/pull/166", title: "Search it all")
+
+    @Test func aQueryNamesAPullRequestByNumberOrURL() {
+        for text in ["166", " PR 166 ", "pr166", "pull request 166"] {
+            #expect(SearchQuery(text).pullRequestNumber == 166, "\(text)")
+        }
+        #expect(SearchQuery("fix 166").pullRequestNumber == nil)
+        #expect(SearchQuery("166a").pullRequestNumber == nil)
+        for text in ["https://github.com/O/r/pull/166/files", "github.com/o/r/pull/166"] {
+            #expect(SearchQuery(text).pullRequestURL == "https://github.com/o/r/pull/166", "\(text)")
+        }
+        #expect(SearchQuery("  ").isEmpty)
+    }
+
+    @Test func theVeryPullRequestOutranksNamesAndTexts() throws {
+        let asked = SessionRecord(title: "a", pulls: [pull])
+        let named = SessionRecord(title: "Look at 166")
+        let said = SessionRecord(title: "b", turns: [turn("see 166")])
+        let query = SearchQuery("166")
+        let first = try #require(asked.matchNames(query))
+        let second = try #require(named.matchNames(query))
+        let third = try #require(said.matchTexts(query))
+        #expect(said.matchNames(query) == nil)
+        #expect(first.score > second.score)
+        #expect(second.score > third.score)
+        #expect(first.detail == "PR 166 · Search it all")
+    }
+
+    @Test func aPullRequestIsNotFoundByAnotherThatBeginsTheSame() {
+        let record = SessionRecord(title: "a", pulls: [pull], turns: [turn("see https://github.com/o/r/pull/166")])
+        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/16")) == nil)
+        #expect(record.matchTexts(SearchQuery("https://github.com/o/r/pull/16")) == nil)
+        #expect(record.matchNames(SearchQuery("https://github.com/x/r/pull/166")) == nil)
+        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/166"))?.score.rank == .pullRequest)
+        #expect(record.matchNames(SearchQuery("16"))?.score.rank == .name)
+    }
+
+    @Test func namesMatchOnEveryWordAndSayWhichNameDid() {
+        let record = SessionRecord(title: "Spotlight", branches: ["feature/panel"], directory: "/p/tty-1", pulls: [pull])
+        #expect(record.matchNames(SearchQuery("SPOT"))?.detail == nil)
+        #expect(record.matchNames(SearchQuery("spot panel"))?.detail == "feature/panel")
+        #expect(record.matchNames(SearchQuery("tty-1"))?.detail == "tty-1")
+        #expect(record.matchNames(SearchQuery("search it"))?.detail == "PR 166 · Search it all")
+        #expect(record.matchNames(SearchQuery("spot missing")) == nil)
+        #expect(SearchQuery("spotlight").score(names: ["Spotlight"])! > SearchQuery("spot").score(names: ["Spotlight"])!)
+        #expect(SearchQuery("spot").score(names: ["Spotlight"])! > SearchQuery("light").score(names: ["Spotlight"])!)
+    }
+
+    @Test func textsMatchPromptsMessagesAndFiles() {
+        let record = SessionRecord(
+            title: "Spotlight",
+            turns: [turn("first line\nmake the popover go", message: "Done with the Widget.", files: ["Sources/Tab.swift"])])
+        #expect(record.matchTexts(SearchQuery("POPOVER"))?.detail == "make the popover go")
+        #expect(record.matchTexts(SearchQuery("widget"))?.detail == "Claude: Done with the Widget.")
+        #expect(record.matchTexts(SearchQuery("tab.swift"))?.detail == "Changed Sources/Tab.swift")
+        // Words in different texts, and one in the title.
+        #expect(record.matchTexts(SearchQuery("spotlight popover widget")) != nil)
+        #expect(record.matchTexts(SearchQuery("popover nowhere")) == nil)
+    }
+
+    @Test func aSavedSessionIsNamedByItsFirstPromptWithoutAName() {
+        var saved = TurnArchive(sessionID: "s", transcriptPath: nil, turns: [turn("one\ntwo")], pullRequests: [pull.url])
+        #expect(SessionRecord(saved).title == "one")
+        saved.name = "Named"
+        saved.pullRequestTitles = [pull.url: "Search it all"]
+        #expect(SessionRecord(saved).title == "Named")
+        #expect(SessionRecord(saved).pulls == [pull])
+    }
+
+    @Test func aSessionsDetailsStayWithItAfterAClearAndAreRestored() throws {
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s0"}"#))
+        roster.note(TranscriptUsage(model: nil, tokens: 0, sessionName: "Zero"), paneID: "p")
+        roster.note(pullRequests: [pull.url], paneID: "p")
+        roster.note(branches: ["b"], pullRequestTitles: [pull.url: "Search it all"], paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s1"}"#))
+        let agent = try #require(roster["p"])
+        #expect(agent.sessionDetails["s0"]?.name == "Zero")
+        #expect(agent.sessionDetails["s1"] == nil)
+        #expect(agent.heldSessions == ["s0", "s1"])
+        // Still found in the pane that holds it.
+        #expect(SessionRecord(agent).matchNames(SearchQuery("166"))?.detail == "PR 166 · Search it all")
+
+        var other = AgentRoster()
+        other.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s0"}"#))
+        other.restore(
+            TurnArchive(sessionID: "s0", transcriptPath: nil, turns: [], name: "Zero", branches: ["b"], pullRequestTitles: ["u": "t"]),
+            paneID: "p")
+        #expect(other["p"]?.sessionDetails["s0"] == agent.sessionDetails["s0"].map {
+            var details = $0
+            details.pullRequestTitles = ["u": "t"]
+            return details
+        })
+    }
+
+    @Test func aTranscriptSaysWhereItsSessionStarted() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("-w-my-app")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = folder.appendingPathComponent("s.jsonl")
+        try Data("{\"type\":\"x\"}\n{\"cwd\":\"/elsewhere\"}\n{\"cwd\":\"/w/my.app\"}\n".utf8).write(to: file)
+        #expect(TranscriptStart.directory(transcript: file.path) == "/w/my.app")
+        try Data("{\"cwd\":\"/elsewhere\"}\n".utf8).write(to: file)
+        #expect(TranscriptStart.directory(transcript: file.path) == "/elsewhere")
+        #expect(TranscriptStart.directory(transcript: "/none.jsonl") == nil)
+    }
+
+    @Test func readingEverySavedSessionChangesNoFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try TurnArchive(
+            sessionID: "s1", transcriptPath: nil, turns: [turn("one")], name: "N", branches: ["b"], pullRequestTitles: ["u": "t"]
+        ).save(in: dir)
+        let old = Data(#"{"version":1,"sessionID":"s2","turns":[]}"#.utf8)
+        try old.write(to: dir.appendingPathComponent("s2.json"))
+        try Data(#"{"version":99,"sessionID":"s3","turns":[]}"#.utf8).write(to: dir.appendingPathComponent("s3.json"))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: dir.appendingPathComponent("s1.json").path)
+        let all = TurnArchive.all(in: dir)
+        #expect(all.map(\.sessionID) == ["s2", "s1"])
+        #expect(all.last?.name == "N" && all.last?.branches == ["b"] && all.last?.pullRequestTitles == ["u": "t"])
+        #expect(try Data(contentsOf: dir.appendingPathComponent("s2.json")) == old)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 3)
+    }
+}

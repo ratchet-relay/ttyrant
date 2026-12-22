@@ -12,12 +12,24 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// The URLs of the pull requests the session worked on, oldest first.
     /// Nil in files saved before they were kept.
     public var pullRequests: [String]?
+    /// The session's name, the branches it worked on and its pull requests'
+    /// titles by URL, to search by. Nil when not known, and in files saved
+    /// before they were kept.
+    public var name: String?
+    public var branches: [String]?
+    public var pullRequestTitles: [String: String]?
 
-    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil) {
+    public init(
+        sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
+        name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil
+    ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
         self.turns = turns
         self.pullRequests = pullRequests
+        self.name = name
+        self.branches = branches
+        self.pullRequestTitles = pullRequestTitles
     }
 
     public static let format = FileFormat(
@@ -27,6 +39,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // version goes up so a build that does not know them will not save over them.
             { _ in },
             // 2 to 3: a turn's part may hold `reverted`, and a comment `action`. Nothing else changes.
+            { _ in },
+            // 3 to 4: the file may hold `name`, `branches` and `pullRequestTitles`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -47,6 +61,25 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     public static func load(sessionID: String, from directory: URL = standardDirectory) -> TurnArchive? {
         guard let url = url(for: sessionID, in: directory) else { return nil }
         let read = (try? format.upgradeInPlace(at: url)) ?? format.read(try? Data(contentsOf: url))
+        return decoded(read)
+    }
+
+    /// Every session's saved turns that this build can read, the one written
+    /// last first. Only reads: a file at an older version stays as it is, as
+    /// saving it again would start its `maxAge` over.
+    public static func all(in directory: URL = standardDirectory) -> [TurnArchive] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        func written(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        return files.filter { $0.pathExtension == "json" }
+            .map { (url: $0, written: written($0)) }
+            .sorted { $0.written > $1.written }
+            .compactMap { decoded(format.read(try? Data(contentsOf: $0.url))) }
+    }
+
+    private static func decoded(_ read: FileFormat.Read) -> TurnArchive? {
         switch read.status {
         case .current, .upgraded: break
         default: return nil
