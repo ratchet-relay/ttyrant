@@ -51,6 +51,9 @@ final class QueryPane: NSObject, Pane {
     private weak var connections: ConnectionStore?
     /// The database the store was told this tab is connected to, while it is.
     private var reportedDatabase: String??
+    /// What the session changed in a transaction that is still open: the
+    /// panel, on a connection of its own, cannot see it yet.
+    private var uncommitted = CatalogChanges()
     /// Closes the connection once it has sat unused long enough.
     private var idleClose: Task<Void, Never>?
     private var connection: (any DatabaseConnection)?
@@ -307,6 +310,8 @@ final class QueryPane: NSObject, Pane {
             connections?.sessionClosed(savedConnectionID, database: database)
         }
         reportedDatabase = nil
+        // Closing rolls it back.
+        uncommitted = CatalogChanges()
         guard let old = connection else { return }
         connection = nil
         connectedTo = nil
@@ -394,22 +399,38 @@ final class QueryPane: NSObject, Pane {
         let start = clock.now
         let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
         shownCap = cap
+        let changes = CatalogChanges(
+            sql: sql, database: driver.databaseField == nil ? ConnectionStore.onlyDatabase : sessionDatabase, driver: driver)
         do {
             let results = try await connection.run(sql, rowLimit: cap.count)
+            uncommitted.merge(changes)
             shownSQL = sql
             show(results, elapsed: clock.now - start)
         } catch {
             elapsed = clock.now - start
             shownSQL = sql
+            // Some of a script may have run before the statement that failed.
+            if (error as? DatabaseError)?.resultsBefore.isEmpty == false { uncommitted.merge(changes) }
             show(error, sql: sql, offset: offset)
         }
         let schema = await connection.currentSchema()
         shownSchema = schema
         follow(database: await connection.currentDatabase(), schema: schema, driver)
         shownTarget = target
+        await tellOfChanges(connection, driver)
         if let savedConnectionID {
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
+    }
+
+    /// Has the panel read again what the session changed, once that is
+    /// committed. After a rollback it reads what it had, which does no harm.
+    private func tellOfChanges(_ connection: any DatabaseConnection, _ driver: any DatabaseDriver) async {
+        guard !uncommitted.isEmpty else { return }
+        // Where DDL is not transactional, it is committed as it runs.
+        if driver.capabilities.hasTransactionalDDL, await connection.isInTransaction() { return }
+        if let savedConnectionID { connections?.reread(savedConnectionID, uncommitted) }
+        uncommitted = CatalogChanges()
     }
 
     /// After a run: where the session is now, when the SQL moved it, is what

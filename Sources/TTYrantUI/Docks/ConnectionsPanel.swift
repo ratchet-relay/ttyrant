@@ -558,6 +558,8 @@ private struct DatabaseRow: View {
             if lamp == .off || lamp == .failed {
                 Button("Connect") { model.openDatabase(connection, database) }
             } else {
+                Button("Refresh") { model.store.reread(connection, database: database) }
+                    .disabled(model.store.catalog(connection, database: database) == nil)
                 Button("Disconnect") { model.closeDatabase(connection, database) }
             }
             Divider()

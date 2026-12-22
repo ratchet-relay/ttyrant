@@ -364,13 +364,21 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     func reasonToStayOpen() async -> String? {
         await withCheckedContinuation { done in
             queue.async {
-                guard let mysql = self.mysql else { return done.resume(returning: nil) }
-                if mysql.pointee.server_status & UInt32(SERVER_STATUS_IN_TRANS) != 0 {
-                    return done.resume(returning: "in a transaction")
-                }
-                done.resume(returning: self.sessionChange)
+                guard self.mysql != nil else { return done.resume(returning: nil) }
+                done.resume(returning: self.isInTransactionBlocking() ? "in a transaction" : self.sessionChange)
             }
         }
+    }
+
+    func isInTransaction() async -> Bool {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.isInTransactionBlocking()) }
+        }
+    }
+
+    private func isInTransactionBlocking() -> Bool {
+        guard let mysql else { return false }
+        return mysql.pointee.server_status & UInt32(SERVER_STATUS_IN_TRANS) != 0
     }
 
     /// In a read-only transaction, one statement only, its rows streamed

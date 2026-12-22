@@ -109,6 +109,8 @@ final class ConnectionStore {
     @ObservationIgnored private var attempts: [String: Int] = [:]
     /// The latest reread of each catalog, by connection id, then database.
     @ObservationIgnored private var rereads: [String: [String: Int]] = [:]
+    /// The latest reread of each connection's list of databases.
+    @ObservationIgnored private var listRereads: [String: Int] = [:]
     @ObservationIgnored private var lastReread = 0
 
     /// Open query-tab connections, by saved connection id, then database
@@ -345,6 +347,56 @@ final class ConnectionStore {
         }
     }
 
+    /// Reads again what some SQL changed, as far as the panel has it. A
+    /// database it has not read stays off.
+    func reread(_ id: String, _ changes: CatalogChanges) {
+        let changed = Set(changes.databases.map { $0.lowercased() })
+        for key in Array((catalogs[id] ?? [:]).keys) where changed.contains(key.lowercased()) {
+            rereadKnown(id, key: key)
+        }
+        if changes.listOfDatabases { rereadDatabases(id) }
+    }
+
+    /// One still being read is read again too: it may have been asked for
+    /// before the change.
+    private func rereadKnown(_ id: String, key: String) {
+        let database = key == Self.onlyDatabase ? nil : key
+        reread(id, database: database) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await open(id, database: database)
+        }
+    }
+
+    /// Reads the server's list of databases again, and forgets the catalogs
+    /// of those that are gone. The others stay as they are.
+    private func rereadDatabases(_ id: String) {
+        guard case .connected(_, .some, _) = state(id), let connection = saved.connection(id),
+            let driver = driver(of: connection), let settings = settings(for: id)
+        else { return }
+        let attempt = attempts[id]
+        lastReread += 1
+        let reread = lastReread
+        listRereads[id] = reread
+        Task { [weak self] in
+            let state: State
+            do {
+                let opened = try await Self.connectToBrowse(driver, settings)
+                let databases = try? await opened.databases()
+                await opened.close()
+                // Not allowed to list them: what is shown is as good as it gets.
+                guard let databases else { return }
+                state = .connected(summary: opened.summary, databases: databases, current: opened.database)
+            } catch {
+                state = .failed(Self.describe(error))
+            }
+            guard let self, self.attempts[id] == attempt, self.listRereads[id] == reread else { return }
+            self.states[id] = state
+            if case .connected(_, let databases?, _) = state {
+                self.catalogs[id] = self.catalogs[id]?.filter { databases.contains($0.key) }
+            }
+        }
+    }
+
     private func reread(
         _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
     ) {
@@ -406,10 +458,12 @@ final class ConnectionStore {
         dropUsers(id, database: database)
     }
 
-    /// Starts over: the list of databases and the catalogs are read again
-    /// as the panel shows them.
+    /// Reads the list of databases and every catalog the panel has again.
+    /// What it shows stays until the new is there, and what is open stays open.
     func refresh(_ id: String) {
-        connect(id)
+        guard case .connected = state(id) else { return connect(id) }
+        rereadDatabases(id)
+        for key in Array((catalogs[id] ?? [:]).keys) { rereadKnown(id, key: key) }
     }
 
     /// Turns it off: the panel forgets what it read, and tabs on it let go
