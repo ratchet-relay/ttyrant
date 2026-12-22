@@ -970,6 +970,33 @@ struct MySQLDriverTests {
         #expect(driver.capabilities == DriverCapabilities())
     }
 
+    /// It lists its functions nowhere, but says which of those called it does
+    /// not have: 1305, or 1630 for one written with a space.
+    @Test func theServerHasEveryFunctionOffered() async throws {
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func isMissing(_ name: String) async -> Bool {
+            do {
+                _ = try await connection.run("select \(name)()", rowLimit: 1)
+                return false
+            } catch {
+                return ["1305", "1630"].contains((error as? DatabaseError)?.code)
+            }
+        }
+        #expect(await isMissing("no_such_function"))
+        var missing: [String] = []
+        for name in driver.dialect.functions.sorted() where await isMissing(name) { missing.append(name) }
+        #expect(missing == [])
+        // Called with nothing, these work, or lack only the window they need.
+        for name in driver.dialect.functionsWithoutArguments.sorted() {
+            do {
+                _ = try await connection.run("select \(name)()", rowLimit: 1)
+            } catch {
+                _ = try await connection.run("select \(name)() over (order by null)", rowLimit: 1)
+            }
+        }
+        await connection.close()
+    }
+
     @Test func theDialectSaysWhatIsParticularToMySQL() {
         let dialect = driver.dialect
         #expect(dialect.identifierQuotes == [SQLDialect.QuotePair("`", "`")])

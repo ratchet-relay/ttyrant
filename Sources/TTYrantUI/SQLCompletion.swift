@@ -10,7 +10,9 @@ struct SQLCompletion: Equatable {
         enum Kind: Equatable {
             case keyword
             case type
-            /// A schema, a table, a view or a column.
+            /// One the database comes with.
+            case function
+            /// A schema, a table, a view, a column or a routine.
             case object(CatalogNode)
         }
 
@@ -21,6 +23,9 @@ struct SQLCompletion: Equatable {
         var detail: String?
         /// What is written in place of what was typed.
         var text: String
+        /// How far before the end of that the cursor goes, to be inside a
+        /// function's parentheses.
+        var caretFromEnd = 0
     }
 
     /// What the names come from.
@@ -102,6 +107,7 @@ struct SQLCompletion: Equatable {
         let after = (SQLWords.words(in: Array(units[rest...]), dialect: dialect) ?? []).prefix { !$0.isMark(";") }
         let place = SQLPlace(before: before, after: Array(after), dialect: dialect)
         var finder = Finder(typed: typed, isQuoted: isQuoted, dialect: dialect, names: names, place: place)
+        finder.hasParenthesis = rest < units.count && units[rest] == 40
         finder.find(after: qualifiers, before: before)
         let items = finder.ranked()
         return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
@@ -322,6 +328,8 @@ private struct Finder {
     let dialect: SQLDialect
     let names: SQLCompletion.Names
     let place: SQLPlace
+    /// The cursor is right before one, so a call needs none of its own.
+    var hasParenthesis = false
 
     /// How well a name answers what was typed, best first.
     private enum Match: Int {
@@ -347,9 +355,10 @@ private struct Finder {
     }
 
     mutating func find(after qualifiers: [String], before: [SQLWord]) {
-        guard qualifiers.isEmpty else { return addMembers(of: qualifiers) }
+        guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: before.last?.word == "call") }
         if place.takesTable { return addTables() }
         guard let last = before.last else { return addKeywords() }
+        if last.word == "call" { return addRoutines(.procedure) }
 
         let first = before.first?.word
         let definesTable = first == "create" || first == "alter"
@@ -373,7 +382,10 @@ private struct Finder {
             guard let node = node(of: table) else { continue }
             add(node, title: table.alias ?? node.name, detail: table.alias == nil ? node.kind : node.name)
         }
-        addKeywords()
+        addRoutines(.function)
+        addFunctions()
+        // `left` is both, and a value goes here.
+        addKeywords(except: dialect.functions)
     }
 
     /// Whether a value or a name is complete before the cursor, so that only
@@ -462,7 +474,7 @@ private struct Finder {
     }
 
     /// What is in the table, alias or schema before a dot.
-    private mutating func addMembers(of qualifiers: [String]) {
+    private mutating func addMembers(of qualifiers: [String], isCall: Bool) {
         if qualifiers.count == 1, !place.takesTable {
             let name = qualifiers[0]
             let written = place.tables.first {
@@ -478,7 +490,8 @@ private struct Finder {
             let isDatabase = names.database?.caseInsensitiveCompare(qualifiers[0]) == .orderedSame
             let inside = names.hasSchemas ? named(qualifiers[0], in: names.catalog)?.children : isDatabase ? names.catalog : nil
             if let inside {
-                for table in tables(in: inside) { add(table, detail: table.kind) }
+                if !isCall { for table in tables(in: inside) { add(table, detail: table.kind) } }
+                if !place.takesTable { for routine in routines(isCall ? .procedure : .function, in: inside) { add(routine: routine) } }
                 return
             }
         }
@@ -527,8 +540,50 @@ private struct Finder {
         "create", "table", "alter", "drop", "with", "case", "when", "then", "else", "end", "desc", "asc",
     ]
 
-    private mutating func addKeywords() {
-        let all = dialect.keywords.union(dialect.unreservedKeywords)
+    /// The user's own, those of other schemas with the schema before them.
+    private mutating func addRoutines(_ kind: CatalogObject.Kind) {
+        guard names.hasSchemas else {
+            for routine in routines(kind, in: names.catalog) { add(routine: routine) }
+            return
+        }
+        for schema in schemas where !names.isSystemSchema(schema.name) {
+            if isQuoted, !isCurrent(schema) { continue }
+            for routine in routines(kind, in: schema.children) {
+                add(routine: routine, owner: isCurrent(schema) ? nil : schema.name)
+            }
+        }
+    }
+
+    /// Without those only a trigger can call.
+    private func routines(_ kind: CatalogObject.Kind, in nodes: [CatalogNode]) -> [CatalogNode] {
+        nodes.filter { $0.kind == kind.rawValue && $0.detail != "trigger" }
+    }
+
+    private mutating func add(routine: CatalogNode, owner: String? = nil) {
+        let signature = routine.signature ?? ""
+        let detail = ["(\(signature))", routine.detail].compactMap { $0 }.joined(separator: " → ")
+        let count = found.count
+        add(routine, detail: detail, owner: owner)
+        if found.count > count { call(count, takesArguments: !signature.isEmpty) }
+    }
+
+    /// Makes what an item writes a call.
+    private mutating func call(_ index: Int, takesArguments: Bool) {
+        guard !hasParenthesis else { return }
+        found[index].item.text += "()"
+        found[index].item.caretFromEnd = takesArguments ? 1 : 0
+    }
+
+    private mutating func addFunctions() {
+        let count = found.count
+        add(dialect.functions.sorted { ($0.count, $0) < ($1.count, $1) }, as: .function)
+        for index in count..<found.count {
+            call(index, takesArguments: !dialect.functionsWithoutArguments.contains(found[index].item.title.lowercased()))
+        }
+    }
+
+    private mutating func addKeywords(except others: Set<String> = []) {
+        let all = dialect.keywords.union(dialect.unreservedKeywords).subtracting(others)
         add(Self.common.filter(all.contains) + all.subtracting(Self.common).sorted(), as: .keyword)
     }
 

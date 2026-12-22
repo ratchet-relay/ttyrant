@@ -54,6 +54,10 @@ final class QueryPane: NSObject, Pane {
     /// What the session changed in a transaction that is still open: the
     /// panel, on a connection of its own, cannot see it yet.
     private var uncommitted = CatalogChanges()
+    /// The names this tab read itself, for a database the Connections panel
+    /// has not read.
+    private var ownNames: OwnNames?
+    private var readingNames: (key: String, task: Task<Void, Never>)?
     /// Closes the connection once it has sat unused long enough.
     private var idleClose: Task<Void, Never>?
     private var connection: (any DatabaseConnection)?
@@ -298,6 +302,7 @@ final class QueryPane: NSObject, Pane {
 
     func terminate() {
         running?.cancel()
+        readingNames?.task.cancel()
         connection?.cancel()
         dropConnection()
     }
@@ -399,10 +404,12 @@ final class QueryPane: NSObject, Pane {
         let start = clock.now
         let cap = QueryText.rowCap(for: sql, dialect: driver.dialect, rowLimit: rowLimit, maxRows: maxRows)
         shownCap = cap
+        var isDone = false
         let changes = CatalogChanges(
             sql: sql, database: driver.databaseField == nil ? ConnectionStore.onlyDatabase : sessionDatabase, driver: driver)
         do {
             let results = try await connection.run(sql, rowLimit: cap.count)
+            isDone = true
             uncommitted.merge(changes)
             shownSQL = sql
             show(results, elapsed: clock.now - start)
@@ -418,6 +425,7 @@ final class QueryPane: NSObject, Pane {
         follow(database: await connection.currentDatabase(), schema: schema, driver)
         shownTarget = target
         await tellOfChanges(connection, driver)
+        if isDone { readNames(driver) }
         if let savedConnectionID {
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
@@ -431,6 +439,57 @@ final class QueryPane: NSObject, Pane {
         if driver.capabilities.hasTransactionalDDL, await connection.isInTransaction() { return }
         if let savedConnectionID { connections?.reread(savedConnectionID, uncommitted) }
         uncommitted = CatalogChanges()
+        // One being read may have missed it.
+        ownNames?.isStale = true
+        readingNames?.task.cancel()
+        readingNames = nil
+    }
+
+    private struct OwnNames {
+        /// What they were read with, as `connectedTo` has it.
+        var key: String
+        /// The same without looking up secrets, to ask as the user types.
+        var target: QueryTarget
+        var catalog: [CatalogNode]
+        /// The tab has changed something since. They do until read again.
+        var isStale = false
+    }
+
+    /// Where the names to complete from are.
+    private var namesTarget: QueryTarget {
+        var target = target
+        target.database = knownDatabase
+        target.schema = nil
+        return target
+    }
+
+    /// What the panel has of the database this tab runs on.
+    private var panelCatalog: ConnectionStore.Catalog? {
+        guard let driver, let savedConnectionID else { return nil }
+        return connections?.catalog(savedConnectionID, database: driver.databaseField == nil ? nil : knownDatabase)
+    }
+
+    /// After a run: reads the names to complete from, unless the panel or
+    /// this tab has them or is reading them. On a connection of its own, as the tab's may be in
+    /// a transaction or run again meanwhile. A failure says nothing: the next
+    /// run tries again.
+    private func readNames(_ driver: any DatabaseDriver) {
+        switch panelCatalog {
+        case .loading, .loaded: return
+        case .failed, nil: break
+        }
+        guard connection != nil, let key = connectedTo, readingNames?.key != key else { return }
+        if let ownNames, ownNames.key == key, !ownNames.isStale { return }
+        guard let settings = try? connectionSettings(driver, target).0 else { return }
+        let target = namesTarget
+        readingNames?.task.cancel()
+        readingNames = (key, Task { [weak self] in
+            var catalog: [CatalogNode]?
+            if let opened = try? await driver.open(settings) { catalog = try? await ConnectionStore.readCatalog(opened) }
+            guard !Task.isCancelled, let self else { return }
+            readingNames = nil
+            if let catalog { ownNames = OwnNames(key: key, target: target, catalog: catalog) }
+        })
     }
 
     /// After a run: where the session is now, when the SQL moved it, is what
@@ -700,17 +759,17 @@ final class QueryPane: NSObject, Pane {
     }
 
     /// The names the editor can offer: those the Connections panel has read
-    /// of the database this tab runs on. Nothing is read for it.
+    /// of the database this tab runs on, else those the tab read after a run.
+    /// Typing itself never reads any.
     private var completionNames: SQLCompletion.Names {
         guard let driver else { return .init() }
         var names = SQLCompletion.Names(
             hasSchemas: driver.hasSchemas, schema: schema ?? sessionSchema, database: knownDatabase,
             isSystemSchema: driver.isSystemSchema)
-        if let savedConnectionID,
-            case .loaded(let nodes)? = connections?.catalog(
-                savedConnectionID, database: driver.databaseField == nil ? nil : knownDatabase)
-        {
+        if case .loaded(let nodes)? = panelCatalog {
             names.catalog = nodes
+        } else if let ownNames, ownNames.target == namesTarget {
+            names.catalog = ownNames.catalog
         }
         return names
     }
@@ -1486,6 +1545,7 @@ final class QueryTextView: NSTextView {
         // Undone by itself, leaving what was typed.
         breakUndoCoalescing()
         insertText(item.text, replacementRange: completion.range)
+        if item.caretFromEnd > 0 { setSelectedRange(NSRange(location: selectedRange().location - item.caretFromEnd, length: 0)) }
         breakUndoCoalescing()
     }
 

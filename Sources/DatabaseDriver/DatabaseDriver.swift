@@ -303,6 +303,11 @@ public struct SQLDialect: Equatable, Sendable {
     /// (`double`, `precision`). Colored only where a type goes, as many
     /// are column names too (`name`, `date`, `text`).
     public var typeNames: Set<String>
+    /// The built-in functions offered as a query is typed, in lower case:
+    /// those a person would write in one, not all the server has.
+    public var functions: Set<String>
+    /// The ones among them called with nothing in their parentheses, as `now()`.
+    public var functionsWithoutArguments: Set<String>
     /// The characters that quote an identifier, opening and closing: `"` for
     /// most, a backtick or square brackets for some.
     public var identifierQuotes: [QuotePair]
@@ -348,7 +353,7 @@ public struct SQLDialect: Equatable, Sendable {
 
     public init(
         keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
-        identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
+        functions: Set<String> = [], functionsWithoutArguments: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
         lineCommentStarts: [String] = ["--"]
@@ -356,6 +361,8 @@ public struct SQLDialect: Equatable, Sendable {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
         self.typeNames = typeNames
+        self.functions = functions.union(functionsWithoutArguments)
+        self.functionsWithoutArguments = functionsWithoutArguments
         self.identifierQuotes = identifierQuotes
         self.stringQuotes = stringQuotes
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes

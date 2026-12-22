@@ -314,6 +314,8 @@ private struct FakeDriver: DatabaseDriver {
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         let pane = QueryPane(settings: ["connection": "s", "text": "select 1"], appearance: Appearance(), connections: store)
         await runAndWait(pane)
+        // The one that reads the names closes by itself.
+        await waitFor { driver.ledger.open == 1 }
         #expect(driver.ledger.open == 1)
         #expect(store.isLive("s") && store.isLive("s", database: "app") && !store.isLive("s", database: "scratch"))
         await waitFor { driver.ledger.open == 0 }
@@ -354,6 +356,8 @@ private struct FakeDriver: DatabaseDriver {
             settings: ["connection": "s", "database": "scratch", "text": "select 1"], appearance: Appearance(), connections: store)
         await runAndWait(onApp)
         await runAndWait(onScratch)
+        // The one that reads the names closes by itself.
+        await waitFor { driver.ledger.open == 2 }
         #expect(driver.ledger.open == 2)
         store.closeDatabase("s", "app")
         await waitFor { driver.ledger.open == 1 }

@@ -17,9 +17,13 @@ private let shop = [
         table("customers", ["id", "email"]),
         table("Odd Name", ["Mixed", "plain"]),
         table("order_totals", ["total"], kind: "view"),
-        CatalogNode(name: "orders_of", kind: "function", signature: "integer"),
+        CatalogNode(name: "orders_of", kind: "function", detail: "integer", signature: "customer integer"),
+        CatalogNode(name: "touch", kind: "function", detail: "trigger", signature: ""),
+        CatalogNode(name: "tidy", kind: "procedure", signature: ""),
     ]),
-    CatalogNode(name: "sales", kind: "schema", children: [table("leads", ["id", "score"])]),
+    CatalogNode(name: "sales", kind: "schema", children: [
+        table("leads", ["id", "score"]), CatalogNode(name: "won", kind: "function", detail: "bigint", signature: ""),
+    ]),
 ]
 
 private func names(schema: String? = "public") -> SQLCompletion.Names {
@@ -86,13 +90,13 @@ private func texts(
     @Test func aQuerySeesItsOwnTablesAndThoseAroundIt() {
         #expect(texts("select sco| from orders where id in (select id from sales.leads)") == [])
         #expect(texts("select * from orders where id in (select sco| from sales.leads)") == ["score"])
-        #expect(texts("select * from orders where exists (select 1 from sales.leads where pla|)") == ["placed_at"])
-        #expect(texts("select placed_at from orders union select pla| from sales.leads") == [])
-        #expect(texts("select * from orders; select pla|") == [])
+        #expect(texts("select * from orders where exists (select 1 from sales.leads where plac|)") == ["placed_at"])
+        #expect(texts("select placed_at from orders union select plac| from sales.leads") == [])
+        #expect(texts("select * from orders; select plac|") == [])
     }
 
     @Test func fromIsNotAlwaysAboutTables() {
-        #expect(texts("select * from orders where extract(year from pla|") == ["placed_at"])
+        #expect(texts("select * from orders where extract(year from plac|") == ["placed_at"])
         #expect(texts("select * from orders where id is distinct from cust|") == ["customer_id"])
         #expect(texts("select * from orders for update sk|") == ["skip"])
     }
@@ -103,6 +107,38 @@ private func texts(
         #expect(texts("s|").first == "select")
         #expect(texts("select * f|").first == "from")
         #expect(texts("select * from orders wh|") == ["where", "when"])
+    }
+
+    @Test func functionsComeWhereAValueGoes() {
+        #expect(texts("select cou|") == ["count()"])
+        #expect(texts("select COU|") == ["COUNT()"])
+        #expect(texts("select count|").first == "count()")
+        #expect(complete("select count|")?.items.first?.caretFromEnd == 1)
+        #expect(complete("select now|")?.items.first?.caretFromEnd == 0)
+        #expect(texts("select cou|(id) from orders") == ["count"])
+        // Below columns, above keywords.
+        #expect(texts("select c| from orders").first == "customer_id")
+        let all = texts("select c|")
+        #expect(all.firstIndex(of: "count()")! < all.firstIndex(of: "collate")!)
+        // Once, not as a keyword too.
+        #expect(texts("select left|") == ["left()"])
+        #expect(texts("select * from orders lef|") == ["left"])
+        #expect(texts("select * from coun|") == [])
+        #expect(texts("coun|") == [])
+        #expect(texts("select group_c|", .mysql) == ["group_concat()"])
+    }
+
+    @Test func theUsersOwnFunctionsAreOfferedWithTheirArguments() {
+        let own = complete("select orders_|")?.items.first
+        #expect(own?.text == "orders_of()" && own?.caretFromEnd == 1 && own?.detail == "(customer integer) → integer")
+        #expect(complete("select sales.w|")?.items.map(\.text) == ["won()"])
+        #expect(texts("select wo|") == ["sales.won()"])
+        // Only a trigger calls it.
+        #expect(!texts("select tou|").contains("touch()"))
+        #expect(texts("call ti|") == ["tidy()"])
+        #expect(texts("call public.|") == ["tidy()"])
+        #expect(!texts("select tid|").contains("tidy()"))
+        #expect(texts("select * from orders_|") == [])
     }
 
     @Test func aNameOfTheUsersOwnIsLeftAlone() {
@@ -206,6 +242,14 @@ private func texts(
         press(#selector(NSResponder.insertTab(_:)))
         #expect(editor.string == "select * from order_totals where total")
         #expect(editor.selectedRange() == NSRange(location: 38, length: 0))
+    }
+
+    @Test func acceptingAFunctionPutsTheCursorInItsParentheses() {
+        type("select cou")
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(editor.string == "select count()")
+        #expect(editor.selectedRange() == NSRange(location: 13, length: 0))
+        #expect(!editor.completions.isOpen)
     }
 
     @Test func acceptingIsUndoneByItself() {

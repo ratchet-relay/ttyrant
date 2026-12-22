@@ -23,6 +23,10 @@ private final class ServerLog: @unchecked Sendable {
         set { lock.withLock { why = newValue } }
     }
     func add(_ line: String) { lock.withLock { entries.append(line) } }
+    /// Apart from the lines: tabs read catalogs when they like.
+    private var catalogs = 0
+    var catalogReads: Int { lock.withLock { catalogs } }
+    func countCatalog() { lock.withLock { catalogs += 1 } }
     func clear() { lock.withLock { entries = [] } }
 }
 
@@ -50,6 +54,7 @@ private struct FakeServer: DatabaseDriver {
         let log: ServerLog
         var now: String
         var schema = "public"
+        var isSession = false
 
         init(database: String, hasSchemas: Bool, log: ServerLog) {
             self.database = database
@@ -60,6 +65,7 @@ private struct FakeServer: DatabaseDriver {
         }
 
         func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            isSession = true
             let words = sql.split(separator: " ").map(String.init)
             switch words.first {
             case "schema": schema = words[1]
@@ -77,17 +83,20 @@ private struct FakeServer: DatabaseDriver {
         func currentSchema() async -> String? { hasSchemas ? schema : nil }
         func currentDatabase() async -> String? { now }
         func setSchema(_ name: String) async throws {
+            isSession = true
             guard try await schemas().contains(name) else { throw DatabaseError(kind: .query, message: "no schema \(name)") }
             schema = name
         }
         func reasonToStayOpen() async -> String? { log.reason }
         func catalog() async throws -> [CatalogNode] {
+            log.countCatalog()
             let table = CatalogNode(name: "orders", kind: "table")
             return hasSchemas ? try await schemas().map { CatalogNode(name: $0, kind: "schema", children: [table]) } : [table]
         }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
         func ddl(for object: CatalogObject) async throws -> String { "" }
-        func close() async { log.add("close") }
+        /// Only a tab's session runs anything or has a schema set; the others just read.
+        func close() async { if isSession { log.add("close") } }
     }
 }
 
@@ -142,6 +151,50 @@ private struct FakeServer: DatabaseDriver {
         #expect(names.schema == "sales")
         #expect(names.isSystemSchema("sys"))
         #expect(log.runs.isEmpty)
+    }
+
+    @Test func aTabReadsItsOwnNamesAfterARunWhenThePanelHasNone() async throws {
+        let pane = pane(["connection": "t"])
+        let editor = try #require(pane.keyView as? QueryTextView)
+        func hasNames() -> Bool { editor.names?().catalog.isEmpty == false }
+        #expect(!hasNames())
+        #expect(log.catalogReads == 0)
+        await run("q", in: pane)
+        await wait { hasNames() }
+        await run("q", in: pane)
+        #expect(log.catalogReads == 1)
+        // What it changes is read again, and the old names do until then.
+        await run("create table t (id int)", in: pane)
+        #expect(hasNames())
+        await wait { log.catalogReads == 2 }
+        // Another database has names of its own.
+        pane.choose(database: "other")
+        await settle(pane)
+        #expect(!hasNames())
+        await run("q", in: pane)
+        await wait { hasNames() }
+        #expect(log.catalogReads == 3)
+        // The panel was not turned on by any of it.
+        #expect(store.catalog("t", database: "app") == nil)
+        pane.terminate()
+    }
+
+    @Test func aTabLeavesReadingToThePanelAndReadsForAURL() async throws {
+        store.connect("t")
+        await wait { if case .connected = store.state("t") { true } else { false } }
+        store.loadCatalog("t", database: "app")
+        await wait { if case .loaded = store.catalog("t", database: "app") { true } else { false } }
+        let known = pane(["connection": "t"])
+        await run("q", in: known)
+        #expect(log.catalogReads == 1)
+        known.terminate()
+
+        let url = pane(["url": "tree://somewhere"])
+        let editor = try #require(url.keyView as? QueryTextView)
+        await run("schema sales", in: url)
+        await wait { editor.names?().catalog.isEmpty == false }
+        #expect(editor.names?().schema == "sales")
+        url.terminate()
     }
 
     @Test func aTabRunsInTheSchemaItWasOpenedOnAndSaysSo() async throws {

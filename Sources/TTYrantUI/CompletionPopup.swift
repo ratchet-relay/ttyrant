@@ -178,12 +178,15 @@ private final class CompletionRow: NSTableRowView {
         super.draw(dirtyRect)
         guard let item, let colors else { return }
         var color = colors.text
+        var icon: CatalogIcon.Style?
         switch item.kind {
         case .keyword: color = colors.keyword
         case .type: color = colors.typeName
-        case .object(let node):
-            let style = CatalogIcon.style(node)
-            style.icon.image(size: Self.iconSize, color: style.color).draw(
+        case .function: icon = CatalogIcon.style(CatalogNode(name: "", kind: "function"))
+        case .object(let node): icon = CatalogIcon.style(node)
+        }
+        if let icon {
+            icon.icon.image(size: Self.iconSize, color: icon.color).draw(
                 in: NSRect(x: Self.inset, y: ((bounds.height - Self.iconSize) / 2).rounded(), width: Self.iconSize, height: Self.iconSize),
                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }

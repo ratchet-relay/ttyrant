@@ -397,6 +397,16 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func theServerHasEveryFunctionOffered() async throws {
+        let connection = try await connect()
+        let has = try await connection.run("select distinct proname from pg_proc where pronamespace = 'pg_catalog'::regnamespace", rowLimit: .max)
+        await connection.close()
+        let known = Set(has[0].rows.compactMap { $0[0] })
+        // The grammar's own.
+        let syntax: Set = ["cast", "coalesce", "greatest", "grouping", "least", "nullif", "trim"]
+        #expect(driver.dialect.functions.subtracting(known).subtracting(syntax).sorted() == [])
+    }
+
     @Test func theDialectSaysWhatIsParticularToPostgres() {
         let dialect = driver.dialect
         #expect(dialect.hasDollarQuotedStrings)
