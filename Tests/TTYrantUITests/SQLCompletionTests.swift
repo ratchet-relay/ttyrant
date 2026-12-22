@@ -318,6 +318,8 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         for character in text { editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
     }
     private func press(_ selector: Selector) { editor.doCommand(by: selector) }
+    /// A key press is an event of its own, and undo goes by events.
+    private func nextEvent() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
     private var offered: [String] { editor.completions.completion?.items.map(\.text) ?? [] }
 
     @Test func returnAndTabAcceptWhatIsSelected() {
@@ -365,6 +367,78 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         type(")")
         #expect(editor.string == "select x, round(coalesce(a, 0))")
         #expect(editor.selectedRange().location == 31)
+    }
+
+    @Test func deletingAnOpeningParenthesisTakesTheOneFilledInAlong() {
+        func accept(_ text: String) {
+            type(text)
+            press(#selector(NSResponder.insertTab(_:)))
+        }
+        accept("select roun")
+        accept("coales")
+        #expect(editor.string == "select round(coalesce())")
+        nextEvent()
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select round(coalesce)")
+        editor.undoManager?.undo()
+        #expect(editor.string == "select round(coalesce())")
+
+        // With something between them, and the closing one stepped over.
+        editor.selectAll(nil)
+        accept("select roun")
+        accept("coales")
+        type("a, 0))")
+        #expect(editor.string == "select round(coalesce(a, 0))")
+        editor.setSelectedRange(NSRange(location: 13, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select roundcoalesce(a, 0)")
+        #expect(editor.selectedRange() == NSRange(location: 12, length: 0))
+        // The one inside is still known, from the other side as well.
+        editor.setSelectedRange(NSRange(location: 20, length: 0))
+        press(#selector(NSResponder.deleteForward(_:)))
+        #expect(editor.string == "select roundcoalescea, 0")
+    }
+
+    @Test func parenthesesTheUserWroteGoTogetherOnlyWhenEmpty() {
+        type("select ()")
+        editor.setSelectedRange(NSRange(location: 8, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select ")
+        type("(1)")
+        editor.setSelectedRange(NSRange(location: 8, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select 1)")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select 1)")
+    }
+
+    @Test func optionDeleteStopsAtAMark() {
+        func left(_ text: String, times: Int = 1) -> String {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            for _ in 0..<times { press(#selector(NSResponder.deleteWordBackward(_:))) }
+            return editor.string
+        }
+        #expect(left("from identity.customer_users") == "from identity.")
+        #expect(left("from identity.customer_users", times: 2) == "from identity")
+        #expect(left("from identity.customer_users", times: 3) == "from ")
+        #expect(left("from orders  ") == "from ")
+        #expect(left("a = 'b'") == "a = 'b")
+        #expect(left("id::uuid") == "id::")
+        #expect(left("a\n  b") == "a\n  ")
+        #expect(left("a\n  ") == "a\n")
+        #expect(left("a\n") == "a")
+        #expect(left("nombre_año") == "")
+        #expect(left("") == "")
+        // The parenthesis is a mark like any other, and takes its other half.
+        editor.string = "select count()"
+        editor.setSelectedRange(NSRange(location: 13, length: 0))
+        nextEvent()
+        press(#selector(NSResponder.deleteWordBackward(_:)))
+        #expect(editor.string == "select count")
+        editor.undoManager?.undo()
+        #expect(editor.string == "select count()")
     }
 
     @Test func aParenthesisThatClosesSomethingElseIsTyped() {
@@ -477,8 +551,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
 
     @Test func acceptingIsUndoneByItself() {
         type("select * from ord")
-        // A key press is an event of its own, and undo goes by events.
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        nextEvent()
         #expect(editor.completions.isOpen)
         press(#selector(NSResponder.insertNewline(_:)))
         #expect(editor.string == "select * from orders")

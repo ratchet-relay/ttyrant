@@ -329,6 +329,35 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    @Test func typingInAWindowOpensTheTreeOnTheTabsDatabase() async {
+        let window = window()
+        let pane = window.newQueryTab(connection: "s")
+        type("s", in: pane)
+        await wait { hasNames(pane) }
+        #expect(store.catalog("s", database: "app") != nil)
+        #expect(window.connectionsModel.expanded.contains("s/app"))
+        // Read by the panel alone.
+        #expect(server.state.withLock { $0.catalogReads } == 1)
+        // Folded by the user, it stays so.
+        window.connectionsModel.expanded.remove("s/app")
+        type("elect", in: pane)
+        #expect(!window.connectionsModel.expanded.contains("s/app"))
+        finish(window)
+    }
+
+    /// The server picks the database when the connection names none.
+    @Test func typingOpensTheDatabaseTheServerPicked() async {
+        store.save(SavedConnection(id: "u", name: "Any", driver: "fake", values: ["host": "h"]))
+        let window = window()
+        let pane = window.newQueryTab(connection: "u")
+        type("s", in: pane)
+        await wait { if case .connected = store.state("u") { true } else { false } }
+        type("e", in: pane)
+        await wait { hasNames(pane) }
+        #expect(window.connectionsModel.expanded.contains("u/app"))
+        finish(window)
+    }
+
     @Test func aReadThatFailsIsNotTriedAgainWithEveryKey() async {
         server.state.withLock { $0.isDown = true }
         let pane = tab()

@@ -635,6 +635,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onClose = { [weak self] in self?.remove(id) }
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
+            query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
         }
         if let design = pane as? TableDesignPane {
             design.model.onReview = { [weak self] in self?.show($0) }

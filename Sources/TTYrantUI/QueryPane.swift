@@ -112,6 +112,11 @@ final class QueryPane: NSObject, Pane {
     /// schema unqualified names land in, when known.
     var onRan: ((String, String?, [String], String?) -> Void)?
 
+    /// The user types on a saved connection whose names nobody has read: the
+    /// connection's id, the database, and the schema when known. The panel
+    /// opens there and reads them. Without it the tab reads its own.
+    var onNeedsNames: ((String, String?, String?) -> Void)?
+
     /// Asks before a session with something to lose is closed: the question,
     /// what would be lost, and the button. Tests answer.
     var confirm: @MainActor (String, String, String) -> Bool = { Confirm.ask($0, detail: $1, button: $2) }
@@ -477,9 +482,10 @@ final class QueryPane: NSObject, Pane {
         return connections?.catalog(savedConnectionID, database: driver.databaseField == nil ? nil : knownDatabase)
     }
 
-    /// The user types in a tab that has no names yet, as after a restart:
-    /// reads them, once for each place it runs on. A run tries again. Only on
-    /// a saved connection: a URL may be half typed.
+    /// The user types in a tab that has no names yet, as after a restart: the
+    /// Connections panel opens on its database and reads them, once for each
+    /// place it runs on. A run tries again. Only on a saved connection: a URL
+    /// may be half typed.
     private func readNamesToType() {
         guard editor.assistance.usesNames, running == nil, let driver,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
@@ -491,6 +497,17 @@ final class QueryPane: NSObject, Pane {
         case .failed, nil: break
         }
         readFor = (place, saved)
+        // One the panel failed to read is left as it shows.
+        if let onNeedsNames, panelCatalog == nil {
+            // Which database it lands on is known once connected; the next
+            // key then finds another place, and opens that.
+            if driver.databaseField != nil, place.database == nil {
+                connections?.connect(saved.id)
+            } else {
+                onNeedsNames(saved.id, place.database, schema)
+            }
+            return
+        }
         guard let key = try? connectionSettings(driver, target).1 else { return }
         readNames(driver, key: key)
     }
@@ -1572,8 +1589,9 @@ final class QueryTextView: NSTextView {
     /// away until another is typed.
     private var dismissed: Int?
     /// The parentheses that accepting a function wrote. Typing the closing
-    /// one steps over it, as the user was not the one to write it.
-    private var filledIn: [(open: Int, close: Int)] = []
+    /// one steps over it, once, as the user was not the one to write it, and
+    /// deleting the opening one takes it along.
+    private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
     /// The list was asked for, and shows with nothing typed.
     private var isAsked = false
 
@@ -1602,7 +1620,7 @@ final class QueryTextView: NSTextView {
                 NSMaxRange(range) <= at ? at + change : range.location > at ? at : nil
             }
             guard let open = moved(pair.open), let close = moved(pair.close) else { return nil }
-            return (open, close)
+            return (open, close, pair.isPassed)
         }
     }
 
@@ -1613,12 +1631,12 @@ final class QueryTextView: NSTextView {
         let text = string as NSString
         guard let dialect, cursor.length == 0, !hasMarkedText(), cursor.location < text.length,
             text.character(at: cursor.location) == 41,
-            let index = filledIn.firstIndex(where: { $0.close == cursor.location })
+            let index = filledIn.firstIndex(where: { $0.close == cursor.location && !$0.isPassed })
         else { return false }
         let start = filledIn[index].open + 1
         let inside = text.substring(with: NSRange(location: start, length: cursor.location - start))
         guard SQLCompletion.closesWhatIsAround(inside, dialect: dialect) else { return false }
-        filledIn.remove(at: index)
+        filledIn[index].isPassed = true
         setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
         return true
     }
@@ -1636,6 +1654,74 @@ final class QueryTextView: NSTextView {
         } else {
             dismissed = nil
         }
+    }
+
+    // MARK: Deleting
+
+    override func deleteBackward(_ sender: Any?) {
+        let selected = selectedRange()
+        let range = selected.length > 0 ? selected : NSRange(location: selected.location - 1, length: 1)
+        if !deleteWithClosing(range) { super.deleteBackward(sender) }
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        let selected = selectedRange()
+        let range = selected.length > 0 ? selected : NSRange(location: selected.location, length: 1)
+        if !deleteWithClosing(range) { super.deleteForward(sender) }
+    }
+
+    /// Option-Delete stops at a dot or any other mark, so that a table goes
+    /// and its schema stays. A mark goes by itself.
+    override func deleteWordBackward(_ sender: Any?) {
+        let selected = selectedRange()
+        guard selected.length == 0, selected.location > 0, !hasMarkedText() else { return super.deleteWordBackward(sender) }
+        let start = Self.wordStart(before: selected.location, in: string as NSString)
+        let range = NSRange(location: start, length: selected.location - start)
+        guard !deleteWithClosing(range), shouldChangeText(in: range, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: range, with: "")
+        didChangeText()
+    }
+
+    /// Where what Option-Delete takes begins: the spaces before the cursor,
+    /// and then a name or one mark. The start of a line is a stop too.
+    static func wordStart(before cursor: Int, in text: NSString) -> Int {
+        var at = cursor
+        func previous() -> NSRange { text.rangeOfComposedCharacterSequence(at: at - 1) }
+        func isOne(_ range: NSRange, _ set: CharacterSet) -> Bool {
+            text.substring(with: range).unicodeScalars.contains(where: set.contains)
+        }
+        while at > 0, isOne(previous(), .whitespaces) { at = previous().location }
+        guard at > 0 else { return 0 }
+        if isOne(previous(), .newlines) { return at < cursor ? at : previous().location }
+        let name = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
+        guard isOne(previous(), name) else { return previous().location }
+        while at > 0, isOne(previous(), name) { at = previous().location }
+        return at
+    }
+
+    /// Deletes an opening parenthesis with its closing one, when that was
+    /// filled in or nothing is between them. False when `range` is no such
+    /// parenthesis, with nothing done.
+    private func deleteWithClosing(_ range: NSRange) -> Bool {
+        let text = string as NSString
+        guard range.length == 1, range.location >= 0, NSMaxRange(range) <= text.length, !hasMarkedText(),
+            text.character(at: range.location) == 40
+        else { return false }
+        let open = range.location
+        let isEmpty = open + 1 < text.length && text.character(at: open + 1) == 41
+        guard let close = filledIn.first(where: { $0.open == open })?.close ?? (isEmpty ? open + 1 : nil) else { return false }
+        // One change, so that one undo brings both back.
+        let whole = NSRange(location: open, length: close - open + 1)
+        let inside = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
+        let nested = filledIn.filter { $0.open > open && $0.close < close }
+        breakUndoCoalescing()
+        guard shouldChangeText(in: whole, replacementString: inside) else { return true }
+        textStorage?.replaceCharacters(in: whole, with: inside)
+        filledIn += nested.map { ($0.open - 1, $0.close - 1, $0.isPassed) }
+        setSelectedRange(NSRange(location: open, length: 0))
+        didChangeText()
+        breakUndoCoalescing()
+        return true
     }
 
     /// Option-Escape or F5: the list, even with nothing typed.
@@ -1711,7 +1797,7 @@ final class QueryTextView: NSTextView {
         insertText(item.text, replacementRange: completion.range)
         if item.caretFromEnd > 0 {
             let close = selectedRange().location - item.caretFromEnd
-            filledIn.append((close - 1, close))
+            filledIn.append((close - 1, close, false))
             setSelectedRange(NSRange(location: close, length: 0))
         }
         breakUndoCoalescing()
