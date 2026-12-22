@@ -390,16 +390,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
     }
 
-    /// The statements that make a table, in a new query tab. They do not run
-    /// by themselves.
-    func openDDL(_ connection: String, database: String?, of table: CatalogObject) {
+    /// The statements that make a table, a view or a function, in a new query
+    /// tab. They do not run by themselves.
+    func openDDL(_ connection: String, database: String?, of object: CatalogObject) {
         guard let store = app?.connections else { return }
         Task { [weak self] in
             do {
-                let ddl = try await store.ddl(connection, database: database, for: table)
+                let ddl = try await store.ddl(connection, database: database, for: object)
                 self?.newQueryTab(connection: connection, database: database, text: ddl)
             } catch {
-                Confirm.tell("Could not read the DDL of “\(table.name)”.", detail: ConnectionStore.describe(error))
+                Confirm.tell("Could not read the DDL of “\(object.name)”.", detail: ConnectionStore.describe(error))
             }
         }
     }
