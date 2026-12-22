@@ -12,12 +12,29 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// The URLs of the pull requests the session worked on, oldest first.
     /// Nil in files saved before they were kept.
     public var pullRequests: [String]?
+    /// The session's name, the branches it worked on and its pull requests'
+    /// titles by URL, to search by. Nil when not known, and in files saved
+    /// before they were kept.
+    public var name: String?
+    public var branches: [String]?
+    public var pullRequestTitles: [String: String]?
+    /// Whether the session opened each pull request, by URL, or only worked
+    /// on its branch; one not here is not known.
+    public var openedPullRequests: [String: Bool]?
 
-    public init(sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil) {
+    public init(
+        sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
+        name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
+        openedPullRequests: [String: Bool]? = nil
+    ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
         self.turns = turns
         self.pullRequests = pullRequests
+        self.name = name
+        self.branches = branches
+        self.pullRequestTitles = pullRequestTitles
+        self.openedPullRequests = openedPullRequests
     }
 
     public static let format = FileFormat(
@@ -27,6 +44,9 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // version goes up so a build that does not know them will not save over them.
             { _ in },
             // 2 to 3: a turn's part may hold `reverted`, and a comment `action`. Nothing else changes.
+            { _ in },
+            // 3 to 4: the file may hold `name`, `branches`, `pullRequestTitles` and
+            // `openedPullRequests`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -47,6 +67,25 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     public static func load(sessionID: String, from directory: URL = standardDirectory) -> TurnArchive? {
         guard let url = url(for: sessionID, in: directory) else { return nil }
         let read = (try? format.upgradeInPlace(at: url)) ?? format.read(try? Data(contentsOf: url))
+        return decoded(read)
+    }
+
+    /// Every session's saved turns that this build can read, the one written
+    /// last first. Only reads: a file at an older version stays as it is, as
+    /// saving it again would start its `maxAge` over.
+    public static func all(in directory: URL = standardDirectory) -> [TurnArchive] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        func written(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        return files.filter { $0.pathExtension == "json" }
+            .map { (url: $0, written: written($0)) }
+            .sorted { $0.written > $1.written }
+            .compactMap { decoded(format.read(try? Data(contentsOf: $0.url))) }
+    }
+
+    private static func decoded(_ read: FileFormat.Read) -> TurnArchive? {
         switch read.status {
         case .current, .upgraded: break
         default: return nil
@@ -57,12 +96,36 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         return try? decoder.decode(TurnArchive.self, from: body)
     }
 
-    /// Saves the turns, or deletes the file when there are none. A file a
-    /// newer build wrote is left alone.
+    /// Whether there is anything to keep: turns, or what says which session
+    /// it was once the user has removed them.
+    public var isEmpty: Bool {
+        turns.isEmpty && name == nil && (pullRequests ?? []).isEmpty && (branches ?? []).isEmpty
+    }
+
+    /// Adds what is known of the session now to what was saved, dropping
+    /// nothing. The turns stay as they are.
+    public mutating func merge(details: Agent.SessionDetails?, pullRequests urls: [String], transcriptPath path: String?) {
+        transcriptPath = path ?? transcriptPath
+        let saved = pullRequests ?? []
+        let pulls = saved + urls.filter { !saved.contains($0) }
+        pullRequests = pulls.isEmpty ? nil : pulls
+        guard let details else { return }
+        name = details.name ?? name
+        let known = branches ?? []
+        let all = known + details.branches.filter { !known.contains($0) }
+        branches = all.isEmpty ? nil : all
+        let titles = (pullRequestTitles ?? [:]).merging(details.pullRequestTitles) { $1 }
+        pullRequestTitles = titles.isEmpty ? nil : titles
+        let opened = Agent.SessionDetails.opened(saved: openedPullRequests ?? [:], of: saved, found: details.openedPullRequests)
+        openedPullRequests = opened.isEmpty ? nil : opened
+    }
+
+    /// Saves the session, or deletes its file when there is nothing to keep.
+    /// A file a newer build wrote is left alone.
     public func save(in directory: URL = standardDirectory) throws {
         guard let url = Self.url(for: sessionID, in: directory) else { return }
         guard Self.format.allowsWriting(over: try? Data(contentsOf: url)) else { return }
-        if turns.isEmpty {
+        if isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
         }

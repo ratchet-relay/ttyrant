@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore, agents: agents,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
+    private let searchPanel = SearchPanel()
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
     /// The docks of the window closed last, for the next window when none is open.
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
+        searchPanel.onOpened = { [weak self] in self?.markFound($0) }
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
         appearanceStore.onChange = { [weak self] in
@@ -289,6 +291,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers where controller.reveal(pane: id) { return }
     }
 
+    // MARK: Search
+
+    /// Opens the search panel over everything the app has, or puts it away.
+    private func toggleSearch() {
+        if searchPanel.isOpen { return searchPanel.close() }
+        let model = SearchModel(
+            prompt: "Search agents, sessions and tabs",
+            sources: [
+                AgentSearchSource(store: agents) { [weak self] in self?.reveal(pane: $0) },
+                tabSource(first: activeController),
+                PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
+            ])
+        searchPanel.show(model, over: activeController?.window)
+    }
+
+    /// Opens the search panel on the tabs alone, on the one in view.
+    func searchTabs(from controller: TerminalWindowController) {
+        let model = SearchModel(
+            prompt: "Search tabs", sources: [tabSource(first: controller)],
+            highlighting: controller.activePaneName.map { SearchResult.id(pane: $0) })
+        searchPanel.show(model, over: controller.window)
+    }
+
+    /// Every window's tabs, one window's before the others'.
+    private func tabSource(first: TerminalWindowController?) -> TabSearchSource {
+        let windows = controllers.filter { $0 === first } + controllers.filter { $0 !== first }
+        return TabSearchSource(tabs: windows.flatMap { $0.searchableTabs() }) { [weak self] in self?.reveal(pane: $0) }
+    }
+
+    /// Shows which pane a result led to: the view may not have changed.
+    private func markFound(_ result: SearchResult) {
+        guard let pane = result.pane else { return }
+        for controller in controllers where controller.markFound(pane: pane, title: result.title, detail: result.detail) { return }
+    }
+
+    /// Resumes a past session in a new tab, in the folder it was started in:
+    /// Claude finds a session only from there. One that a pane has taken up
+    /// since the search began is shown instead.
+    private func resume(_ session: AgentStore.PastSession) {
+        if let agent = agents.roster.agents.first(where: { $0.sessionID == session.id }) {
+            return reveal(pane: agent.paneID)
+        }
+        let transcript = session.transcript
+        Task {
+            let found = await Task.detached { TranscriptStart.directory(transcript: transcript) }.value
+            var isFolder: ObjCBool = false
+            guard let found, FileManager.default.fileExists(atPath: found, isDirectory: &isFolder), isFolder.boolValue else {
+                let place = found.map { "It was started in \(TerminalWindowController.fromHome($0)), which is gone." }
+                Confirm.tell(
+                    "“\(session.record.title)” can't be resumed.",
+                    detail: place ?? "The folder it was started in is not known.")
+                return
+            }
+            let controller = activeController ?? makeWindow(topLeft: nil)
+            controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+            if let pane = controller.activePaneName {
+                _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
+            }
+        }
+    }
+
     /// Brings the tab a saved query is open in to the front, in whatever
     /// window. False when none has it open.
     func reveal(query: SavedQuery) -> Bool {
@@ -413,12 +476,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         .openSettings, .openKeybindings, .quit,
     ]
 
+    /// What works in the search panel's field. Anything else closes the panel first.
+    private static let actionsInSearch: Set<ActionID> = [
+        .search, .undo, .redo, .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt,
+    ]
+
     func perform(_ action: ActionID) {
+        if searchPanel.isOpen, !Self.actionsInSearch.contains(action) {
+            searchPanel.close()
+            // The panel is what the user closed, not the pane under it.
+            if action == .closePane { return }
+        }
         if activeController?.isHeldBySheet == true, !Self.actionsUnderSheet.contains(action) {
             NSSound.beep()
             return
         }
         switch action {
+        case .search: toggleSearch()
         case .newWindow: openWindow()
         case .newTab:
             if let controller = activeController {
@@ -641,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
-        main.addItem(menu("View", [.toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
+        main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
         let window = menu(
             "Window",
             [

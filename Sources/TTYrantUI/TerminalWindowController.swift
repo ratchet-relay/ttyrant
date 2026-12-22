@@ -1881,8 +1881,36 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.select(tab.id)
         layout.update(tab.id) { $0.activate(id) }
         refresh()
+        tabBar.scrollToSelected()
         window?.makeKeyAndOrderFront(nil)
         return true
+    }
+
+    /// Marks a pane the search led to. False when it is not in this window.
+    func markFound(pane name: String, title: String, detail: String) -> Bool {
+        guard let pane = panes.first(where: { $0.key.rawValue.uuidString == name })?.value else { return false }
+        FoundMark.show(title: title, detail: detail, on: pane.view)
+        return true
+    }
+
+    /// Every tab of the window for the search, the shown workspace's first.
+    func searchableTabs() -> [SearchableTab] {
+        let attention = app?.agents.roster.attention ?? [:]
+        let shown = layout.workspaces.filter { $0.id == layout.selectedWorkspace }
+        return (shown + layout.workspaces.filter { $0.id != layout.selectedWorkspace }).flatMap { workspace in
+            workspace.tabs.map { tab in
+                let panes = [tab.activePane] + tab.panes.filter { $0 != tab.activePane }
+                var directories: [String] = []
+                for directory in panes.compactMap(workingDirectory) where !directories.contains(directory) {
+                    directories.append(directory)
+                }
+                let calls = tab.panes.compactMap { attention[$0.rawValue.uuidString] }.max()
+                return SearchableTab(
+                    pane: tab.activePane.rawValue.uuidString, title: self.panes[tab.activePane]?.title ?? "Shell",
+                    kind: kind(of: tab), dot: calls?.color ?? commandMark(of: tab)?.color, workspace: workspace.title,
+                    directories: directories)
+            }
+        }
     }
 
     /// Goes to a working tree: to a pane that is already in it, or else to
@@ -1988,6 +2016,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     func tabBarNewTab(_ bar: TabBarView) { app?.perform(.newTab) }
+
+    func tabBarSearchTabs(_ bar: TabBarView) { app?.searchTabs(from: self) }
 
     func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? {
         let menu = NSMenu()

@@ -1,0 +1,292 @@
+import Foundation
+
+/// What the user typed in the search panel.
+public struct SearchQuery: Equatable, Sendable {
+    public let text: String
+    /// Its words in lower case: a result holds every one of them.
+    public let words: [String]
+    /// The pull request it names by URL, in lower case.
+    public let pullRequestURL: String?
+    /// The pull request it names by number alone, as `166` or `PR 166`.
+    public let pullRequestNumber: Int?
+
+    public init(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.text = trimmed
+        let lowered = trimmed.lowercased()
+        let url = PullRequest.urls(in: lowered.hasPrefix("github.com/") ? "https://" + lowered : lowered).first
+        pullRequestURL = url
+        pullRequestNumber = lowered.wholeMatch(of: /(?:(?:pr|pull|pull request)\s*)?#?([0-9]+)/).flatMap { Int($0.output.1) }
+        // What follows the number in a URL, such as `/files`, is not searched for.
+        words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    public var isEmpty: Bool { words.isEmpty }
+
+    /// Where a text holds a word, whatever the case. A URL is not found in
+    /// the URL of a pull request whose number only begins the same.
+    func range(of word: String, in text: String) -> Range<String.Index>? {
+        var start = text.startIndex
+        while let found = text.range(of: word, options: .caseInsensitive, range: start..<text.endIndex) {
+            guard pullRequestURL != nil, found.upperBound < text.endIndex, text[found.upperBound].isNumber else { return found }
+            start = found.upperBound
+        }
+        return nil
+    }
+
+    /// How well names answer the query: nil unless each word is in one of
+    /// them. The first is the title, which says how close the match is.
+    public func score(names: [String]) -> SearchScore? {
+        guard !isEmpty, words.allSatisfy({ word in names.contains { range(of: word, in: $0) != nil } }) else { return nil }
+        let title = (names.first ?? "").lowercased()
+        let whole = text.lowercased()
+        let closeness =
+            title == whole ? 3 : title.hasPrefix(whole) ? 2 : words.allSatisfy { title.contains($0) } ? 1 : 0
+        return SearchScore(.name, closeness: closeness)
+    }
+}
+
+/// How well a result answers a query. The kind of match counts first.
+public struct SearchScore: Comparable, Sendable {
+    public enum Rank: Int, Comparable, Sendable {
+        /// Found in prompts, messages or changed files.
+        case text
+        /// Found in a name or a title.
+        case name
+        /// The very pull request asked for.
+        case pullRequest
+
+        public static func < (a: Rank, b: Rank) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    public var rank: Rank
+    public var closeness: Int
+
+    public init(_ rank: Rank, closeness: Int = 0) {
+        self.rank = rank
+        self.closeness = closeness
+    }
+
+    public static func < (a: SearchScore, b: SearchScore) -> Bool {
+        (a.rank, a.closeness) < (b.rank, b.closeness)
+    }
+}
+
+/// A Claude session as the search sees it, running in a pane or past.
+public struct SessionRecord: Equatable, Sendable {
+    public struct Pull: Equatable, Sendable {
+        public var url: String
+        public var title: String?
+        /// Whether the session opened it, or only worked on its branch; nil
+        /// when that is not known.
+        public var opened: Bool?
+
+        public init(url: String, title: String?, opened: Bool? = nil) {
+            self.url = url
+            self.title = title
+            self.opened = opened
+        }
+
+        public var number: Int? { url.split(separator: "/").last.flatMap { Int($0) } }
+        /// The repository's name, from the URL's `owner/name/pull/number`.
+        var repository: String? {
+            let parts = url.split(separator: "/")
+            return parts.count >= 4 ? String(parts[parts.count - 3]) : nil
+        }
+        private var name: String { "PR \(number.map(String.init) ?? url)" }
+        /// What a query is matched against: not the words the app adds.
+        var searched: String { [name, title].compactMap { $0 }.joined(separator: " · ") }
+        /// What the session has to do with it, its repository and its title.
+        public var line: String {
+            let role = switch opened {
+            case true?: "Opened \(name)"
+            case false?: "Worked on \(name)"
+            case nil: name
+            }
+            return role + (repository.map { " in \($0)" } ?? "") + (title.map { " · \($0)" } ?? "")
+        }
+        /// The session that opened it comes first, one that only worked on it last.
+        var closeness: Int { opened.map { $0 ? 2 : 0 } ?? 1 }
+    }
+
+    /// Something said or done in the session.
+    public enum Text: Equatable, Sendable {
+        case prompt(String)
+        case message(String)
+        case file(String)
+
+        var value: String {
+            switch self {
+            case .prompt(let value), .message(let value), .file(let value): value
+            }
+        }
+    }
+
+    public struct Match: Equatable, Sendable {
+        public var score: SearchScore
+        /// What matched, when it is not the title.
+        public var detail: String?
+
+        public init(score: SearchScore, detail: String? = nil) {
+            self.score = score
+            self.detail = detail
+        }
+    }
+
+    public var title: String
+    public var branches: [String]
+    /// The folder it works in.
+    public var directory: String?
+    public var pulls: [Pull]
+    /// The newest first.
+    public var texts: [Text]
+
+    public init(title: String, branches: [String] = [], directory: String? = nil, pulls: [Pull] = [], turns: [Agent.Turn] = []) {
+        self.title = title
+        self.branches = branches
+        self.directory = directory
+        self.pulls = pulls
+        var texts: [Text] = []
+        var files = Set<String>()
+        for turn in turns.reversed() {
+            if !turn.prompt.isEmpty { texts.append(.prompt(turn.prompt)) }
+            if let message = turn.message, !message.isEmpty { texts.append(.message(message)) }
+            for file in turn.parts.flatMap({ $0.files ?? [] }) where files.insert(file.path).inserted {
+                texts.append(.file(file.path))
+            }
+        }
+        self.texts = texts
+    }
+
+    /// The names besides the title: what is searched, and what is shown for it.
+    private var otherNames: [(searched: String, shown: String)] {
+        let folder = directory.map { ($0 as NSString).lastPathComponent }
+        return pulls.map { ($0.searched, $0.line) } + (branches + [folder].compactMap { $0 }).map { ($0, $0) }
+    }
+
+    /// Looks at its pull requests and names only, which is quick.
+    public func matchNames(_ query: SearchQuery) -> Match? {
+        let asked = pulls.filter {
+            if let url = query.pullRequestURL { return $0.url.lowercased() == url }
+            return query.pullRequestNumber != nil && $0.number == query.pullRequestNumber
+        }
+        // The same number in two repositories: the one it opened, else the latest.
+        if let pull = asked.reversed().max(by: { $0.closeness < $1.closeness }) {
+            return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line)
+        }
+        guard let score = query.score(names: [title] + otherNames.map(\.searched)) else { return nil }
+        // What is not in the title is in another name: the one with most of it.
+        let missing = query.words.filter { query.range(of: $0, in: title) == nil }
+        func count(_ name: String) -> Int { missing.count { query.range(of: $0, in: name) != nil } }
+        let detail = missing.isEmpty ? nil : otherNames.max { count($0.searched) < count($1.searched) }?.shown
+        return Match(score: score, detail: detail)
+    }
+
+    /// Looks through what was asked, said and changed: slower, so not for
+    /// the main thread. A word in a name counts as found.
+    public func matchTexts(_ query: SearchQuery) -> Match? {
+        guard !query.isEmpty else { return nil }
+        let names = [title] + otherNames.map(\.searched)
+        var missing = Set(query.words.filter { word in !names.contains { query.range(of: word, in: $0) != nil } })
+        // Each word is in a name already: `matchNames` finds it.
+        guard !missing.isEmpty else { return nil }
+        let wanted = missing
+        var first: String?
+        for text in texts {
+            if Task.isCancelled { return nil }
+            let found = wanted.filter { query.range(of: $0, in: text.value) != nil }
+            guard !found.isEmpty else { continue }
+            let detail = first ?? Self.detail(text, query, found)
+            if found == wanted { return Match(score: SearchScore(.text, closeness: 1), detail: Self.detail(text, query, found)) }
+            first = detail
+            missing.subtract(found)
+        }
+        return missing.isEmpty ? Match(score: SearchScore(.text), detail: first) : nil
+    }
+
+    private static func detail(_ text: Text, _ query: SearchQuery, _ words: Set<String>) -> String {
+        let word = query.words.first(where: words.contains) ?? ""
+        switch text {
+        case .file(let path): return "Changed \(path)"
+        case .prompt(let value): return excerpt(value, query, word)
+        case .message(let value): return "Claude: " + excerpt(value, query, word)
+        }
+    }
+
+    /// The line a word is on, begun shortly before the word.
+    private static func excerpt(_ text: String, _ query: SearchQuery, _ word: String) -> String {
+        guard let found = query.range(of: word, in: text) else { return String(text.prefix(200)) }
+        let start = text[..<found.lowerBound].lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex
+        let end = text[found.upperBound...].firstIndex(where: \.isNewline) ?? text.endIndex
+        let from = text.index(found.lowerBound, offsetBy: -30, limitedBy: start) ?? start
+        let line = text[from..<end].prefix(200).trimmingCharacters(in: .whitespaces)
+        return from == start ? line : "…" + line
+    }
+}
+
+extension SessionRecord {
+    /// A past session, from its saved turns.
+    public init(_ saved: TurnArchive) {
+        let asked = saved.turns.lazy.map(\.prompt).first { !$0.isEmpty }
+        let root = saved.turns.last { !$0.parts.isEmpty }?.parts.last?.root
+        self.init(
+            title: saved.name ?? asked.map { String($0.prefix { !$0.isNewline }) } ?? "Claude",
+            branches: saved.branches ?? [], directory: root,
+            pulls: (saved.pullRequests ?? []).map {
+                Pull(url: $0, title: saved.pullRequestTitles?[$0], opened: saved.openedPullRequests?[$0])
+            },
+            turns: saved.turns)
+    }
+
+    /// A pane's agent: its session, and those before a `/clear` it still holds.
+    public init(_ agent: Agent, branch: String? = nil, titles: [String: String] = [:]) {
+        // The current session's come last, where a match is looked for first.
+        let sessions = agent.heldSessions.filter { $0 != agent.sessionID }.sorted() + [agent.sessionID ?? ""]
+        var pulls: [Pull] = []
+        for session in sessions {
+            let details = agent.sessionDetails[session]
+            for url in agent.sessionPullRequests[session] ?? [] {
+                let pull = Pull(
+                    url: url, title: titles[url] ?? details?.pullRequestTitles[url], opened: details?.openedPullRequests[url])
+                // Two of its sessions had it: what counts is that one opened it.
+                if let index = pulls.firstIndex(where: { $0.url == url }) {
+                    if pull.closeness > pulls[index].closeness { pulls[index] = pull }
+                } else {
+                    pulls.append(pull)
+                }
+            }
+        }
+        var branches = [branch].compactMap { $0 }
+        for name in sessions.reversed().flatMap({ agent.sessionDetails[$0]?.branches ?? [] }) where !branches.contains(name) {
+            branches.append(name)
+        }
+        self.init(title: agent.title, branches: branches, directory: agent.directory, pulls: pulls, turns: agent.turns)
+    }
+}
+
+/// Where a session's transcript says Claude was started: a session is
+/// resumed from there.
+public enum TranscriptStart {
+    /// How much of the start of a transcript is read.
+    static let headLength = 1 << 20
+
+    public static func directory(transcript path: String) -> String? {
+        guard let file = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? file.close() }
+        guard let head = try? file.read(upToCount: headLength) else { return nil }
+        // Claude files a transcript under its folder's path, with a dash for
+        // each character that is not a letter or digit. The session may have
+        // moved about since, so the folder that fits is the one.
+        let project = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        var first: String?
+        for line in head.split(separator: UInt8(ascii: "\n")) {
+            guard line.range(of: Data("\"cwd\"".utf8)) != nil,
+                let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                let directory = record["cwd"] as? String, !directory.isEmpty
+            else { continue }
+            if directory.replacing(/[^A-Za-z0-9]/, with: "-") == project { return directory }
+            first = first ?? directory
+        }
+        return first
+    }
+}

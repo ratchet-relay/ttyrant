@@ -487,12 +487,14 @@ final class AgentStore {
         let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var found: [PullRequest] = []
+            var branches: [String] = []
             var isPushed = false
             for root in roots where FileManager.default.fileExists(atPath: root) {
                 guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
                 let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 // The default branch has no pull request of its own.
                 guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)" else { continue }
+                if !branches.contains(branch) { branches.append(branch) }
                 if let pull = PullRequest.find(branch: branch, in: root, with: cli) {
                     found.append(pull)
                 } else if PullRequest.isLikely(branch: branch, in: root) {
@@ -507,7 +509,8 @@ final class AgentStore {
             for url in earlier where !found.contains(where: { $0.url == url }) {
                 if let pull = PullRequest.find(url: url, with: cli) { before.append(pull) }
             }
-            await self?.loadedPulls(pane, session: session, found, earlier: before, isPushed: isPushed)
+            await self?.loadedPulls(
+                pane, session: session, found, earlier: before, branches: branches, isPushed: isPushed)
         }
     }
 
@@ -552,7 +555,10 @@ final class AgentStore {
         dismissedNote = gitHub
     }
 
-    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], isPushed: Bool) {
+    private func loadedPulls(
+        _ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], branches: [String],
+        isPushed: Bool
+    ) {
         pullsLoading.remove(pane)
         defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
         // A `/clear` since starts the list over without these.
@@ -562,7 +568,11 @@ final class AgentStore {
         }
         // An answer from GitHub says more than the last check.
         if !(found.isEmpty && earlier.isEmpty), gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
-        change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
+        let titles = Dictionary(found.filter { !$0.title.isEmpty }.map { ($0.url, $0.title) }) { $1 }
+        change {
+            $0.note(pullRequests: found.map(\.url), paneID: pane)
+            $0.note(branches: branches, pullRequestTitles: titles, paneID: pane)
+        }
         for pull in found + earlier where pulls[pull.url] != pull { pulls[pull.url] = pull }
         let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests })
         for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
@@ -631,7 +641,8 @@ final class AgentStore {
             if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
                 restore(session: session, pane: agent.paneID)
             }
-            if agent.turns != before[agent.paneID]?.turns || agent.pullRequests != before[agent.paneID]?.pullRequests {
+            let was = before[agent.paneID]
+            if agent.turns != was?.turns || agent.pullRequests != was?.pullRequests || agent.sessionDetails != was?.sessionDetails {
                 scheduleSave(agent.paneID)
             }
         }
@@ -668,7 +679,7 @@ final class AgentStore {
     private func restore(session: String, pane: String) {
         guard let archive else { return }
         Self.archiveQueue.async { [weak self] in
-            guard let saved = TurnArchive.load(sessionID: session, from: archive), !saved.turns.isEmpty else { return }
+            guard let saved = TurnArchive.load(sessionID: session, from: archive) else { return }
             Task { @MainActor in self?.restored(saved, pane: pane) }
         }
     }
@@ -701,13 +712,15 @@ final class AgentStore {
         saving?.cancel()
         saving = nil
         guard let archive else { return }
-        let archives = unsaved.compactMap { roster[$0] }.flatMap(Self.archives)
+        let agents = unsaved.compactMap { roster[$0] }
+        let archives = agents.flatMap(Self.archives)
         unsaved = []
-        guard !archives.isEmpty else { return }
+        guard !agents.isEmpty else { return }
         let write: @Sendable () -> Void = {
             for saved in archives {
                 do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
             }
+            for agent in agents { Self.saveTurnless(of: agent, in: archive) }
         }
         if synchronously { Self.archiveQueue.sync(execute: write) } else { Self.archiveQueue.async(execute: write) }
     }
@@ -716,10 +729,82 @@ final class AgentStore {
     nonisolated static func archives(of agent: Agent) -> [TurnArchive] {
         let sessions = Dictionary(grouping: agent.turns.filter { $0.sessionID != nil }) { $0.sessionID! }
         return sessions.map { session, turns in
-            TurnArchive(
+            let details = agent.sessionDetails[session]
+            return TurnArchive(
                 sessionID: session, transcriptPath: agent.transcripts[session], turns: turns,
-                pullRequests: agent.sessionPullRequests[session])
+                pullRequests: agent.sessionPullRequests[session], name: details?.name,
+                branches: details.flatMap { $0.branches.isEmpty ? nil : $0.branches },
+                pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles },
+                openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests })
         }
+    }
+
+    /// Saves what is known of an agent's sessions that have no turns, as
+    /// when the user removed them. Added to what is in the file, never in
+    /// place of it: a session just resumed may not have its turns back yet.
+    private nonisolated static func saveTurnless(of agent: Agent, in archive: URL) {
+        let withTurns = Set(agent.turns.compactMap(\.sessionID))
+        for session in Set(agent.sessionPullRequests.keys).union(agent.sessionDetails.keys).subtracting(withTurns) {
+            let was = TurnArchive.load(sessionID: session, from: archive)
+            var saved = was ?? TurnArchive(sessionID: session, transcriptPath: nil, turns: [])
+            saved.merge(
+                details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
+                transcriptPath: agent.transcripts[session])
+            guard saved != was else { continue }
+            do { try saved.save(in: archive) } catch { NSLog("Could not save the session \(session): \(error)") }
+        }
+    }
+
+    /// A saved session that Claude can still resume.
+    struct PastSession: Sendable {
+        var id: String
+        var transcript: String
+        /// Empty when it has none.
+        var name: String
+        var ended: Date?
+        var record: SessionRecord
+    }
+
+    /// The names read from the transcripts of sessions saved without one;
+    /// an empty one has none.
+    @ObservationIgnored private var transcriptNames: [String: String] = [:]
+
+    /// The sessions with saved turns, the latest first, read off the main
+    /// thread. Those a pane's agent holds are among them.
+    func pastSessions() async -> [PastSession] {
+        guard let archive else { return [] }
+        // On the queue of the saves, so none is read half way through them.
+        let all = await withCheckedContinuation { done in
+            Self.archiveQueue.async { done.resume(returning: TurnArchive.all(in: archive)) }
+        }
+        let known = transcriptNames
+        // Side by side: reading a name goes through the end of a transcript.
+        let sessions = await withTaskGroup(of: (Int, PastSession?).self) { group in
+            for (index, saved) in all.enumerated() {
+                group.addTask(priority: .userInitiated) { (index, Self.pastSession(saved, name: known[saved.sessionID])) }
+            }
+            var found = [PastSession?](repeating: nil, count: all.count)
+            for await (index, session) in group { found[index] = session }
+            return found.compactMap { $0 }
+        }
+        for session in sessions { transcriptNames[session.id] = session.name }
+        return sessions
+    }
+
+    /// A saved session as the search lists it; nil when Claude can't resume it.
+    private nonisolated static func pastSession(_ saved: TurnArchive, name: String?) -> PastSession? {
+        guard UUID(uuidString: saved.sessionID) != nil, let transcript = saved.transcriptPath,
+            FileManager.default.fileExists(atPath: transcript)
+        else { return nil }
+        var saved = saved
+        let name = saved.name ?? name ?? TranscriptUsage(path: transcript)?.sessionName ?? ""
+        saved.name = name.isEmpty ? nil : name
+        let last = saved.turns.last
+        // With its turns removed, the transcript says when it was last at work.
+        let written = last == nil ? try? FileManager.default.attributesOfItem(atPath: transcript)[.modificationDate] as? Date : nil
+        return PastSession(
+            id: saved.sessionID, transcript: transcript, name: name, ended: last?.ended ?? last?.started ?? written,
+            record: SessionRecord(saved))
     }
 
     /// Deletes saved turns whose transcript Claude has deleted, at once and
@@ -795,9 +880,8 @@ final class AgentStore {
     }
 
     /// Notes turns the user removed, and takes them out of their sessions'
-    /// files. The save that follows rewrites a session without them, but
-    /// none follows for a session left with no turns: its file, and the
-    /// pull requests kept in it, go here.
+    /// files. A session left with none keeps its name, branches and pull
+    /// requests, so it can still be found and resumed.
     private func forgetSaved(_ removed: [(paneID: String, turn: Agent.Turn)]) {
         for (pane, turn) in removed {
             removedTurns.insert(RemovedTurn(pane: pane, session: turn.sessionID, started: turn.started))

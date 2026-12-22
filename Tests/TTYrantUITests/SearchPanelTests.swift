@@ -1,0 +1,264 @@
+import AppKit
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+@MainActor
+@Suite struct SearchPanelTests {
+    /// Answers from a list at once, and from another when let go.
+    private final class Source: SearchSource {
+        var quick: [SearchResult] = []
+        var slow: [SearchResult] = []
+        var gate: CheckedContinuation<Void, Never>?
+        var waits = false
+        var canceled = 0
+
+        func results(for query: SearchQuery) -> [SearchResult] { quick }
+        func slowResults(for query: SearchQuery) async -> [SearchResult] {
+            if waits { await withCheckedContinuation { gate = $0 } }
+            if Task.isCancelled { canceled += 1 }
+            return slow
+        }
+    }
+
+    private func result(_ id: String, _ rank: SearchScore.Rank = .name, open: @escaping @MainActor () -> Void = {}) -> SearchResult {
+        SearchResult(id: id, title: id, detail: "", score: SearchScore(rank), icon: .search, kind: "", open: open)
+    }
+
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(done())
+    }
+
+    @Test func theBestComesFirstAndEachPlaceOnce() {
+        let ranked = SearchModel.ranked([result("a"), result("b", .text), result("c", .pullRequest), result("a", .text), result("d")])
+        #expect(ranked.map(\.id) == ["c", "a", "d", "b"])
+    }
+
+    @Test func lateResultsLeaveTheHighlightedRowInPlace() async throws {
+        let source = Source()
+        source.quick = [result("a"), result("b"), result("c", .text)]
+        source.slow = [result("late", .pullRequest), result("later", .text), result("a")]
+        let model = SearchModel(prompt: "", sources: [source])
+        source.waits = true
+        model.query = "x"
+        model.move(1)
+        try await wait { source.gate != nil }
+        #expect(model.isSearching)
+        source.gate?.resume()
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.id) == ["a", "b", "late", "c", "later"])
+        #expect(model.highlighted == "b")
+    }
+
+    @Test func aNewQueryCancelsTheLast() async throws {
+        let source = Source()
+        source.slow = [result("old")]
+        source.waits = true
+        let model = SearchModel(prompt: "", sources: [source])
+        model.query = "x"
+        try await wait { source.gate != nil }
+        let gate = source.gate
+        source.waits = false
+        source.slow = [result("new")]
+        model.query = "xy"
+        try await wait { !model.isSearching }
+        source.slow = [result("old")]
+        gate?.resume()
+        try await wait { source.canceled == 1 }
+        #expect(model.results.map(\.id) == ["new"])
+        #expect(model.highlighted == "new")
+    }
+
+    @Test func arrowsPointerAndReturn() {
+        let source = Source()
+        var opened: String?
+        source.quick = ["a", "b", "c"].map { result($0) }
+        let model = SearchModel(prompt: "", sources: [source], highlighting: "b")
+        model.onOpen = { opened = $0.id }
+        #expect(model.highlighted == "b")
+        model.move(5)
+        #expect(model.highlighted == "c")
+        model.move(-5)
+        #expect(model.highlighted == "a")
+        // A row that comes under a pointer lying still is not chosen.
+        let place = NSPoint(x: -5000, y: 1)
+        model.hover("c", pointer: place)
+        #expect(model.highlighted == "c")
+        model.move(-1)
+        model.hover("c", pointer: place)
+        #expect(model.highlighted == "b")
+        model.openHighlighted()
+        #expect(opened == "b")
+    }
+
+    @Test func tabsAreFoundByTitleAndDirectory() {
+        var revealed: String?
+        let home = NSHomeDirectory()
+        let source = TabSearchSource(
+            tabs: [
+                SearchableTab(pane: "1", title: "wfitch@mac:~/ratchet-ui", kind: .terminal, workspace: "Work", directories: [home + "/ratchet-ui"]),
+                SearchableTab(pane: "2", title: "vim", kind: .terminal, workspace: "Work", directories: [home + "/a", home + "/other"]),
+                SearchableTab(pane: "3", title: "Localhost · rehustle", kind: .query, workspace: "Data", directories: []),
+            ]) { revealed = $0 }
+        func found(_ text: String) -> [String] { source.results(for: SearchQuery(text)).map(\.title) }
+        #expect(found("").count == 3)
+        #expect(found("RATCHET") == ["~/ratchet-ui"])
+        #expect(found("vim other") == ["vim"])
+        #expect(found("local hust") == ["Localhost · rehustle"])
+        // The hidden user and host do not match.
+        #expect(found("wfitch@").isEmpty)
+        let vim = source.results(for: SearchQuery("other"))[0]
+        #expect(vim.detail == "~/other · Work")
+        vim.open()
+        #expect(revealed == "2")
+    }
+
+    @Test func aTabsTitleDropsTheShellsUserAndHost() {
+        #expect(TabSearchSource.title("wfitch@Wills-MacBook-Pro:~/tmp") == "~/tmp")
+        #expect(TabSearchSource.title("wfitch@Wills-MacBook-Pro: ~") == "~")
+        // Not a shell's prefix: left alone.
+        #expect(TabSearchSource.title("Localhost · rehustle") == "Localhost · rehustle")
+        #expect(TabSearchSource.title("fix the bar: scrolling") == "fix the bar: scrolling")
+        #expect(TabSearchSource.title("mail me@example.com: now") == "mail me@example.com: now")
+        #expect(TabSearchSource.title("me@host:") == "me@host:")
+    }
+
+    /// A past session is found by its pull request and texts until a pane
+    /// takes it up, when the agent is found in its place.
+    @Test func pastSessionsAreThoseNoPaneHolds() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = UUID().uuidString.lowercased()
+        let transcript = dir.appendingPathComponent("t.jsonl")
+        try Data(#"{"type":"ai-title","aiTitle":"Build the panel"}"#.utf8).write(to: transcript)
+        let archive = dir.appendingPathComponent("turns")
+        let turn = Agent.Turn(id: 1, prompt: "drop the popover", sessionID: session, started: Date(timeIntervalSince1970: 1))
+        let url = "https://github.com/o/r/pull/166"
+        try TurnArchive(sessionID: session, transcriptPath: transcript.path, turns: [turn], pullRequests: [url]).save(in: archive)
+        // One whose transcript is gone cannot be resumed.
+        try TurnArchive(sessionID: UUID().uuidString, transcriptPath: "/gone", turns: [turn], pullRequests: [url]).save(in: archive)
+
+        let store = AgentStore(archive: archive)
+        var resumed: String?
+        func source() -> PastSessionSearchSource { PastSessionSearchSource(store: store) { resumed = $0.id } }
+        let past = source()
+        #expect(past.results(for: SearchQuery("166")).isEmpty)
+        let late = await past.slowResults(for: SearchQuery("166"))
+        #expect(late.map(\.title) == ["Build the panel"])
+        #expect(late.first?.score.rank == .pullRequest)
+        #expect(past.results(for: SearchQuery("166")).count == 1)
+        #expect(past.results(for: SearchQuery("")).isEmpty)
+        #expect(await past.slowResults(for: SearchQuery("popover")).count == 1)
+        late.first?.open()
+        #expect(resumed == session)
+
+        store.apply(try #require(AgentEvent(
+            paneID: "p", payload: Data(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"\#(session)"}"#.utf8))))
+        #expect(await source().slowResults(for: SearchQuery("166")).isEmpty)
+        try await wait { store.roster["p"]?.turns.isEmpty == false }
+        var revealed: String?
+        let agents = AgentSearchSource(store: store) { revealed = $0 }
+        #expect(await agents.slowResults(for: SearchQuery("popover")).count == 1)
+        agents.results(for: SearchQuery("166")).first?.open()
+        #expect(revealed == "p")
+    }
+
+    /// Its finished turns removed and then a `/clear`: the session is still
+    /// found by its pull request, and resumed, not looked for in the pane.
+    @Test func aSessionWhoseTurnsWereRemovedIsStillFound() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let transcript = dir.appendingPathComponent("t.jsonl")
+        try Data(#"{"type":"ai-title","aiTitle":"Build the panel"}"#.utf8).write(to: transcript)
+        let session = UUID().uuidString.lowercased()
+        let store = AgentStore(archive: dir.appendingPathComponent("turns"))
+        func apply(_ fields: [String: Any]) throws {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        try apply(["hook_event_name": "SessionStart", "source": "startup", "session_id": session, "transcript_path": transcript.path])
+        try apply(["hook_event_name": "UserPromptSubmit", "prompt": "drop the popover", "session_id": session])
+        try apply([
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": session,
+            "tool_input": ["command": "gh pr create"], "tool_response": ["stdout": "https://github.com/o/r/pull/166"],
+        ])
+        try apply(["hook_event_name": "Stop", "session_id": session])
+        store.saveNow(synchronously: true)
+        #expect(store.removeFinishedTurns() == 1)
+        try apply(["hook_event_name": "SessionStart", "source": "clear", "session_id": UUID().uuidString])
+        store.saveNow(synchronously: true)
+
+        #expect(AgentSearchSource(store: store) { _ in }.results(for: SearchQuery("166")).isEmpty)
+        let past = PastSessionSearchSource(store: store) { _ in }
+        let found = await past.slowResults(for: SearchQuery("166"))
+        #expect(found.map(\.id) == ["session:" + session])
+        #expect(found.first?.title == "Build the panel")
+        #expect(found.first?.detail.hasSuffix("Opened PR 166 in r") == true)
+        // What was asked is gone with the turn.
+        #expect(await past.slowResults(for: SearchQuery("popover")).isEmpty)
+    }
+
+    @Test func thePanelTakesTheKeyboardAndGrowsWithItsList() {
+        #expect(SearchPanel.height(rows: 0) == SearchPanel.height(rows: 1))
+        #expect(SearchPanel.height(rows: 50) == SearchPanel.height(rows: SearchPanel.visibleRows))
+        let source = Source()
+        var opened = false
+        source.quick = [result("a") { opened = true }, result("b")]
+        let model = SearchModel(prompt: "", sources: [source])
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        parent.isReleasedWhenClosed = false
+        let panel = SearchPanel()
+        panel.show(model, over: parent)
+        #expect(panel.isOpen)
+        let window = parent.childWindows?.first
+        #expect(window?.canBecomeKey == true)
+        #expect(window?.frame.height == SearchPanel.height(rows: 2))
+        model.openHighlighted()
+        #expect(opened)
+        #expect(!panel.isOpen)
+        #expect(parent.childWindows?.isEmpty != false)
+    }
+
+    /// The tab bar's count opens the panel, and a second Cmd-P or any
+    /// action of the window's puts it away; closing it closes no pane.
+    @Test func theWindowOpensItAndCommandWOnlyClosesIt() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newQueryTab()
+        controller.newQueryTab()
+        let tabs = controller.searchableTabs()
+        #expect(tabs.count == 2)
+        #expect(tabs.allSatisfy { $0.kind == .query })
+        func children() -> Int { controller.window?.childWindows?.count ?? 0 }
+        controller.tabBarSearchTabs(controller.tabBar)
+        #expect(children() == 1)
+        app.perform(.closePane)
+        #expect(children() == 0)
+        #expect(controller.searchableTabs().count == 2)
+        controller.tabBarSearchTabs(controller.tabBar)
+        app.perform(.search)
+        #expect(children() == 0)
+    }
+
+    @Test func theResultsPaneIsMarkedForAMoment() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newQueryTab()
+        let name = try #require(controller.activePaneName)
+        let view = try #require(controller.activePane?.view)
+        func marks() -> Int { view.subviews.count { $0 is FoundMark } }
+        #expect(!controller.markFound(pane: "elsewhere", title: "a", detail: ""))
+        #expect(controller.markFound(pane: name, title: "a", detail: "b"))
+        #expect(controller.markFound(pane: name, title: "c", detail: "d"))
+        #expect(marks() == 1)
+        let mark = try #require(view.subviews.first { $0 is FoundMark })
+        // Clicks go through to the pane.
+        #expect(mark.hitTest(NSPoint(x: 5, y: 5)) == nil)
+        try await wait { marks() == 0 }
+    }
+}

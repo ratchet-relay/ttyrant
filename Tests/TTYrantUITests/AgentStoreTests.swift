@@ -438,14 +438,14 @@ import TTYrantKit
         store.saveNow(synchronously: true)
         #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.map(\.id) == [turns[1].id])
 
-        // The session's last turn takes its file with it.
+        // With nothing else known of the session, its last turn takes the file with it.
         store.remove(turn: turns[1].id, paneID: "pane-1")
         try await wait { TurnArchive.load(sessionID: "s1", from: archive) == nil }
         #expect(TurnArchive.load(sessionID: "s1", from: archive) == nil)
     }
 
     /// Clearing every finished turn rewrites a session that keeps a running
-    /// turn, and deletes the file, pull requests and all, of one left with none.
+    /// turn, and leaves one with none its pull requests and name alone.
     @Test func clearingFinishedTurnsLeavesTheSavedFilesAsThePanelShowsThem() async throws {
         let archive = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-clear-\(UUID().uuidString)")
@@ -477,8 +477,8 @@ import TTYrantKit
         #expect(store.roster["q"]?.turns.isEmpty == true)
         #expect(store.removedTurns.count == 5)
         store.saveNow(synchronously: true)
-        try await wait { TurnArchive.load(sessionID: "s2", from: archive) == nil }
-        #expect(TurnArchive.load(sessionID: "s2", from: archive) == nil)
+        try await wait { TurnArchive.load(sessionID: "s2", from: archive)?.turns.isEmpty == true }
+        #expect(TurnArchive.load(sessionID: "s2", from: archive)?.pullRequests == ["https://github.com/o/r/pull/7"])
         #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.map(\.prompt) == ["go"])
         #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.first?.isRunning == true)
     }
