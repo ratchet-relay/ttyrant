@@ -88,10 +88,14 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
             delegate?.terminalEngine(self, send: ArraySlice("\u{1b}[99;9u".utf8))
         }
     }
-    public func paste() { terminalView.paste(self) }
+    public func paste() {
+        terminalView.marksSelectionAsFound = false
+        terminalView.paste(self)
+    }
 
     public func paste(text: String) {
         guard !text.isEmpty else { return }
+        terminalView.marksSelectionAsFound = false
         terminalView.pasteText(text)
     }
     public func type(_ event: NSEvent) {
@@ -101,10 +105,14 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.typeFromElsewhere(event)
     }
 
-    public func selectAll() { terminalView.selectAll() }
+    public func selectAll() {
+        terminalView.marksSelectionAsFound = false
+        terminalView.selectAll()
+    }
 
     public func performFind(_ action: NSTextFinder.Action) {
         // SwiftTerm takes find actions as menu items carrying the action as their tag.
+        terminalView.marksSelectionAsFound = false
         let item = NSMenuItem()
         item.tag = action.rawValue
         terminalView.performTextFinderAction(item)
@@ -146,7 +154,10 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
 
     public func reveal(_ range: Range<Int>, of line: TerminalLine) -> Bool {
-        terminalView.ttyrantReveal(line: line.text, row: line.row, offset: range.lowerBound, length: range.count)
+        guard terminalView.ttyrantReveal(line: line.text, row: line.row, offset: range.lowerBound, length: range.count)
+        else { return false }
+        terminalView.marksSelectionAsFound = true
+        return true
     }
 
     public func setFont(_ font: NSFont) {
@@ -279,6 +290,20 @@ final class SelectingTerminalView: TerminalView {
     /// lookup in the shell's folder.
     var linkResolver: (@MainActor (String, String?) -> String?)?
 
+    /// Whether the selection is what a search found: drawn as Find marks its
+    /// matches, in place of the selection's own colors, until the next key or
+    /// click. Being the selection, it follows scrolling and output by itself.
+    var marksSelectionAsFound = false {
+        didSet {
+            guard marksSelectionAsFound != oldValue else { return }
+            // Read before the first change, so these are the view's own.
+            let own = ownSelectionColors
+            selectedTextBackgroundColor = marksSelectionAsFound ? .findHighlightColor : own.background
+            selectedTextForegroundColor = marksSelectionAsFound ? .black : own.text
+        }
+    }
+    private lazy var ownSelectionColors = (background: selectedTextBackgroundColor, text: selectedTextForegroundColor)
+
     /// Set while a key pressed elsewhere is typed here.
     private var typingFromElsewhere = false
 
@@ -288,6 +313,11 @@ final class SelectingTerminalView: TerminalView {
         typingFromElsewhere = true
         defer { typingFromElsewhere = false }
         keyDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        marksSelectionAsFound = false
+        super.keyDown(with: event)
     }
 
     /// SwiftTerm hands text keys to AppKit, which turns them into
@@ -338,13 +368,20 @@ final class SelectingTerminalView: TerminalView {
     /// itself, and SwiftTerm does not ask for it: without this, a terminal that
     /// lost the keyboard to a panel or a text field never got it back.
     override func mouseDown(with event: NSEvent) {
+        marksSelectionAsFound = false
         takeKeyboard()
         super.mouseDown(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        marksSelectionAsFound = false
         takeKeyboard()
         super.rightMouseDown(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        marksSelectionAsFound = false
+        super.otherMouseDown(with: event)
     }
 
     /// Leaves the keyboard alone when it is already here, or in a view of the

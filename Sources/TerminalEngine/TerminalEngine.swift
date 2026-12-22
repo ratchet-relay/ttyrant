@@ -54,8 +54,8 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// output and typing up only for a moment at a time, and it does not
     /// keep the engine. It stops early when its task is canceled.
     func lineReader() -> @Sendable () -> [TerminalLine]
-    /// Selects characters of a line that was read, and scrolls to them.
-    /// False when the line is gone.
+    /// Selects characters of a line that was read, scrolls to them and marks
+    /// them until the next key or click. False when the line is gone.
     func reveal(_ range: Range<Int>, of line: TerminalLine) -> Bool
     /// Finds the file a Command-clicked path means, given the path and the
     /// shell's folder: an absolute path, or nil for the engine's own rules.
