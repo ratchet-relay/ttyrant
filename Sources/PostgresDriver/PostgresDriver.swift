@@ -561,5 +561,16 @@ extension SQLDialect {
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         escapeStringPrefixes: ["e", "E"],
         hasDollarQuotedStrings: true,
+        bodyLanguages: [
+            // Not those often used as column names (`query`, `message`, `detail`).
+            BodyLanguage(
+                "plpgsql",
+                keywords: Set(
+                    """
+                    assert constant continue diagnostics elseif elsif exception exit foreach loop notice open
+                    perform raise reverse rowtype slice stacked warning while
+                    """.split(whereSeparator: \.isWhitespace).map(String.init))),
+            BodyLanguage("sql"),
+        ],
         blockCommentsNest: true)
 }

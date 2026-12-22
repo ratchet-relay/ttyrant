@@ -27,16 +27,23 @@ struct SQLToken: Equatable {
 /// database: what differs between them is in the `SQLDialect`. Text that
 /// is not finished, such as a string still being typed, runs to the end.
 enum SQLTokenizer {
-    static func tokens(in text: String, dialect: SQLDialect) -> [SQLToken] {
-        var scanner = Scanner(units: Array(text.utf16), dialect: dialect)
+    /// A dollar-quoted string is one token, as the database reads it. With
+    /// `opensBodies`, for coloring, one that holds the code of a function, a
+    /// procedure or a `DO` block is split into that code's own tokens, with
+    /// a string token for each of its delimiters.
+    static func tokens(in text: String, dialect: SQLDialect, opensBodies: Bool = false) -> [SQLToken] {
+        var scanner = Scanner(units: Array(text.utf16), dialect: dialect, opensBodies: opensBodies)
         return scanner.run()
     }
 
     private struct Scanner {
         let units: [UInt16]
         let dialect: SQLDialect
+        let opensBodies: Bool
         var index = 0
         var tokens: [SQLToken] = []
+        /// Whether to go no further than the end of the statement.
+        var stopsAtSemicolon = false
         /// What was passed, comments left out: enough to tell where a type goes.
         private var marks: [Mark] = []
 
@@ -44,10 +51,11 @@ enum SQLTokenizer {
             /// A bare word, lowercased.
             case word(String, NSRange)
             /// A name in identifier quotes.
-            case quotedName
-            /// `::`, `,`, `(`, `)`, `[` or `;`.
+            case quotedName(NSRange)
+            case string(NSRange)
+            /// `::`, `:=`, `,`, `(`, `)`, `[` or `;`.
             case punctuation(String)
-            /// A string, a number, a parameter, an operator.
+            /// A number, a parameter, an operator.
             case other
         }
 
@@ -56,9 +64,10 @@ enum SQLTokenizer {
         private let escapePrefixes: Set<UInt16>
         private let stringQuotes: Set<UInt16>
 
-        init(units: [UInt16], dialect: SQLDialect) {
+        init(units: [UInt16], dialect: SQLDialect, opensBodies: Bool = false) {
             self.units = units
             self.dialect = dialect
+            self.opensBodies = opensBodies
             lineComments = dialect.lineCommentStarts.map { Array($0.utf16) }.filter { !$0.isEmpty }
             quotes = dialect.identifierQuotes.compactMap { pair in
                 guard let open = String(pair.open).utf16.first, let close = String(pair.close).utf16.first else {
@@ -108,11 +117,15 @@ enum SQLTokenizer {
                 } else if unit == colon, at(index + 1) == colon {
                     index += 2
                     marks.append(.punctuation("::"))
+                } else if unit == colon, at(index + 1) == equals {
+                    index += 2
+                    marks.append(.punctuation(":="))
                 } else {
                     index += 1
                     let character = String(decoding: [unit], as: UTF16.self)
                     if [",", "(", ")", "[", ";"].contains(character) {
                         marks.append(.punctuation(character))
+                        if stopsAtSemicolon, character == ";" { break }
                     } else if !(UnicodeScalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false) {
                         marks.append(.other)
                     }
@@ -239,10 +252,87 @@ enum SQLTokenizer {
             while end < units.count, isWordUnit(units[end]), units[end] != dollar { end += 1 }
             guard at(end) == dollar else { return }
             let delimiter = Array(units[start...end])
-            index = end + 1
+            let body = end + 1
+            index = body
             while index < units.count, !matches(delimiter, at: index) { index += 1 }
+            let bodyEnd = index
             index = min(index + delimiter.count, units.count)
-            add(.string, from: start)
+            guard opensBodies, let language = bodyLanguage(closedAt: index) else {
+                add(.string, from: start)
+                return
+            }
+            tokens.append(SQLToken(kind: .string, range: NSRange(location: start, length: body - start)))
+            var inner = dialect
+            inner.unreservedKeywords.formUnion(language.keywords)
+            var scanner = Scanner(units: Array(units[body..<bodyEnd]), dialect: inner, opensBodies: true)
+            tokens += scanner.run().map {
+                SQLToken(kind: $0.kind, range: NSRange(location: $0.range.location + body, length: $0.range.length))
+            }
+            // Still being typed, it has no closing delimiter.
+            if index > bodyEnd {
+                tokens.append(SQLToken(kind: .string, range: NSRange(location: bodyEnd, length: index - bodyEnd)))
+            }
+            marks.append(.string(NSRange(location: start, length: index - start)))
+        }
+
+        /// The language of the code in the dollar-quoted string just passed,
+        /// which ended at `end`: what follows `as` where a function or a
+        /// procedure is created, or follows `do`. Nil when it is no code, or
+        /// is in a language not colored here.
+        private func bodyLanguage(closedAt end: Int) -> SQLDialect.BodyLanguage? {
+            guard let standard = dialect.bodyLanguages.first else { return nil }
+            let statement = Array(marks[(marks.lastIndex(where: Self.isSemicolon).map { $0 + 1 } ?? 0)...])
+            func word(fromEnd offset: Int) -> String? {
+                guard statement.count >= offset, case .word(let word, _) = statement[statement.count - offset] else {
+                    return nil
+                }
+                return word
+            }
+            let isBlock = word(fromEnd: 1) == "do" || (word(fromEnd: 2) == "language" && word(fromEnd: 3) == "do")
+            guard isBlock || (word(fromEnd: 1) == "as" && Self.createsRoutine(statement)) else { return nil }
+            var named = language(in: statement)
+            if named == nil {
+                // It may be named after the code instead.
+                var rest = Scanner(units: Array(units[end...]), dialect: dialect)
+                rest.stopsAtSemicolon = true
+                _ = rest.run()
+                named = rest.language(in: rest.marks)
+            }
+            guard let named else { return standard }
+            return dialect.bodyLanguages.first { $0.name == named }
+        }
+
+        /// The name after `language`, which may be in quotes of either kind.
+        private func language(in marks: [Mark]) -> String? {
+            for index in marks.indices.dropLast() {
+                guard case .word("language", _) = marks[index] else { continue }
+                // An argument may be called that.
+                if index > 0, case .punctuation(let mark) = marks[index - 1], mark == "(" || mark == "," { continue }
+                switch marks[index + 1] {
+                case .word(let name, _): return name
+                case .quotedName(let range), .string(let range):
+                    guard range.length >= 2 else { return nil }
+                    return String(decoding: units[(range.location + 1)..<(NSMaxRange(range) - 1)], as: UTF16.self)
+                        .lowercased()
+                default: return nil
+                }
+            }
+            return nil
+        }
+
+        /// `create function` or `create or replace procedure`, wherever it starts:
+        /// inside a block, other words come before it.
+        private static func createsRoutine(_ marks: [Mark]) -> Bool {
+            marks.indices.dropFirst().contains { index in
+                guard case .word(let kind, _) = marks[index], kind == "function" || kind == "procedure",
+                    case .word(let before, _) = marks[index - 1]
+                else { return false }
+                return before == "create" || before == "replace"
+            }
+        }
+
+        private static func isSemicolon(_ mark: Mark) -> Bool {
+            if case .punctuation(";") = mark { true } else { false }
         }
 
         /// Digits with a point and an exponent, or a hex, octal or binary
@@ -270,8 +360,9 @@ enum SQLTokenizer {
             tokens.append(SQLToken(kind: kind, range: NSRange(location: start, length: index - start)))
             switch kind {
             case .comment, .keyword, .typeName: break
-            case .quotedIdentifier: marks.append(.quotedName)
-            case .string, .number, .parameter: marks.append(.other)
+            case .quotedIdentifier: marks.append(.quotedName(tokens[tokens.count - 1].range))
+            case .string: marks.append(.string(tokens[tokens.count - 1].range))
+            case .number, .parameter: marks.append(.other)
             }
         }
 
@@ -307,6 +398,7 @@ enum SQLTokenizer {
         private let dollar: UInt16 = 36
         private let dot: UInt16 = 46
         private let colon: UInt16 = 58
+        private let equals: UInt16 = 61
         private let underscore: UInt16 = 95
         private let plus: UInt16 = 43
         private let minus: UInt16 = 45

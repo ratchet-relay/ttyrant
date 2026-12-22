@@ -81,6 +81,84 @@ import TTYrantKit
         ])
     }
 
+    /// As the editor colors it, with the code of functions and blocks opened.
+    private func colored(_ text: String, _ dialect: SQLDialect = .postgres) -> [String] {
+        SQLTokenizer.tokens(in: text, dialect: dialect, opensBodies: true).map { token in
+            "\(token.kind):\((text as NSString).substring(with: token.range))"
+        }
+    }
+
+    @Test func aFunctionsBodyIsColoredAsCode() {
+        let head = "create function shop.f() returns trigger language plpgsql as "
+        let body = """
+
+            declare n integer := 1; "Odd" text;
+            begin -- it's
+              if tg_op = 'UPDATE' then perform g($1); elsif n > 2 then null; end if;
+            end;
+
+            """
+        let inside = [
+            "keyword:declare", "typeName:integer", "number:1", "quotedIdentifier:\"Odd\"", "typeName:text",
+            "keyword:begin", "comment:-- it's", "keyword:if", "string:'UPDATE'", "keyword:then", "keyword:perform",
+            "parameter:$1", "keyword:elsif", "number:2", "keyword:then", "keyword:null", "keyword:end", "keyword:if",
+            "keyword:end",
+        ]
+        let before = tokens(head)
+        #expect(colored(head + "$fn$" + body + "$fn$;") == before + ["string:$fn$"] + inside + ["string:$fn$"])
+        // Not closed yet.
+        #expect(colored(head + "$fn$" + body) == before + ["string:$fn$"] + inside)
+        // To the rest of the app it is one string.
+        #expect(tokens(head + "$fn$" + body + "$fn$;") == before + ["string:$fn$" + body + "$fn$"])
+    }
+
+    @Test func proceduresAndBlocksAreCodeToo() {
+        let opened = ["string:$$", "keyword:perform", "number:1", "string:$$"]
+        for sql in [
+            "create or replace procedure p() as $$perform 1$$ language plpgsql;",
+            "create procedure p() language 'plpgsql' as $$perform 1$$",
+            "create function p(language text) returns int as $$perform 1$$ language \"plpgsql\"",
+            "do $$perform 1$$;",
+            "do language plpgsql $$perform 1$$",
+            "do $$perform 1$$ language 'plpgsql'; create function f() as '' language c",
+        ] {
+            #expect(colored(sql).joined(separator: " ").contains(opened.joined(separator: " ")), "\(sql)")
+        }
+        // PL/pgSQL's own words are plain names in SQL, in a body or out of one.
+        #expect(colored("create function f() language sql as $$select perform$$").suffix(3)
+            == ["string:$$", "keyword:select", "string:$$"])
+        #expect(colored("select perform") == ["keyword:select"])
+    }
+
+    @Test func otherDollarQuotedStringsStayStrings() {
+        #expect(colored("select $$select 1$$ as x") == ["keyword:select", "string:$$select 1$$", "keyword:as"])
+        for sql in [
+            "create function f() language plpython3u as $$return 1$$",
+            "create function f() as $$return 1$$ language plpython3u; do $$begin$$",
+            "do language plperl $$return 1$$",
+            "comment on function f() is $$return 1$$",
+            "create function f(a text default $$return 1$$) language sql as ''",
+        ] {
+            #expect(colored(sql).contains("string:$$return 1$$"), "\(sql)")
+        }
+    }
+
+    /// A string in a body stays one, and a function made in a block is opened.
+    @Test func dollarQuotesInsideABody() {
+        #expect(colored("do $do$ execute $q$select 1$q$; $do$") == [
+            "keyword:do", "string:$do$", "keyword:execute", "string:$q$select 1$q$", "string:$do$",
+        ])
+        let nested = "do $do$ begin create function f() returns int language sql as $f$select 1$f$; end $do$"
+        #expect(colored(nested).suffix(6) == [
+            "string:$f$", "keyword:select", "number:1", "string:$f$", "keyword:end", "string:$do$",
+        ])
+    }
+
+    @Test func aMySQLRoutineIsAsItWas() {
+        let sql = "create function f(a int) returns int deterministic begin return a; end"
+        #expect(colored(sql, .mysql) == tokens(sql, .mysql))
+    }
+
     @Test func commentsLineAndNestedBlock() {
         #expect(tokens("select 1 -- the end\nfrom") == ["keyword:select", "number:1", "comment:-- the end", "keyword:from"])
         #expect(tokens("/* a /* b */ c */ select") == ["comment:/* a /* b */ c */", "keyword:select"])
