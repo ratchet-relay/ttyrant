@@ -19,6 +19,18 @@ import Testing
         #expect(folder[.posixPermissions] as? Int == 0o700)
     }
 
+    @Test func aQueryKeepsItsSchemaBesideItsText() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = SavedQueryFiles(root: root)
+        let query = SavedQuery(connection: "c", database: "app", name: "q")
+        #expect(files.schema(of: query) == nil)
+        try files.save("select 1", as: query, schema: "Ventes é")
+        #expect(files.schema(of: query) == "Ventes é")
+        #expect(try files.text(of: query) == "select 1")
+        try files.save("select 2", as: query)
+        #expect(files.schema(of: query) == nil)
+    }
+
     @Test func aDatabaseListsItsOwnQueriesOnly() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let files = SavedQueryFiles(root: root)

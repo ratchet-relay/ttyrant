@@ -251,6 +251,48 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// The chosen schema goes in front of the path, in place of the one
+    /// chosen before, and closing loses nothing by it.
+    @Test func aChosenSchemaGoesInFrontOfThePath() async throws {
+        let connection = try await connect()
+        func path() async throws -> String? {
+            try await connection.run("show search_path", rowLimit: 1).first?.rows.first?.first ?? nil
+        }
+        _ = try await connection.run(
+            """
+            create schema "Chosen, 'One'"; create schema chosen_two;
+            create table "Chosen, 'One'".here (x int); create table public.chosen_fallback (x int)
+            """, rowLimit: 1)
+        #expect(try await connection.schemas().contains("Chosen, 'One'"))
+        #expect(try await !connection.schemas().contains("pg_toast"))
+        try await connection.setSchema("chosen_two")
+        try await connection.setSchema("Chosen, 'One'")
+        #expect(try await path() == "\"Chosen, 'One'\", \"$user\", public")
+        #expect(await connection.currentSchema() == "Chosen, 'One'")
+        _ = try await connection.run("select * from here, chosen_fallback", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == nil)
+
+        // The user's own path is a reason, and the one the next goes in front of.
+        _ = try await connection.run("set search_path = public", rowLimit: 1)
+        #expect(await connection.reasonToStayOpen() == "has settings made with SET")
+        try await connection.setSchema("chosen_two")
+        #expect(try await path() == "chosen_two, public")
+
+        // Rolled back, the path is what it was.
+        _ = try await connection.run("begin", rowLimit: 1)
+        try await connection.setSchema("Chosen, 'One'")
+        #expect(await connection.currentSchema() == "Chosen, 'One'")
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(await connection.currentSchema() == "chosen_two")
+        #expect(await connection.reasonToStayOpen() == nil)
+
+        await #expect(throws: DatabaseError.self) { try await connection.setSchema("chosen_nowhere") }
+        #expect(await connection.currentSchema() == "chosen_two")
+        _ = try await connection.run(
+            "drop schema \"Chosen, 'One'\" cascade; drop schema chosen_two; drop table public.chosen_fallback", rowLimit: 1)
+        await connection.close()
+    }
+
     /// What a new connection would not have: an open transaction, `SET`
     /// values, temporary tables. What the connection itself set does not count.
     @Test func itSaysWhatClosingWouldLose() async throws {

@@ -35,7 +35,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let gitModel = GitPanelModel()
     private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
-    private let connectionsModel: ConnectionsPanelModel
+    let connectionsModel: ConnectionsPanelModel
     private let git = GitMonitor()
     /// How the Diff panel asks git for a change, from the settings.
     private var diffOptions = GitDiff.Options()
@@ -193,7 +193,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
         connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
-        connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1) }
+        connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1, schema: $2) }
         connectionsModel.onOpenSavedQuery = { [weak self] in self?.openSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
@@ -352,13 +352,26 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// closing the tab asks nothing until it is edited.
     @discardableResult
     func newQueryTab(
-        connection: String? = nil, database: String? = nil, text: String = "", runs: Bool = false
+        connection: String? = nil, database: String? = nil, schema: String? = nil, text: String = "", runs: Bool = false
     ) -> QueryPane {
         var settings = ["text": text]
         if let connection { settings["connection"] = connection }
         if let database { settings["database"] = database }
+        if let schema { settings["schema"] = schema }
         if !text.isEmpty { settings[QueryPane.uneditedKey] = "true" }
         return openQueryTab(settings, runs: runs)
+    }
+
+    /// A blank query tab that runs where the user is: where the active query
+    /// tab does, or on the Connections panel's selected row, or nowhere yet.
+    @discardableResult
+    func newQueryTabHere() -> QueryPane {
+        if let settings = (activePane as? QueryPane)?.settingsForAnotherTab { return openQueryTab(settings) }
+        // Only a row that can be seen.
+        if layout.isShowing(Self.connectionsPanel), let place = connectionsModel.selectedPlace {
+            return newQueryTab(connection: place.connection, database: place.database, schema: place.schema)
+        }
+        return newQueryTab()
     }
 
     private func openQueryTab(_ settings: [String: String], runs: Bool = false) -> QueryPane {
@@ -384,6 +397,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let text = try store.queries.text(of: query)
             var settings = ["connection": query.connection, "text": text, QueryPane.uneditedKey: "true"]
             if !query.database.isEmpty { settings["database"] = query.database }
+            settings["schema"] = store.queries.schema(of: query)
             _ = openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
         } catch {
             queryPrompts.failed("“\(query.name)” could not be opened.", error.localizedDescription)
@@ -455,7 +469,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         Task { [weak self] in
             do {
                 let ddl = try await store.ddl(connection, database: database, for: object)
-                self?.newQueryTab(connection: connection, database: database, text: ddl)
+                self?.newQueryTab(connection: connection, database: database, schema: object.schema, text: ddl)
             } catch {
                 Confirm.tell("Could not read the DDL of “\(object.name)”.", detail: ConnectionStore.describe(error))
             }
@@ -468,7 +482,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             let dialect = app?.connections.driver(of: saved)?.dialect
         else { return NSSound.beep() }
         newQueryTab(
-            connection: connection, database: database,
+            connection: connection, database: database, schema: schema,
             text: QueryText.preview(schema: schema, table: table, in: dialect), runs: true)
     }
 
@@ -482,7 +496,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 named: QueryText.qualified(
                     "new_\(kind.rawValue.replacingOccurrences(of: " ", with: "_"))", schema: schema, in: driver.dialect))
         else { return NSSound.beep() }
-        newQueryTab(connection: connection, database: database, text: text)
+        newQueryTab(connection: connection, database: database, schema: schema, text: text)
     }
 
     private func wire(_ pane: any Pane, _ id: PaneID) {

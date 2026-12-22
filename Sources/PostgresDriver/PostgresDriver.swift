@@ -154,6 +154,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     private let queue = DispatchQueue(label: "ttyrant.postgres.connection", qos: .userInitiated)
     private var connection: OpaquePointer?
     private var typeNames = PostgresConnection.commonTypeNames
+    /// The search paths `setSchema` made, each with the one it put the schema
+    /// in front of. All of them: a rollback can bring back an earlier one.
+    private var schemaPaths: [String: String] = [:]
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -276,8 +279,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         case PQTRANS_INTRANS, PQTRANS_INERROR, PQTRANS_ACTIVE: return "in a transaction"
         default: break
         }
+        // The path `setSchema` made is set again on the next connection.
+        let made = schemaPaths.keys.map(Self.literal).joined(separator: ", ")
+        let ours = made.isEmpty ? "" : " and not (name = 'search_path' and setting in (\(made)))"
         let sql = """
-            select exists (select 1 from pg_catalog.pg_settings where source = 'session'),
+            select exists (select 1 from pg_catalog.pg_settings where source = 'session'\(ours)),
                    exists (select 1 from pg_catalog.pg_class where relnamespace = pg_catalog.pg_my_temp_schema())
             """
         guard let row = (try? runBlocking(sql, rowLimit: 1))?.first?.rows.first, row.count == 2 else { return nil }
@@ -298,6 +304,39 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 done.resume(returning: row?.first ?? nil)
             }
         }
+    }
+
+    func schemas() async throws -> [String] {
+        let sql = """
+            select nspname from pg_catalog.pg_namespace
+            where nspname !~ '^pg_(toast|temp_|toast_temp_)' and pg_catalog.has_schema_privilege(oid, 'USAGE')
+            order by nspname
+            """
+        return try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
+    }
+
+    func setSchema(_ name: String) async throws {
+        try await onQueue { try self.setSchemaBlocking(name) }
+    }
+
+    /// Puts it in front of the search path the server, the role or the user
+    /// set, in place of the one put there before.
+    private func setSchemaBlocking(_ name: String) throws {
+        func value(_ sql: String) throws -> String? {
+            try runBlocking(sql, rowLimit: 1).first?.rows.first?.first ?? nil
+        }
+        let quoted = Self.literal(name)
+        guard try value("select pg_catalog.has_schema_privilege(oid, 'USAGE') from pg_catalog.pg_namespace where nspname = \(quoted)")
+            == "t"
+        else {
+            throw DatabaseError(kind: .query, message: "There is no schema “\(name)” here that you may use.")
+        }
+        let path = try value("select pg_catalog.current_setting('search_path')") ?? ""
+        let rest = schemaPaths[path] ?? path
+        let tail = rest.isEmpty ? "" : ", " + rest
+        let whole = try value(
+            "select pg_catalog.set_config('search_path', pg_catalog.quote_ident(\(quoted)) || \(Self.literal(tail)), false)")
+        if let whole { schemaPaths[whole] = rest }
     }
 
     func databases() async throws -> [String] {

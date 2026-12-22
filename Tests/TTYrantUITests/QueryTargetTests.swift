@@ -1,0 +1,368 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+/// What was asked of the fake server, and what keeps its sessions open.
+private final class ServerLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+    private var why: String?
+    var lines: [String] { lock.withLock { entries } }
+    /// Without the closes: the menus' own connections close when they like.
+    var runs: [String] { lines.filter { $0 != "close" } }
+    var reason: String? {
+        get { lock.withLock { why } }
+        set { lock.withLock { why = newValue } }
+    }
+    func add(_ line: String) { lock.withLock { entries.append(line) } }
+    func clear() { lock.withLock { entries = [] } }
+}
+
+/// A server with the databases `app` and `other`, each with the schemas
+/// `public`, `sales` and the server's own `sys`. `schema x` and `use x` move
+/// the session; anything else is logged with where it ran.
+private struct FakeServer: DatabaseDriver {
+    let id: String
+    var hasSchemas = true
+    let log: ServerLog
+    var name: String { id }
+    var urlSchemes: [String] { [id] }
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields = [ConnectionField(id: "db", label: "Database")]
+    let databaseField: String? = "db"
+    func isSystemSchema(_ name: String) -> Bool { name == "sys" }
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        Connection(database: settings["db"] ?? "app", hasSchemas: hasSchemas, log: log)
+    }
+
+    actor Connection: DatabaseConnection {
+        nonisolated let summary: String
+        nonisolated let database: String?
+        let hasSchemas: Bool
+        let log: ServerLog
+        var now: String
+        var schema = "public"
+
+        init(database: String, hasSchemas: Bool, log: ServerLog) {
+            self.database = database
+            self.hasSchemas = hasSchemas
+            self.log = log
+            now = database
+            summary = "me@fake/\(database), Fake"
+        }
+
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            let words = sql.split(separator: " ").map(String.init)
+            switch words.first {
+            case "schema": schema = words[1]
+            case "use": now = words[1]
+            // A table only `public` has.
+            case "orders" where schema != "public":
+                throw DatabaseError(kind: .query, message: "no orders", position: 1)
+            default: log.add("\(sql) @ \(now)\(hasSchemas ? "." + schema : "")")
+            }
+            return []
+        }
+        nonisolated func cancel() {}
+        func databases() async throws -> [String] { ["app", "other"] }
+        func schemas() async throws -> [String] { hasSchemas ? ["public", "sales", "sys"] : [] }
+        func currentSchema() async -> String? { hasSchemas ? schema : nil }
+        func currentDatabase() async -> String? { now }
+        func setSchema(_ name: String) async throws {
+            guard try await schemas().contains(name) else { throw DatabaseError(kind: .query, message: "no schema \(name)") }
+            schema = name
+        }
+        func reasonToStayOpen() async -> String? { log.reason }
+        func catalog() async throws -> [CatalogNode] {
+            let table = CatalogNode(name: "orders", kind: "table")
+            return hasSchemas ? try await schemas().map { CatalogNode(name: $0, kind: "schema", children: [table]) } : [table]
+        }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func close() async { log.add("close") }
+    }
+}
+
+@MainActor
+@Suite struct QueryTargetTests {
+    private let log = ServerLog()
+    private let store: ConnectionStore
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    init() {
+        store = ConnectionStore(
+            registry: DriverRegistry([FakeServer(id: "tree", log: log), FakeServer(id: "flat", hasSchemas: false, log: log)]),
+            secrets: NoSecrets(), fileURL: folder.appendingPathComponent("connections.json"))
+        store.save(SavedConnection(id: "t", name: "Tree", driver: "tree", values: ["db": "app"]))
+        store.save(SavedConnection(id: "f", name: "Flat", driver: "flat", values: ["db": "app"]))
+    }
+
+    private func pane(_ settings: [String: String]) -> QueryPane {
+        QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: Appearance(), connections: store)
+    }
+
+    private func settle(_ pane: QueryPane) async {
+        for _ in 0..<400 where pane.isBusy { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(!pane.isBusy)
+    }
+
+    private func run(_ sql: String, in pane: QueryPane) async {
+        (pane.keyView as? NSTextView)?.string = sql
+        pane.run()
+        await settle(pane)
+    }
+
+    private func wait(for condition: () -> Bool) async {
+        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
+    }
+
+    @Test func aTabRunsInTheSchemaItWasOpenedOnAndSaysSo() async throws {
+        let pane = pane(["connection": "t", "database": "other", "schema": "sales"])
+        #expect(pane.connectionPicker.titleOfSelectedItem == "Tree")
+        #expect(pane.databasePicker.titleOfSelectedItem == "other")
+        #expect(pane.schemaPicker.titleOfSelectedItem == "sales")
+        await run("q", in: pane)
+        #expect(log.runs == ["q @ other.sales"])
+        // Again on the connection made after an idle one was closed.
+        pane.letGoOfConnection()
+        await run("q", in: pane)
+        #expect(log.runs.last == "q @ other.sales")
+        // And in the tab a relaunch makes.
+        let saved = try #require(pane.savedSettings)
+        #expect(saved["database"] == "other" && saved["schema"] == "sales")
+        pane.terminate()
+    }
+
+    @Test func withNothingChosenTheBarShowsWhereTheServerPutIt() async {
+        let pane = pane(["connection": "t"])
+        #expect(pane.databasePicker.titleOfSelectedItem == "app")
+        #expect(pane.schemaPicker.titleOfSelectedItem == "Default schema")
+        await run("q", in: pane)
+        #expect(pane.schemaPicker.titleOfSelectedItem == "public")
+        // Shown, not chosen: the server may put it elsewhere another day.
+        #expect(pane.savedSettings?["schema"] == nil && pane.savedSettings?["database"] == nil)
+        pane.terminate()
+    }
+
+    @Test func choosingASchemaKeepsTheSessionAndChoosingADatabaseDoesNot() async {
+        let pane = pane(["connection": "t"])
+        await run("q", in: pane)
+        pane.choose(schema: "sales")
+        await settle(pane)
+        await run("q", in: pane)
+        #expect(log.runs == ["q @ app.public", "q @ app.sales"])
+
+        pane.choose(database: "other")
+        await settle(pane)
+        #expect(pane.title == "Tree · other")
+        await wait { pane.schemaPicker.titleOfSelectedItem == "public" }
+        await run("q", in: pane)
+        #expect(log.runs.last == "q @ other.public")
+        #expect(store.isLive("t", database: "other") && !store.isLive("t", database: "app"))
+        pane.terminate()
+    }
+
+    /// The red line under a name that was not found goes once it no longer
+    /// says anything: the tab runs elsewhere, or the same text runs again.
+    @Test func anErrorsMarkGoesWithTheErrorItMarked() async throws {
+        let pane = pane(["connection": "t", "schema": "sales"])
+        let editor = try #require(pane.keyView as? NSTextView)
+        func isMarked() -> Bool { editor.textStorage?.attribute(.underlineStyle, at: 0, effectiveRange: nil) != nil }
+        await run("orders", in: pane)
+        #expect(isMarked())
+        pane.choose(schema: "public")
+        await settle(pane)
+        #expect(!isMarked())
+
+        await run("schema sales", in: pane)
+        await run("orders", in: pane)
+        #expect(isMarked())
+        // As when the table has been made since, by somebody else.
+        pane.choose(schema: "gone")
+        await settle(pane)
+        #expect(isMarked())
+        pane.run()
+        #expect(!isMarked())
+        await settle(pane)
+        #expect(isMarked())
+        pane.terminate()
+    }
+
+    @Test func aSchemaThatIsNotThereRunsNothing() async {
+        let gone = pane(["connection": "t", "schema": "gone"])
+        await run("q", in: gone)
+        #expect(log.lines == ["close"])
+        let open = pane(["connection": "t"])
+        await run("q", in: open)
+        open.choose(schema: "gone")
+        await settle(open)
+        #expect(open.schemaPicker.titleOfSelectedItem == "public")
+        open.terminate()
+    }
+
+    @Test func aSessionWithSomethingToLoseIsClosedOnlyWhenTheUserSaysSo() async {
+        let pane = pane(["connection": "t"])
+        var asked = 0
+        var answer = false
+        pane.confirm = { _, _, _ in
+            asked += 1
+            return answer
+        }
+        await run("q", in: pane)
+        log.reason = "in a transaction"
+        pane.choose(database: "other")
+        await settle(pane)
+        pane.choose(connection: "f")
+        await settle(pane)
+        #expect(asked == 2 && log.lines == ["q @ app.public"])
+        #expect(pane.databasePicker.titleOfSelectedItem == "app" && pane.savedConnectionID == "t")
+        pane.choose(schema: "sales")
+        await settle(pane)
+        #expect(asked == 2)
+        answer = true
+        pane.choose(database: "other")
+        await settle(pane)
+        #expect(asked == 3 && pane.databasePicker.titleOfSelectedItem == "other")
+        pane.terminate()
+    }
+
+    /// `SET search_path` and `USE` in the SQL move the tab with the session.
+    @Test func theBarFollowsWhatTheSQLDid() async {
+        let pane = pane(["connection": "t"])
+        await run("schema sales", in: pane)
+        #expect(pane.schemaPicker.titleOfSelectedItem == "sales" && pane.savedSettings?["schema"] == "sales")
+        await run("use other", in: pane)
+        #expect(pane.databasePicker.titleOfSelectedItem == "other" && pane.title == "Tree · other")
+        #expect(store.isLive("t", database: "other") && !store.isLive("t", database: "app"))
+        // On the same session: nothing was closed.
+        await run("q", in: pane)
+        #expect(log.lines == ["q @ other.sales"])
+        pane.terminate()
+        #expect(!store.isLive("t"))
+    }
+
+    @Test func theDriverSaysWhichMenusThereAre() async {
+        let flat = pane(["connection": "f"])
+        #expect(!flat.databasePicker.isHidden && flat.schemaPicker.isHidden)
+        flat.choose(connection: "t")
+        await settle(flat)
+        #expect(!flat.schemaPicker.isHidden && flat.title == "Tree")
+        await run("q", in: flat)
+        #expect(log.runs == ["q @ app.public"])
+        flat.terminate()
+    }
+
+    /// A new tab offers the saved connections and nothing else.
+    @Test func aBlankTabRunsNothingUntilAConnectionIsChosen() async {
+        let pane = pane([:])
+        #expect(pane.connectionPicker.titleOfSelectedItem == "Choose a connection")
+        #expect(pane.connectionPicker.itemArray.filter(\.isEnabled).map(\.title) == ["Tree", "Flat"])
+        #expect(pane.databasePicker.isHidden && pane.schemaPicker.isHidden)
+        pane.run()
+        #expect(!pane.isBusy && log.lines.isEmpty)
+        pane.choose(connection: "t")
+        await settle(pane)
+        #expect(pane.title == "Tree" && pane.savedSettings?["connection"] == "t")
+        await run("q", in: pane)
+        #expect(log.runs == ["q @ app.public"])
+        pane.terminate()
+    }
+
+    @Test func aURLTabHasTheMenusOnceConnected() async throws {
+        let pane = pane(["url": "tree://host", "driver": "tree"])
+        #expect(pane.databasePicker.isHidden && pane.schemaPicker.isHidden)
+        #expect(pane.connectionPicker.titleOfSelectedItem == "Choose a connection")
+        await run("q", in: pane)
+        #expect(!pane.databasePicker.isHidden && pane.schemaPicker.titleOfSelectedItem == "public")
+        pane.choose(database: "other")
+        await settle(pane)
+        await run("q", in: pane)
+        #expect(log.runs.last == "q @ other.public")
+        #expect(pane.savedSettings?["url"] == "tree://host" && pane.savedSettings?["database"] == "other")
+        #expect(pane.settingsForAnotherTab?["database"] == "other")
+        pane.terminate()
+        #expect(self.pane(["driver": "tree"]).settingsForAnotherTab == nil)
+    }
+
+    @Test func aMenuListsWhatTheServerHasButItsOwn() async {
+        let pane = pane(["connection": "t"])
+        pane.schemaPicker.onOpen?()
+        await wait { pane.schemaPicker.itemTitles.contains("sales") }
+        #expect(pane.schemaPicker.itemTitles == ["public", "sales"])
+        pane.databasePicker.onOpen?()
+        await wait { pane.databasePicker.itemTitles == ["app", "other"] }
+        #expect(pane.databasePicker.titleOfSelectedItem == "app")
+    }
+
+    @Test func aNewQueryTabStartsWhereTheUserIs() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        app.connections.save(SavedConnection(id: "p", name: "P", driver: "postgres", values: ["dbname": "app"]))
+        #expect(controller.newQueryTabHere().savedConnectionID == nil)
+        controller.newQueryTab(connection: "p", database: "other", schema: "sales")
+        let beside = controller.newQueryTabHere()
+        #expect(beside.savedConnectionID == "p" && beside.database == "other" && beside.schema == "sales")
+        #expect(!beside.isEdited)
+
+        // A blank tab says nowhere: the panel's row does, while it shows.
+        controller.newQueryTab()
+        controller.connectionsModel.selected = "p"
+        if controller.layout.isShowing(TerminalWindowController.connectionsPanel) {
+            controller.togglePanel(TerminalWindowController.connectionsPanel)
+        }
+        #expect(controller.newQueryTabHere().savedConnectionID == nil)
+        controller.togglePanel(TerminalWindowController.connectionsPanel)
+        #expect(controller.newQueryTabHere().savedConnectionID == "p")
+    }
+
+    @Test func inANarrowPaneTheWidestMenuGivesWayFirst() {
+        #expect(RowView.widest([170, 60, 220], in: 500) == .greatestFiniteMagnitude)
+        #expect(RowView.widest([170, 60, 220], in: 260) == 100)
+        #expect(RowView.widest([170, 60, 220], in: 360) == 150)
+        #expect(RowView.widest([], in: 0) == .greatestFiniteMagnitude)
+    }
+
+    @Test func aSavedQueryKeepsItsSchema() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let query = SavedQuery(connection: "t", database: "app", name: "orders")
+        let prompts = QueryPrompts(
+            closing: { _, _ in .cancel }, saveAs: { _, _ in query }, replace: { _, _ in true }, failed: { _, _ in })
+        #expect(pane(["connection": "t", "schema": "sales"]).save(prompts))
+        #expect(store.queries.schema(of: query) == "sales")
+        // Saved from somewhere else, it keeps the one that means something there.
+        #expect(pane(["connection": "f"]).save(prompts))
+        #expect(store.queries.schema(of: query) == "sales")
+    }
+
+    @Test func theSelectedRowSaysWhereANewQueryGoes() async {
+        let model = ConnectionsPanelModel(store: store)
+        func place(_ path: String?) -> [String?]? {
+            model.selected = path
+            return model.selectedPlace.map { [$0.connection, $0.database, $0.schema] }
+        }
+        for (id, database) in [("t", "app"), ("f", "app")] {
+            store.connect(id)
+            await wait { if case .connected = store.state(id) { true } else { false } }
+            store.loadCatalog(id, database: database)
+            await wait { if case .loaded? = store.catalog(id, database: database) { true } else { false } }
+        }
+        #expect(place(nil) == nil && place("nobody") == nil)
+        #expect(place("t") == ["t", nil, nil])
+        #expect(place("t/app") == ["t", "app", nil])
+        #expect(place("t/app/sales") == ["t", "app", "sales"])
+        #expect(place("t/app/sales/Tables/orders") == ["t", "app", "sales"])
+        #expect(place("t/app//Queries/sales") == ["t", "app", nil])
+        #expect(place("f/app/Tables/orders") == ["f", "app", nil])
+    }
+}
