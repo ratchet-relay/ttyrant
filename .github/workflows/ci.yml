@@ -73,6 +73,16 @@ jobs:
             -destination 'generic/platform=macOS' -derivedDataPath .build/xcode -quiet build
           test -d .build/xcode/Build/Products/Release/TTYrant.app
 
+      # Xcode keeps a lockfile apart from the package's own, and the build rewrites it when a
+      # package was added or updated without it.
+      - name: Check Xcode's package lockfile is up to date
+        run: |
+          lockfile=TTYrant.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          if ! git diff --exit-code -- "$lockfile"; then
+            echo "::error::The build changed $lockfile. Build the app with xcodebuild and commit the file."
+            exit 1
+          fi
+
       - name: Check the app runs on Apple silicon and Intel, under the hardened runtime
         run: |
           binary=.build/xcode/Build/Products/Release/TTYrant.app/Contents/MacOS/TTYrant
