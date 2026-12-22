@@ -130,7 +130,7 @@ extension PostgresConnection {
         return DatabaseError(kind: .query, message: "There is no \(object.kind.rawValue) \(name).")
     }
 
-    private static func literal(_ text: String) -> String {
+    static func literal(_ text: String) -> String {
         // The E form reads the same whatever standard_conforming_strings says.
         "E'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
     }
@@ -333,19 +333,20 @@ extension PostgresConnection {
         for row in rows {
             let name = row[1] ?? ""
             let definition = row[3] ?? ""
-            let key = TableDescription.Key(name: name, columns: Self.names(row[6]), definition: definition)
+            let key = TableDescription.Key(name: name, columns: Self.names(row[6]), definition: definition, comment: row[14])
             switch row[0] {
             case "p": parts.description.primaryKey = key
             case "u": parts.description.uniqueConstraints.append(key)
             case "c":
                 parts.description.checks.append(
-                    .init(name: name, expression: row[7] ?? "", isEnforced: row[8] == "true", definition: definition))
+                    .init(name: name, expression: row[7] ?? "", isEnforced: row[8] == "true", definition: definition,
+                        comment: row[14]))
             case "f":
                 parts.description.foreignKeys.append(
                     .init(
                         name: name, columns: key.columns, referencedSchema: row[9], referencedTable: row[10] ?? "",
                         referencedColumns: Self.names(row[11]), onDelete: actions[row[12] ?? ""] ?? "NO ACTION",
-                        onUpdate: actions[row[13] ?? ""] ?? "NO ACTION", definition: definition))
+                        onUpdate: actions[row[13] ?? ""] ?? "NO ACTION", definition: definition, comment: row[14]))
             // An exclusion constraint is told by its index.
             default: break
             }
@@ -424,7 +425,8 @@ extension PostgresConnection {
             parts.description.triggers.append(
                 .init(
                     name: row[0] ?? "", definition: definition, isEnabled: row[3] != "D",
-                    function: CatalogObject(kind: .function, schema: row[4], name: row[5] ?? "", signature: row[6] ?? "")))
+                    function: CatalogObject(kind: .function, schema: row[4], name: row[5] ?? "", signature: row[6] ?? ""),
+                    comment: row[8]))
             parts.triggers.append(
                 .init(
                     name: row[1] ?? "", definition: definition, enabled: row[3] ?? "O", function: row[7], comment: row[8]))
@@ -650,7 +652,7 @@ extension PostgresConnection {
         return Self.script([definition] + [comment].compactMap { $0 })
     }
 
-    private static func commentLiteral(_ text: String) -> String {
+    static func commentLiteral(_ text: String) -> String {
         text.contains("\\") ? literal(text) : "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
     }
 

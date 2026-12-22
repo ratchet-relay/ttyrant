@@ -48,6 +48,11 @@ public protocol DatabaseDriver: Sendable {
     /// Nil for a kind there is none for.
     func template(creating kind: CatalogObject.Kind, named name: String) -> String?
 
+    /// The statements that make a new table, or turn one there is into what
+    /// the draft says. Throws for what cannot be done, or not without losing
+    /// something: what the database itself refuses is for it to say.
+    func script(for draft: TableDraft) throws -> TableScript
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -64,6 +69,9 @@ extension DatabaseDriver {
     public func isSystemDatabase(_ name: String) -> Bool { false }
     public var capabilities: DriverCapabilities { DriverCapabilities() }
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? { nil }
+    public func script(for draft: TableDraft) throws -> TableScript {
+        throw DatabaseError(kind: .query, message: "\(name) tables cannot be designed here.")
+    }
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.
@@ -370,6 +378,17 @@ public struct SQLDialect: Equatable, Sendable {
         self.bodyLanguages = bodyLanguages
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
+    }
+
+    /// An identifier as it is written: bare when it is a plain lower-case
+    /// word that is not a keyword, quoted otherwise.
+    public func identifier(_ name: String) -> String {
+        let plain = name.first.map { $0 == "_" || ($0.isASCII && $0.isLowercase) } ?? false
+            && name.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLowercase || $0.isNumber)) }
+        guard !plain || keywords.contains(name) else { return name }
+        let quote = identifierQuotes.first ?? QuotePair("\"", "\"")
+        let doubled = name.replacingOccurrences(of: String(quote.close), with: String(quote.close) + String(quote.close))
+        return "\(quote.open)\(doubled)\(quote.close)"
     }
 }
 
