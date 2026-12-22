@@ -665,6 +665,39 @@ extension SQLDialect {
             regtype serial serial2 serial4 serial8 smallint smallserial text time timestamp timestamptz timetz
             tsquery tsrange tstzrange tsvector uuid varbit varchar varying void xml zone
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        // Some of these are syntax and not in `pg_proc`, such as `coalesce`.
+        functions: Set(
+            """
+            array_agg avg bit_and bit_or bool_and bool_or count every grouping json_agg json_object_agg
+            jsonb_agg jsonb_object_agg max min mode percentile_cont percentile_disc regr_slope stddev stddev_pop
+            stddev_samp string_agg sum var_pop var_samp variance corr first_value lag last_value lead nth_value
+            ntile ascii btrim char_length chr concat concat_ws convert_from convert_to decode encode format
+            initcap length lower lpad ltrim md5 octet_length overlay position quote_ident quote_literal
+            quote_nullable regexp_count regexp_match regexp_matches regexp_replace regexp_split_to_array
+            regexp_split_to_table regexp_substr repeat replace reverse right rpad rtrim split_part starts_with
+            string_to_array string_to_table strpos substring to_hex translate trim unistr upper left sha256 age
+            date_bin date_part date_trunc extract isfinite justify_days justify_hours justify_interval make_date
+            make_interval make_time make_timestamp make_timestamptz to_char to_date to_number to_timestamp abs
+            cbrt ceil ceiling degrees div exp floor gcd lcm ln log mod power radians round sign sqrt trunc
+            width_bucket cos sin tan json_array_elements json_build_array json_build_object
+            json_extract_path_text jsonb_array_elements jsonb_array_elements_text jsonb_array_length
+            jsonb_build_array jsonb_build_object jsonb_each jsonb_each_text jsonb_extract_path
+            jsonb_extract_path_text jsonb_insert jsonb_object_keys jsonb_path_exists jsonb_path_query
+            jsonb_path_query_array jsonb_path_query_first jsonb_populate_record jsonb_pretty jsonb_set
+            jsonb_strip_nulls jsonb_to_record jsonb_to_recordset jsonb_typeof row_to_json to_json to_jsonb
+            array_append array_cat array_length array_position array_prepend array_remove array_replace
+            array_to_string cardinality unnest cast coalesce greatest least nullif generate_series
+            generate_subscripts currval nextval setval pg_typeof pg_get_viewdef pg_get_functiondef
+            pg_relation_size pg_size_pretty pg_table_size pg_total_relation_size pg_database_size
+            pg_cancel_backend pg_terminate_backend pg_sleep current_setting set_config to_tsquery to_tsvector
+            plainto_tsquery websearch_to_tsquery ts_rank ts_headline
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functionsWithoutArguments: Set(
+            """
+            row_number rank dense_rank percent_rank cume_dist now clock_timestamp statement_timestamp
+            transaction_timestamp random pi gen_random_uuid version current_database current_schema
+            pg_backend_pid lastval
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
         escapeStringPrefixes: ["e", "E"],
         hasDollarQuotedStrings: true,
         bodyLanguages: [

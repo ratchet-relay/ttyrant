@@ -68,26 +68,58 @@ extension PostgresConnection {
         let kind =
             serverVersion >= 110000
             ? "p.prokind::text" : "case when p.proisagg then 'a' when p.proiswindow then 'w' else 'f' end"
-        let rows = try withFullNames(find: {}) {
-            try self.rows(
+        let (rows, arguments) = try withFullNames(find: {}) {
+            let rows = try self.rows(
                 """
                 select * from (
                   select n.nspname, p.proname, \(kind) as kind,
                          pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
-                         pg_catalog.pg_get_function_result(p.oid)
+                         pg_catalog.pg_get_function_result(p.oid), p.oid::text
                   from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
                   where n.nspname not in ('pg_catalog', 'information_schema')
                 ) r where kind <> 'a' order by nspname, proname, arguments
                 """)
+            // `proallargtypes` is null when every argument is only read.
+            let arguments = try self.rows(
+                """
+                select p.oid::text, p.proargnames[a.position], p.proargmodes[a.position]::text,
+                       pg_catalog.format_type(a.type, null),
+                       pg_catalog.pg_get_function_arg_default(p.oid, a.position::int)
+                from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace,
+                     lateral unnest(coalesce(p.proallargtypes, p.proargtypes::oid[])) with ordinality a(type, position)
+                where n.nspname not in ('pg_catalog', 'information_schema')
+                order by p.oid, a.position
+                """)
+            return (rows, arguments)
         }
+        let byRoutine = Dictionary(grouping: arguments) { $0[0] }
         var routines: [String: [CatalogNode]] = [:]
         for row in rows {
             guard let schema = row[0], let name = row[1] else { continue }
+            let isProcedure = row[2] == "p"
             routines[schema, default: []].append(
                 CatalogNode(
-                    name: name, kind: row[2] == "p" ? "procedure" : "function", detail: row[4], signature: row[3] ?? ""))
+                    name: name, kind: isProcedure ? "procedure" : "function", detail: row[4], signature: row[3] ?? "",
+                    parameters: (byRoutine[row[5]] ?? []).compactMap { Self.parameter($0, ofProcedure: isProcedure) }))
         }
         return routines
+    }
+
+    /// Nil for one a call does not pass: a column of the table a function
+    /// returns, or a function's `OUT`. A procedure's `OUT` has to be there.
+    private static func parameter(_ row: [String?], ofProcedure isProcedure: Bool) -> RoutineParameter? {
+        let mode = row[2] ?? "i"
+        guard mode != "t", mode != "o" || isProcedure else { return nil }
+        return RoutineParameter(
+            name: row[1].flatMap { $0.isEmpty ? nil : $0 }, type: row[3] ?? "",
+            mode: ["o": "OUT", "b": "INOUT"][mode], defaultValue: row[4].map(withoutCast), isVariadic: mode == "v")
+    }
+
+    /// `NULL` for `NULL::integer`: the server writes a cast after each
+    /// constant, and the type is next to it already.
+    static func withoutCast(_ constant: String) -> String {
+        guard let match = constant.wholeMatch(of: /(NULL|'(?:[^']|'')*')::[\w ."\[\](),]+/) else { return constant }
+        return String(match.1)
     }
 
     // MARK: Asking

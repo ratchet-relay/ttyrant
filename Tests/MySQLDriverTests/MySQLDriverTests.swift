@@ -1181,6 +1181,51 @@ struct MySQLDriverTests {
         #expect(capabilities.truncateOptions.isEmpty && capabilities.dropOptions.isEmpty && !capabilities.hasTransactionalDDL)
     }
 
+    @Test func theCatalogSaysWhatACallTakes() async throws {
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        for sql in [
+            "drop function if exists call_f", "drop procedure if exists call_p",
+            "create function call_f(a int, b varchar(20)) returns int deterministic return 1",
+            "create procedure call_p(in a int, out b int, inout c int) set b = 1",
+        ] { _ = try await connection.run(sql, rowLimit: 1) }
+        let catalog = try await connection.catalog()
+        for sql in ["drop function call_f", "drop procedure call_p"] { _ = try await connection.run(sql, rowLimit: 1) }
+        await connection.close()
+        let function = try #require(catalog.first { $0.name == "call_f" })
+        #expect(function.parameters == [.init(name: "a", type: "int"), .init(name: "b", type: "varchar(20)")])
+        #expect(function.signature == "a int, b varchar(20)")
+        #expect(catalog.first { $0.name == "call_p" }?.parameters == [
+            .init(name: "a", type: "int"), .init(name: "b", type: "int", mode: "OUT"), .init(name: "c", type: "int", mode: "INOUT"),
+        ])
+    }
+
+    /// It lists its functions nowhere, but says which of those called it does
+    /// not have: 1305, or 1630 for one written with a space.
+    @Test func theServerHasEveryFunctionOffered() async throws {
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        func isMissing(_ name: String) async -> Bool {
+            do {
+                _ = try await connection.run("select \(name)()", rowLimit: 1)
+                return false
+            } catch {
+                return ["1305", "1630"].contains((error as? DatabaseError)?.code)
+            }
+        }
+        #expect(await isMissing("no_such_function"))
+        var missing: [String] = []
+        for name in driver.dialect.functions.sorted() where await isMissing(name) { missing.append(name) }
+        #expect(missing == [])
+        // Called with nothing, these work, or lack only the window they need.
+        for name in driver.dialect.functionsWithoutArguments.sorted() {
+            do {
+                _ = try await connection.run("select \(name)()", rowLimit: 1)
+            } catch {
+                _ = try await connection.run("select \(name)() over (order by null)", rowLimit: 1)
+            }
+        }
+        await connection.close()
+    }
+
     @Test func theDialectSaysWhatIsParticularToMySQL() {
         let dialect = driver.dialect
         #expect(dialect.identifierQuotes == [SQLDialect.QuotePair("`", "`")])

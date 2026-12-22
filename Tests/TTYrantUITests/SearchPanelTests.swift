@@ -432,11 +432,28 @@ import TTYrantKit
         #expect(try yellow() == 0)
         model.show(FoundTurn(pane: "p", turn: try #require(turns.first).id, query: SearchQuery("triage")))
         var seen = 0
+        let began = ContinuousClock.now
         for _ in 0..<30 where seen == 0 {
             try await Task.sleep(for: .milliseconds(100))
             seen = try yellow()
         }
-        #expect(seen > 0)
+        if seen == 0 {
+            // It has failed where nobody can look: say what there was to see.
+            let waited = ContinuousClock.now - began
+            func scroll(in view: NSView) -> NSScrollView? {
+                view as? NSScrollView ?? view.subviews.lazy.compactMap { scroll(in: $0) }.first
+            }
+            func place() -> String {
+                scroll(in: view).map { "showing \($0.contentView.bounds) of \($0.documentView?.frame.size ?? .zero)" } ?? "no scroll view"
+            }
+            let before = place()
+            try await Task.sleep(for: .seconds(2))
+            let late = try yellow()
+            Issue.record("""
+                No marked words after \(waited), \(before); two seconds later \(late), \(place()). \
+                Found is \(model.found == nil ? "gone" : "set"), the window is \(window.isVisible ? "" : "not ")visible.
+                """)
+        }
         model.activePane = "elsewhere"
         #expect(model.found == nil)
     }

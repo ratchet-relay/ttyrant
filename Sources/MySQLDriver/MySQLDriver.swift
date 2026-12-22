@@ -849,6 +849,32 @@ extension SQLDialect {
             multipoint multipolygon national nchar numeric nvarchar point polygon precision real serial
             smallint text time timestamp tinyblob tinyint tinytext varbinary varchar varying vector year
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functions: Set(
+            """
+            avg bit_and bit_or bit_xor count group_concat json_arrayagg json_objectagg max min std stddev
+            stddev_pop stddev_samp sum var_pop var_samp variance any_value grouping first_value lag last_value
+            lead nth_value ntile ascii bin char char_length concat concat_ws elt export_set field find_in_set
+            format from_base64 hex insert instr lcase left length locate lower lpad ltrim md5 mid octet_length
+            ord position quote regexp_instr regexp_like regexp_replace regexp_substr repeat replace reverse
+            right rpad rtrim sha1 sha2 soundex space strcmp substr substring substring_index to_base64 trim
+            ucase unhex upper adddate addtime convert_tz date date_add date_format date_sub datediff day dayname
+            dayofmonth dayofweek dayofyear extract from_days from_unixtime hour last_day makedate maketime
+            microsecond minute month monthname period_add period_diff quarter sec_to_time second str_to_date
+            subdate subtime time time_format time_to_sec timediff timestamp timestampadd timestampdiff to_days
+            unix_timestamp week weekday weekofyear year yearweek abs acos asin atan atan2 ceil ceiling conv cos
+            cot crc32 degrees exp floor ln log log10 log2 mod pow power radians rand round sign sin sqrt tan
+            truncate json_array json_array_append json_contains json_contains_path json_depth json_extract
+            json_insert json_keys json_length json_merge_patch json_merge_preserve json_object json_overlaps
+            json_pretty json_quote json_remove json_replace json_search json_set json_type json_unquote
+            json_valid json_value cast coalesce convert greatest if ifnull interval isnull least nullif
+            bin_to_uuid uuid_to_bin is_uuid inet_aton inet_ntoa inet6_aton inet6_ntoa last_insert_id get_lock
+            release_lock sleep benchmark
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        functionsWithoutArguments: Set(
+            """
+            row_number rank dense_rank percent_rank cume_dist now curdate curtime sysdate utc_date utc_time
+            utc_timestamp pi uuid uuid_short version database schema user connection_id found_rows row_count
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
         identifierQuotes: [QuotePair("`", "`")],
         stringQuotes: ["'", "\""],
         stringsUseBackslashEscapes: true,

@@ -361,6 +361,7 @@ import Testing
         changed.workspaceSummary = false
         changed.connectionsShowSystemSchemas = true
         changed.databaseIdleMinutes = 30
+        changed.databaseHintsParameters = false
 
         let appearance = changed.withDefaultAppearance
         #expect(appearance.themeID == nil)
@@ -518,6 +519,22 @@ import Testing
         changed.databaseIdleMinutes = 30
         #expect(Appearance(json: changed.encoded()).databaseIdleMinutes == 30)
         #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("idleMinutes"))
+    }
+}
+
+@Suite struct QueryEditorSettingTests {
+    @Test func whatTheEditorOffersIsReadWrittenOnlyWhenChangedAndReset() {
+        let plain = Appearance()
+        #expect(plain.databaseCompletes && plain.databaseCompletesObjects && plain.databaseHintsParameters)
+        let text = String(decoding: plain.encoded(), as: UTF8.self)
+        #expect(!text.contains("autocomplete") && !text.contains("parameterHints"))
+        for setting in [\Appearance.databaseCompletes, \.databaseCompletesObjects, \.databaseHintsParameters] {
+            var changed = Appearance()
+            changed[keyPath: setting] = false
+            let again = Appearance(json: changed.encoded())
+            #expect(again == changed && again.problems.isEmpty)
+            #expect(changed.withDefaultDatabases == plain)
+        }
     }
 }
 

@@ -68,9 +68,35 @@ struct DatabasesPane: View {
                 )
             }
 
+            queryEditor
+
             connectionsPanel
 
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultDatabases)
+        }
+    }
+
+    /// One that does nothing without autocomplete shows as off with it, and
+    /// has its own value back when that is turned on again.
+    private func withAutocomplete(_ setting: WritableKeyPath<Appearance, Bool>) -> Binding<Bool> {
+        let own = store.setting(setting)
+        return Binding(get: { store.appearance.databaseCompletes && own.wrappedValue }, set: { own.wrappedValue = $0 })
+    }
+
+    private var queryEditor: some View {
+        Section {
+            Toggle("Autocomplete as you type", isOn: store.setting(\.databaseCompletes))
+            Group {
+                Toggle("Suggest database objects", isOn: withAutocomplete(\.databaseCompletesObjects))
+                Toggle("Show parameter hints", isOn: withAutocomplete(\.databaseHintsParameters))
+            }
+            .disabled(!store.appearance.databaseCompletes)
+        } header: {
+            Text("Query Editor")
+        } footer: {
+            Text(
+                "Database objects are schemas, tables, columns and your own functions. Parameter hints show what a function takes while you write a call to it."
+            )
         }
     }
 

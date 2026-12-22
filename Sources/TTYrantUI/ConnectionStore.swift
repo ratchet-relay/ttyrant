@@ -528,7 +528,7 @@ final class ConnectionStore {
         }
     }
 
-    private static func readCatalog(_ opened: any DatabaseConnection) async throws -> [CatalogNode] {
+    static func readCatalog(_ opened: any DatabaseConnection) async throws -> [CatalogNode] {
         do {
             let catalog = try await opened.catalog()
             await opened.close()

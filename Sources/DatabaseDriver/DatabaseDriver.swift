@@ -282,16 +282,48 @@ public struct CatalogNode: Equatable, Sendable {
     /// The arguments of a function or a procedure, empty for one that takes
     /// none; nil for anything else.
     public var signature: String?
+    /// What a call of a function or a procedure passes, in order; nil when
+    /// the driver does not say, and for anything else.
+    public var parameters: [RoutineParameter]?
     public var children: [CatalogNode]
 
     public init(
-        name: String, kind: String, detail: String? = nil, signature: String? = nil, children: [CatalogNode] = []
+        name: String, kind: String, detail: String? = nil, signature: String? = nil,
+        parameters: [RoutineParameter]? = nil, children: [CatalogNode] = []
     ) {
         self.name = name
         self.kind = kind
         self.detail = detail
         self.signature = signature
+        self.parameters = parameters
         self.children = children
+    }
+}
+
+/// One argument of a function or a procedure.
+public struct RoutineParameter: Equatable, Sendable {
+    /// Nil for one that has only a type.
+    public var name: String?
+    public var type: String
+    /// `OUT` or `INOUT`; nil for one that is only read.
+    public var mode: String?
+    /// The value it has when a call leaves it out, as SQL; nil when a call
+    /// has to pass it.
+    public var defaultValue: String?
+    /// It takes any number of values, and is the last.
+    public var isVariadic: Bool
+
+    /// Whether a call may leave it out.
+    public var isOptional: Bool { defaultValue != nil }
+
+    public init(
+        name: String?, type: String, mode: String? = nil, defaultValue: String? = nil, isVariadic: Bool = false
+    ) {
+        self.name = name
+        self.type = type
+        self.mode = mode
+        self.defaultValue = defaultValue
+        self.isVariadic = isVariadic
     }
 }
 
@@ -307,6 +339,11 @@ public struct SQLDialect: Equatable, Sendable {
     /// (`double`, `precision`). Colored only where a type goes, as many
     /// are column names too (`name`, `date`, `text`).
     public var typeNames: Set<String>
+    /// The built-in functions offered as a query is typed, in lower case:
+    /// those a person would write in one, not all the server has.
+    public var functions: Set<String>
+    /// The ones among them called with nothing in their parentheses, as `now()`.
+    public var functionsWithoutArguments: Set<String>
     /// The characters that quote an identifier, opening and closing: `"` for
     /// most, a backtick or square brackets for some.
     public var identifierQuotes: [QuotePair]
@@ -352,7 +389,7 @@ public struct SQLDialect: Equatable, Sendable {
 
     public init(
         keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
-        identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
+        functions: Set<String> = [], functionsWithoutArguments: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
         lineCommentStarts: [String] = ["--"]
@@ -360,6 +397,8 @@ public struct SQLDialect: Equatable, Sendable {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
         self.typeNames = typeNames
+        self.functions = functions.union(functionsWithoutArguments)
+        self.functionsWithoutArguments = functionsWithoutArguments
         self.identifierQuotes = identifierQuotes
         self.stringQuotes = stringQuotes
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
