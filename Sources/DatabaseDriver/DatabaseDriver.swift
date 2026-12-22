@@ -317,10 +317,25 @@ public struct SQLDialect: Equatable, Sendable {
     public var escapeStringPrefixes: Set<Character>
     /// True for strings written `$tag$ ... $tag$`.
     public var hasDollarQuotedStrings: Bool
+    /// The languages, in lower case, whose code in a dollar-quoted string is
+    /// colored as this dialect's SQL, each with the words it adds to the
+    /// keywords there, such as `elsif`. The first is the one a block that
+    /// names none is in.
+    public var bodyLanguages: [BodyLanguage]
     /// True when `/* */` comments can hold others.
     public var blockCommentsNest: Bool
     /// What starts a comment that runs to the end of the line.
     public var lineCommentStarts: [String]
+
+    public struct BodyLanguage: Equatable, Sendable {
+        public var name: String
+        public var keywords: Set<String>
+
+        public init(_ name: String, keywords: Set<String> = []) {
+            self.name = name
+            self.keywords = keywords
+        }
+    }
 
     public struct QuotePair: Equatable, Sendable {
         public var open: Character
@@ -336,7 +351,8 @@ public struct SQLDialect: Equatable, Sendable {
         keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
         identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
-        hasDollarQuotedStrings: Bool = false, blockCommentsNest: Bool = false, lineCommentStarts: [String] = ["--"]
+        hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
+        lineCommentStarts: [String] = ["--"]
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -346,6 +362,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.stringsUseBackslashEscapes = stringsUseBackslashEscapes
         self.escapeStringPrefixes = escapeStringPrefixes
         self.hasDollarQuotedStrings = hasDollarQuotedStrings
+        self.bodyLanguages = bodyLanguages
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
     }

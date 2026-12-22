@@ -768,7 +768,7 @@ final class QueryTextView: NSTextView {
         storage.removeAttribute(.underlineColor, range: whole)
         storage.addAttribute(.foregroundColor, value: colors.text, range: whole)
         if let dialect {
-            for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect) {
+            for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect, opensBodies: true) {
                 storage.addAttribute(.foregroundColor, value: colors.color(token.kind), range: token.range)
             }
         }
