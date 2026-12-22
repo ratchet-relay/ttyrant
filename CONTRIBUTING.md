@@ -24,7 +24,8 @@ swift test --skip-build
 
 CI runs the same steps on a pull request, and skips them when only docs changed.
 The merge queue runs them again and also builds the app with `xcodebuild`. Both
-checks must pass before a merge.
+checks must pass before a merge. When they fail in the queue, a comment on the pull
+request says what failed.
 
 ## Pull requests
 
