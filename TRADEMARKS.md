@@ -38,5 +38,11 @@ If you distribute a modified version, change the following before you release it
 Commands and file locations named after the project (`ttyrant`,
 `~/.config/ttyrant`) may stay as they are, for compatibility.
 
+## Other projects' marks
+
+PostgreSQL and MySQL, and their logos, belong to their respective owners.
+TTYrant uses them only to identify the database a connection uses, and is not
+affiliated with or endorsed by them.
+
 Questions about a use not covered here: open an issue on
 [the repository](https://github.com/willfitch/ttyrant/issues).
