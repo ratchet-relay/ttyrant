@@ -10,7 +10,22 @@ import TTYrantKit
 final class AgentsPanelModel {
     let store: AgentStore
     /// The id of this window's active pane.
-    var activePane: String?
+    var activePane: String? {
+        didSet { if activePane != found?.pane { found = nil } }
+    }
+    /// The turn the search led to, unfolded in the detail with the words
+    /// marked, until another pane is active.
+    private(set) var found: FoundTurn?
+    /// Goes up each time, so the same turn is scrolled to again.
+    private(set) var foundCount = 0
+
+    func show(_ turn: FoundTurn) {
+        found = turn
+        foundCount += 1
+    }
+
+    func foldFound() { found = nil }
+
     var font = NSFont.systemFont(ofSize: 13)
     /// When an agent is marked as due a `/clear`.
     var clearMark = Appearance().agentClearMark
@@ -33,7 +48,7 @@ final class AgentsPanelModel {
     /// The agent the detail is about.
     var detailed: Agent? {
         let roster = store.roster
-        return pinnedPane.flatMap { roster[$0] } ?? activePane.flatMap { roster[$0] }
+        return found.flatMap { roster[$0.pane] } ?? pinnedPane.flatMap { roster[$0] } ?? activePane.flatMap { roster[$0] }
             ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
     }
 

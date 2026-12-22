@@ -1887,6 +1887,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
+    /// Shows what the search found of an agent's session in the detail
+    /// panel. Claude scrolls its own history, which the terminal never has,
+    /// so the pane cannot be taken there.
+    func show(_ found: FoundTurn) {
+        layout.showPanel(Self.agentDetailPanel)
+        showDocks()
+        agentsModel.show(found)
+    }
+
     /// Shows a pane with a part of its output selected. False when the pane
     /// is not in this window.
     func reveal(_ range: Range<Int>, of line: TerminalLine, in name: String) -> Bool {

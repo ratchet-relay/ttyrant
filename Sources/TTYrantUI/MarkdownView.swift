@@ -8,9 +8,13 @@ struct MarkdownView: View {
     let text: String
     let font: NSFont
     let codeFont: NSFont
+    /// Words of a search to mark.
+    var found: SearchQuery?
+    /// Whether the search is to scroll to the words here.
+    var isTarget = false
 
     var body: some View {
-        MarkdownBlocksView(blocks: MarkdownBlock.parse(text), font: font, codeFont: codeFont)
+        MarkdownBlocksView(blocks: MarkdownBlock.parse(text), font: font, codeFont: codeFont, found: found, isTarget: isTarget)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -19,17 +23,24 @@ private struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
     let font: NSFont
     let codeFont: NSFont
+    var found: SearchQuery?
+    var isTarget = false
 
     var body: some View {
+        let target = isTarget ? found?.best(of: blocks.map(\.words)) : nil
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                view(block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                if index == target, !block.hasBlocks {
+                    view(block, isTarget: true).id(FoundWords.id)
+                } else {
+                    view(block, isTarget: index == target)
+                }
             }
         }
     }
 
     @ViewBuilder
-    private func view(_ block: MarkdownBlock) -> some View {
+    private func view(_ block: MarkdownBlock, isTarget: Bool) -> some View {
         switch block {
         case .heading(let level, let runs):
             text(runs)
@@ -39,17 +50,19 @@ private struct MarkdownBlocksView: View {
         case .paragraph(let runs):
             text(runs).foregroundStyle(Color.ink(0.85))
         case .list(let items, let start):
+            let target = isTarget ? found?.best(of: items.map { $0.blocks.map(\.words).joined(separator: "\n") }) : nil
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         marker(item, number: start.map { $0 + index })
-                        MarkdownBlocksView(blocks: item.blocks, font: font, codeFont: codeFont)
+                        MarkdownBlocksView(
+                            blocks: item.blocks, font: font, codeFont: codeFont, found: found, isTarget: index == target)
                     }
                 }
             }
         case .code(_, let code):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
+                Text(FoundWords.mark(code, found))
                     .font(Font(codeFont as CTFont))
                     .foregroundStyle(Color.ink(0.85))
                     .fixedSize()
@@ -80,7 +93,7 @@ private struct MarkdownBlocksView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
         case .quote(let blocks):
-            MarkdownBlocksView(blocks: blocks, font: font, codeFont: codeFont)
+            MarkdownBlocksView(blocks: blocks, font: font, codeFont: codeFont, found: found, isTarget: isTarget)
                 .foregroundStyle(Color.ink(0.65))
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) { Rectangle().fill(Color.ink(1, opacity: 0.2)).frame(width: 2) }
@@ -105,7 +118,7 @@ private struct MarkdownBlocksView: View {
     }
 
     private func text(_ runs: [MarkdownRun]) -> Text {
-        MarkdownView.text(runs, font: font, codeFont: codeFont)
+        MarkdownView.text(runs, font: font, codeFont: codeFont, found: found)
     }
 }
 
@@ -117,7 +130,7 @@ extension MarkdownView {
     }
 
     /// A block's runs, each set as Markdown asked.
-    static func text(_ runs: [MarkdownRun], font: NSFont, codeFont: NSFont) -> Text {
+    static func text(_ runs: [MarkdownRun], font: NSFont, codeFont: NSFont, found: SearchQuery? = nil) -> Text {
         var styled = AttributedString()
         for run in runs {
             var piece = AttributedString(run.text)
@@ -138,7 +151,7 @@ extension MarkdownView {
             }
             styled += piece
         }
-        return Text(styled)
+        return Text(FoundWords.mark(styled, found))
     }
 }
 
@@ -151,5 +164,51 @@ private extension View {
             case .trailing: .trailing
             }
         return padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: frame)
+    }
+}
+
+/// The words a search led to, marked as Find marks them.
+enum FoundWords {
+    /// The view to scroll to.
+    static let id = "found words"
+
+    static func mark(_ text: String, _ query: SearchQuery?) -> AttributedString { mark(AttributedString(text), query) }
+
+    static func mark(_ text: AttributedString, _ query: SearchQuery?) -> AttributedString {
+        guard let query else { return text }
+        var marked = text
+        let plain = String(text.characters)
+        for range in query.ranges(in: plain) {
+            let start = marked.index(
+                marked.startIndex, offsetByCharacters: plain.distance(from: plain.startIndex, to: range.lowerBound))
+            let end = marked.index(start, offsetByCharacters: plain.distance(from: range.lowerBound, to: range.upperBound))
+            marked[start..<end].backgroundColor = Color(nsColor: .findHighlightColor)
+            marked[start..<end].foregroundColor = .black
+        }
+        return marked
+    }
+}
+
+private extension MarkdownBlock {
+    /// Whether it is made of blocks, one of which is the one to scroll to.
+    var hasBlocks: Bool {
+        switch self {
+        case .list, .quote: true
+        default: false
+        }
+    }
+
+    /// Its text as it is shown.
+    var words: String {
+        func text(_ runs: [MarkdownRun]) -> String { runs.map(\.text).joined() }
+        return switch self {
+        case .heading(_, let runs), .paragraph(let runs): text(runs)
+        case .list(let items, _): items.flatMap(\.blocks).map(\.words).joined(separator: "\n")
+        case .code(_, let code): code
+        case .table(let header, let rows, _): ([header] + rows).flatMap { $0.map(text) }.joined(separator: "\n")
+        case .quote(let blocks): blocks.map(\.words).joined(separator: "\n")
+        case .rule: ""
+        case .html(let html): html
+        }
     }
 }

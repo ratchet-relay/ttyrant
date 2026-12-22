@@ -303,7 +303,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = SearchModel(
             prompt: "Search agents, sessions, tabs, databases and output",
             sources: [
-                AgentSearchSource(store: agents) { [weak self] in self?.reveal(pane: $0) },
+                AgentSearchSource(store: agents) { [weak self] pane, turn in
+                    guard let self else { return }
+                    for controller in controllers where controller.reveal(pane: pane) {
+                        if let turn { controller.show(turn) }
+                        return
+                    }
+                },
                 tabSource(first: activeController),
                 PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
                 // Last: a server can hold many things of one name.

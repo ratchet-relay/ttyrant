@@ -226,10 +226,15 @@ import TTYrantKit
         #expect(await source().slowResults(for: SearchQuery("166")).isEmpty)
         try await wait { store.roster["p"]?.turns.isEmpty == false }
         var revealed: String?
-        let agents = AgentSearchSource(store: store) { revealed = $0 }
-        #expect(await agents.slowResults(for: SearchQuery("popover")).count == 1)
+        var shown: FoundTurn?
+        let agents = AgentSearchSource(store: store) { (revealed, shown) = ($0, $1) }
+        let said = await agents.slowResults(for: SearchQuery("popover"))
+        #expect(said.count == 1)
+        // Found in what was asked: the turn is shown, not only the pane.
+        said.first?.open()
+        #expect(shown == FoundTurn(pane: "p", turn: 1, query: SearchQuery("popover")))
         agents.results(for: SearchQuery("166")).first?.open()
-        #expect(revealed == "p")
+        #expect(revealed == "p" && shown == nil)
     }
 
     /// Its finished turns removed and then a `/clear`: the session is still
@@ -258,7 +263,7 @@ import TTYrantKit
         try apply(["hook_event_name": "SessionStart", "source": "clear", "session_id": UUID().uuidString])
         store.saveNow(synchronously: true)
 
-        #expect(AgentSearchSource(store: store) { _ in }.results(for: SearchQuery("166")).isEmpty)
+        #expect(AgentSearchSource(store: store) { _, _ in }.results(for: SearchQuery("166")).isEmpty)
         let past = PastSessionSearchSource(store: store) { _ in }
         let found = await past.slowResults(for: SearchQuery("166"))
         #expect(found.map(\.id) == ["session:" + session])
@@ -349,5 +354,90 @@ import TTYrantKit
         try #require(found.first).open()
         #expect(controller.activePaneName == name)
         #expect((pane.engine.view as? TerminalView)?.getSelection() == "xyzzy")
+    }
+
+    /// Far up the scrollback of a tab out of sight: it must still be on
+    /// screen and selected once the window has settled.
+    @Test func outputFarUpInAnotherTabStaysInView() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.newTab(directory: nil)
+        let name = try #require(controller.activePaneName)
+        let pane = try #require(controller.terminalPane(named: name))
+        try await Task.sleep(for: .seconds(1))
+        let text = (0..<1_000).map { $0 == 300 ? "the triage line\r\n" : "filler \($0)\r\n" }.joined()
+        pane.engine.feed(Array(text.utf8)[...])
+        controller.newQueryTab()
+        controller.window?.setContentSize(NSSize(width: 700, height: 500))
+        try await Task.sleep(for: .milliseconds(300))
+        let source = OutputSearchSource(terminals: controller.searchableTerminals()) { pane, line, range in
+            #expect(controller.reveal(range, of: line, in: pane))
+        }
+        let found = await source.slowResults(for: SearchQuery("triage"))
+        try #require(found.first).open()
+        let view = try #require(pane.engine.view as? TerminalView)
+        func shown() -> Bool { view.visibleRowsText(0..<200).contains { $0.contains("triage") } }
+        #expect(shown(), "at once")
+        #expect(view.getSelection() == "triage")
+        try await Task.sleep(for: .seconds(1))
+        #expect(shown(), "after a second")
+        #expect(view.getSelection() == "triage")
+    }
+
+    /// A long reply is unfolded and scrolled to its words, which are marked.
+    @Test func aFoundTurnIsUnfoldedAtItsWords() async throws {
+        let store = AgentStore(archive: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        func apply(_ fields: [String: Any]) throws {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        let session = UUID().uuidString
+        try apply(["hook_event_name": "SessionStart", "source": "startup", "session_id": session])
+        for (prompt, reply) in [
+            ("first", (0..<60).map { $0 == 40 ? "- item to **triage** in it" : "- filler \($0)" }.joined(separator: "\n")),
+            ("second", "nothing here"),
+        ] {
+            try apply(["hook_event_name": "UserPromptSubmit", "prompt": prompt, "session_id": session])
+            try apply(["hook_event_name": "Stop", "session_id": session, "last_assistant_message": reply])
+        }
+        let turns = try #require(store.roster["p"]?.turns)
+        #expect(turns.first?.message?.contains("triage") == true)
+        let model = AgentsPanelModel(store: store)
+        model.activePane = "p"
+        let view = AgentDetailView.hosted(model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        func yellow() throws -> Int {
+            view.layoutSubtreeIfNeeded()
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            if let path = ProcessInfo.processInfo.environment["FOUND_PNG"] {
+                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+            var count = 0
+            for x in stride(from: 0, to: image.pixelsWide, by: 2) {
+                for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                    if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                        color.redComponent > 0.9, color.greenComponent > 0.85, color.blueComponent < 0.4 { count += 1 }
+                }
+            }
+            return count
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try yellow() == 0)
+        model.show(FoundTurn(pane: "p", turn: try #require(turns.first).id, query: SearchQuery("triage")))
+        var seen = 0
+        for _ in 0..<30 where seen == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            seen = try yellow()
+        }
+        #expect(seen > 0)
+        model.activePane = "elsewhere"
+        #expect(model.found == nil)
     }
 }

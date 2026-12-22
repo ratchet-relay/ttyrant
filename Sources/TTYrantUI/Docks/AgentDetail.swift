@@ -57,28 +57,37 @@ struct AgentDetailView: View {
             .frame(height: 40)
 
             if let agent = model.detailed {
-                ScrollView {
-                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        AgentDetailBody(
-                            agent: agent, git: model.store.git[agent.paneID],
-                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
-                            earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
-                            gitHubNote: model.store.gitHubNote(for: agent),
-                            isCheckingGitHub: model.store.isCheckingGitHub,
-                            checkGitHub: { model.store.checkGitHub() },
-                            dismissGitHubNote: { model.store.dismissGitHubNote() }, now: timeline.date,
-                            dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
-                            meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
-                            refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
-                            answer: { model.store.answer(approval: $0, allow: $1) },
-                            review: { model.onReview(agent.paneID, $0, $1) },
-                            markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
-                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
-                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
-                            clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font)
-                            .font(font)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 14)
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                            AgentDetailBody(
+                                agent: agent, git: model.store.git[agent.paneID],
+                                pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                                earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
+                                gitHubNote: model.store.gitHubNote(for: agent),
+                                isCheckingGitHub: model.store.isCheckingGitHub,
+                                checkGitHub: { model.store.checkGitHub() },
+                                dismissGitHubNote: { model.store.dismissGitHubNote() }, now: timeline.date,
+                                dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
+                                meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
+                                refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
+                                answer: { model.store.answer(approval: $0, allow: $1) },
+                                review: { model.onReview(agent.paneID, $0, $1) },
+                                markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
+                                markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
+                                remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
+                                clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font,
+                                found: model.found, foldFound: model.foldFound)
+                                .font(font)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 14)
+                        }
+                    }
+                    .task(id: model.foundCount) {
+                        guard model.found != nil else { return }
+                        // Once the turn has been laid out unfolded.
+                        try? await Task.sleep(for: .milliseconds(100))
+                        scroller.scrollTo(FoundWords.id, anchor: .center)
                     }
                 }
             } else {
@@ -125,6 +134,9 @@ private struct AgentDetailBody: View {
     var clearFinished: () -> Void = {}
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
+    /// The turn the search led to.
+    var found: FoundTurn?
+    var foldFound: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -237,7 +249,8 @@ private struct AgentDetailBody: View {
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(
                                 turn: turn, now: now, font: font, review: { review(turn.id, $0) },
-                                markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) })
+                                markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
+                                found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
                             // The turn below was asked in a session `/clear` ended.
                             if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
                                 SessionDivider()
