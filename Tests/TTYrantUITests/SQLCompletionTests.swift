@@ -155,6 +155,49 @@ private func texts(
         #expect(texts("select group_c|", .mysql) == ["group_concat()"])
     }
 
+    @Test(arguments: ["select ord|", "select ord| from customers", "select id, ord|", "select count(ord|", "select distinct ord|"])
+    func tablesAndViewsComeBetweenSelectAndFrom(_ sql: String) {
+        #expect(texts(sql) == ["orders", "order_totals", "orders_of()", "order"])
+    }
+
+    @Test func tablesInTheSelectListAreWrittenAsAfterFrom() {
+        #expect(texts("select lea|") == ["sales.leads", "lead()", "least()", "leakproof"])
+        #expect(texts("select lea|", names: names(schema: "sales")).first == "leads")
+        #expect(texts("select ord|", names: names(schema: nil)).prefix(2) == ["public.orders", "public.order_totals"])
+        #expect(texts("select \"Od|") == ["\"Odd Name\""])
+        // No schemas of their own, nor the server's tables.
+        let system = texts("select pg_c|")
+        #expect(texts("select sal|") == [] && !system.contains("pg_catalog") && !system.contains { $0.hasSuffix("pg_class") })
+        let flat = SQLCompletion.Names(catalog: shop[1].children, hasSchemas: false, database: "app")
+        #expect(texts("select ord|", .mysql, names: flat) == ["ord()", "orders", "order_totals", "orders_of()", "order"])
+    }
+
+    @Test func tablesInTheSelectListComeBelowWhatTheQueryNames() {
+        // Its own columns and tables first, and `customers` once.
+        #expect(texts("select cust| from orders, customers") == ["customer_id", "customers"])
+        #expect(texts("select o| from customers").prefix(3) == ["orders", "\"Odd Name\"", "order_totals"])
+        let all = texts("select | from customers c", isAsked: true)
+        #expect(all.prefix(4) == ["id", "email", "c", "orders"])
+        #expect(!all.contains("customers"))
+        // The same name elsewhere is another table.
+        let twin = names(schema: "public")
+        var catalog = twin.catalog
+        catalog[2].children.append(table("orders", ["id"]))
+        let twins = SQLCompletion.Names(catalog: catalog, schema: "public", database: "app", isSystemSchema: { $0 == "pg_catalog" })
+        #expect(texts("select ord| from orders", names: twins) == ["orders", "order_totals", "sales.orders", "orders_of()", "order"])
+        let flat = SQLCompletion.Names(catalog: shop[1].children, hasSchemas: false, database: "app")
+        #expect(texts("select ord| from orders", .mysql, names: flat) == ["ord()", "orders", "order_totals", "orders_of()", "order"])
+    }
+
+    @Test func tablesStayOutOfWhatFollowsTheSelectList() {
+        #expect(texts("select * from orders where cust|") == ["customer_id"])
+        #expect(texts("select * from orders order by cust|") == ["customer_id"])
+        #expect(texts("select 1 into cust|") == ["customers"])
+        #expect(texts("update orders set cust|") == ["customer_id"])
+        #expect(texts("select * from orders where id in (select cust|") == ["customer_id", "customers"])
+        #expect(texts("select 1 union select cust|") == ["customers"])
+    }
+
     @Test func theUsersOwnFunctionsAreOfferedWithTheirArguments() {
         let own = complete("select orders_|")?.items.first
         #expect(own?.text == "orders_of()" && own?.caretFromEnd == 1 && own?.detail == "(customer integer) → integer")
