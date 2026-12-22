@@ -934,9 +934,8 @@ struct LampIcon: View {
     var body: some View {
         // A busy lamp breathes, unless motion is to be kept down: then it is steady.
         if lamp == .busy, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                glyph.opacity(Self.pulse(at: context.date))
-            }
+            // The icon itself, unseen, keeps its size and its baseline.
+            glyph.hidden().overlay { PulsingMark(shape: .icon(icon), color: lamp.color).allowsHitTesting(false) }
         } else {
             glyph
         }
@@ -947,13 +946,6 @@ struct LampIcon: View {
             .frame(width: 18)
             .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
             .animation(.easeOut(duration: 0.2), value: lamp)
-    }
-
-    /// From full to a third and back, every 1.2 seconds.
-    static func pulse(at date: Date) -> Double {
-        let period = 1.2
-        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-        return 2.0 / 3 + cos(phase * 2 * .pi) / 3
     }
 }
 
