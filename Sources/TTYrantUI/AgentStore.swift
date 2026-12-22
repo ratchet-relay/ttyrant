@@ -468,8 +468,8 @@ final class AgentStore {
     }
 
     /// Finds the pull requests of the branches the session's turns worked
-    /// in, and asks GitHub how each of the session's stands. Over the
-    /// network, so when a turn ends or one is opened, and otherwise once a
+    /// in, and asks GitHub how each of the session's stands, and each from
+    /// before a `/clear`. Over the network, so when a turn ends or one is opened, and otherwise once a
     /// minute at most.
     func loadPulls(pane: String, now: Bool, at date: Date = Date()) {
         guard let agent = roster[pane] else { return }
@@ -482,6 +482,7 @@ final class AgentStore {
         pullsLoading.insert(pane)
         let roots = agent.sessionRoots
         let known = agent.pullRequests
+        let earlier = agent.earlierPullRequests
         let session = agent.sessionID
         let cli = cli
         Task.detached(priority: .utility) { [weak self] in
@@ -501,7 +502,12 @@ final class AgentStore {
             for url in known where !found.contains(where: { $0.url == url }) {
                 if let pull = PullRequest.find(url: url, with: cli) { found.append(pull) }
             }
-            await self?.loadedPulls(pane, session: session, found, isPushed: isPushed)
+            // Apart from the rest: these are not the current session's.
+            var before: [PullRequest] = []
+            for url in earlier where !found.contains(where: { $0.url == url }) {
+                if let pull = PullRequest.find(url: url, with: cli) { before.append(pull) }
+            }
+            await self?.loadedPulls(pane, session: session, found, earlier: before, isPushed: isPushed)
         }
     }
 
@@ -532,11 +538,12 @@ final class AgentStore {
     }
 
     /// What keeps an agent's pull requests from showing, when it is `gh`,
-    /// the session has some to show and the user has not dismissed it.
+    /// the agent has some to show and the user has not dismissed it.
     func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
+        let listed = agent.pullRequests + agent.earlierPullRequests
         guard let gitHub, gitHub.remedy != nil, gitHub != dismissedNote,
-            git[agent.paneID]?.pull == nil, !agent.pullRequests.contains(where: { pulls[$0] != nil }),
-            !agent.pullRequests.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
+            git[agent.paneID]?.pull == nil, !listed.contains(where: { pulls[$0] != nil }),
+            !listed.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
         else { return nil }
         return gitHub
     }
@@ -545,7 +552,7 @@ final class AgentStore {
         dismissedNote = gitHub
     }
 
-    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest], isPushed: Bool) {
+    private func loadedPulls(_ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], isPushed: Bool) {
         pullsLoading.remove(pane)
         defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
         // A `/clear` since starts the list over without these.
@@ -554,10 +561,10 @@ final class AgentStore {
             if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
         }
         // An answer from GitHub says more than the last check.
-        if !found.isEmpty, gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
+        if !(found.isEmpty && earlier.isEmpty), gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
         change { $0.note(pullRequests: found.map(\.url), paneID: pane) }
-        for pull in found where pulls[pull.url] != pull { pulls[pull.url] = pull }
-        let listed = Set(roster.agents.flatMap(\.pullRequests))
+        for pull in found + earlier where pulls[pull.url] != pull { pulls[pull.url] = pull }
+        let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests })
         for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
     }
 

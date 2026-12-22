@@ -52,6 +52,27 @@ import Testing
         #expect(roster["p"]?.pullRequests == [])
     }
 
+    @Test func theListsBeforeAClearStayUntilClaudeStartsAfresh() throws {
+        let url = "https://github.com/o/r/pull/"
+        var roster = AgentRoster()
+        // Session ids that sort against the order the sessions came in.
+        for (reason, session, pulls) in [("startup", "c", ["1", "2"]), ("clear", "b", ["3", "1"]), ("clear", "a", ["2", "4"])] {
+            roster.apply(try start(reason, session: session))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#))
+            roster.note(pullRequests: pulls.map { url + $0 }, paneID: "p")
+        }
+        #expect(roster["p"]?.pullRequests == [url + "2", url + "4"])
+        // One the current session has too is listed there alone.
+        #expect(roster["p"]?.earlierPullRequests == [url + "1", url + "3"])
+
+        roster.apply(try start("clear", session: "d"))
+        #expect(roster["p"]?.pullRequests == [])
+        #expect(roster["p"]?.earlierPullRequests == [url + "1", url + "2", url + "3", url + "4"])
+
+        roster.apply(try start("startup", session: "e"))
+        #expect(roster["p"]?.earlierPullRequests == [])
+    }
+
     @Test func resumingAClearedSessionShowsItsListAgain() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))

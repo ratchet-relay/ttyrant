@@ -62,6 +62,7 @@ struct AgentDetailView: View {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
                             pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                            earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
                             gitHubNote: model.store.gitHubNote(for: agent),
                             isCheckingGitHub: model.store.isCheckingGitHub,
                             checkGitHub: { model.store.checkGitHub() },
@@ -96,6 +97,8 @@ private struct AgentDetailBody: View {
     let git: AgentGit?
     /// The pull requests the session has worked on, oldest first.
     var pulls: [PullRequest] = []
+    /// Those of its sessions before a `/clear`.
+    var earlierPulls: [PullRequest] = []
     /// What is wrong with `gh`, when that is why there are none.
     var gitHubNote: GitHubCLI.Standing?
     var isCheckingGitHub = false
@@ -172,16 +175,15 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
-            if !pulls.isEmpty {
+            if !pulls.isEmpty || !earlierPulls.isEmpty {
                 block("Pull Requests") {
-                    ForEach(pulls, id: \.url) { pull in
-                        HStack(spacing: 6) {
-                            PullRequestLink(pull: pull).fixedSize()
-                            Text(pull.title)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .foregroundStyle(Color.ink(0.6))
-                        }
+                    pullRows(pulls)
+                    if !earlierPulls.isEmpty {
+                        Text("Before /clear")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.ink(0.4))
+                            .padding(.top, pulls.isEmpty ? 0 : 4)
+                        pullRows(earlierPulls)
                     }
                 }
                 // Kept current while it is on screen.
@@ -325,6 +327,18 @@ private struct AgentDetailBody: View {
 
     private var separator: some View {
         Text("·").foregroundStyle(Color.ink(0.35))
+    }
+
+    private func pullRows(_ pulls: [PullRequest]) -> some View {
+        ForEach(pulls, id: \.url) { pull in
+            HStack(spacing: 6) {
+                PullRequestLink(pull: pull).fixedSize()
+                Text(pull.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(Color.ink(0.6))
+            }
+        }
     }
 
     private func block(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
