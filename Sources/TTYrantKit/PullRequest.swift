@@ -85,6 +85,25 @@ public struct PullRequest: Equatable, Sendable {
         return found
     }
 
+    /// Puts pull requests' new URLs, by their old ones, in place of the old
+    /// in a session's list and in what is kept by URL. One listed under both
+    /// is listed once, where the first of the two was.
+    static func follow(
+        _ moves: [String: String], in urls: inout [String], titles: inout [String: String], opened: inout [String: Bool]
+    ) {
+        for (old, new) in moves where old != new && urls.contains(old) {
+            let both = urls.contains(new) ? [opened[old], opened[new]] : [opened[old]]
+            // Opened under either URL is opened; only worked on must be known of both.
+            opened[new] = both.contains(true) ? true : both.contains(nil) ? nil : false
+            opened[old] = nil
+            titles[new] = titles[new] ?? titles[old]
+            titles[old] = nil
+            var followed: [String] = []
+            for url in urls.map({ $0 == old ? new : $0 }) where !followed.contains(url) { followed.append(url) }
+            urls = followed
+        }
+    }
+
     /// Whether a branch is one a pull request would show for: pushed to
     /// GitHub, and not the default branch. Told without `gh`, from what is
     /// known here.

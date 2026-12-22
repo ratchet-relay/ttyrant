@@ -412,6 +412,77 @@ import TTYrantKit
         #expect(listed() == ["edited", "pushed"])
     }
 
+    /// Issue 212: GitHub answers a moved repository's old URL with the new
+    /// one. The sessions come from disk, one of them from before a `/clear`,
+    /// with turns and without, and their files are corrected too.
+    @Test(arguments: [true, false])
+    func aMovedPullRequestIsListedOnceAsItStandsNow(hasTurns: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-moved-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tool = folder.appendingPathComponent("gh")
+        let script = """
+            #!/bin/sh
+            [ "$1" = api ] && exit 0
+            number="${3##*/}"
+            echo "{\\"number\\":$number,\\"state\\":\\"MERGED\\",\\"url\\":\\"https://github.com/new/r/pull/$number\\",\\"title\\":\\"Now\\"}"
+
+            """
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        func old(_ number: Int) -> String { "https://github.com/old/r/pull/\(number)" }
+        func new(_ number: Int) -> String { "https://github.com/new/r/pull/\(number)" }
+
+        let archive = folder.appendingPathComponent("turns")
+        // Turns to save with the sessions, made by a roster as Claude's would be.
+        func turns(_ session: String) -> [Agent.Turn] {
+            guard hasTurns else { return [] }
+            var roster = AgentRoster()
+            for name in ["UserPromptSubmit", "Stop"] {
+                var event = event(name, pane: "x")
+                event.sessionID = session
+                event.prompt = "go"
+                roster.apply(event)
+            }
+            return roster["x"]?.turns ?? []
+        }
+        try TurnArchive(
+            sessionID: "s1", transcriptPath: nil, turns: turns("s1"), pullRequests: [old(1), old(2), new(1)],
+            pullRequestTitles: [old(1): "Then"], openedPullRequests: [old(1): true, old(2): false, new(1): false]
+        ).save(in: archive)
+        try TurnArchive(
+            sessionID: "s2", transcriptPath: nil, turns: turns("s2"), pullRequests: [old(3)], openedPullRequests: [old(3): true]
+        ).save(in: archive)
+
+        let store = AgentStore(archive: archive, cli: GitHubCLI(places: [folder.path]))
+        func start(_ session: String, _ reason: String) {
+            var event = event("SessionStart", pane: "p")
+            event.sessionID = session
+            event.reason = reason
+            store.apply(event)
+        }
+        start("s1", "resume")
+        try await wait { store.roster["p"]?.pullRequests.isEmpty == false }
+        // GitHub's answer about the first may come before the `/clear` or after it.
+        start("s2", "clear")
+        try await wait { store.pulls[new(1)] != nil && store.pulls[new(2)] != nil && store.pulls[new(3)] != nil }
+
+        let agent = try #require(store.roster["p"])
+        #expect(agent.pullRequests == [new(3)])
+        #expect(agent.earlierPullRequests == [new(1), new(2)])
+        #expect(Set(store.pulls.keys) == [new(1), new(2), new(3)])
+        #expect(store.pulls.values.allSatisfy { $0.state == .merged })
+
+        store.saveNow(synchronously: true)
+        let first = try #require(TurnArchive.load(sessionID: "s1", from: archive))
+        #expect(first.turns.isEmpty == !hasTurns)
+        #expect(first.pullRequests == [new(1), new(2)])
+        #expect(first.openedPullRequests == [new(1): true, new(2): false])
+        let second = try #require(TurnArchive.load(sessionID: "s2", from: archive))
+        #expect(second.pullRequests == [new(3)])
+        #expect(second.openedPullRequests == [new(3): true])
+    }
+
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
         let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }

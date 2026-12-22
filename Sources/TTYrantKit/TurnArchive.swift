@@ -120,6 +120,17 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         openedPullRequests = opened.isEmpty ? nil : opened
     }
 
+    /// Puts pull requests' new URLs, by their old ones, in place of the old.
+    public mutating func follow(movedPullRequests moves: [String: String]) {
+        var urls = pullRequests ?? []
+        var titles = pullRequestTitles ?? [:]
+        var opened = openedPullRequests ?? [:]
+        PullRequest.follow(moves, in: &urls, titles: &titles, opened: &opened)
+        pullRequests = urls.isEmpty ? nil : urls
+        pullRequestTitles = titles.isEmpty ? nil : titles
+        openedPullRequests = opened.isEmpty ? nil : opened
+    }
+
     /// Saves the session, or deletes its file when there is nothing to keep.
     /// A file a newer build wrote is left alone.
     public func save(in directory: URL = standardDirectory) throws {

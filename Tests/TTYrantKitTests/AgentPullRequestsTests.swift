@@ -86,6 +86,45 @@ import Testing
         #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/82"])
     }
 
+    /// Issue 212: a moved repository's pull requests keep their place, their
+    /// titles and who opened them, under their new URLs.
+    @Test func aMovedPullRequestTakesItsOldOnesPlaceInEverySession() throws {
+        let old = "https://github.com/o/r/pull/80", new = "https://github.com/n/r/pull/80"
+        let other = "https://github.com/o/x/pull/1"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(created))
+        roster.note(pullRequests: [other], paneID: "p")
+        roster.note(branches: [], pullRequestTitles: [old: "T"], paneID: "p")
+        roster.apply(try start("clear", session: "s2"))
+        // Listed under both URLs, the old one only worked on.
+        roster.note(pullRequests: [old, other, new], paneID: "p")
+
+        roster.follow(movedPullRequests: [old: new])
+        let agent = try #require(roster["p"])
+        #expect(agent.sessionPullRequests == ["s1": [new, other], "s2": [new, other]])
+        #expect(agent.sessionDetails["s1"]?.pullRequestTitles == [new: "T"])
+        #expect(agent.sessionDetails["s1"]?.openedPullRequests == [new: true, other: false])
+        #expect(agent.sessionDetails["s2"]?.openedPullRequests == [new: false, other: false])
+    }
+
+    @Test func aSavedSessionsMovedPullRequestIsOpenedIfItWasUnderEitherURL() {
+        let old = "https://github.com/o/r/pull/80", new = "https://github.com/n/r/pull/80"
+        for (was, now, expected) in [(true, false, true), (nil, false, nil), (false, false, false)] as [(Bool?, Bool?, Bool?)] {
+            var opened: [String: Bool] = [:]
+            opened[old] = was
+            opened[new] = now
+            var saved = TurnArchive(
+                sessionID: "s", transcriptPath: nil, turns: [], pullRequests: [old, new],
+                pullRequestTitles: [old: "Old", new: "New"], openedPullRequests: opened)
+            saved.follow(movedPullRequests: [old: new])
+            #expect(saved.pullRequests == [new])
+            #expect(saved.pullRequestTitles == [new: "New"])
+            #expect(saved.openedPullRequests?[new] == expected)
+            #expect(saved.openedPullRequests?[old] == nil)
+        }
+    }
+
     @Test func theSessionsRootsAreThoseItWorkedInItself() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
