@@ -107,6 +107,9 @@ final class ConnectionStore {
     /// Bumped by every connect and disconnect, so a connect that finishes
     /// after the user gave up on it is closed and not shown.
     @ObservationIgnored private var attempts: [String: Int] = [:]
+    /// The latest reread of each catalog, by connection id, then database.
+    @ObservationIgnored private var rereads: [String: [String: Int]] = [:]
+    @ObservationIgnored private var lastReread = 0
 
     /// Open query-tab connections, by saved connection id, then database
     /// (`onlyDatabase` for a driver without databases): what lights a
@@ -329,17 +332,39 @@ final class ConnectionStore {
             await opened.close()
             throw error
         }
+        reread(id, database: database) { opened }
+    }
+
+    /// Reads a database's catalog again, on a connection of its own. The tree
+    /// keeps what it shows until the new one is there.
+    func reread(_ id: String, database: String?) {
+        guard case .loaded? = catalog(id, database: database) else { return loadCatalog(id, database: database) }
+        reread(id, database: database) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await open(id, database: database)
+        }
+    }
+
+    private func reread(
+        _ id: String, database: String?, on connection: @escaping @MainActor () async throws -> any DatabaseConnection
+    ) {
         let attempt = attempts[id]
         let key = database ?? Self.onlyDatabase
+        lastReread += 1
+        let reread = lastReread
+        rereads[id, default: [:]][key] = reread
         Task { [weak self] in
             let catalog: Catalog
             do {
-                catalog = .loaded(try await Self.readCatalog(opened))
+                catalog = .loaded(try await Self.readCatalog(try await connection()))
             } catch {
                 catalog = .failed(Self.describe(error))
             }
-            // Not when it was turned off, or closed, since.
-            guard let self, self.attempts[id] == attempt, self.catalogs[id]?[key] != nil else { return }
+            // Not when it was turned off, or closed, since, nor when a later
+            // reread is on its way: that one knows more.
+            guard let self, self.attempts[id] == attempt, self.rereads[id]?[key] == reread,
+                self.catalogs[id]?[key] != nil
+            else { return }
             self.catalogs[id, default: [:]][key] = catalog
         }
     }

@@ -219,7 +219,12 @@ extension QueryText {
 
     /// A name with its schema before it, each quoted where it has to be.
     static func qualified(_ name: String, schema: String?, in dialect: SQLDialect) -> String {
-        [schema, name].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
+        qualified([schema, name], in: dialect)
+    }
+
+    /// The names there are, outermost first, each quoted where it has to be.
+    static func qualified(_ names: [String?], in dialect: SQLDialect) -> String {
+        names.compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
     }
 }
 
