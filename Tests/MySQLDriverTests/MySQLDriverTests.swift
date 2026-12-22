@@ -130,8 +130,7 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
-    /// It goes to the tunnel's end on this Mac, for a cancel too, and does
-    /// not pretend to check the certificate.
+    /// It goes to the tunnel's end on this Mac, for a cancel too.
     @Test func connectsAndCancelsThroughATunnel() async throws {
         let server = try #require(TestServer.shared)
         var settings = server.settings
@@ -153,12 +152,80 @@ struct MySQLDriverTests {
         let stopped = await #expect(throws: DatabaseError.self) { try await slow.value }
         #expect(stopped?.kind == .canceled)
         await connection.close()
+    }
 
-        for mode in ["verify_ca", "verify_identity"] {
+    /// Through a tunnel the certificate is checked against the database's
+    /// own name, not the address on this Mac that the connection goes to:
+    /// it has to be for that name and from a trusted authority.
+    @Test func checksTheCertificateThroughATunnel() async throws {
+        let server = try #require(TestServer.shared)
+        // A certificate for db.example from the server's own authority, in
+        // place of the one it made, which is for no host. The authority stays
+        // the same, so what other tests check still holds.
+        let (data, key, request, certificate, names) = (
+            server.directory + "/data", server.directory + "/named-key.pem", server.directory + "/named.csr",
+            server.directory + "/named-cert.pem", server.directory + "/named.ext")
+        try "subjectAltName=DNS:db.example\n".write(toFile: names, atomically: true, encoding: .utf8)
+        #expect(
+            TestServer.run(
+                "/usr/bin/openssl",
+                ["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=named", "-keyout", key, "-out", request]))
+        #expect(
+            TestServer.run(
+                "/usr/bin/openssl",
+                [
+                    "x509", "-req", "-in", request, "-CA", data + "/ca.pem", "-CAkey", data + "/ca-key.pem",
+                    "-set_serial", "77", "-days", "2", "-extfile", names, "-out", certificate,
+                ]))
+        let admin = try await connect()
+        _ = try await admin.run(
+            "SET GLOBAL ssl_cert = '\(certificate)'; SET GLOBAL ssl_key = '\(key)'; ALTER INSTANCE RELOAD TLS",
+            rowLimit: 1)
+        await admin.close()
+
+        let other = server.directory + "/tunnel-other-ca.pem"
+        #expect(
+            TestServer.run(
+                "/usr/bin/openssl",
+                [
+                    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=other",
+                    "-keyout", server.directory + "/tunnel-other-ca.key", "-out", other,
+                ]))
+        func cipher(_ mode: String, host: String, authority: String?) async throws -> String? {
+            var settings = server.settings
+            settings["host"] = host
+            settings["port"] = nil
             settings["ssl-mode"] = mode
-            let refused = await #expect(throws: DatabaseError.self) { try await driver.connect(settings) }
-            #expect(refused?.message.contains("cannot be checked through an SSH tunnel") == true)
+            settings["ssl-ca"] = authority
+            settings.setOn(.ssh, true)
+            settings["ssh-host"] = "jump"
+            settings.tunnel = SSHTunnelLease(
+                port: try #require(UInt16(server.port)), output: SSHOutput(),
+                plan: try SSHTunnelPlan(settings, defaultPort: driver.defaultPort)) {}
+            let connection = try await driver.connect(settings)
+            let cipher = try await value("show session status like 'Ssl_cipher'", on: connection)
+            await connection.close()
+            return cipher
         }
+        for mode in ["verify_ca", "verify_identity"] {
+            #expect(try await cipher(mode, host: "db.example", authority: data + "/ca.pem")?.isEmpty == false, "\(mode)")
+            // Another host's certificate, an authority that did not sign it,
+            // and none named at all.
+            let wrongHost = await #expect(throws: DatabaseError.self, "\(mode)") {
+                try await cipher(mode, host: "other.example", authority: data + "/ca.pem")
+            }
+            #expect(wrongHost?.kind == .connection)
+            let wrongAuthority = await #expect(throws: DatabaseError.self, "\(mode)") {
+                try await cipher(mode, host: "db.example", authority: other)
+            }
+            #expect(wrongAuthority?.kind == .connection)
+            let noAuthority = await #expect(throws: DatabaseError.self, "\(mode)") {
+                try await cipher(mode, host: "db.example", authority: nil)
+            }
+            #expect(noAuthority?.kind == .connection)
+        }
+        // With no check asked for, the name does not matter.
+        #expect(try await cipher("required", host: "other.example", authority: nil)?.isEmpty == false)
     }
 
     /// TLS whenever the server offers it, its certificate (self-signed, as
