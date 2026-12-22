@@ -90,6 +90,8 @@ final class AgentsPanelModel {
     @ObservationIgnored var onHide: () -> Void = {}
     /// Called by the header's plus button.
     @ObservationIgnored var onNew: () -> Void = {}
+    /// Called with where a tab is to go when an agent's row is dropped.
+    @ObservationIgnored var onMove: (TabMove) -> Void = { _ in }
     /// Called by the header's button that clears finished turns.
     @ObservationIgnored var onClearFinished: () -> Void = {}
     /// Called with an agent's pane id by the detail's button that clears
@@ -105,6 +107,144 @@ final class AgentsPanelModel {
 
     init(store: AgentStore) {
         self.store = store
+    }
+
+    // MARK: Workspaces and moving
+
+    /// Whether the agents are listed under their workspaces.
+    var groupsByWorkspace: Bool { store.groupsByWorkspace }
+
+    func toggleGrouping() { store.groupsByWorkspace.toggle() }
+
+    /// The agents by workspace, for the grouped list.
+    var sections: [AgentSection] { store.roster.sections(in: store.groups) }
+
+    /// The pane of the agent whose row is being dragged.
+    private(set) var dragged: String?
+    /// How far down the pointer has taken that row from where it was.
+    private(set) var dragOffset: CGFloat = 0
+    /// Where the drag in progress would land.
+    private(set) var landing: Landing?
+
+    /// Each row's frame by its agent's pane, and each workspace's part of the
+    /// grouped list, in the panel's own coordinates (top left origin), as
+    /// last laid out.
+    @ObservationIgnored var rowFrames: [String: CGRect] = [:]
+    @ObservationIgnored var sectionFrames: [WorkspaceID: CGRect] = [:]
+
+    /// Where a dragged row's tab would go, and the height in the list of the
+    /// gap between rows that it would go into.
+    struct Landing: Equatable {
+        var move: TabMove
+        var line: CGFloat
+    }
+
+    /// Whether an agent's row goes with the drag: its own, and those of the
+    /// agents that share its tab.
+    func isMoving(_ pane: String) -> Bool {
+        guard let dragged else { return false }
+        return pane == dragged || store.groups.tabmates(of: dragged).contains(pane)
+    }
+
+    /// The row is at `location`, `offset` down from where the drag began.
+    func drag(_ pane: String, to location: CGPoint, offset: CGFloat = 0) {
+        if dragged != pane { dragged = pane }
+        dragOffset = offset
+        let landing = landing(of: pane, at: location.y)
+        if self.landing != landing { self.landing = landing }
+    }
+
+    /// Ends the drag, moving the tab when the row was let go somewhere else.
+    func drop(_ pane: String, at location: CGPoint) {
+        let landing = landing(of: pane, at: location.y)
+        dragged = nil
+        dragOffset = 0
+        self.landing = nil
+        if let landing { onMove(landing.move) }
+    }
+
+    /// The space between two rows of the list.
+    static let rowSpacing: CGFloat = 4
+
+    /// How far down what is at height `midY` of the list is pushed to make
+    /// room where the dragged rows would land: whatever lies between where
+    /// they were and there closes up behind them.
+    func shift(at midY: CGFloat) -> CGFloat {
+        guard let landing, let dragged else { return 0 }
+        let frames = store.groups.tabmates(of: dragged).compactMap { rowFrames[$0] }
+        guard let top = frames.map(\.minY).min(), let bottom = frames.map(\.maxY).max() else { return 0 }
+        let room = bottom - top + Self.rowSpacing
+        let middle = (top + bottom) / 2
+        if landing.line > bottom, midY > middle, midY < landing.line { return -room }
+        if landing.line < top, midY < middle, midY > landing.line { return room }
+        return 0
+    }
+
+    /// How far down an agent's row is drawn from its place in the list: with
+    /// the pointer when it is dragged, out of the way when it is not.
+    func offset(ofRow pane: String) -> CGFloat {
+        if isMoving(pane) { return dragOffset }
+        return rowFrames[pane].map { shift(at: $0.midY) } ?? 0
+    }
+
+    /// The same for a workspace's title, which is between its part of the
+    /// list's top and its first row.
+    func offset(ofTitle section: AgentSection) -> CGFloat {
+        guard let id = section.group?.id, let frame = sectionFrames[id],
+            let first = section.agents.first.flatMap({ rowFrames[$0.paneID] })
+        else { return 0 }
+        return shift(at: (frame.minY + first.minY) / 2)
+    }
+
+    /// Where the tab of the agent in `pane` would go were its row let go at
+    /// height `y`: beside the row above or below, in that row's workspace.
+    /// Only rows of the same window count. Nil when the tab would stay where
+    /// it is.
+    func landing(of pane: String, at y: CGFloat) -> Landing? {
+        let groups = store.groups
+        guard let home = groups.group(holding: pane) else { return nil }
+        let moving = Set(groups.tabmates(of: pane))
+        var rows: [(pane: String, group: WorkspaceID, frame: CGRect)] = store.roster.agents.compactMap { agent in
+            guard !moving.contains(agent.paneID), let frame = rowFrames[agent.paneID],
+                let group = groups.group(holding: agent.paneID), group.window == home.window
+            else { return nil }
+            return (agent.paneID, group.id, frame)
+        }
+        if groupsByWorkspace {
+            // The workspace the pointer is in, or the nearest one.
+            let nearest = sectionFrames.min { distance(from: y, to: $0.value) < distance(from: y, to: $1.value) }
+            guard let target = nearest?.key else { return nil }
+            rows.removeAll { $0.group != target }
+        }
+        let above = rows.last { $0.frame.midY < y }
+        let below = rows.first { $0.frame.midY >= y }
+        // Let go in the gap it came from.
+        let own = moving.compactMap { rowFrames[$0]?.midY }
+        let gap = (above?.frame.midY ?? -.infinity, below?.frame.midY ?? .infinity)
+        let inOwnGap = own.allSatisfy { $0 > gap.0 && $0 < gap.1 }
+        if inOwnGap, !groupsByWorkspace || rows.isEmpty || rows[0].group == home.id { return nil }
+        let before: Bool
+        switch (above, below) {
+        case (nil, nil): return nil
+        case (nil, _): before = true
+        case (_, nil): before = false
+        case (let above?, let below?):
+            // Between two workspaces of the flat list: its own if that is one of them.
+            before = above.group == below.group || (below.group == home.id && above.group != home.id)
+        }
+        guard let anchor = before ? below : above,
+            let move = groups.move(ofTabHolding: pane, beside: anchor.pane, after: !before)
+        else { return nil }
+        // The gap is beside the whole tab: the rows of every agent in it.
+        let beside = groups.tabmates(of: anchor.pane).compactMap { rowFrames[$0] }
+        let line =
+            before
+            ? (beside.map(\.minY).min() ?? anchor.frame.minY) - 2 : (beside.map(\.maxY).max() ?? anchor.frame.maxY) + 2
+        return Landing(move: move, line: line)
+    }
+
+    private func distance(from y: CGFloat, to frame: CGRect) -> CGFloat {
+        max(frame.minY - y, y - frame.maxY, 0)
     }
 }
 
@@ -131,6 +271,9 @@ struct AgentsPanelView: View {
                     .font(font.weight(.semibold))
                     .foregroundStyle(Color.ink(0.88))
                 Spacer()
+                PanelHeaderButton(
+                    icon: .stack, help: model.groupsByWorkspace ? "Stop Grouping by Workspace" : "Group by Workspace",
+                    isOn: model.groupsByWorkspace, action: model.toggleGrouping)
                 PanelHeaderButton(icon: .add, help: "New Agent", action: model.onNew)
                 PanelHeaderButton(icon: .delete, help: model.clearScopeHelp, action: model.onClearFinished)
                 PanelHeaderButton(
@@ -150,21 +293,18 @@ struct AgentsPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(agents) { agent in
-                            AgentRow(
-                                agent: agent, git: model.store.git[agent.paneID],
-                                isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
-                                meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
-                                usageColors: model.usageColors,
-                                activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
-                                textFont: model.font,
-                                select: {
-                                    model.selectedPane = agent.paneID
-                                    model.onSelect(agent.paneID)
-                                },
-                                answer: { model.store.answer(approval: $0, allow: $1) },
-                                markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
+                    VStack(alignment: .leading, spacing: AgentsPanelModel.rowSpacing) {
+                        if model.groupsByWorkspace {
+                            let sections = model.sections
+                            ForEach(sections) { section in
+                                AgentSectionView(
+                                    model: model, section: section, isFirst: section.id == sections.first?.id
+                                ) {
+                                    row($0)
+                                }
+                            }
+                        } else {
+                            ForEach(agents) { row($0) }
                         }
                     }
                     .font(font)
@@ -174,6 +314,144 @@ struct AgentsPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .coordinateSpace(name: agentsSpace)
+        .onPreferenceChange(AgentRowFramesKey.self) { [model] frames in
+            MainActor.assumeIsolated { model.rowFrames = frames }
+        }
+        .onPreferenceChange(AgentSectionFramesKey.self) { [model] frames in
+            MainActor.assumeIsolated { model.sectionFrames = frames }
+        }
+    }
+
+    /// An agent's row. Dragging it up or down the list moves its tab.
+    private func row(_ agent: Agent) -> some View {
+        let pane = agent.paneID
+        return AgentPlacement(model: model, pane: pane) { content(agent) }
+            // Its place in the list, wherever a drag has it drawn.
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: AgentRowFramesKey.self, value: [pane: geometry.frame(in: .named(agentsSpace))])
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .named(agentsSpace))
+                    .onChanged { model.drag(pane, to: $0.location, offset: $0.translation.height) }
+                    .onEnded { model.drop(pane, at: $0.location) })
+    }
+
+    private func content(_ agent: Agent) -> some View {
+        AgentRow(
+            agent: agent, git: model.store.git[agent.paneID],
+            isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
+            meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
+            usageColors: model.usageColors,
+            activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
+            textFont: model.font,
+            select: {
+                model.selectedPane = agent.paneID
+                model.onSelect(agent.paneID)
+            },
+            answer: { model.store.answer(approval: $0, allow: $1) },
+            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) })
+    }
+}
+
+/// Where a row is drawn during a drag: with the pointer, lifted off the
+/// list, when it is dragged, and moved over to leave room for the dragged
+/// rows when it is not. Apart from the row, so that a drag redraws only this.
+private struct AgentPlacement<Content: View>: View {
+    let model: AgentsPanelModel
+    let pane: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let isMoving = model.isMoving(pane)
+        let offset = model.offset(ofRow: pane)
+        content
+            .background {
+                if isMoving {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: ChromeColors.shared.tab))
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                }
+            }
+            .offset(y: offset)
+            .zIndex(isMoving ? 1 : 0)
+            // Rows slide out of the way; the dragged one keeps to the pointer,
+            // and a drop puts them all in their new places at once.
+            .animation(model.dragged == nil || isMoving ? nil : .easeOut(duration: 0.15), value: offset)
+    }
+}
+
+private let agentsSpace = "agentsPanel"
+
+private struct AgentRowFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private struct AgentSectionFramesKey: PreferenceKey {
+    static let defaultValue: [WorkspaceID: CGRect] = [:]
+    static func reduce(value: inout [WorkspaceID: CGRect], nextValue: () -> [WorkspaceID: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// One workspace of the grouped list: its title, in its color and with its
+/// icon, in the middle of a line across the list, over its agents' rows.
+private struct AgentSectionView<Row: View>: View {
+    let model: AgentsPanelModel
+    let section: AgentSection
+    /// Whether it is the first of the list: the others keep clear of the rows above.
+    let isFirst: Bool
+    @ViewBuilder let row: (Agent) -> Row
+
+    private var tint: Color { section.group?.color.map { Color(nsColor: $0.nsColor) } ?? Color.ink(0.6) }
+
+    /// Half of the line the title sits in the middle of.
+    private var rule: some View {
+        Rectangle()
+            .fill(Color.ink(1, opacity: 0.12))
+            .frame(minWidth: 8, maxWidth: .infinity)
+            .frame(height: 1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AgentsPanelModel.rowSpacing) {
+            HStack(spacing: 8) {
+                rule
+                HStack(spacing: 5) {
+                    if let icon = WorkspacesPanelModel.icon(named: section.group?.symbol) {
+                        IconView(icon, size: 12)
+                    }
+                    Text(section.group?.title ?? "No Workspace")
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(tint)
+                .layoutPriority(1)
+                rule
+            }
+            .padding(.horizontal, 2)
+            .padding(.top, isFirst ? 0 : 6)
+            .accessibilityAddTraits(.isHeader)
+            .offset(y: model.offset(ofTitle: section))
+            .animation(model.dragged == nil ? nil : .easeOut(duration: 0.15), value: model.offset(ofTitle: section))
+            ForEach(section.agents) { row($0) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if let id = section.group?.id {
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: AgentSectionFramesKey.self, value: [id: geometry.frame(in: .named(agentsSpace))])
+                }
+            }
+        }
     }
 }
 

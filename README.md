@@ -18,7 +18,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
 
 - **Agents panel.** A live list of Claude Code sessions across every window and
   tab. Click one to bring its pane forward. Allow or deny a permission request
-  in one click, and jump to the next agent that needs you.
+  in one click, and jump to the next agent that needs you. Group the list by
+  workspace, and drag an agent to move its tab.
 - **Search.** Cmd-P finds an agent, a past Claude session or a tab in any window:
   by pull request number, URL or title, by name or branch, or by what was asked,
   said and changed. Return goes to it, or resumes a session that has ended. It

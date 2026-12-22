@@ -68,6 +68,14 @@ final class AgentStore {
         didSet { defaults?.set(dismissedNote?.rawValue, forKey: Self.dismissedNoteKey) }
     }
     private static let dismissedNoteKey = "dismissedGitHubNote"
+    /// Every window's workspaces, as the Agents panel groups by them.
+    private(set) var groups: [PaneGroup] = []
+    /// Whether the Agents panels list the agents under their workspaces: they
+    /// do until the user says otherwise.
+    var groupsByWorkspace = true {
+        didSet { defaults?.set(groupsByWorkspace, forKey: Self.groupsByWorkspaceKey) }
+    }
+    private static let groupsByWorkspaceKey = "agentsGroupedByWorkspace"
     /// The sessions that worked on a branch pushed to GitHub, for which no
     /// pull request was found.
     private var pushedSessions: Set<String> = []
@@ -80,6 +88,7 @@ final class AgentStore {
         self.archive = archive
         self.cli = cli
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
+        groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
     }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
@@ -146,9 +155,11 @@ final class AgentStore {
         }
     }
 
-    /// Every window's panes in order; the agents follow it.
-    func setPaneOrder(_ order: [String]) {
-        change { $0.paneOrder = order }
+    /// Every window's workspaces in order, each with its tabs' panes; the
+    /// agents follow that order.
+    func setGroups(_ groups: [PaneGroup]) {
+        if self.groups != groups { self.groups = groups }
+        change { $0.paneOrder = groups.flatMap(\.panes) }
     }
 
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
