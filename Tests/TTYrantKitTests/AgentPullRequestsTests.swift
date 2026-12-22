@@ -86,18 +86,24 @@ import Testing
         #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/82"])
     }
 
-    @Test func theSessionsRootsAreThoseOfItsOwnTurns() throws {
+    @Test func theSessionsRootsAreThoseItWorkedInItself() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"one"}"#))
         let first = try #require(roster["p"]?.turns.last?.id)
-        roster.touch(root: "/old", turn: first, paneID: "p")
+        roster.work(in: "/old", turn: first, paneID: "p")
 
         roster.apply(try start("clear", session: "s2"))
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s2","prompt":"two"}"#))
         let second = try #require(roster["p"]?.turns.last?.id)
-        roster.touch(root: "/repo", turn: second, paneID: "p")
-        roster.touch(root: "/repo-readme-test", turn: second, paneID: "p")
+        for root in ["/repo", "/repo-readme-test", "/repo"] { roster.work(in: root, turn: second, paneID: "p") }
+        // Named in a command: its changes are looked at, and no more.
+        roster.touch(root: "/repo-theirs", turn: second, paneID: "p")
+        // The first session's git was slow, and says so only now.
+        roster.work(in: "/old-too", turn: first, paneID: "p")
         #expect(roster["p"]?.sessionRoots == ["/repo", "/repo-readme-test"])
+
+        roster.apply(try start("startup", session: "s2"))
+        #expect(roster["p"]?.sessionRoots == [])
     }
 }

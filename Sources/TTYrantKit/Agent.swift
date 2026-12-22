@@ -494,14 +494,13 @@ public struct Agent: Equatable, Identifiable, Sendable {
         for url in urls where !pullRequests.contains(url) { pullRequests.append(url) }
     }
 
-    /// The working trees the current session's turns worked in.
-    public var sessionRoots: [String] {
-        var found: [String] = []
-        for turn in turns where turn.sessionID == sessionID {
-            for root in turn.touched.sorted() where !found.contains(root) { found.append(root) }
-        }
-        return found
-    }
+    /// The working trees whose branches are the current session's work: the
+    /// ones it was in, wrote a file in with a tool, or committed in or pushed
+    /// from. Fewer than its turns touched, as naming a tree in a command
+    /// touches it, and the command may only read. Not saved: the pull
+    /// requests found by them are.
+    public var sessionRoots: [String] { rootsBySession[sessionID ?? ""] ?? [] }
+    var rootsBySession: [String: [String]] = [:]
 
     mutating func end(turn end: Turn.End, message: String?, at date: Date) {
         guard let last = turns.indices.last, turns[last].ended == nil else { return }
@@ -720,6 +719,15 @@ public struct AgentRoster: Equatable, Sendable {
         }
     }
 
+    /// The turn's session has made a working tree's branch its work.
+    public mutating func work(in root: String, turn: Int, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
+            let session = agents[agent].turns.first(where: { $0.id == turn }).map({ $0.sessionID ?? "" }),
+            agents[agent].rootsBySession[session]?.contains(root) != true
+        else { return }
+        agents[agent].rootsBySession[session, default: []].append(root)
+    }
+
     /// A working tree as it stood when a turn began, or when the turn came
     /// to it. Nothing changes when the turn already has it.
     public mutating func note(root: String, before: String, turn: Int, paneID: String) {
@@ -919,6 +927,7 @@ public struct AgentRoster: Equatable, Sendable {
             if event.reason == "startup" {
                 agent.turns = []
                 agent.sessionPullRequests = [:]
+                agent.rootsBySession = [:]
                 agent.roots = []
             }
             // A compaction can come in the middle of a turn; any other start

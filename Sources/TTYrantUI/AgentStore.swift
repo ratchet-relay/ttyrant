@@ -216,11 +216,13 @@ final class AgentStore {
                 return { roster in
                     if let before { roster.note(root: root, before: before, turn: turn.id, paneID: pane) }
                     roster.touch(root: root, turn: turn.id, paneID: pane)
+                    roster.work(in: root, turn: turn.id, paneID: pane)
                 }
             }
         }
-        // A command that names a working tree works in it, whatever folder
-        // the session is in.
+        // A command that names a working tree may have changed it, whatever
+        // folder the session is in. Its branch is the session's work only
+        // when the command commits there or pushes from it.
         if turn.isRunning, let input = event.toolInput {
             commands[pane, default: []].append(input)
             if let count = commands[pane]?.count, count > Self.commandLimit {
@@ -229,8 +231,12 @@ final class AgentStore {
             enqueueSnapshot(pane: pane) { [weak self] in
                 guard let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id }) else { return nil }
                 let named = known.snapshots.map(\.root).filter { !known.touched.contains($0) && GitSnapshot.names($0, in: input) }
-                guard !named.isEmpty else { return nil }
-                return { roster in for root in named { roster.touch(root: root, turn: turn.id, paneID: pane) } }
+                let published = known.snapshots.map(\.root).filter { GitSnapshot.publishes(from: $0, in: input) }
+                guard !named.isEmpty || !published.isEmpty else { return nil }
+                return { roster in
+                    for root in named { roster.touch(root: root, turn: turn.id, paneID: pane) }
+                    for root in published { roster.work(in: root, turn: turn.id, paneID: pane) }
+                }
             }
         }
         switch event.name {
@@ -282,6 +288,7 @@ final class AgentStore {
             return { roster in
                 roster.note(root: here, before: before, turn: turn, paneID: pane)
                 roster.touch(root: here, turn: turn, paneID: pane)
+                roster.work(in: here, turn: turn, paneID: pane)
             }
         }
         // Then every other tree the agent may come to: its repositories'
@@ -373,10 +380,15 @@ final class AgentStore {
                 started.ended == nil ? "during" : "end", pane: pane, trees: parts.count, since: clock, skipped: skipped,
                 always: started.ended != nil)
             let added = made
+            // Its commands ran before it was known to be there.
+            let published = Set(made.map(\.root)).filter { root in
+                commands.contains { GitSnapshot.publishes(from: root, in: $0) }
+            }
             return { roster in
                 for part in added {
                     roster.note(root: part.root, before: part.before, turn: turn, paneID: pane)
                     roster.touch(root: part.root, turn: turn, paneID: pane)
+                    if published.contains(part.root) { roster.work(in: part.root, turn: turn, paneID: pane) }
                 }
                 for (root, after, files) in found {
                     roster.note(after: after, files: files, root: root, turn: turn, paneID: pane)
