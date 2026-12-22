@@ -1,0 +1,173 @@
+import AppKit
+import DatabaseDriver
+import Observation
+import SwiftUI
+
+/// The statements a designer tab wants to run, for the user to read. This is
+/// the only way from the designer to the database.
+@MainActor
+@Observable
+final class TableDesignReview {
+    enum Phase: Equatable {
+        case asking
+        /// Connecting, and seeing that the table is still what was edited.
+        case checking
+        /// The database has the statements.
+        case running
+        /// It was asked to stop, and has not said how that went.
+        case stopping
+        /// Some statements are done and the rest are not.
+        case halfApplied
+    }
+
+    /// The table changed after the tab read it.
+    struct Outdated: Error {}
+
+    let name: String
+    let place: String
+    let isNew: Bool
+    let script: TableScript
+    let warnings: [String]
+    private(set) var phase = Phase.asking
+    private(set) var failure: String?
+
+    /// Runs the statements, calling back right before they are sent.
+    @ObservationIgnored var perform: (_ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _ in }
+    @ObservationIgnored var onApplied: () -> Void = {}
+    @ObservationIgnored var onHalfApplied: () -> Void = {}
+    @ObservationIgnored var onClose: () -> Void = {}
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(name: String, place: String, isNew: Bool, script: TableScript, warnings: [String]) {
+        self.name = name
+        self.place = place
+        self.isNew = isNew
+        self.script = script
+        self.warnings = warnings
+    }
+
+    func run() {
+        guard phase == .asking else { return }
+        phase = .checking
+        failure = nil
+        task = Task {
+            do {
+                try await perform { self.phase = .running }
+                onClose()
+                onApplied()
+            } catch {
+                failed(error)
+            }
+        }
+    }
+
+    private func failed(_ error: any Error) {
+        // Canceled before anything was sent: the sheet is gone already.
+        if phase == .checking, Task.isCancelled { return }
+        if error is Outdated {
+            failure = "The table was changed after this tab read it, so nothing was run. Cancel, then reload the tab to see it as it is now."
+            phase = .asking
+            return
+        }
+        let wasSent = phase != .checking
+        let error = error as? DatabaseError
+        let done = error?.resultsBefore.count ?? 0
+        // Without a transaction, what was done stays done. When the
+        // connection is lost, nobody said how far it got.
+        if wasSent, !isNew, !script.isAtomic, done > 0 || error?.kind == .connection {
+            let what = done > 0 ? "\(done) of \(script.statements.count) statements ran and cannot be taken back." : "Some statements may have run."
+            failure = [error.map(ConnectionStore.describe), what].compactMap { $0 }.joined(separator: "\n")
+            phase = .halfApplied
+            onHalfApplied()
+            return
+        }
+        if phase == .stopping, error?.kind == .canceled { return onClose() }
+        failure = error.map(ConnectionStore.describe) ?? "The statements could not be run."
+        phase = .asking
+    }
+
+    /// Closes the sheet. Once the database has the statements, asks it to
+    /// stop and waits to hear how that went.
+    func cancel() {
+        task?.cancel()
+        switch phase {
+        case .asking, .checking, .halfApplied: onClose()
+        case .running: phase = .stopping
+        case .stopping: break
+        }
+    }
+}
+
+struct TableDesignReviewSheet: View {
+    let model: TableDesignReview
+
+    @MainActor
+    static func window(_ model: TableDesignReview) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TableDesignReviewSheet(model: model)))
+        window.styleMask = [.titled]
+        return window
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.isNew ? "Create “\(model.name)”?" : "Change “\(model.name)”?").font(.headline)
+                Text(model.place).foregroundStyle(.secondary)
+            }
+            if !model.warnings.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(model.warnings, id: \.self) { Label($0, icon: .warning) }
+                }
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                Text(model.script.sql)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(height: 260)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            Text(
+                model.script.isAtomic
+                    ? "It runs in one transaction: all of it is done, or none."
+                    : "This database cannot take these statements back. If one fails, those before it stay done.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let failure = model.failure {
+                Label(failure, icon: .error)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                if let progress {
+                    ProgressView().controlSize(.small)
+                    Text(progress).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.phase == .halfApplied ? "Close" : "Cancel") { model.cancel() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.phase == .stopping)
+                if model.phase != .halfApplied {
+                    Button("Run") { model.run() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.phase != .asking)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 600)
+    }
+
+    private var progress: String? {
+        switch model.phase {
+        case .asking, .halfApplied: nil
+        case .checking: "Checking the table…"
+        case .running: "Running…"
+        case .stopping: "Stopping…"
+        }
+    }
+}

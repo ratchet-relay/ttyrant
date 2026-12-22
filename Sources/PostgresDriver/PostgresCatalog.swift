@@ -11,6 +11,27 @@ extension PostgresConnection {
         }
     }
 
+    /// The collations that work in this database, but for the default, which
+    /// is what a column with none has. Each is written as `describe` does.
+    func columnChoices() async throws -> ColumnChoices {
+        let sql = """
+            select case when n.nspname = 'pg_catalog' then l.collname else n.nspname || '.' || l.collname end,
+                   pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(l.collname)
+            from pg_catalog.pg_collation l join pg_catalog.pg_namespace n on n.oid = l.collnamespace
+            where l.collname <> 'default'
+              and l.collencoding in (-1, (select encoding from pg_catalog.pg_database
+                                          where datname = pg_catalog.current_database()))
+            order by 1, 2
+            """
+        let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        return ColumnChoices(
+            collations: rows.compactMap { row in
+                guard let name = row[0], let sql = row[1] else { return nil }
+                return .init(name: name, sql: sql)
+            },
+            computesOnRead: serverVersion >= 180000)
+    }
+
     /// A table comes with the sequences its columns own and the functions
     /// its triggers run, without which it could not be made, and with its row
     /// security, without which it would show more than it should. What else

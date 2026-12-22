@@ -162,7 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Asked every time, running commands or not.
         let running = Running.sentence(controllers.flatMap(\.busyPanes)).map { $0 + " " } ?? ""
-        let detail = running + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
+        let designs = controllers.flatMap(\.unappliedDesigns)
+        let lost = designs.isEmpty ? "" : "Changes not applied to \(designs.formatted()) will be lost. "
+        let detail = running + lost + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
 
@@ -380,6 +382,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// window. False when none has it open.
     func reveal(query: SavedQuery) -> Bool {
         controllers.contains { $0.reveal(query: query) }
+    }
+
+    /// Brings the tab a table is designed in to the front, in whatever
+    /// window. False when none has it open.
+    func reveal(design place: TablePlace) -> Bool {
+        controllers.contains { $0.reveal(design: place) }
     }
 
     /// Pastes text into a pane, in whatever window, and brings it forward;
@@ -784,7 +792,9 @@ extension AppDelegate: NSMenuItemValidation {
         case ActionID.broadcastInput.rawValue:
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
         case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
-            return activeController?.activePane is QueryPane
+            let pane = activeController?.activePane
+            return pane is QueryPane
+                || (pane is TableDesignPane && item.representedObject as? String == ActionID.saveQuery.rawValue)
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:
