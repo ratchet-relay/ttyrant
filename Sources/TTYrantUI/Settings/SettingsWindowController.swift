@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import TTYrantKit
 
-enum SettingsSection: String, CaseIterable, Identifiable {
+enum SettingsSection: String, CaseIterable, SidebarItem {
     case general
     case appearance
     case terminal
@@ -73,29 +73,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: .gray
         }
     }
-
-    /// The section `offset` places down the sidebar, stopping at either end.
-    func stepped(by offset: Int) -> SettingsSection {
-        let all = Self.allCases
-        let index = all.firstIndex(of: self)! + offset
-        return all[min(max(index, 0), all.count - 1)]
-    }
-}
-
-/// The rounded colored tile System Settings puts beside each section.
-struct SettingsIcon: View {
-    let section: SettingsSection
-    var size: CGFloat = 22
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-            .fill(section.color.gradient)
-            .frame(width: size, height: size)
-            .overlay {
-                IconView(section.icon, size: (size * 0.64).rounded())
-                    .foregroundStyle(.white)
-            }
-    }
 }
 
 /// Where the name in a page's header card is, from the top of the window.
@@ -114,7 +91,7 @@ private struct SettingsHeader: View {
     var body: some View {
         Section {
             VStack(spacing: 6) {
-                SettingsIcon(section: section, size: 52)
+                SidebarTile(icon: section.icon, color: section.color, size: 52)
                 Text(section.title)
                     .font(.title2.bold())
                     .background {
@@ -184,8 +161,6 @@ private struct SettingsSidebar: View {
     @Binding var section: SettingsSection
     @Binding var query: String
 
-    @FocusState private var listHasFocus: Bool
-
     var body: some View {
         VStack(spacing: 2) {
             HStack(spacing: 6) {
@@ -197,35 +172,7 @@ private struct SettingsSidebar: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.bottom, 10)
 
-            VStack(spacing: 2) {
-                ForEach(SettingsSection.allCases) { item in
-                    let selected = item == section
-                    Button {
-                        section = item
-                        listHasFocus = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            SettingsIcon(section: item, size: 20)
-                            Text(item.title)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(height: 32)
-                        .foregroundStyle(selected ? Color.white : Color.primary)
-                        .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            // The list takes the keys, not each row, so the arrows step
-            // through the sections the way System Settings does.
-            .focusable()
-            .focused($listHasFocus)
-            .focusEffectDisabled()
-            .onKeyPress(.upArrow) { step(-1) }
-            .onKeyPress(.downArrow) { step(1) }
-            .onAppear { listHasFocus = true }
+            SidebarList(items: SettingsSection.allCases, selection: $section, takesFocus: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
@@ -235,11 +182,6 @@ private struct SettingsSidebar: View {
         .frame(width: SettingsView.sidebarWidth - SettingsView.panelInset)
         .modifier(PanelBackground())
         .padding([.leading, .vertical], SettingsView.panelInset)
-    }
-
-    private func step(_ offset: Int) -> KeyPress.Result {
-        section = section.stepped(by: offset)
-        return .handled
     }
 }
 

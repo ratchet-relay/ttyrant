@@ -134,4 +134,43 @@ private struct MemoryDriver: DatabaseDriver {
         settings["name"] = "x"
         #expect(settings["name"] == "x")
     }
+
+    @Test func aPageCountsOnlyWhenItsSwitchIsOn() {
+        var settings = ConnectionSettings(["ssh-host": "jump"])
+        #expect(settings.isOn(.details))
+        #expect(!settings.isOn(.ssh) && settings.isOn(.ssl))
+        settings.setOn(.ssh, true)
+        #expect(settings.isOn(.ssh))
+        settings.setOn(.ssh, false)
+        #expect(settings == ConnectionSettings(["ssh-host": "jump"]))
+    }
+
+    @Test func aFieldSaysWhatIsWrongWithItsValue() {
+        func problem(_ field: ConnectionField, _ value: String?, on: Bool = true) -> String? {
+            var settings = ConnectionSettings(value.map { [field.id: $0] } ?? [:])
+            settings.setOn(.ssh, on)
+            return field.problem(in: settings)
+        }
+        let host = ConnectionField(id: "h", label: "Host", section: .ssh, isRequired: true)
+        #expect(problem(host, nil) == "Host is required.")
+        #expect(problem(host, "  ") == "Host is required.")
+        #expect(problem(host, "db") == nil)
+        #expect(problem(host, nil, on: false) == nil)
+        let port = ConnectionField(id: "p", label: "Port", kind: .number, section: .ssh)
+        for good in [nil, "1", "65535"] { #expect(problem(port, good) == nil) }
+        for bad in ["0", "65536", "-1", "x"] { #expect(problem(port, bad) != nil) }
+        let file = ConnectionField(id: "f", label: "File", kind: .file, section: .ssh)
+        #expect(problem(file, nil) == nil && problem(file, #filePath) == nil)
+        #expect(problem(file, "/nonexistent") != nil && problem(file, "/tmp") != nil)
+        let conditional = ConnectionField(id: "c", label: "C", condition: .init("a", in: ["b"]), isRequired: true)
+        #expect(conditional.problem(in: ConnectionSettings()) == nil)
+        #expect(conditional.problem(in: ConnectionSettings(["a": "b"])) != nil)
+    }
+
+    @Test func aFilesPathHasItsTildeWrittenOut() {
+        let settings = ConnectionSettings(["key": "~/.ssh/id", "other": "/etc/ca.pem", "none": ""])
+        #expect(settings.path("key") == NSHomeDirectory() + "/.ssh/id")
+        #expect(settings.path("other") == "/etc/ca.pem")
+        #expect(settings.path("none") == nil)
+    }
 }

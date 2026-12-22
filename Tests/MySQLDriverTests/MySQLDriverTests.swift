@@ -169,6 +169,47 @@ struct MySQLDriverTests {
         #expect(unknown?.message.contains("is not one of") == true)
     }
 
+    /// The SSL page's fields, with the certificates the server made itself.
+    @Test func theSSLFieldsReachTheServer() async throws {
+        let data = try #require(TestServer.shared).directory + "/data"
+        let admin = try await connect()
+        _ = try await admin.run("CREATE USER IF NOT EXISTS 'certified'@'%' REQUIRE X509", rowLimit: 1)
+        await admin.close()
+        func cipher(_ ssl: [String: String]) async throws -> String? {
+            let connection = try await connect {
+                $0["user"] = "certified"
+                $0["password"] = nil
+                $0["database"] = nil
+                $0.values.merge(ssl) { $1 }
+            }
+            let cipher = try await value("show session status like 'Ssl_cipher'", on: connection)
+            await connection.close()
+            return cipher
+        }
+        let client = ["ssl-mode": "required", "ssl-cert": data + "/client-cert.pem", "ssl-key": data + "/client-key.pem"]
+        #expect(try await cipher(client)?.isEmpty == false)
+        await #expect(throws: DatabaseError.self) { try await cipher(["ssl-mode": "required"]) }
+        // With no mode chosen, or SSL off, the certificate is not sent.
+        for mode in ["", "disabled"] {
+            await #expect(throws: DatabaseError.self) { try await cipher(client.merging(["ssl-mode": mode]) { $1 }) }
+        }
+        await #expect(throws: DatabaseError.self) { try await cipher(client.merging(["ssl-cipher": "no-such-cipher"]) { $1 }) }
+        // One for TLS 1.2 is taken, and leaves TLS 1.3 its own.
+        let chosen = ["ssl-cipher": "ECDHE-RSA-AES128-GCM-SHA256"]
+        #expect(try await cipher(client.merging(chosen) { $1 })?.hasPrefix("TLS_") == true)
+    }
+
+    /// An authority in the URL does not turn on what ssl-mode turns off.
+    @Test func disabledStaysPlainWithAnAuthorityNamed() async throws {
+        let server = try #require(TestServer.shared)
+        let ca = server.directory + "/data/ca.pem"
+        let connection = try await connect {
+            $0["url"] = "mysql://127.0.0.1/?ssl-mode=DISABLED&ssl-ca=\(ca)"
+        }
+        #expect(try await value("show session status like 'Ssl_cipher'", on: connection) == "")
+        await connection.close()
+    }
+
     @Test func aURLAloneIsEnough() async throws {
         let server = try #require(TestServer.shared)
         let password = try #require(server.password.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
@@ -922,6 +963,17 @@ struct MySQLSettingsTests {
             MySQLDriver.withoutPassword("mysql://me:secret@db:3306/shop?ssl-mode=required&password=secret")
                 == "mysql://me@db:3306/shop?ssl-mode=required")
         #expect(MySQLDriver.withoutPassword("mysql://me@db/shop") == "mysql://me@db/shop")
+    }
+
+    @Test func theSSLFieldsWinOverTheURLWithAModeChosen() throws {
+        var settings = ConnectionSettings([
+            "url": "mysql://db/shop?ssl-mode=DISABLED&ssl-ca=/url.pem", "ssl-ca": "~/ca.pem",
+        ])
+        #expect(try Endpoint(settings).tls == .disabled)
+        #expect(try Endpoint(settings).certificateAuthority == "/url.pem")
+        settings["ssl-mode"] = "required"
+        #expect(try Endpoint(settings).tls == .required)
+        #expect(try Endpoint(settings).certificateAuthority == NSHomeDirectory() + "/ca.pem")
     }
 
     @Test func aURLGivesWhatTheFieldsLeaveOut() throws {

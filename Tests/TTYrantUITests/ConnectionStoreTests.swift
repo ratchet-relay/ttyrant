@@ -406,6 +406,115 @@ private struct FakeDriver: DatabaseDriver {
         #expect(connection.values == ["host": "h"])
         #expect(secrets == ["password": "new"])
     }
+
+    @Test func theSheetHasThePagesItsDriverHasFieldsFor() {
+        let (store, _) = store()
+        let model = ConnectionSheetModel(registry: store.registry, editing: nil, taken: [])
+        #expect(model.driverID == "fake" && model.pages == [.details])
+        model.driverID = "postgres"
+        #expect(model.pages == [.details, .ssh, .ssl])
+        #expect(model.fields(on: .ssl).map(\.id) == ["sslmode", "sslrootcert", "sslcert", "sslkey"])
+    }
+
+    /// Dimmed, not gone, until a mode uses them; each mode says what it does.
+    @Test func theSSLFieldsFollowTheMode() throws {
+        for (driver, mode, plain, encrypted) in [
+            ("postgres", "sslmode", ["", "disable"], ["require", "verify-ca", "verify-full"]),
+            ("mysql", "ssl-mode", ["", "disabled"], ["required", "verify_identity"]),
+        ] {
+            let model = ConnectionSheetModel(
+                registry: Drivers.registry, editing: SavedConnection(id: "p", name: "P", driver: driver), taken: [])
+            let fields = model.fields(on: .ssl)
+            let picker = try #require(fields.first)
+            guard case .choice(let choices) = picker.kind else { Issue.record("not a choice"); return }
+            #expect(picker.id == mode && choices.map(\.value) == plain + encrypted)
+            for choice in choices {
+                model.values[mode] = choice.value
+                #expect(model.note(picker) == choice.note && choice.note != nil)
+                #expect(model.fields(on: .ssl) == fields)
+                for field in fields.dropFirst() { #expect(model.applies(field) == encrypted.contains(choice.value)) }
+            }
+        }
+    }
+
+    /// What goes with one way to authenticate shows only for that one.
+    @Test func theSSHPageFollowsTheAuthentication() {
+        let (store, _) = store()
+        let model = ConnectionSheetModel(
+            registry: store.registry, editing: SavedConnection(id: "p", name: "P", driver: "postgres"), taken: [])
+        let always = ["ssh-host", "ssh-port", "ssh-user", "ssh-auth"]
+        #expect(model.fields(on: .ssh).map(\.id) == always)
+        model.values["ssh-auth"] = "key"
+        #expect(model.fields(on: .ssh).map(\.id) == always + ["ssh-key", "ssh-passphrase"])
+        model.values["ssh-auth"] = "password"
+        #expect(model.fields(on: .ssh).map(\.id) == always + ["ssh-password"])
+    }
+
+    @Test func aBlankConnectionIsNotSavedAndSaysWhy() {
+        for driver in Drivers.registry.drivers {
+            let model = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
+            model.driverID = driver.id
+            var saves = 0
+            model.onSave = { _, _ in saves += 1 }
+            #expect(!model.showsProblems)
+            model.name = "  "
+            model.save()
+            #expect(saves == 0 && model.showsProblems && model.fieldToFocus == ConnectionSheetModel.nameField)
+            model.name = "Prod"
+            model.save()
+            #expect(saves == 0 && model.fieldToFocus == "host")
+            model.runTest()
+            #expect(!model.isTesting)
+            model.values["host"] = "db"
+            model.save()
+            #expect(saves == 1)
+        }
+    }
+
+    /// The first problem is turned to, whatever page it is on; a page that is
+    /// off has none.
+    @Test func savingTurnsToThePageWithTheProblem() throws {
+        let model = ConnectionSheetModel(
+            registry: Drivers.registry,
+            editing: SavedConnection(id: "p", name: "P", driver: "postgres", values: ["host": "db"]), taken: [])
+        var saves = 0
+        model.onSave = { _, _ in saves += 1 }
+        model.values["sslrootcert"] = "/nonexistent/ca.crt"
+        model.save()
+        #expect(saves == 1)
+        model.values["sslmode"] = "require"
+        model.save()
+        #expect(saves == 1 && model.page == .ssl && model.fieldToFocus == "sslrootcert")
+        model.isOn(.ssh).wrappedValue = true
+        model.save()
+        #expect(saves == 1 && model.page == .ssh && model.fieldToFocus == "ssh-host")
+        model.values["port"] = "99999"
+        model.save()
+        #expect(saves == 1 && model.page == .details && model.fieldToFocus == "port")
+    }
+
+    /// A page turned off keeps what was typed, for when it is on again.
+    @Test func thePagesAreSavedWithTheirSecretsInTheKeychain() throws {
+        let (store, secrets) = store()
+        let model = ConnectionSheetModel(
+            registry: store.registry, editing: SavedConnection(id: "p", name: "P", driver: "postgres"), taken: [])
+        model.onSave = { store.save($0, secrets: $1) }
+        model.values["host"] = " db "
+        model.isOn(.ssh).wrappedValue = true
+        model.values["ssh-host"] = "jump"
+        model.values["ssh-auth"] = "password"
+        let password = try #require(model.fields(on: .ssh).last)
+        model.binding(password).wrappedValue = "pw"
+        model.values["sslrootcert"] = "~/ca.crt"
+        model.save()
+        #expect(store.saved.connection("p")?.values == [
+            "host": "db", "use-ssh": "true", "ssh-host": "jump", "ssh-auth": "password", "sslrootcert": "~/ca.crt",
+        ])
+        #expect(secrets.kept == ["p.ssh-password": "pw"])
+        #expect(store.settings(for: "p")?["ssh-password"] == "pw")
+        store.remove("p")
+        #expect(secrets.kept.isEmpty)
+    }
 }
 
 @MainActor @Suite struct CatalogFolderTests {
