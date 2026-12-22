@@ -370,6 +370,12 @@ final class TerminalRenderOwner: Sendable {
         }
     }
 
+    // TTYrant: for `ttyrantRowReader`, which reads off the main thread.
+    func ttyrantWithTerminal<T>(_ body: (Terminal) -> T) -> T? {
+        guard let terminal = currentSession()?.terminal else { return nil }
+        return terminal.terminalLock.withLock { body(terminal) }
+    }
+
     func visibleRowsText(_ rows: Range<Int>) -> [String] {
         guard let terminal = currentSession()?.terminal else { return [] }
         return terminal.terminalLock.withLock {

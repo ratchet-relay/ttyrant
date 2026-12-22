@@ -5,7 +5,7 @@ import TTYrantKit
 @testable import TTYrantUI
 
 /// The panels' clocks move the elapsed times and nothing else. Serialized,
-/// as the previews built are counted for the whole process.
+/// as the previews built are kept for the whole process.
 @MainActor
 @Suite(.serialized) struct AgentPanelsRedrawTests {
     private func send(_ json: String, to store: AgentStore) throws {
@@ -23,7 +23,7 @@ import TTYrantKit
     private func finishTurn(_ turn: Int, in store: AgentStore) throws {
         try send(#"{"hook_event_name":"UserPromptSubmit","prompt":"ask \#(turn)","session_id":"s"}"#, to: store)
         try send(
-            #"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"**Done** with `turn` \#(turn)"}"#,
+            #"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"**Redrawn** in `turn` \#(turn)"}"#,
             to: store)
     }
 
@@ -43,41 +43,45 @@ import TTYrantKit
         [AgentDetailView.hosted(model), AgentsPanelView.hosted(model)]
     }
 
+    /// How many of this suite's previews have been built: other suites show
+    /// agents in the same process.
+    private var built: Int { MarkdownPreview.built.count { $0.hasPrefix("**Redrawn**") } }
+
     /// Waits for previews to be built, for up to five seconds.
     private func previewsAreBuilt() async throws -> Bool {
-        for _ in 0..<250 where MarkdownPreview.built == 0 { try await Task.sleep(for: .milliseconds(20)) }
-        return MarkdownPreview.built > 0
+        for _ in 0..<250 where built == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        return built > 0
     }
 
     @Test func theClockBuildsNoPreviewAgain() async throws {
         let model = try model()
         for panel in panels(model) {
-            MarkdownPreview.built = 0
+            MarkdownPreview.built = []
             let window = show(panel)
             defer { window.close() }
             #expect(try await previewsAreBuilt())
             try await Task.sleep(for: .milliseconds(500))
-            let built = MarkdownPreview.built
+            let before = built
             try await Task.sleep(for: .milliseconds(2500))
-            #expect(MarkdownPreview.built == built)
+            #expect(built == before)
         }
     }
 
     @Test func aNewMessageAndANewFontBuildPreviews() async throws {
         let model = try model()
         for (index, panel) in panels(model).enumerated() {
-            MarkdownPreview.built = 0
+            MarkdownPreview.built = []
             let window = show(panel)
             defer { window.close() }
             #expect(try await previewsAreBuilt())
             try await Task.sleep(for: .milliseconds(500))
 
-            MarkdownPreview.built = 0
+            MarkdownPreview.built = []
             try finishTurn(10 + index, in: model.store)
             #expect(try await previewsAreBuilt())
             try await Task.sleep(for: .milliseconds(500))
 
-            MarkdownPreview.built = 0
+            MarkdownPreview.built = []
             model.font = .systemFont(ofSize: CGFloat(20 + index))
             #expect(try await previewsAreBuilt())
         }

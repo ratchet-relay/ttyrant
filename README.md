@@ -23,7 +23,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   by pull request number, URL or title, by name or branch, or by what was asked,
   said and changed. Return goes to it, or resumes a session that has ended. It
   also finds saved connections, and the databases, schemas, tables, views and
-  functions the Connections panel has read, and shows them there.
+  functions the Connections panel has read, and shows them there. Last come
+  matches in the output of every open terminal: Return selects one where it is.
 - **Tabs, splits and docks.** Its own tab bar, with drag to reorder and tear-off
   to a new window. Each tab is a tree of split panes. Docks on the left, right
   and bottom hold panels and stay put when you switch tabs.
@@ -31,7 +32,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries
   saved per database as plain `.sql` files, SQL highlighting, a result grid, and
-  export to CSV or JSON. MySQL tabs reach MariaDB servers too. A connection can
+  export to CSV or JSON. Create and change tables in a designer tab that shows
+  its SQL before it runs. MySQL tabs reach MariaDB servers too. A connection can
   go through an SSH tunnel, opened with your own `ssh` and its config.
 - **Plain-text config.** Settings, keybindings and themes live in
   `~/.config/ttyrant` and apply live when the files change, with no restart.
@@ -42,7 +44,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
 ## Install
 
 Download the disk image for your Mac's chip (Apple silicon or Intel) from
-[Releases](https://github.com/willfitch/ttyrant/releases) and drag TTYrant to
+[Releases](https://github.com/ratchet-relay/ttyrant/releases) and drag TTYrant to
 Applications. Requires macOS 14 or later.
 
 If a release says it is unsigned, macOS refuses to open it the first time. Go to

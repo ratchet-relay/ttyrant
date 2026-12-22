@@ -6,6 +6,13 @@ extension SearchResult {
     static func id(pane: String) -> String { "pane:" + pane }
 }
 
+/// Where in an agent's session its words were found.
+struct FoundTurn: Equatable {
+    var pane: String
+    var turn: Int
+    var query: SearchQuery
+}
+
 /// The agents running in panes.
 @MainActor
 final class AgentSearchSource: SearchSource {
@@ -16,9 +23,11 @@ final class AgentSearchSource: SearchSource {
         var dot: NSColor?
     }
     private let entries: [Entry]
-    private let reveal: @MainActor (String) -> Void
+    /// Takes the pane, and the turn that answers the query when the agent's
+    /// names do not.
+    private let reveal: @MainActor (String, FoundTurn?) -> Void
 
-    init(store: AgentStore, reveal: @escaping @MainActor (String) -> Void) {
+    init(store: AgentStore, reveal: @escaping @MainActor (String, FoundTurn?) -> Void) {
         self.reveal = reveal
         entries = store.roster.agents.map { agent in
             let git = store.git[agent.paneID]
@@ -35,20 +44,23 @@ final class AgentSearchSource: SearchSource {
 
     func results(for query: SearchQuery) -> [SearchResult] {
         entries.compactMap { entry in
-            if query.isEmpty { return result(entry, SessionRecord.Match(score: SearchScore(.name))) }
-            return entry.record.matchNames(query).map { result(entry, $0) }
+            if query.isEmpty { return result(entry, SessionRecord.Match(score: SearchScore(.name)), query) }
+            return entry.record.matchNames(query).map { result(entry, $0, query) }
         }
     }
 
     func slowResults(for query: SearchQuery) async -> [SearchResult] {
-        await matchTexts(entries, query, \.record).map(result)
+        await matchTexts(entries, query, \.record).map { result($0, $1, query) }
     }
 
-    private func result(_ entry: Entry, _ match: SessionRecord.Match) -> SearchResult {
-        SearchResult(
+    private func result(_ entry: Entry, _ match: SessionRecord.Match, _ query: SearchQuery) -> SearchResult {
+        let turn = match.turn.map { FoundTurn(pane: entry.pane, turn: $0, query: query) }
+        return SearchResult(
             id: SearchResult.id(pane: entry.pane), title: entry.record.title, detail: match.detail ?? entry.summary,
-            score: match.score, icon: .sparkle, kind: "Agent", dot: entry.dot, pane: entry.pane
-        ) { [reveal] in reveal(entry.pane) }
+            score: match.score, icon: .sparkle, kind: "Agent", dot: entry.dot,
+            // The turn is marked in the detail panel, where the words are, not the pane.
+            pane: turn == nil ? entry.pane : nil
+        ) { [reveal] in reveal(entry.pane, turn) }
     }
 }
 

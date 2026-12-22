@@ -181,7 +181,7 @@ struct SearchView: View {
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.ink(1, opacity: isHighlighted ? 0.1 : 0)))
         .contentShape(Rectangle())
         .onContinuousHover { if case .active = $0 { model.hover(result.id) } }
-        .onTapGesture { model.onOpen(result) }
+        .onTapGesture { model.open(result) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isHighlighted ? [.isButton, .isSelected] : .isButton)
     }

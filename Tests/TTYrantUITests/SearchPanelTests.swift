@@ -1,5 +1,7 @@
 import AppKit
+import SwiftTerm
 import Testing
+import TerminalEngine
 import TTYrantKit
 @testable import TTYrantUI
 
@@ -12,6 +14,7 @@ import TTYrantKit
         var gate: CheckedContinuation<Void, Never>?
         var waits = false
         var canceled = 0
+        var comesLast = false
 
         func results(for query: SearchQuery) -> [SearchResult] { quick }
         func slowResults(for query: SearchQuery) async -> [SearchResult] {
@@ -19,6 +22,13 @@ import TTYrantKit
             if Task.isCancelled { canceled += 1 }
             return slow
         }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
     }
 
     private func result(_ id: String, _ rank: SearchScore.Rank = .name, open: @escaping @MainActor () -> Void = {}) -> SearchResult {
@@ -49,6 +59,63 @@ import TTYrantKit
         try await wait { !model.isSearching }
         #expect(model.results.map(\.id) == ["a", "b", "late", "c", "later"])
         #expect(model.highlighted == "b")
+    }
+
+    /// What comes last waits, or the others' would have to go below it.
+    @Test func theLastSourceWaitsForTheOthers() async throws {
+        let last = Source(), other = Source()
+        last.comesLast = true
+        last.slow = [result("output", .output)]
+        other.slow = [result("text", .text)]
+        other.waits = true
+        let model = SearchModel(prompt: "", sources: [last, other])
+        model.query = "x"
+        try await wait { other.gate != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.results.isEmpty)
+        other.gate?.resume()
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.id) == ["text", "output"])
+        #expect(model.highlighted == "text")
+    }
+
+    @Test func outputListsAFewOfEachPaneAndTheRestWhenAsked() async throws {
+        let counter = Counter()
+        func terminal(_ pane: String, _ count: Int) -> SearchableTerminal {
+            SearchableTerminal(pane: pane, title: "me@mac:~/\(pane)", workspace: "Work") {
+                counter.add()
+                return (0..<count).reversed().map { TerminalLine(text: "\($0) error", row: $0) }
+            }
+        }
+        var revealed: (pane: String, line: TerminalLine, range: Range<Int>)?
+        let source = OutputSearchSource(terminals: [terminal("a", 10), terminal("b", 4), terminal("c", 600)]) {
+            revealed = ($0, $1, $2)
+        }
+        let model = SearchModel(prompt: "", sources: [source])
+        var opened: [String] = []
+        model.onOpen = { opened.append($0.id); $0.open() }
+        model.query = "error"
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.title) == [
+            "9 error", "8 error", "7 error", "Show all 10 matches", "3 error", "2 error", "1 error", "0 error",
+            "599 error", "598 error", "597 error", "Show the latest 500 matches",
+        ])
+        #expect(model.results[0].detail == "~/a · Work")
+        model.move(3)
+        model.openHighlighted()
+        // The panel stays, with the rest in the row's place.
+        #expect(opened.isEmpty)
+        #expect(model.results.prefix(11).map(\.title) == (0..<10).reversed().map { "\($0) error" } + ["3 error"])
+        #expect(model.highlighted == "output:a:6")
+        model.openHighlighted()
+        #expect(opened == ["output:a:6"])
+        #expect(revealed?.pane == "a" && revealed?.line.row == 6 && revealed?.range == 2..<7)
+
+        model.query = "599 err"
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.title) == ["599 error"])
+        // The panes were read once, for the first query.
+        #expect(counter.count == 3)
     }
 
     @Test func aNewQueryCancelsTheLast() async throws {
@@ -159,10 +226,15 @@ import TTYrantKit
         #expect(await source().slowResults(for: SearchQuery("166")).isEmpty)
         try await wait { store.roster["p"]?.turns.isEmpty == false }
         var revealed: String?
-        let agents = AgentSearchSource(store: store) { revealed = $0 }
-        #expect(await agents.slowResults(for: SearchQuery("popover")).count == 1)
+        var shown: FoundTurn?
+        let agents = AgentSearchSource(store: store) { (revealed, shown) = ($0, $1) }
+        let said = await agents.slowResults(for: SearchQuery("popover"))
+        #expect(said.count == 1)
+        // Found in what was asked: the turn is shown, not only the pane.
+        said.first?.open()
+        #expect(shown == FoundTurn(pane: "p", turn: 1, query: SearchQuery("popover")))
         agents.results(for: SearchQuery("166")).first?.open()
-        #expect(revealed == "p")
+        #expect(revealed == "p" && shown == nil)
     }
 
     /// Its finished turns removed and then a `/clear`: the session is still
@@ -191,7 +263,7 @@ import TTYrantKit
         try apply(["hook_event_name": "SessionStart", "source": "clear", "session_id": UUID().uuidString])
         store.saveNow(synchronously: true)
 
-        #expect(AgentSearchSource(store: store) { _ in }.results(for: SearchQuery("166")).isEmpty)
+        #expect(AgentSearchSource(store: store) { _, _ in }.results(for: SearchQuery("166")).isEmpty)
         let past = PastSessionSearchSource(store: store) { _ in }
         let found = await past.slowResults(for: SearchQuery("166"))
         #expect(found.map(\.id) == ["session:" + session])
@@ -260,5 +332,112 @@ import TTYrantKit
         // Clicks go through to the pane.
         #expect(mark.hitTest(NSPoint(x: 5, y: 5)) == nil)
         try await wait { marks() == 0 }
+    }
+
+    /// The whole way in a real window: output in a tab out of sight is
+    /// found, and its tab comes forward with the match selected.
+    @Test func outputInAnotherTabIsShownSelected() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let name = try #require(controller.activePaneName)
+        let pane = try #require(controller.terminalPane(named: name))
+        pane.engine.feed(Array("\r\nfirst xyzzy here\r\n".utf8)[...])
+        controller.newQueryTab()
+        #expect(controller.activePaneName != name)
+        let source = OutputSearchSource(terminals: controller.searchableTerminals()) { pane, line, range in
+            #expect(controller.reveal(range, of: line, in: pane))
+        }
+        let found = await source.slowResults(for: SearchQuery("xyzzy"))
+        #expect(found.map(\.title) == ["first xyzzy here"])
+        try #require(found.first).open()
+        #expect(controller.activePaneName == name)
+        #expect((pane.engine.view as? TerminalView)?.getSelection() == "xyzzy")
+    }
+
+    /// Far up the scrollback of a tab out of sight: it must still be on
+    /// screen and selected once the window has settled.
+    @Test func outputFarUpInAnotherTabStaysInView() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.newTab(directory: nil)
+        let name = try #require(controller.activePaneName)
+        let pane = try #require(controller.terminalPane(named: name))
+        try await Task.sleep(for: .seconds(1))
+        let text = (0..<1_000).map { $0 == 300 ? "the triage line\r\n" : "filler \($0)\r\n" }.joined()
+        pane.engine.feed(Array(text.utf8)[...])
+        controller.newQueryTab()
+        controller.window?.setContentSize(NSSize(width: 700, height: 500))
+        try await Task.sleep(for: .milliseconds(300))
+        let source = OutputSearchSource(terminals: controller.searchableTerminals()) { pane, line, range in
+            #expect(controller.reveal(range, of: line, in: pane))
+        }
+        let found = await source.slowResults(for: SearchQuery("triage"))
+        try #require(found.first).open()
+        let view = try #require(pane.engine.view as? TerminalView)
+        func shown() -> Bool { view.visibleRowsText(0..<200).contains { $0.contains("triage") } }
+        #expect(shown(), "at once")
+        #expect(view.getSelection() == "triage")
+        try await Task.sleep(for: .seconds(1))
+        #expect(shown(), "after a second")
+        #expect(view.getSelection() == "triage")
+    }
+
+    /// A long reply is unfolded and scrolled to its words, which are marked.
+    @Test func aFoundTurnIsUnfoldedAtItsWords() async throws {
+        let store = AgentStore(archive: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        func apply(_ fields: [String: Any]) throws {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        let session = UUID().uuidString
+        try apply(["hook_event_name": "SessionStart", "source": "startup", "session_id": session])
+        for (prompt, reply) in [
+            ("first", (0..<60).map { $0 == 40 ? "- item to **triage** in it" : "- filler \($0)" }.joined(separator: "\n")),
+            ("second", "nothing here"),
+        ] {
+            try apply(["hook_event_name": "UserPromptSubmit", "prompt": prompt, "session_id": session])
+            try apply(["hook_event_name": "Stop", "session_id": session, "last_assistant_message": reply])
+        }
+        let turns = try #require(store.roster["p"]?.turns)
+        #expect(turns.first?.message?.contains("triage") == true)
+        let model = AgentsPanelModel(store: store)
+        model.activePane = "p"
+        let view = AgentDetailView.hosted(model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        func yellow() throws -> Int {
+            view.layoutSubtreeIfNeeded()
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            if let path = ProcessInfo.processInfo.environment["FOUND_PNG"] {
+                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+            var count = 0
+            for x in stride(from: 0, to: image.pixelsWide, by: 2) {
+                for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                    if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                        color.redComponent > 0.9, color.greenComponent > 0.85, color.blueComponent < 0.4 { count += 1 }
+                }
+            }
+            return count
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try yellow() == 0)
+        model.show(FoundTurn(pane: "p", turn: try #require(turns.first).id, query: SearchQuery("triage")))
+        var seen = 0
+        for _ in 0..<30 where seen == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            seen = try yellow()
+        }
+        #expect(seen > 0)
+        model.activePane = "elsewhere"
+        #expect(model.found == nil)
     }
 }

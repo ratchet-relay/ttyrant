@@ -1227,7 +1227,10 @@ public final class Buffer {
                     lines.trimStart(count: amountToTrim)
                     yBase = max(yBase - amountToTrim, 0)
                     yDisp = max(yDisp - amountToTrim, 0)
-                    savedY = max(savedY - amountToTrim, 0)
+                    // TTYrant: savedY stays, being relative to the screen, which doesn't
+                    // move here; upstream takes the trimmed lines off it. And the lines
+                    // that go count as trimmed, so an absolute row stays the same line.
+                    linesTop += amountToTrim
                 }
                 lines.maxLength = newMaxLength
             }

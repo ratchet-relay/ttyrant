@@ -162,7 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Asked every time, running commands or not.
         let running = Running.sentence(controllers.flatMap(\.busyPanes)).map { $0 + " " } ?? ""
-        let detail = running + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
+        let designs = controllers.flatMap(\.unappliedDesigns)
+        let lost = designs.isEmpty ? "" : "Changes not applied to \(designs.formatted()) will be lost. "
+        let detail = running + lost + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
 
@@ -301,9 +303,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSearch() {
         if searchPanel.isOpen { return searchPanel.close() }
         let model = SearchModel(
-            prompt: "Search agents, sessions, tabs and databases",
+            prompt: "Search agents, sessions, tabs, databases and output",
             sources: [
-                AgentSearchSource(store: agents) { [weak self] in self?.reveal(pane: $0) },
+                AgentSearchSource(store: agents) { [weak self] pane, turn in
+                    guard let self else { return }
+                    for controller in controllers where controller.reveal(pane: pane) {
+                        if let turn { controller.show(turn) }
+                        return
+                    }
+                },
                 tabSource(first: activeController),
                 PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
                 // Last: a server can hold many things of one name.
@@ -311,6 +319,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     [weak self] path, parents in
                     guard let self else { return }
                     (activeController ?? openWindow()).reveal(connectionsRow: path, under: parents)
+                },
+                OutputSearchSource(terminals: windows(first: activeController).flatMap { $0.searchableTerminals() }) {
+                    [weak self] pane, line, range in
+                    guard let self else { return }
+                    for controller in controllers where controller.reveal(range, of: line, in: pane) { return }
                 },
             ])
         searchPanel.show(model, over: activeController?.window)
@@ -326,8 +339,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Every window's tabs, one window's before the others'.
     private func tabSource(first: TerminalWindowController?) -> TabSearchSource {
-        let windows = controllers.filter { $0 === first } + controllers.filter { $0 !== first }
-        return TabSearchSource(tabs: windows.flatMap { $0.searchableTabs() }) { [weak self] in self?.reveal(pane: $0) }
+        TabSearchSource(tabs: windows(first: first).flatMap { $0.searchableTabs() }) { [weak self] in self?.reveal(pane: $0) }
+    }
+
+    private func windows(first: TerminalWindowController?) -> [TerminalWindowController] {
+        controllers.filter { $0 === first } + controllers.filter { $0 !== first }
     }
 
     /// Shows which pane a result led to: the view may not have changed.
@@ -366,6 +382,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// window. False when none has it open.
     func reveal(query: SavedQuery) -> Bool {
         controllers.contains { $0.reveal(query: query) }
+    }
+
+    /// Brings the tab a table is designed in to the front, in whatever
+    /// window. False when none has it open.
+    func reveal(design place: TablePlace) -> Bool {
+        controllers.contains { $0.reveal(design: place) }
     }
 
     /// Pastes text into a pane, in whatever window, and brings it forward;
@@ -770,7 +792,9 @@ extension AppDelegate: NSMenuItemValidation {
         case ActionID.broadcastInput.rawValue:
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
         case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
-            return activeController?.activePane is QueryPane
+            let pane = activeController?.activePane
+            return pane is QueryPane
+                || (pane is TableDesignPane && item.representedObject as? String == ActionID.saveQuery.rawValue)
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:

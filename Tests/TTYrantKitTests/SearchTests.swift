@@ -27,6 +27,22 @@ import Testing
         #expect(SearchQuery("  ").isEmpty)
     }
 
+    @Test func aLineOfOutputHoldsEveryWord() {
+        let line = "  error: no such module 'Foo' (error 7)"
+        #expect(SearchQuery("ERROR").match(line: line) == 2..<7)
+        // The words as typed, when they are there; else the first of them.
+        #expect(SearchQuery("such module").match(line: line) == 12..<23)
+        #expect(SearchQuery("module error").match(line: line) == 17..<23)
+        #expect(SearchQuery("module bar").match(line: line) == nil)
+        #expect(SearchQuery("").match(line: line) == nil)
+        // Counted in characters, not in bytes.
+        #expect(SearchQuery("ok").match(line: "界é👩‍👧 ok") == 4..<6)
+        let long = String(repeating: "x", count: 100) + " needle " + String(repeating: "y", count: 300)
+        let shown = SearchQuery.excerpt(of: long, around: 101..<107)
+        #expect(shown.hasPrefix("…xxx") && shown.contains("needle") && shown.count == 201)
+        #expect(SearchQuery.excerpt(of: line, around: 2..<7) == line.trimmingCharacters(in: .whitespaces))
+    }
+
     @Test func aDatabaseObjectIsFoundByItsOwnName() throws {
         func score(_ text: String, _ name: String = "orders") -> SearchScore? {
             SearchQuery(text).score(object: name, in: ["shop", "app", "Staging"])
