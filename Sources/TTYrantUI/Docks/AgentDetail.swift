@@ -16,6 +16,7 @@ struct AgentDetailView: View {
     }
 
     private var font: Font { Font(model.font as CTFont) }
+    @State private var place = ScrollPlace()
 
     /// Where the agent works and its session, for its name's help.
     private static func about(_ agent: Agent) -> String {
@@ -80,12 +81,19 @@ struct AgentDetailView: View {
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
+                            .background {
+                                GeometryReader { geometry in
+                                    let top = geometry.frame(in: .named(ScrollPlace.space)).minY
+                                    Color.clear.onChange(of: top, initial: true) { place.top = top }
+                                }
+                            }
                     }
+                    .coordinateSpace(name: ScrollPlace.space)
                     .task(id: model.foundCount) {
                         guard model.found != nil else { return }
-                        // Once the turn has been laid out unfolded.
-                        try? await Task.sleep(for: .milliseconds(100))
-                        scroller.scrollTo(FoundWords.id, anchor: .center)
+                        await ScrollToFound.run(place: { place.top }) {
+                            scroller.scrollTo(FoundWords.id, anchor: .center)
+                        }
                     }
                 }
             } else {
@@ -96,6 +104,34 @@ struct AgentDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Where the detail is scrolled to. Not observed, so scrolling draws nothing again.
+@MainActor
+private final class ScrollPlace {
+    static let space = "agent detail"
+    /// The top of the contents, above the panel's own once scrolled.
+    var top: CGFloat = 0
+}
+
+/// Scrolls to the words a search found. A scroll is sometimes lost, for a
+/// reason not known, so it is tried again until the panel moves.
+@MainActor
+enum ScrollToFound {
+    /// Stops at the first move, the user's own included, so it never fights
+    /// theirs. Words already in the middle move nothing: then it gives up
+    /// after `tries`.
+    static func run(
+        tries: Int = 20, wait: Duration = .milliseconds(100), place: () -> CGFloat, scroll: () -> Void
+    ) async {
+        // Once the turn has been laid out unfolded.
+        guard (try? await Task.sleep(for: wait)) != nil else { return }
+        let start = place()
+        for _ in 0..<tries {
+            scroll()
+            guard (try? await Task.sleep(for: wait)) != nil, place() == start else { return }
+        }
     }
 }
 
