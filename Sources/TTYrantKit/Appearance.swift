@@ -111,6 +111,14 @@ public struct Appearance: Equatable, Sendable {
     public var databaseMaxRows = Appearance.defaultDatabaseMaxRows
     public static let defaultDatabaseMaxRows = 100_000
     public static let databaseMaxRowsRange = 1...10_000_000
+    /// Whether the query editor helps as a query is typed. Off, it does none
+    /// of it, whatever the two below say; they keep their values.
+    public var databaseCompletes = true
+    /// Whether what it suggests includes what is in the database: schemas,
+    /// tables, columns and the user's own functions.
+    public var databaseCompletesObjects = true
+    /// Whether it shows what a call takes while one is written.
+    public var databaseHintsParameters = true
 
     public var fontFamily: String?
     public var fontSize = Appearance.defaultFontSize
@@ -290,6 +298,9 @@ public struct Appearance: Equatable, Sendable {
                     problems.append("database.maxRows must be between 1 and 10000000.")
                 }
             }
+            if let completes = database["autocomplete"] as? Bool { databaseCompletes = completes }
+            if let objects = database["autocompleteObjects"] as? Bool { databaseCompletesObjects = objects }
+            if let hints = database["parameterHints"] as? Bool { databaseHintsParameters = hints }
         }
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
             copyOnSelect = copy
@@ -504,6 +515,9 @@ public struct Appearance: Equatable, Sendable {
         copy.databaseIdleMinutes = Self.defaultDatabaseIdleMinutes
         copy.databaseRowLimit = Self.defaultDatabaseRowLimit
         copy.databaseMaxRows = Self.defaultDatabaseMaxRows
+        copy.databaseCompletes = defaults.databaseCompletes
+        copy.databaseCompletesObjects = defaults.databaseCompletesObjects
+        copy.databaseHintsParameters = defaults.databaseHintsParameters
         return copy
     }
 
@@ -569,6 +583,11 @@ public struct Appearance: Equatable, Sendable {
         if databaseIdleMinutes != Self.defaultDatabaseIdleMinutes { database["idleMinutes"] = databaseIdleMinutes }
         if databaseRowLimit != Self.defaultDatabaseRowLimit { database["rowLimit"] = databaseRowLimit }
         if databaseMaxRows != Self.defaultDatabaseMaxRows { database["maxRows"] = databaseMaxRows }
+        if databaseCompletes != defaults.databaseCompletes { database["autocomplete"] = databaseCompletes }
+        if databaseCompletesObjects != defaults.databaseCompletesObjects {
+            database["autocompleteObjects"] = databaseCompletesObjects
+        }
+        if databaseHintsParameters != defaults.databaseHintsParameters { database["parameterHints"] = databaseHintsParameters }
         if !database.isEmpty { object["database"] = database }
         if copyOnSelect { object["selection"] = ["copy": true] }
         if scrollbackLines != Self.defaultScrollbackLines { object["scrollback"] = ["lines": scrollbackLines] }

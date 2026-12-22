@@ -21,6 +21,8 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var colors: SQLColors?
 
     var isOpen: Bool { completion != nil }
+    /// Where it is on the screen, while it is open.
+    var frame: NSRect? { isOpen ? panel?.frame : nil }
     var selected: SQLCompletion.Item? {
         guard let completion, completion.items.indices.contains(table.selectedRow) else { return nil }
         return completion.items[table.selectedRow]
@@ -133,7 +135,8 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 }
 
-private final class UnfocusedPanel: NSPanel {
+/// A panel that leaves the keyboard where it is.
+final class UnfocusedPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }

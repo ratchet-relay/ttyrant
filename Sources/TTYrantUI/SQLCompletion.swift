@@ -38,6 +38,22 @@ struct SQLCompletion: Equatable {
         var schema: String?
         var database: String?
         var isSystemSchema: (String) -> Bool = { _ in false }
+
+        /// The schemas, the one unqualified names land in first and the server's own last.
+        var schemas: [CatalogNode] {
+            guard hasSchemas else { return [] }
+            func rank(_ schema: CatalogNode) -> Int { isCurrent(schema) ? 0 : isSystemSchema(schema.name) ? 2 : 1 }
+            return catalog.enumerated()
+                .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+                .map(\.element)
+        }
+
+        /// Whether names in it need no schema before them. When it is not known
+        /// where they land, only if there is nowhere else.
+        func isCurrent(_ schema: CatalogNode) -> Bool {
+            if let current = self.schema { return schema.name == current }
+            return !isSystemSchema(schema.name) && catalog.filter { !isSystemSchema($0.name) }.count == 1
+        }
     }
 
     /// The most that is offered; more typing finds the rest.
@@ -128,7 +144,7 @@ struct SQLCompletion: Equatable {
 }
 
 /// One word, name or mark of some SQL. Comments are left out.
-private struct SQLWord {
+struct SQLWord {
     enum Kind {
         /// Its quotes taken off. `isOpen` when it has no closing one yet.
         case name(String, quoted: Bool, isOpen: Bool)
@@ -146,7 +162,7 @@ private struct SQLWord {
     func isMark(_ mark: Character) -> Bool { if case .mark(mark) = kind { true } else { false } }
 }
 
-private enum SQLWords {
+enum SQLWords {
     static func isWordStart(_ unit: UInt16) -> Bool {
         switch unit {
         case 65...90, 97...122, 95: true
@@ -416,22 +432,8 @@ private struct Finder {
 
     // MARK: Looking up
 
-    /// The schemas, the one unqualified names land in first and the server's own last.
-    private var schemas: [CatalogNode] {
-        guard names.hasSchemas else { return [] }
-        func rank(_ schema: CatalogNode) -> Int { isCurrent(schema) ? 0 : names.isSystemSchema(schema.name) ? 2 : 1 }
-        return names.catalog.enumerated()
-            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
-            .map(\.element)
-    }
-
-    /// Whether names in it need no schema before them. When it is not known
-    /// where they land, only if there is nowhere else.
-    private func isCurrent(_ schema: CatalogNode) -> Bool {
-        if let current = names.schema { return schema.name == current }
-        return !names.isSystemSchema(schema.name)
-            && names.catalog.filter { !names.isSystemSchema($0.name) }.count == 1
-    }
+    private var schemas: [CatalogNode] { names.schemas }
+    private func isCurrent(_ schema: CatalogNode) -> Bool { names.isCurrent(schema) }
 
     private func tables(in nodes: [CatalogNode]) -> [CatalogNode] {
         nodes.filter { node in CatalogObject.Kind(rawValue: node.kind).map { !$0.isRoutine } ?? false }
@@ -569,7 +571,8 @@ private struct Finder {
 
     private mutating func add(routine: CatalogNode, owner: String? = nil) {
         let signature = routine.signature ?? ""
-        let detail = ["(\(signature))", routine.detail].compactMap { $0 }.joined(separator: " → ")
+        let written = routine.parameters.map { $0.map(SQLParameterHint.text).joined(separator: ", ") } ?? signature
+        let detail = ["(\(written))", routine.detail].compactMap { $0 }.joined(separator: " → ")
         let count = found.count
         add(routine, detail: detail, owner: owner)
         if found.count > count { call(count, takesArguments: !signature.isEmpty) }

@@ -45,15 +45,18 @@ extension MySQLConnection {
             ORDER BY ROUTINE_NAME, ROUTINE_TYPE
             """
         ).map { routine in
-            let arguments = (byRoutine[[routine["ROUTINE_TYPE"], routine["SPECIFIC_NAME"]]] ?? []).map { parameter in
-                let mode = parameter["PARAMETER_MODE"].flatMap { $0 == "IN" ? nil : $0 }
-                return [mode, parameter["PARAMETER_NAME"], parameter["DTD_IDENTIFIER"]].compactMap { $0 }
-                    .joined(separator: " ")
+            // None can be left out: MySQL has no defaults for them.
+            let parameters = (byRoutine[[routine["ROUTINE_TYPE"], routine["SPECIFIC_NAME"]]] ?? []).map { parameter in
+                RoutineParameter(
+                    name: parameter["PARAMETER_NAME"], type: parameter["DTD_IDENTIFIER"] ?? "",
+                    mode: parameter["PARAMETER_MODE"].flatMap { $0 == "IN" ? nil : $0 })
             }
+            let arguments = parameters.map { [$0.mode, $0.name, $0.type].compactMap { $0 }.joined(separator: " ") }
             let isProcedure = routine["ROUTINE_TYPE"] == "PROCEDURE"
             return CatalogNode(
                 name: routine["ROUTINE_NAME"] ?? "", kind: isProcedure ? "procedure" : "function",
-                detail: isProcedure ? nil : routine["DTD_IDENTIFIER"], signature: arguments.joined(separator: ", "))
+                detail: isProcedure ? nil : routine["DTD_IDENTIFIER"], signature: arguments.joined(separator: ", "),
+                parameters: parameters)
         }
     }
 

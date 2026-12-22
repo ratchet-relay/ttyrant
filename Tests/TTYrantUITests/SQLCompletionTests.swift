@@ -208,6 +208,95 @@ private func texts(
     }
 }
 
+nonisolated(unsafe) private let routines: SQLCompletion.Names = {
+    func users(_ parameters: [RoutineParameter]) -> CatalogNode {
+        CatalogNode(name: "get_users", kind: "function", detail: "SETOF users", signature: "x", parameters: parameters)
+    }
+    let customer = RoutineParameter(name: "_customer", type: "uuid")
+    return .init(
+        catalog: [
+            CatalogNode(name: "public", kind: "schema", children: [
+                users([customer]),
+                users([
+                    customer, RoutineParameter(name: "_limit", type: "integer", defaultValue: "50"),
+                    RoutineParameter(name: "_offset", type: "integer", defaultValue: "0"),
+                ]),
+                CatalogNode(name: "tidy", kind: "procedure", signature: "x", parameters: [.init(name: "days", type: "integer")]),
+            ]),
+            CatalogNode(name: "identity", kind: "schema", children: [
+                CatalogNode(
+                    name: "join_all", kind: "function", detail: "text", signature: "x",
+                    parameters: [.init(name: nil, type: "text"), .init(name: "parts", type: "text[]", isVariadic: true)])
+            ]),
+        ], schema: "public")
+}()
+
+@Suite struct SQLParameterHintTests {
+    /// The hint at the `|`, as the current argument's name or type for each
+    /// overload that fits.
+    private func hint(_ marked: String, names: SQLCompletion.Names = routines, _ dialect: SQLDialect = .postgres) -> SQLParameterHint? {
+        let cursor = (marked as NSString).range(of: "|").location
+        return SQLParameterHint.at(cursor, in: marked.replacingOccurrences(of: "|", with: ""), dialect: dialect, names: names)
+    }
+    private func current(_ marked: String) -> [String] {
+        (hint(marked)?.overloads ?? []).filter(\.fits).map { overload in
+            guard let index = overload.current, let parameter = overload.routine.parameters?[index] else { return "-" }
+            return parameter.name ?? parameter.type
+        }
+    }
+
+    @Test func itFollowsTheArgumentBeingWritten() {
+        #expect(current("select get_users(|") == ["_customer", "_customer"])
+        #expect(current("select * from get_users('a,b', |") == ["_limit"])
+        #expect(current("select get_users(x, 1, |)") == ["_offset"])
+        #expect(current("select get_users('a|") == ["_customer", "_customer"])
+        #expect(current("select get_users(x, 1, 2, 3|") == [])
+        #expect(hint("select get_users(x, 1, 2, 3|")?.overloads.count == 2)
+        // The one that fits comes first.
+        #expect(hint("select get_users(x, |")?.overloads.map(\.fits) == [true, false])
+        #expect(hint("select 1, get_users(|")?.open == 19)
+    }
+
+    @Test func namedArgumentsGoByTheirNames() {
+        #expect(current("select get_users(x, _offset => |") == ["_offset"])
+        #expect(current("select get_users(_offset => 1, _customer := |") == ["_customer"])
+        #expect(current("select get_users(nothing => |") == [])
+    }
+
+    @Test func theInnermostKnownCallCounts() {
+        #expect(current("select get_users(identity.join_all(|") == ["text"])
+        #expect(current("select identity.join_all('a', 'b', 'c', |") == ["parts"])
+        #expect(current("select get_users(lower(a, b|") == ["_customer", "_customer"])
+        #expect(current("select get_users(array[1, 2, |") == ["_customer", "_customer"])
+        #expect(current("select get_users((select a, b|") == ["_customer", "_customer"])
+        #expect(current("select get_users(f(1, 2), |") == ["_limit"])
+        #expect(current("select join_all(|") == ["text"])
+        #expect(current("call tidy(|") == ["days"])
+    }
+
+    @Test func outsideOfACallThereIsNone() {
+        for sql in [
+            "select get_users|", "select get_users(x)|", "select get_users(; select |", "create function get_users(|",
+            "insert into get_users (|", "select (|", "select tidy(|", "select nobody.get_users(|", "select get_users( -- |",
+        ] {
+            #expect(hint(sql) == nil, "\(sql)")
+        }
+    }
+
+    @Test func aParameterThatMayBeLeftOutIsInBracketsWithItsDefault() {
+        func text(_ parameter: RoutineParameter) -> String { SQLParameterHint.text(parameter) }
+        #expect(text(.init(name: "a", type: "uuid")) == "a uuid")
+        #expect(text(.init(name: nil, type: "uuid")) == "uuid")
+        #expect(text(.init(name: "a", type: "integer", defaultValue: "50")) == "[a integer = 50]")
+        #expect(text(.init(name: "a", type: "integer", mode: "INOUT")) == "INOUT a integer")
+        #expect(text(.init(name: "a", type: "text[]", isVariadic: true)) == "a text[]…")
+        #expect(text(.init(name: "a", type: "text", defaultValue: String(repeating: "x", count: 30)))
+            == "[a text = \(String(repeating: "x", count: 23))…]")
+        let detail = complete("select get_us|", names: routines)?.items.last?.detail
+        #expect(detail == "(_customer uuid, [_limit integer = 50], [_offset integer = 0]) → SETOF users")
+    }
+}
+
 @MainActor
 @Suite struct QueryEditorCompletionTests {
     private let editor = QueryTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -298,6 +387,92 @@ private func texts(
         editor.setSelectedRange(NSRange(location: 9, length: 0))
         type(")")
         #expect(editor.string == "select (1))")
+    }
+
+    /// The text in bold: the argument being written.
+    private var bold: [String] {
+        let text = editor.parameterHint.text
+        var found: [String] = []
+        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
+            guard let font = font as? NSFont, NSFontManager.shared.traits(of: font).contains(.boldFontMask) else { return }
+            found.append((text.string as NSString).substring(with: range).replacingOccurrences(of: "\u{a0}", with: " "))
+        }
+        return found
+    }
+
+    @Test func theHintShowsInACallAndFollowsTheCursor() {
+        editor.names = { routines }
+        editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        type("select get_us")
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(editor.parameterHint.isOpen)
+        #expect(bold == ["_customer uuid", "_customer uuid"])
+        type("x, 1")
+        #expect(bold == ["[_limit integer = 50]"])
+        type(")")
+        #expect(editor.string == "select get_users(x, 1)")
+        #expect(!editor.parameterHint.isOpen)
+        editor.setSelectedRange(NSRange(location: 18, length: 0))
+        #expect(editor.parameterHint.isOpen)
+        window.makeFirstResponder(nil)
+        #expect(!editor.parameterHint.isOpen)
+    }
+
+    @Test func whatIsTurnedOffStaysAway() {
+        func start(_ change: (inout Appearance) -> Void) {
+            var appearance = Appearance()
+            change(&appearance)
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            editor.assistance = EditorAssistance(appearance)
+        }
+        start { $0.databaseCompletesObjects = false }
+        type("select * from ord")
+        #expect(!editor.completions.isOpen)
+        start { $0.databaseCompletesObjects = false }
+        type("select cou")
+        #expect(offered == ["count()"])
+
+        editor.names = { routines }
+        // Hints are another matter.
+        start { $0.databaseCompletesObjects = false }
+        type("select get_users(")
+        #expect(editor.parameterHint.isOpen)
+        start { $0.databaseHintsParameters = false }
+        type("select get_us")
+        #expect(editor.completions.isOpen)
+        type("ers(")
+        #expect(!editor.parameterHint.isOpen)
+
+        // All of it, though the other two are still on.
+        start { $0.databaseCompletes = false }
+        type("sel")
+        editor.complete(nil)
+        #expect(!editor.completions.isOpen)
+        type("ect get_users(")
+        #expect(!editor.parameterHint.isOpen)
+        #expect(!EditorAssistance({ var off = Appearance(); off.databaseCompletes = false; return off }()).usesNames)
+    }
+
+    @Test func escapeHidesTheHintUntilAnotherCall() {
+        editor.names = { routines }
+        var canceled = 0
+        editor.onCancel = { canceled += 1 }
+        type("select get_users(")
+        #expect(editor.parameterHint.isOpen)
+        press(#selector(NSResponder.cancelOperation(_:)))
+        #expect(!editor.parameterHint.isOpen)
+        #expect(canceled == 0)
+        type("1, 2")
+        #expect(!editor.parameterHint.isOpen)
+        press(#selector(NSResponder.cancelOperation(_:)))
+        #expect(canceled == 1)
+        type("), get_users(")
+        #expect(editor.parameterHint.isOpen)
+        // Return stays a new line.
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(editor.string.hasSuffix("get_users(\n"))
+        #expect(editor.parameterHint.isOpen)
     }
 
     @Test func acceptingIsUndoneByItself() {

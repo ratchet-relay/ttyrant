@@ -279,6 +279,8 @@ final class QueryPane: NSObject, Pane {
         maxRows = appearance.databaseMaxRows
         showsSystemSchemas = appearance.connectionsShowSystemSchemas
         for picker in pickers { picker.font = appearance.appFont }
+        let assistance = EditorAssistance(appearance)
+        if editor.assistance != assistance { editor.assistance = assistance }
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -478,7 +480,7 @@ final class QueryPane: NSObject, Pane {
         case .loading, .loaded: return
         case .failed, nil: break
         }
-        guard connection != nil, let key = connectedTo, readingNames?.key != key else { return }
+        guard editor.assistance.usesNames, connection != nil, let key = connectedTo, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, !ownNames.isStale { return }
         guard let settings = try? connectionSettings(driver, target).0 else { return }
         let target = namesTarget
@@ -1443,6 +1445,25 @@ final class RowView: NSView {
     }
 }
 
+/// How the query editor helps with what is typed, from the settings.
+struct EditorAssistance: Equatable {
+    var completes = true
+    /// Schemas, tables, columns and the user's functions among them.
+    var completesObjects = true
+    var hintsParameters = true
+
+    /// Whether anything needs the names in the database.
+    var usesNames: Bool { completesObjects || hintsParameters }
+}
+
+extension EditorAssistance {
+    init(_ appearance: Appearance) {
+        completes = appearance.databaseCompletes
+        completesObjects = completes && appearance.databaseCompletesObjects
+        hintsParameters = completes && appearance.databaseHintsParameters
+    }
+}
+
 /// The query editor: plain text, with Command-Return to run and
 /// Command-Period or Escape to cancel. It offers to finish what is typed.
 final class QueryTextView: NSTextView {
@@ -1462,6 +1483,12 @@ final class QueryTextView: NSTextView {
             highlight()
         }
     }
+    var assistance = EditorAssistance() {
+        didSet {
+            closeCompletions()
+            updateHint()
+        }
+    }
     /// The names to complete from, asked for each time.
     var names: (() -> SQLCompletion.Names)?
 
@@ -1470,6 +1497,10 @@ final class QueryTextView: NSTextView {
         popup.onAccept = { [weak self] in self?.acceptCompletion() }
         return popup
     }()
+    let parameterHint = ParameterHintPopup()
+    /// Where the call opens whose hint was dismissed: it stays away until the
+    /// cursor has left the call.
+    private var dismissedHint: Int?
     /// Between a change being allowed and made, when the cursor moves with it.
     private var isEditing = false
     /// Where the name starts whose completions were dismissed: they stay
@@ -1493,6 +1524,7 @@ final class QueryTextView: NSTextView {
         highlight()
         onEdit?()
         if completions.isOpen { updateCompletions() }
+        updateHint()
     }
 
     // MARK: Completing
@@ -1529,6 +1561,8 @@ final class QueryTextView: NSTextView {
     override func insertText(_ string: Any, replacementRange: NSRange) {
         if string as? String == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
         super.insertText(string, replacementRange: replacementRange)
+        // After the completions, which it keeps clear of.
+        defer { updateHint() }
         guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
             text.count == 1, let typed = text.first
         else { return }
@@ -1545,14 +1579,41 @@ final class QueryTextView: NSTextView {
         isAsked = true
         updateCompletions()
         if !completions.isOpen { NSSound.beep() }
+        updateHint()
+    }
+
+    /// Shows what the call at the cursor takes, or nothing outside of one.
+    private func updateHint() {
+        let cursor = selectedRange()
+        guard assistance.hintsParameters, let dialect, let colors, let window, window.firstResponder === self,
+            !hasMarkedText(), cursor.length == 0, let names = names?(),
+            let hint = SQLParameterHint.at(cursor.location, in: string, dialect: dialect, names: names)
+        else {
+            dismissedHint = nil
+            return parameterHint.close()
+        }
+        guard hint.open != dismissedHint else { return parameterHint.close() }
+        dismissedHint = nil
+        // By the parenthesis, or the cursor's own line when that has scrolled away.
+        func rect(_ location: Int) -> NSRect {
+            firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+        }
+        let visible = window.convertToScreen(convert(visibleRect, to: nil))
+        guard let anchor = [rect(hint.open), rect(cursor.location)].first(where: { $0.midY > visible.minY && $0.midY < visible.maxY })
+        else { return parameterHint.close() }
+        parameterHint.show(
+            hint, at: anchor, avoiding: completions.frame, of: window,
+            font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), background: backgroundColor, colors: colors)
     }
 
     /// Shows what fits at the cursor now, or nothing.
     private func updateCompletions() {
         let cursor = selectedRange()
-        guard let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(), cursor.length == 0,
-            let found = SQLCompletion.at(
-                cursor.location, in: string, dialect: dialect, names: names?() ?? .init(), isAsked: isAsked),
+        var names = names?() ?? .init()
+        if !assistance.completesObjects { names.catalog = [] }
+        guard assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
+            cursor.length == 0,
+            let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),
             found.range.location != dismissed
         else { return closeCompletions() }
         dismissed = nil
@@ -1588,6 +1649,13 @@ final class QueryTextView: NSTextView {
     }
 
     override func doCommand(by selector: Selector) {
+        // Command-Period stops the query, whatever is showing.
+        if selector == #selector(cancelOperation(_:)), !completions.isOpen, parameterHint.isOpen,
+            NSApp?.currentEvent?.modifierFlags.contains(.command) != true
+        {
+            dismissedHint = parameterHint.hint?.open
+            return parameterHint.close()
+        }
         guard completions.isOpen else { return super.doCommand(by: selector) }
         switch selector {
         case #selector(moveUp(_:)): completions.move(by: -1)
@@ -1610,25 +1678,28 @@ final class QueryTextView: NSTextView {
     ) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
         // The cursor went elsewhere.
-        if !isEditing { closeCompletions() }
+        guard !isEditing else { return }
+        closeCompletions()
+        if !stillSelectingFlag { updateHint() }
     }
 
     override func resignFirstResponder() -> Bool {
         closeCompletions()
+        parameterHint.close()
         return super.resignFirstResponder()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         closeCompletions()
+        parameterHint.close()
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
         center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
         guard let newWindow else { return }
-        for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification] {
-            center.addObserver(self, selector: #selector(viewMovedAway), name: name, object: newWindow)
-        }
+        center.addObserver(self, selector: #selector(windowLeft), name: NSWindow.didResignKeyNotification, object: newWindow)
+        center.addObserver(self, selector: #selector(viewMovedAway), name: NSWindow.didResizeNotification, object: newWindow)
         if let clip = enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             center.addObserver(self, selector: #selector(viewMovedAway), name: NSView.boundsDidChangeNotification, object: clip)
@@ -1638,7 +1709,15 @@ final class QueryTextView: NSTextView {
     /// The list would no longer be by its word. Typing scrolls too, and then
     /// shows it again where the word is.
     @objc private func viewMovedAway() {
-        if !isEditing { closeCompletions() }
+        guard !isEditing else { return }
+        closeCompletions()
+        // It follows its line instead.
+        if parameterHint.isOpen { updateHint() }
+    }
+
+    @objc private func windowLeft() {
+        closeCompletions()
+        parameterHint.close()
     }
 
     // MARK: Marking and coloring
@@ -1681,6 +1760,7 @@ final class QueryTextView: NSTextView {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
             closeCompletions()
+            parameterHint.close()
             onRun?()
             return true
         }

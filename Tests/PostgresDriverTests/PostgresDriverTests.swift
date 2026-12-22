@@ -397,6 +397,47 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func theCatalogSaysWhatACallTakes() async throws {
+        let connection = try await connect()
+        _ = try await connection.run(
+            """
+            create schema calls;
+            create type calls.mood as enum ('ok');
+            create function calls.users(customer uuid, "limit" integer default 50, note text default 'a, b',
+                feeling calls.mood default 'ok', since date default null, at timestamptz default now(),
+                mixed text default 'a'::text || 'b',
+                out total bigint, out name text)
+              language sql as 'select 1::bigint, null::text';
+            create function calls.many(text, variadic parts text[]) returns text language sql as 'select $1';
+            create function calls.listed(a int) returns table (b int) language sql as 'select 1';
+            create function calls.nothing() returns int language sql as 'select 1';
+            create procedure calls.tidy(days int, inout kept int, out gone int) language sql as 'select 1, 2';
+            """, rowLimit: 1)
+        let catalog = try await connection.catalog()
+        _ = try await connection.run("drop schema calls cascade", rowLimit: 1)
+        await connection.close()
+        let routines = try #require(catalog.first { $0.name == "calls" }).children
+        func parameters(_ name: String) -> [RoutineParameter]? { routines.first { $0.name == name }?.parameters }
+        // What comes back is not passed.
+        #expect(parameters("users") == [
+            .init(name: "customer", type: "uuid"),
+            .init(name: "limit", type: "integer", defaultValue: "50"),
+            .init(name: "note", type: "text", defaultValue: "'a, b'"),
+            .init(name: "feeling", type: "calls.mood", defaultValue: "'ok'"),
+            .init(name: "since", type: "date", defaultValue: "NULL"),
+            .init(name: "at", type: "timestamp with time zone", defaultValue: "now()"),
+            // Only a constant loses the cast the server writes after it.
+            .init(name: "mixed", type: "text", defaultValue: "('a'::text || 'b'::text)"),
+        ])
+        #expect(parameters("many") == [.init(name: nil, type: "text"), .init(name: "parts", type: "text[]", isVariadic: true)])
+        #expect(parameters("listed") == [.init(name: "a", type: "integer")])
+        #expect(parameters("nothing") == [])
+        #expect(parameters("tidy") == [
+            .init(name: "days", type: "integer"), .init(name: "kept", type: "integer", mode: "INOUT"),
+            .init(name: "gone", type: "integer", mode: "OUT"),
+        ])
+    }
+
     @Test func theServerHasEveryFunctionOffered() async throws {
         let connection = try await connect()
         let has = try await connection.run("select distinct proname from pg_proc where pronamespace = 'pg_catalog'::regnamespace", rowLimit: .max)
