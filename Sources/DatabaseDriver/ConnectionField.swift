@@ -105,7 +105,7 @@ public struct ConnectionField: Equatable, Sendable {
     }
 
     /// The SSH page, the same for every database reached over a network: a
-    /// driver adds these to its own. No driver reads them.
+    /// driver adds these to its own. `DatabaseDriver.open` reads them, not the driver.
     public static let sshTunnel: [ConnectionField] = [
         ConnectionField(id: "ssh-host", label: "Host", section: .ssh, isRequired: true),
         ConnectionField(id: "ssh-port", label: "Port", kind: .number, placeholder: "22", section: .ssh),
@@ -131,9 +131,20 @@ public struct ConnectionField: Equatable, Sendable {
 /// user's environment.
 public struct ConnectionSettings: Equatable, Sendable {
     public var values: [String: String]
+    /// The way to the server when it is through SSH: a driver connects to this
+    /// port on 127.0.0.1, still checks certificates against `host`, and keeps
+    /// the lease for as long as it is connected.
+    public var tunnel: SSHTunnelLease?
 
     public init(_ values: [String: String] = [:]) {
         self.values = values
+    }
+
+    /// Throws when a tunnel is asked for and there is none, for a driver to
+    /// call first: going straight to the server is not what the user chose.
+    public func requireTunnelIfOn() throws {
+        guard isOn(.ssh), tunnel == nil else { return }
+        throw DatabaseError(kind: .connection, message: "The SSH tunnel is not open.")
     }
 
     /// The value, or nil when it is missing or empty.

@@ -1,7 +1,7 @@
-import DatabaseDriver
 import Foundation
 import Testing
 
+@testable import DatabaseDriver
 @testable import MySQLDriver
 
 /// A MySQL server of the tests' own: a new data directory in the temporary
@@ -128,6 +128,37 @@ struct MySQLDriverTests {
         #expect(connection.database == "ttyrant_test")
         #expect(try await value("select current_user()", on: connection) == "tester@%")
         await connection.close()
+    }
+
+    /// It goes to the tunnel's end on this Mac, for a cancel too, and does
+    /// not pretend to check the certificate.
+    @Test func connectsAndCancelsThroughATunnel() async throws {
+        let server = try #require(TestServer.shared)
+        var settings = server.settings
+        settings["host"] = "localhost"
+        settings["port"] = nil
+        settings.setOn(.ssh, true)
+        settings["ssh-host"] = "jump"
+        let error = await #expect(throws: DatabaseError.self) { try await driver.connect(settings) }
+        #expect(error?.message == "The SSH tunnel is not open.")
+
+        settings.tunnel = SSHTunnelLease(
+            port: try #require(UInt16(server.port)), output: SSHOutput(),
+            plan: try SSHTunnelPlan(settings, defaultPort: driver.defaultPort)) {}
+        let connection = try await driver.connect(settings)
+        #expect(connection.summary.hasPrefix("tester@localhost:3306/ttyrant_test, MySQL 8."))
+        let slow = Task { try await connection.run("select sleep(30)", rowLimit: 1) }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let stopped = await #expect(throws: DatabaseError.self) { try await slow.value }
+        #expect(stopped?.kind == .canceled)
+        await connection.close()
+
+        for mode in ["verify_ca", "verify_identity"] {
+            settings["ssl-mode"] = mode
+            let refused = await #expect(throws: DatabaseError.self) { try await driver.connect(settings) }
+            #expect(refused?.message.contains("cannot be checked through an SSH tunnel") == true)
+        }
     }
 
     /// TLS whenever the server offers it, its certificate (self-signed, as
@@ -829,7 +860,7 @@ struct MySQLDriverTests {
 
     /// Every way to drop a column of a key of several.
     @Test func aColumnOfAKeyOfSeveralIsDropped() async throws {
-        let connection = try await freshDatabase("design_keys")
+        let connection = try await freshDatabase("design_dropped_key")
         let table = CatalogObject(kind: .table, name: "t")
         func remade() async throws -> TableDesign {
             _ = try await connection.run(

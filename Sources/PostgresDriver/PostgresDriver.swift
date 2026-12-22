@@ -51,6 +51,7 @@ public struct PostgresDriver: DatabaseDriver {
 
     public var dialect: SQLDialect { .postgres }
     public var urlSchemes: [String] { ["postgresql", "postgres"] }
+    public var defaultPort: Int? { 5432 }
     public var databaseField: String? { "dbname" }
     public var serverDatabase: String? { "postgres" }
 
@@ -193,6 +194,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// libpq allows one thread in a connection.
     private let queue = DispatchQueue(label: "ttyrant.postgres.connection", qos: .userInitiated)
     private var connection: OpaquePointer?
+    private let tunnel: SSHTunnelLease?
     private var typeNames = PostgresConnection.commonTypeNames
     /// The search paths `setSchema` made, each with the one it put the schema
     /// in front of. All of them: a rollback can bring back an earlier one.
@@ -215,11 +217,19 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     private static let chunk: Int32 = 500
 
     init(_ settings: ConnectionSettings) throws {
+        try settings.requireTunnelIfOn()
+        tunnel = settings.tunnel
         // Later entries win, so: our defaults, then the URL, then the fields.
         var pairs = [("connect_timeout", "10"), ("fallback_application_name", "TTYrant")]
         if let url = settings["url"] { pairs.append(("dbname", url)) }
         for key in ["host", "port", "dbname", "user", "password"] {
             if let value = settings[key] { pairs.append((key, value)) }
+        }
+        if let tunnel = settings.tunnel {
+            // Where to connect. The host stays what the certificate and
+            // `~/.pgpass` are checked against.
+            if settings["host"] == nil { pairs.append(("host", "localhost")) }
+            pairs += [("hostaddr", "127.0.0.1"), ("port", String(tunnel.port))]
         }
         // With no mode chosen, or SSL off, the certificates do not count.
         if let mode = settings["sslmode"] {
@@ -244,10 +254,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         connection = opened
         let server = Self.text(PQparameterStatus(opened, "server_version"))
         let host = Self.text(PQhost(opened))
+        let port = settings.tunnel == nil ? Self.text(PQport(opened)) : settings["port"] ?? "5432"
         database = Self.text(PQdb(opened))
         serverVersion = PQserverVersion(opened)
         summary =
-            "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(Self.text(PQport(opened)))"
+            "\(Self.text(PQuser(opened)))@\(host.hasPrefix("/") ? "local" : host):\(port)"
             + "/\(Self.text(PQdb(opened))), PostgreSQL \(server)"
     }
 

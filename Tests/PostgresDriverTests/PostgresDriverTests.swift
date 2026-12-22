@@ -1,4 +1,4 @@
-import DatabaseDriver
+@testable import DatabaseDriver
 import Foundation
 import PostgresDriver
 import Testing
@@ -94,6 +94,36 @@ struct PostgresDriverTests {
         let connection = try await connect()
         #expect(connection.summary.hasPrefix("tester@local:54329/postgres, PostgreSQL "))
         await connection.close()
+    }
+
+    /// It goes to the tunnel's end on this Mac, and still checks the
+    /// certificate for the name of the server beyond it.
+    @Test func connectsThroughATunnelAndChecksTheServersOwnName() async throws {
+        let server = try #require(TestServer.shared)
+        var settings = server.settings
+        settings["host"] = "localhost"
+        settings["port"] = "6000"
+        settings["sslmode"] = "verify-full"
+        settings["sslrootcert"] = server.directory + "/data/server.crt"
+        settings.setOn(.ssh, true)
+        settings["ssh-host"] = "jump"
+        // Never straight there when a tunnel was asked for.
+        let error = await #expect(throws: DatabaseError.self) { try await driver.connect(settings) }
+        #expect(error?.message == "The SSH tunnel is not open.")
+
+        settings.tunnel = SSHTunnelLease(
+            port: try #require(UInt16(server.port)), output: SSHOutput(),
+            plan: try SSHTunnelPlan(settings, defaultPort: driver.defaultPort)) {}
+        let connection = try await driver.connect(settings)
+        #expect(connection.summary.hasPrefix("tester@localhost:6000/postgres, PostgreSQL "))
+        await connection.close()
+
+        settings["host"] = "db.invalid"
+        let wrongName = await #expect(throws: DatabaseError.self) { try await driver.connect(settings) }
+        #expect(wrongName?.message.contains("does not match host name \"db.invalid\"") == true)
+        settings["sslmode"] = "require"
+        settings["sslrootcert"] = nil
+        await (try driver.connect(settings)).close()
     }
 
     @Test func aURLAloneIsEnough() async throws {

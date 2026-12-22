@@ -44,7 +44,7 @@ extension ConnectionField.Section: SidebarItem {
         case .details:
             "An optional field left empty means the driver's default, which may come from your environment. A password goes in the Keychain, never in the config file."
         case .ssh:
-            "TTYrant saves these settings but does not open tunnels yet: the connection, and Test, still go straight to the database. Passwords go in the Keychain."
+            "The tunnel is opened with this Mac's ssh, so ~/.ssh/config applies, also to a port or user left empty. The database's host is as the SSH server knows it. Passwords go in the Keychain."
         case .ssl:
             nil
         }

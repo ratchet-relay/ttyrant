@@ -1,4 +1,5 @@
 import AppKit
+import DatabaseDriver
 import TTYrantKit
 import UniformTypeIdentifiers
 
@@ -47,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceStore.start()
         applyDatabaseIdleTime()
         connections.start()
+        SSHTunnels.shared.setTrust { question in
+            await MainActor.run { Confirm.trustSSHServer(question) }
+        }
         Updater.shared.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false

@@ -53,6 +53,7 @@ public struct MySQLDriver: DatabaseDriver {
 
     public var dialect: SQLDialect { .mysql }
     public var urlSchemes: [String] { ["mysql", "mariadb"] }
+    public var defaultPort: Int? { 3306 }
     public var databaseField: String? { "database" }
     public var hasSchemas: Bool { false }
 
@@ -173,8 +174,12 @@ struct Endpoint: Sendable {
     /// The ciphers allowed, as OpenSSL lists them. TLS 1.3 has its own and
     /// does not heed this.
     var cipher: String?
+    /// The way there when it is through SSH.
+    var tunnel: SSHTunnelLease?
 
     init(_ settings: ConnectionSettings) throws {
+        try settings.requireTunnelIfOn()
+        tunnel = settings.tunnel
         var values: [String: String] = [:]
         if let url = settings["url"] { values = try Self.values(fromURL: url) }
         for key in ["host", "port", "database", "user", "password"] {
@@ -213,6 +218,13 @@ struct Endpoint: Sendable {
         clientCertificate = values["ssl-cert"]
         clientKey = values["ssl-key"]
         cipher = values["ssl-cipher"]
+        if tunnel != nil, tls == .verifyCA || tls == .verifyIdentity {
+            // The library checks the name it connects to, which is this Mac's.
+            throw DatabaseError(
+                kind: .connection,
+                message: "A MySQL server's certificate cannot be checked through an SSH tunnel yet.",
+                hint: "Choose Require on the SSL page to use SSL without the check.")
+        }
     }
 
     /// `mysql://user:password@host:port/database?ssl-mode=required&ssl-ca=/path`.
@@ -245,7 +257,7 @@ struct Endpoint: Sendable {
 
     /// Whether it reaches the local server through its socket: no host, or
     /// `localhost`, and no port; or a socket's path for a host.
-    var usesSocket: Bool { socket != nil || (!usesTCPToLocalhost && (host == nil || host == "localhost")) }
+    var usesSocket: Bool { tunnel == nil && (socket != nil || (!usesTCPToLocalhost && (host == nil || host == "localhost"))) }
 
     /// A port with no host, or `localhost`: TCP to this machine.
     var usesTCPToLocalhost: Bool { socket == nil && port != 0 && (host == nil || host == "localhost") }
@@ -290,7 +302,14 @@ struct Endpoint: Sendable {
         // The library takes no host, or `localhost`, to mean the socket and
         // then ignores the port. A port given means TCP.
         var host = host
-        if usesTCPToLocalhost {
+        var port = port
+        if let tunnel {
+            // 127.0.0.1, written so that the library does not know it: it
+            // checks no name for that one, and `~/.my.cnf` can ask it to
+            // check. That then fails, rather than seem to have been done.
+            host = "127.1"
+            port = UInt32(tunnel.port)
+        } else if usesTCPToLocalhost {
             var tcp = MYSQL_PROTOCOL_TCP.rawValue
             mysql_options(mysql, MYSQL_OPT_PROTOCOL, &tcp)
             host = "localhost"
@@ -361,8 +380,10 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         isMariaDB = server.localizedCaseInsensitiveContains("mariadb")
         let product = isMariaDB ? "MariaDB" : "MySQL"
         let version = server.split(separator: "-").first.map(String.init) ?? server
-        let port = endpoint.port == 0 ? mysql.pointee.port : endpoint.port
-        let place = endpoint.usesSocket ? "local" : "\(Self.text(mysql.pointee.host)):\(port)"
+        let isTunneled = endpoint.tunnel != nil
+        let port = endpoint.port != 0 ? endpoint.port : isTunneled ? 3306 : mysql.pointee.port
+        let host = isTunneled ? endpoint.host ?? "localhost" : Self.text(mysql.pointee.host)
+        let place = endpoint.usesSocket ? "local" : "\(host):\(port)"
         summary = "\(Self.text(mysql.pointee.user))@\(place)/\(endpoint.database ?? ""), \(product) \(version)"
     }
 

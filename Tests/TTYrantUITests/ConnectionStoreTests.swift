@@ -596,3 +596,18 @@ private struct FakeDriver: DatabaseDriver {
         }
     }
 }
+
+/// Everything that connects goes by the SSH page: with the page on and no SSH
+/// host, nothing goes straight to the database instead.
+@MainActor
+@Test func connectionsGoThroughTheTunnelAskedFor() async {
+    for driver in Drivers.registry.drivers {
+        let settings = ConnectionSettings(["host": "127.0.0.1", "port": "1", "use-ssh": "true"])
+        let tested = await #expect(throws: DatabaseError.self) { try await ConnectionStore.test(driver, settings) }
+        #expect(tested?.message == "SSH tunnel: Host is required.")
+        let browsed = await #expect(throws: DatabaseError.self) {
+            try await ConnectionStore.connectToBrowse(driver, settings)
+        }
+        #expect(browsed?.message == "SSH tunnel: Host is required.")
+    }
+}
