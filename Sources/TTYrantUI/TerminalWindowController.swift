@@ -194,6 +194,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
         connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
         connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1) }
+        connectionsModel.onOpenSavedQuery = { [weak self] in self?.openSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
@@ -347,15 +348,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Opens a query tab beside the selected one: blank, or on a saved
     /// connection (and one of its server's databases) with `text` in it, run
-    /// at once when `runs` says so.
+    /// at once when `runs` says so. That text is the app's, not the user's:
+    /// closing the tab asks nothing until it is edited.
     @discardableResult
     func newQueryTab(
         connection: String? = nil, database: String? = nil, text: String = "", runs: Bool = false
     ) -> QueryPane {
-        let id = PaneID()
         var settings = ["text": text]
         if let connection { settings["connection"] = connection }
         if let database { settings["database"] = database }
+        if !text.isEmpty { settings[QueryPane.uneditedKey] = "true" }
+        return openQueryTab(settings, runs: runs)
+    }
+
+    private func openQueryTab(_ settings: [String: String], runs: Bool = false) -> QueryPane {
+        let id = PaneID()
         let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
         panes[id] = pane
         wire(pane, id)
@@ -363,6 +370,57 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
         if runs { pane.run() }
         return pane
+    }
+
+    /// What saving a query asks; tests answer for the user.
+    var queryPrompts = QueryPrompts()
+
+    /// Opens a saved query in a tab on its connection and database, or brings
+    /// forward the tab that has it.
+    func openSavedQuery(_ query: SavedQuery) {
+        guard let store = app?.connections else { return }
+        if reveal(query: query) || app?.reveal(query: query) == true { return }
+        do {
+            let text = try store.queries.text(of: query)
+            var settings = ["connection": query.connection, "text": text, QueryPane.uneditedKey: "true"]
+            if !query.database.isEmpty { settings["database"] = query.database }
+            _ = openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
+        } catch {
+            queryPrompts.failed("“\(query.name)” could not be opened.", error.localizedDescription)
+            store.queries.reload()
+        }
+    }
+
+    /// Brings forward the tab a saved query is open in, if this window has it.
+    func reveal(query: SavedQuery) -> Bool {
+        guard let id = panes.first(where: { ($0.value as? QueryPane)?.file == query })?.key,
+            let tab = layout.tab(containing: id)
+        else { return false }
+        layout.select(tab.id)
+        layout.update(tab.id) { $0.activate(id) }
+        refresh()
+        window?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    func saveActiveQuery(asNew: Bool = false) {
+        guard let pane = activePane as? QueryPane else { return NSSound.beep() }
+        if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
+    }
+
+    /// Asks about each of these panes that holds a query with unsaved
+    /// changes, showing it as it asks. False when the user calls it off.
+    private func offerToSave(_ ids: [PaneID]) -> Bool {
+        for id in ids {
+            guard let pane = panes[id] as? QueryPane, pane.isEdited else { continue }
+            if let tab = layout.tab(containing: id), layout.selected?.id != tab.id || tab.activePane != id {
+                layout.select(tab.id)
+                layout.update(tab.id) { $0.activate(id) }
+                refresh()
+            }
+            guard pane.offerToSave(queryPrompts) else { return false }
+        }
+        return true
     }
 
     /// Opens a turn of an agent's in a review tab, beside the selected tab,
@@ -648,6 +706,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         {
             return
         }
+        guard offerToSave([tab.activePane]) else { return }
         remove(tab.activePane, remember: true)
     }
 
@@ -709,6 +768,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let detail = Running.sentence(busyDescriptions(in: tab.panes)) {
             guard Confirm.ask("Close this tab?", detail: detail, button: "Close") else { return }
         }
+        guard offerToSave(tab.panes) else { return }
         removeTab(id, remember: true)
     }
 
@@ -979,6 +1039,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let detail = Running.sentence(busyDescriptions(in: workspace.panes)) {
             guard Confirm.ask("Close \(workspace.title)?", detail: detail, button: "Close") else { return }
         }
+        // Asking may show a tab of a workspace out of view; the user goes back to theirs.
+        let shown = layout.selectedWorkspace
+        guard offerToSave(workspace.panes) else { return }
+        if shown != id { layout.selectWorkspace(shown) }
         layout.removeWorkspace(id)
         for tab in workspace.tabs {
             tab.panes.forEach { panes.removeValue(forKey: $0)?.terminate() }
@@ -1985,8 +2049,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func windowDidExitFullScreen(_ notification: Notification) { centerWindowButtons() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let detail = Running.sentence(busyPanes) else { return true }
-        return Confirm.ask("Close this window?", detail: detail, button: "Close")
+        if let detail = Running.sentence(busyPanes) {
+            guard Confirm.ask("Close this window?", detail: detail, button: "Close") else { return false }
+        }
+        return offerToSave(layout.panes)
     }
 
     func windowWillClose(_ notification: Notification) {

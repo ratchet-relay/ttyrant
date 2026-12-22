@@ -52,7 +52,26 @@ final class QueryPane: NSObject, Pane {
     /// The row cap the shown results ran with.
     private var shownCap = RowCap(count: Appearance.defaultDatabaseRowLimit, reason: .query)
 
-    private(set) var title = "Query"
+    /// The saved query it is, or nil for a tab never saved.
+    private(set) var file: SavedQuery?
+    /// The text there is nothing to save of: what the file has, or what the
+    /// app put in a new tab. Nil when the file is gone or the text is all the
+    /// user's.
+    private var unedited: String?
+    /// The state the title was last told with.
+    private var wasEdited = false
+
+    /// Closing the tab would lose text: it differs from its file's, or was
+    /// typed into a tab never saved.
+    var isEdited: Bool {
+        if file == nil, editor.string.allSatisfy(\.isWhitespace) { return false }
+        return editor.string != unedited
+    }
+
+    /// What the tab runs on, its title until it has a file.
+    private var source = "Query"
+    /// The file's name, with a dot before it while there are changes to save.
+    var title: String { file.map { (isEdited ? "• " : "") + $0.name } ?? source }
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
     var onClose: (() -> Void)?
@@ -94,9 +113,33 @@ final class QueryPane: NSObject, Pane {
     var busyWith: String? { running != nil ? "a query" : nil }
     var savedKind: String? { Self.kind }
 
+    /// Set in a tab's settings when its text needs no saving. One that says
+    /// nothing, as those written before queries had files, is taken to.
+    static let uneditedKey = "unedited"
+
+    /// How a tab's settings name its file.
+    static func settings(for file: SavedQuery) -> [String: String] {
+        ["fileConnection": file.connection, "fileDatabase": file.database, "fileName": file.name]
+    }
+
+    private static func file(in settings: [String: String]) -> SavedQuery? {
+        guard let connection = settings["fileConnection"], let database = settings["fileDatabase"],
+            let name = settings["fileName"], SavedQuery.problem(withName: name) == nil
+        else { return nil }
+        return SavedQuery(connection: connection, database: database, name: name)
+    }
+
     var savedSettings: [String: String]? {
+        var settings = connectionToSave
+        settings["text"] = editor.string
+        if let file { settings.merge(Self.settings(for: file)) { $1 } }
+        if unedited != nil, !isEdited { settings[Self.uneditedKey] = "true" }
+        return settings
+    }
+
+    private var connectionToSave: [String: String] {
         if let savedConnectionID {
-            var settings = ["driver": driverID, "connection": savedConnectionID, "text": editor.string]
+            var settings = ["driver": driverID, "connection": savedConnectionID]
             if let database { settings["database"] = database }
             return settings
         }
@@ -106,7 +149,7 @@ final class QueryPane: NSObject, Pane {
         // scrubbing knows where its URLs keep a password.
         let saving = lineDriver()
         let kept = saving?.savable(connection) ?? connection
-        var settings = ["driver": saving?.id ?? driverID, "text": editor.string]
+        var settings = ["driver": saving?.id ?? driverID]
         if let url = kept["url"] { settings["url"] = url }
         return settings
     }
@@ -129,11 +172,22 @@ final class QueryPane: NSObject, Pane {
             connectionField.stringValue = saved == nil ? "A saved connection that is gone" : name
             connectionField.isEditable = false
             connectionField.isSelectable = false
-            title = saved == nil ? "Query" : name
+            source = saved == nil ? "Query" : name
         } else {
             connectionField.stringValue = settings["url"] ?? ""
         }
         editor.string = settings["text"] ?? ""
+        file = Self.file(in: settings)
+        let isUnedited = settings[Self.uneditedKey] != nil
+        if let file {
+            unedited = try? connections?.queries.text(of: file)
+            // With nothing of its own to lose, it shows the file as it is now.
+            if isUnedited, let unedited { editor.string = unedited }
+        } else if isUnedited {
+            unedited = editor.string
+        }
+        wasEdited = isEdited
+        editor.onEdit = { [weak self] in self?.editedStateMayHaveChanged() }
         followConnectionLine()
         editor.dialect = driver?.dialect
         apply(appearance)
@@ -352,7 +406,7 @@ final class QueryPane: NSObject, Pane {
             // `user@host:port/database, PostgreSQL 18`: the part before the comma names the tab.
             // A tab on a saved connection keeps that connection's name.
             if savedConnectionID == nil {
-                title = opened.summary.split(separator: ",").first.map(String.init) ?? "Query"
+                source = opened.summary.split(separator: ",").first.map(String.init) ?? "Query"
                 onTitleChange?()
             }
             return opened
@@ -476,6 +530,80 @@ final class QueryPane: NSObject, Pane {
         }
         let elapsed = ContinuousClock.now - waiting.since
         say(elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))")
+    }
+
+    // MARK: Saving
+
+    private func editedStateMayHaveChanged() {
+        guard isEdited != wasEdited else { return }
+        wasEdited = isEdited
+        if file != nil { onTitleChange?() }
+    }
+
+    /// Saves to the tab's file, or asks for one when it has none. False when
+    /// it was not saved.
+    @discardableResult
+    func save(_ prompts: QueryPrompts) -> Bool {
+        guard let file, let queries = connections?.queries else { return saveAs(prompts) }
+        // Something else wrote the file since this tab read it.
+        if queries.exists(file), (try? queries.text(of: file)) != unedited || unedited == nil {
+            guard prompts.replace(
+                "“\(file.name)” has changed since this tab read it.",
+                "Saving replaces what is in the file with what is in this tab.")
+            else { return false }
+        }
+        return write(to: file, prompts)
+    }
+
+    /// Asks for a name and saves there; the tab is that query from then on.
+    @discardableResult
+    func saveAs(_ prompts: QueryPrompts) -> Bool {
+        guard let connections else { return false }
+        guard let chosen = prompts.saveAs(destination(connections), connections) else { return false }
+        if connections.queries.exists(chosen) {
+            guard prompts.replace(
+                "Replace “\(chosen.name)”?", "A query with that name is already saved there. Its text would be lost.")
+            else { return false }
+        }
+        return write(to: chosen, prompts)
+    }
+
+    /// Before the tab closes: asks what to do with unsaved changes. False
+    /// when it should stay open, a save called off or failed among them.
+    func offerToSave(_ prompts: QueryPrompts) -> Bool {
+        guard isEdited else { return true }
+        return switch prompts.closing(file?.name ?? title, file != nil) {
+        case .save: save(prompts)
+        case .saveAs: saveAs(prompts)
+        case .dontSave: true
+        case .cancel: false
+        }
+    }
+
+    /// Where Save As starts: beside the tab's file, else with the database it
+    /// runs on, as far as that is known.
+    private func destination(_ connections: ConnectionStore) -> QueryPrompts.Destination {
+        if let file { return .init(connection: file.connection, database: file.database, name: file.name) }
+        guard let id = savedConnectionID, connections.saved.connection(id) != nil else {
+            return .init(connection: nil, database: nil, name: "")
+        }
+        return .init(connection: id, database: database ?? connectedDatabase ?? connections.ownDatabase(of: id), name: "")
+    }
+
+    private func write(to query: SavedQuery, _ prompts: QueryPrompts) -> Bool {
+        let text = editor.string
+        do {
+            guard let queries = connections?.queries else { throw SavedQueryStore.NoFolder() }
+            try queries.save(text, as: query)
+        } catch {
+            prompts.failed("“\(query.name)” could not be saved.", error.localizedDescription)
+            return false
+        }
+        file = query
+        unedited = text
+        wasEdited = false
+        onTitleChange?()
+        return true
     }
 
     // MARK: Building
@@ -736,6 +864,7 @@ final class RowView: NSView {
 final class QueryTextView: NSTextView {
     var onRun: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onEdit: (() -> Void)?
     /// How the text is colored; nil leaves it plain.
     var dialect: SQLDialect? {
         didSet { highlight() }
@@ -747,6 +876,7 @@ final class QueryTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         highlight()
+        onEdit?()
     }
 
     /// Underlines where an error points, in red, until the text changes.

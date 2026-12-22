@@ -48,7 +48,11 @@ private struct OneTableDriver: DatabaseDriver {
     private let window: NSWindow
 
     init() async {
-        let store = ConnectionStore(registry: DriverRegistry([OneTableDriver()]), secrets: NoSecrets(), fileURL: nil)
+        // Not started: only the queries beside the file are written.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ConnectionStore(
+            registry: DriverRegistry([OneTableDriver()]), secrets: NoSecrets(),
+            fileURL: folder.appendingPathComponent("connections.json"))
         store.save(SavedConnection(id: "s", name: "S", driver: "one", values: ["db": "app"]))
         model = ConnectionsPanelModel(store: store)
         window = NSWindow(
@@ -152,6 +156,24 @@ private struct OneTableDriver: DatabaseDriver {
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         doubleClick(NSPoint(x: 100, y: Row.connection))
         await wait { model.store.state("s") != .disconnected }
+    }
+
+    /// The Queries folder follows the schemas.
+    @Test func aSavedQueryShowsAndOpensOnADoubleClick() async throws {
+        let queries = model.store.queries
+        defer { queries.files.map { try? FileManager.default.removeItem(at: $0.root.deletingLastPathComponent()) } }
+        var opened: [SavedQuery] = []
+        model.onOpenSavedQuery = { opened.append($0) }
+        let query = SavedQuery(connection: "s", database: "app", name: "late orders")
+        model.expanded = ["s/app"]
+        try queries.save("select 1", as: query)
+        try? await Task.sleep(for: .milliseconds(200))
+        doubleClick(NSPoint(x: 100, y: Row.folder))
+        await wait { model.expanded.contains("s/app//Queries") }
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 100, y: Row.table))
+        await wait { opened == [query] }
+        #expect(model.selected == "s/app//Queries/late orders")
     }
 
     /// Two quick clicks on an arrow fold and unfold; they open nothing.
