@@ -24,6 +24,39 @@ import TTYrantKit
         #expect(archives.first { $0.sessionID == "s0" }?.pullRequests == nil)
     }
 
+    /// A `/clear` keeps the earlier session's turns, and each save writes
+    /// its file again: with its own pull requests, not without them.
+    @Test func aClearedSessionKeepsItsPullRequestsInItsSavedTurns() throws {
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s0"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"zero","session_id":"s0"}"#))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/7"], paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"clear","session_id":"s0"}"#))
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s1"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","session_id":"s1"}"#))
+        let archives = AgentStore.archives(of: try #require(roster["p"]))
+        #expect(archives.first { $0.sessionID == "s0" }?.pullRequests == ["https://github.com/o/r/pull/7"])
+        #expect(archives.first { $0.sessionID == "s1" }?.pullRequests == nil)
+    }
+
+    /// Saved turns that load only after a `/clear` bring their session's
+    /// pull requests with them, for the next save to keep.
+    @Test func turnsRestoredAfterAClearKeepTheirPullRequests() throws {
+        var roster = AgentRoster()
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s0"}"#))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"zero","session_id":"s0"}"#))
+        let turns = try #require(roster["p"]).turns
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}"#))
+        roster.restore(
+            TurnArchive(sessionID: "s0", transcriptPath: nil, turns: turns, pullRequests: ["https://github.com/o/r/pull/7"]),
+            paneID: "p")
+        let agent = try #require(roster["p"])
+        #expect(agent.pullRequests == [])
+        #expect(AgentStore.archives(of: agent).first { $0.sessionID == "s0" }?.pullRequests == ["https://github.com/o/r/pull/7"])
+    }
+
     @Test func anAgentCallsForTheUserUnlessTheyAreLooking() {
         let store = AgentStore()
         var called: [String] = []
