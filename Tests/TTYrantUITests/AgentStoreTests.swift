@@ -341,6 +341,77 @@ import TTYrantKit
         #expect(!agent.sessionRoots.contains { $0.hasSuffix("-theirs") })
     }
 
+    /// A `gh` that has a pull request for each branch named in `folder`.
+    private func fakeGitHub(in folder: URL) throws -> GitHubCLI {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tool = folder.appendingPathComponent("gh")
+        let script = """
+            #!/bin/sh
+            [ "$1" = api ] && exit 0
+            branch="${3##*/}"
+            [ -f "\(folder.path)/$branch" ] || exit 1
+            echo "{\\"number\\":7,\\"state\\":\\"OPEN\\",\\"url\\":\\"https://github.com/o/$branch/pull/7\\",\\"title\\":\\"T\\"}"
+
+            """
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        return GitHubCLI(places: [folder.path])
+    }
+
+    /// Issue 188: looking into other sessions' worktrees does not list their
+    /// pull requests, be they open by then or opened later. Its own, from a
+    /// worktree it edits or pushes from, are listed.
+    @Test func onlyWorktreesTheSessionWorkedInBringTheirPullRequests() async throws {
+        let repo = try await repository("main")
+        let gh = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-gh")
+        func tree(_ name: String) -> URL { URL(fileURLWithPath: repo.path + "-" + name) }
+        let trees = ["open", "later", "edited", "pushed"]
+        defer { for folder in [repo, gh] + trees.map(tree) { try? FileManager.default.removeItem(at: folder) } }
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        for name in trees {
+            try #require(await git(["worktree", "add", "--quiet", "-b", name, tree(name).path], in: repo.path) != nil)
+        }
+        let store = AgentStore(cli: try fakeGitHub(in: gh))
+        func open(_ branch: String) throws { try Data().write(to: gh.appendingPathComponent(branch)) }
+        func run(_ command: String) {
+            for name in ["PreToolUse", "PostToolUse"] {
+                var bash = event(name, cwd: repo.path, tool: "Bash", detail: command)
+                bash.toolInput = command
+                store.apply(bash)
+            }
+        }
+        func listed() -> [String] {
+            (store.roster["pane-1"]?.pullRequests ?? []).map { $0.split(separator: "/")[3] }.map(String.init).sorted()
+        }
+        func path(_ name: String) -> String { "../" + tree(name).lastPathComponent }
+
+        for name in ["open", "edited", "pushed"] { try open(name) }
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        run("cd \(path("open")) && git status --short && git diff")
+        run("git -C \(path("later")) log --oneline")
+        run("git -C \(path("pushed")) push -u origin HEAD")
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: tree("edited").appendingPathComponent("a.txt").path))
+        // The trees it read are still looked at for changes, as before.
+        try await wait {
+            let turn = store.roster["pane-1"]?.turns.last
+            return turn?.touched.count == 5 && store.roster["pane-1"]?.sessionRoots.count == 3
+        }
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { listed().count >= 2 }
+
+        // Another session opens one from a worktree this one looked into.
+        try open("later")
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        store.apply(event("Stop", cwd: repo.path))
+        store.loadPulls(pane: "pane-1", now: true)
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(listed() == ["edited", "pushed"])
+    }
+
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
         let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
