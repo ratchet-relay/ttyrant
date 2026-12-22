@@ -60,13 +60,65 @@ public struct ShellIntegration: Sendable {
         let process = ProcessInfo.processInfo.processName.lowercased()
         guard !process.contains("xctest"), !process.contains("testing") else { return }
         let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.colon))
-        let data = Data("\(stamp) app \(line)\n".utf8)
-        if let handle = try? FileHandle(forWritingTo: restoreLog) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: restoreLog)
+        appendToRestoreLog("\(stamp) app \(line)\n")
+    }
+
+    /// Writes `text` at the end of the restore log, wherever that is by then:
+    /// other threads and the session hook write there too. The lock keeps it
+    /// out of a trim.
+    func appendToRestoreLog(_ text: String) {
+        let file = open(restoreLog.path, O_WRONLY | O_APPEND | O_CREAT | O_EXLOCK | O_CLOEXEC, 0o644)
+        guard file >= 0 else { return }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        try? handle.write(contentsOf: Data(text.utf8))
+        try? handle.close()
+    }
+
+    /// How much of the restore log a trim keeps, in bytes: some days of heavy use.
+    public static let restoreLogLimit = 1 << 20
+
+    /// Cuts a restore log longer than `limit` bytes to the newest whole lines
+    /// that fit in it. Gives whether it did.
+    ///
+    /// The file is rewritten in place, never replaced: a session hook may
+    /// have it open and would go on writing to the old one. The hooks take no
+    /// lock, so what they add meanwhile is picked up before the file is cut.
+    /// Only a hook's line written between that last look and the cut is lost.
+    ///
+    /// `beforeLastLook` is for tests: it runs once the kept lines are moved.
+    @discardableResult
+    public func trimRestoreLog(to limit: Int = restoreLogLimit, beforeLastLook: () -> Void = {}) -> Bool {
+        let file = open(restoreLog.path, O_RDWR | O_EXLOCK | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        defer { try? handle.close() }
+        do {
+            let size = try handle.seekToEnd()
+            guard size > UInt64(limit) else { return false }
+            // From one byte early, to see whether a line starts right at the limit.
+            var read = size - UInt64(limit) - 1
+            try handle.seek(toOffset: read)
+            guard let tail = try handle.readToEnd(), let lineEnd = tail.firstIndex(of: UInt8(ascii: "\n")) else { return false }
+            read += UInt64(tail.count)
+
+            var kept = Data(tail[(lineEnd + 1)...])
+            var written: UInt64 = 0
+            var looked = false
+            while true {
+                try handle.seek(toOffset: written)
+                try handle.write(contentsOf: kept)
+                written += UInt64(kept.count)
+                if !looked { beforeLastLook() }
+                looked = true
+                try handle.seek(toOffset: read)
+                guard let late = try handle.readToEnd(), !late.isEmpty else { break }
+                read += UInt64(late.count)
+                kept = late
+            }
+            try handle.truncate(atOffset: written)
+            return true
+        } catch {
+            return false
         }
     }
 
