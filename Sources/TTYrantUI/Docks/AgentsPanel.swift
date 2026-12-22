@@ -237,9 +237,7 @@ struct StateDot: View {
 
     var body: some View {
         if state == .working, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                dot.opacity(LampIcon.pulse(at: context.date))
-            }
+            PulsingMark(shape: .dot, color: NSColor(color ?? state.color)).frame(width: size, height: size)
         } else {
             dot
         }
@@ -582,17 +580,13 @@ struct ClaudeMark: View {
     static let color = Color(red: 0.85, green: 0.47, blue: 0.34)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isDancing)) { timeline in
-            let time = isDancing ? timeline.date.timeIntervalSinceReferenceDate : 0
-            // Two hops a second, a step with each, and a sway every two.
-            let beat = time * 2 * .pi * 2
-            let hop = abs(sin(beat / 2))
-            ClaudeFigure(feetIn: isDancing && Int(time * 2) % 2 == 1)
+        if isDancing {
+            DancingFigure(color: NSColor(Self.color))
+        } else {
+            ClaudeFigure()
                 .fill(Self.color)
-                .rotationEffect(.radians(isDancing ? sin(beat / 4) * 0.22 : 0), anchor: .bottom)
-                .scaleEffect(x: 1 + 0.08 * (1 - hop), y: 1 - 0.1 * (1 - hop), anchor: .bottom)
-                .offset(y: isDancing ? -2.5 * hop + 1 : 0)
-                .opacity(isDancing ? 1 : 0.6)
+                .scaleEffect(x: 1.08, y: 0.9, anchor: .bottom)
+                .opacity(0.6)
         }
     }
 }
