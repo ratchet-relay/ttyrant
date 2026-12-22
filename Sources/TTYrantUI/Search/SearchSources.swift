@@ -47,7 +47,7 @@ final class AgentSearchSource: SearchSource {
     private func result(_ entry: Entry, _ match: SessionRecord.Match) -> SearchResult {
         SearchResult(
             id: SearchResult.id(pane: entry.pane), title: entry.record.title, detail: match.detail ?? entry.summary,
-            score: match.score, icon: .sparkle, kind: "Agent", dot: entry.dot
+            score: match.score, icon: .sparkle, kind: "Agent", dot: entry.dot, pane: entry.pane
         ) { [reveal] in reveal(entry.pane) }
     }
 }
@@ -161,7 +161,7 @@ final class TabSearchSource: SearchSource {
             let detail = [place == title ? nil : place, tab.workspace].compactMap { $0 }.joined(separator: " · ")
             return SearchResult(
                 id: SearchResult.id(pane: tab.pane), title: title, detail: detail, score: score, icon: tab.kind.icon,
-                kind: "Tab", dot: tab.dot
+                kind: "Tab", dot: tab.dot, pane: tab.pane
             ) { [reveal] in reveal(tab.pane) }
         }
     }

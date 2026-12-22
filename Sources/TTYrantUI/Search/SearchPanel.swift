@@ -19,6 +19,8 @@ final class SearchPanel: NSObject, NSWindowDelegate {
     private var top: CGFloat = 0
 
     var isOpen: Bool { panel != nil }
+    /// Called once a result has been opened.
+    var onOpened: (SearchResult) -> Void = { _ in }
 
     /// Opens over `parent`, or in the middle of the screen without one.
     func show(_ model: SearchModel, over parent: NSWindow?) {
@@ -51,6 +53,7 @@ final class SearchPanel: NSObject, NSWindowDelegate {
         model.onOpen = { [weak self] result in
             self?.close()
             result.open()
+            self?.onOpened(result)
         }
         fit()
         parent?.addChildWindow(panel, ordered: .above)

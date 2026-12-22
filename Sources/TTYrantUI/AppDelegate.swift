@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
+        searchPanel.onOpened = { [weak self] in self?.markFound($0) }
         store.onChange = { [weak self] in self?.keybindingsChanged() }
         store.start()
         appearanceStore.onChange = { [weak self] in
@@ -319,6 +320,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return TabSearchSource(tabs: windows.flatMap { $0.searchableTabs() }) { [weak self] in self?.reveal(pane: $0) }
     }
 
+    /// Shows which pane a result led to: the view may not have changed.
+    private func markFound(_ result: SearchResult) {
+        guard let pane = result.pane else { return }
+        for controller in controllers where controller.markFound(pane: pane, title: result.title, detail: result.detail) { return }
+    }
+
     /// Resumes a past session in a new tab, in the folder it was started in:
     /// Claude finds a session only from there. One that a pane has taken up
     /// since the search began is shown instead.
@@ -337,8 +344,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     detail: place ?? "The folder it was started in is not known.")
                 return
             }
-            (activeController ?? makeWindow(topLeft: nil)).newTab(
-                directory: found, startupCommand: "claude --resume \(session.id)")
+            let controller = activeController ?? makeWindow(topLeft: nil)
+            controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+            if let pane = controller.activePaneName {
+                _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
+            }
         }
     }
 

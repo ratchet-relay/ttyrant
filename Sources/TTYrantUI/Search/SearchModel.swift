@@ -13,6 +13,8 @@ struct SearchResult: Identifiable {
     /// What it is, at the row's end, such as "Tab".
     var kind: String
     var dot: NSColor?
+    /// The pane it leads to, to mark on arrival; nil when `open` makes one.
+    var pane: String? = nil
     /// What Return and a click do, once the panel has closed.
     var open: @MainActor () -> Void
 }

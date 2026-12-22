@@ -1848,6 +1848,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
+    /// Marks a pane the search led to. False when it is not in this window.
+    func markFound(pane name: String, title: String, detail: String) -> Bool {
+        guard let pane = panes.first(where: { $0.key.rawValue.uuidString == name })?.value else { return false }
+        FoundMark.show(title: title, detail: detail, on: pane.view)
+        return true
+    }
+
     /// Every tab of the window for the search, the shown workspace's first.
     func searchableTabs() -> [SearchableTab] {
         let attention = app?.agents.roster.attention ?? [:]

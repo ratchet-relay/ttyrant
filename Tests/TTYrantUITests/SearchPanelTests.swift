@@ -243,4 +243,22 @@ import TTYrantKit
         app.perform(.search)
         #expect(children() == 0)
     }
+
+    @Test func theResultsPaneIsMarkedForAMoment() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newQueryTab()
+        let name = try #require(controller.activePaneName)
+        let view = try #require(controller.activePane?.view)
+        func marks() -> Int { view.subviews.count { $0 is FoundMark } }
+        #expect(!controller.markFound(pane: "elsewhere", title: "a", detail: ""))
+        #expect(controller.markFound(pane: name, title: "a", detail: "b"))
+        #expect(controller.markFound(pane: name, title: "c", detail: "d"))
+        #expect(marks() == 1)
+        let mark = try #require(view.subviews.first { $0 is FoundMark })
+        // Clicks go through to the pane.
+        #expect(mark.hitTest(NSPoint(x: 5, y: 5)) == nil)
+        try await wait { marks() == 0 }
+    }
 }
