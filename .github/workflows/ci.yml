@@ -3,13 +3,15 @@ name: CI
 # Every pull request builds the Swift package and runs its tests, and builds the app the way
 # Tools/install.sh does. The test job installs PostgreSQL and MySQL so the driver tests run
 # against servers of their own instead of skipping. Both jobs are required checks on main and
-# release/*. A new push to a pull request cancels its run still in progress. Manual runs work
-# on any branch.
+# release/*. A new push to a pull request cancels its run still in progress. The merge queue
+# waits for both too, on the pull request as it would land on main: without the merge_group
+# trigger they would never run there, and nothing could merge. Manual runs work on any branch.
 #
 # The runner image and the Xcode version are pinned, so a new image cannot change the toolchain
 # under a pull request: raise them here, in a pull request of their own.
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
