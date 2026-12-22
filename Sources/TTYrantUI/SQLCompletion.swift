@@ -113,6 +113,14 @@ struct SQLCompletion: Equatable {
         return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
     }
 
+    /// Whether a `)` typed after `text` closes what came before it: not when
+    /// it is part of a string or a comment, or closes one opened in there.
+    static func closesWhatIsAround(_ text: String, dialect: SQLDialect) -> Bool {
+        guard let words = SQLWords.words(in: Array((text + ")").utf16), dialect: dialect), words.last?.isMark(")") == true
+        else { return false }
+        return words.dropLast().reduce(0) { $0 + ($1.isMark("(") ? 1 : $1.isMark(")") ? -1 : 0) } == 0
+    }
+
     /// Whether accepting would write what is there already.
     func isWritten(_ item: Item) -> Bool {
         item.text.caseInsensitiveCompare(typed) == .orderedSame
@@ -148,7 +156,7 @@ private enum SQLWords {
 
     static func isWord(_ unit: UInt16) -> Bool { isWordStart(unit) || (48...57).contains(unit) || unit == 36 }
 
-    /// Nil when the text ends inside a string or a comment.
+    /// Nil when the text ends in a comment.
     static func words(in units: [UInt16], dialect: SQLDialect) -> [SQLWord]? {
         var tokens = SQLTokenizer.tokens(in: String(decoding: units, as: UTF16.self), dialect: dialect, opensBodies: true)[...]
         if let last = tokens.last, last.kind == .comment, NSMaxRange(last.range) >= units.count { return nil }

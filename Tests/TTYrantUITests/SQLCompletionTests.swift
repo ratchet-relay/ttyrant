@@ -252,6 +252,54 @@ private func texts(
         #expect(!editor.completions.isOpen)
     }
 
+    @Test func typingTheParenthesisThatWasFilledInStepsOverIt() {
+        func accept(_ text: String) {
+            type(text)
+            press(#selector(NSResponder.insertTab(_:)))
+        }
+        accept("select cou")
+        type(")")
+        #expect(editor.string == "select count()")
+        #expect(editor.selectedRange().location == 14)
+        // Only once: the next is the user's own.
+        type(")")
+        #expect(editor.string == "select count())")
+
+        // With something in it, one inside another, and text changed before it.
+        editor.selectAll(nil)
+        accept("select roun")
+        accept("coales")
+        type("a, 0)")
+        #expect(editor.string == "select round(coalesce(a, 0))")
+        editor.insertText("x, ", replacementRange: NSRange(location: 7, length: 0))
+        editor.setSelectedRange(NSRange(location: 30, length: 0))
+        type(")")
+        #expect(editor.string == "select x, round(coalesce(a, 0))")
+        #expect(editor.selectedRange().location == 31)
+    }
+
+    @Test func aParenthesisThatClosesSomethingElseIsTyped() {
+        type("select roun")
+        press(#selector(NSResponder.insertTab(_:)))
+        type("(1 + 2)")
+        #expect(editor.string == "select round((1 + 2))")
+        type(")")
+        #expect(editor.string == "select round((1 + 2))")
+
+        editor.selectAll(nil)
+        type("select conca")
+        press(#selector(NSResponder.insertTab(_:)))
+        type("':)'")
+        #expect(editor.string == "select concat(':)')")
+
+        // One the user wrote is not stepped over.
+        editor.selectAll(nil)
+        type("select (1)")
+        editor.setSelectedRange(NSRange(location: 9, length: 0))
+        type(")")
+        #expect(editor.string == "select (1))")
+    }
+
     @Test func acceptingIsUndoneByItself() {
         type("select * from ord")
         // A key press is an event of its own, and undo goes by events.

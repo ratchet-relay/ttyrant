@@ -1475,11 +1475,15 @@ final class QueryTextView: NSTextView {
     /// Where the name starts whose completions were dismissed: they stay
     /// away until another is typed.
     private var dismissed: Int?
+    /// The parentheses that accepting a function wrote. Typing the closing
+    /// one steps over it, as the user was not the one to write it.
+    private var filledIn: [(open: Int, close: Int)] = []
     /// The list was asked for, and shows with nothing typed.
     private var isAsked = false
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         isEditing = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if isEditing, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
         return isEditing
     }
 
@@ -1493,7 +1497,37 @@ final class QueryTextView: NSTextView {
 
     // MARK: Completing
 
+    /// Keeps them where they are in the text through a change to it, and
+    /// forgets those the change takes away.
+    private func moveFilledIn(_ range: NSRange, by change: Int) {
+        filledIn = filledIn.compactMap { pair in
+            func moved(_ at: Int) -> Int? {
+                NSMaxRange(range) <= at ? at + change : range.location > at ? at : nil
+            }
+            guard let open = moved(pair.open), let close = moved(pair.close) else { return nil }
+            return (open, close)
+        }
+    }
+
+    /// Moves past a closing parenthesis that was filled in, when that is the
+    /// one being typed.
+    private func stepOverFilledIn() -> Bool {
+        let cursor = selectedRange()
+        let text = string as NSString
+        guard let dialect, cursor.length == 0, !hasMarkedText(), cursor.location < text.length,
+            text.character(at: cursor.location) == 41,
+            let index = filledIn.firstIndex(where: { $0.close == cursor.location })
+        else { return false }
+        let start = filledIn[index].open + 1
+        let inside = text.substring(with: NSRange(location: start, length: cursor.location - start))
+        guard SQLCompletion.closesWhatIsAround(inside, dialect: dialect) else { return false }
+        filledIn.remove(at: index)
+        setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
+        return true
+    }
+
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        if string as? String == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
         super.insertText(string, replacementRange: replacementRange)
         guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
             text.count == 1, let typed = text.first
@@ -1545,7 +1579,11 @@ final class QueryTextView: NSTextView {
         // Undone by itself, leaving what was typed.
         breakUndoCoalescing()
         insertText(item.text, replacementRange: completion.range)
-        if item.caretFromEnd > 0 { setSelectedRange(NSRange(location: selectedRange().location - item.caretFromEnd, length: 0)) }
+        if item.caretFromEnd > 0 {
+            let close = selectedRange().location - item.caretFromEnd
+            filledIn.append((close - 1, close))
+            setSelectedRange(NSRange(location: close, length: 0))
+        }
         breakUndoCoalescing()
     }
 
