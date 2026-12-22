@@ -618,6 +618,21 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func aTemplateRunsAsItIs() async throws {
+        let connection = try await freshDatabase("templates")
+        _ = try await connection.run(#"create schema "My Shop""#, rowLimit: 1)
+        let kinds: [CatalogObject.Kind] = [.view, .materializedView, .function, .procedure]
+        for (index, kind) in kinds.enumerated() {
+            let sql = try #require(driver.template(creating: kind, named: "\"My Shop\".t\(index)"))
+            _ = try await connection.run(sql, rowLimit: 1)
+        }
+        let made = try await connection.catalog().first { $0.name == "My Shop" }?.children ?? []
+        #expect(made.map(\.name) == ["t0", "t1", "t2", "t3"])
+        #expect(made.map(\.kind) == kinds.map(\.rawValue))
+        #expect(driver.hasSchemas && driver.template(creating: .table, named: "t") == nil)
+        await connection.close()
+    }
+
     /// Since version 17 a partition has its parent's identity column, and
     /// may not bring one of its own when it is attached.
     @Test func aPartitionLeavesTheIdentityToItsParent() async throws {

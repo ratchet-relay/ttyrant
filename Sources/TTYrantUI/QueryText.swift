@@ -218,8 +218,12 @@ extension QueryText {
 
     /// What opening a table from the schema tree puts in a new query tab.
     static func preview(schema: String?, table: String, in dialect: SQLDialect) -> String {
-        let name = [schema, table].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
-        return "select * from \(name) limit 100;"
+        "select * from \(qualified(table, schema: schema, in: dialect)) limit 100;"
+    }
+
+    /// A name with its schema before it, each quoted where it has to be.
+    static func qualified(_ name: String, schema: String?, in dialect: SQLDialect) -> String {
+        [schema, name].compactMap { $0 }.map { identifier($0, in: dialect) }.joined(separator: ".")
     }
 }
 

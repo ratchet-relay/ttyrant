@@ -40,7 +40,7 @@ private struct OneTableDriver: DatabaseDriver {
     private static let size = NSSize(width: 300, height: 400)
     /// Points in the panel from its top left, one row under another.
     private enum Row {
-        static let connection = 53.0, database = 78.0, schema = 101.0, table = 124.0
+        static let connection = 53.0, database = 78.0, schema = 101.0, folder = 124.0, table = 147.0
     }
     private static func arrow(_ depth: Int, _ row: Double) -> NSPoint { NSPoint(x: 16 + 14 * Double(depth), y: row) }
 
@@ -61,7 +61,7 @@ private struct OneTableDriver: DatabaseDriver {
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.orderFrontRegardless()
         model.connect("s")
-        model.expanded = ["s/app", "s/app/shop"]
+        model.expanded = ["s/app", "s/app/shop", "s/app/shop/Tables"]
         store.loadCatalog("s", database: "app")
         for _ in 0..<400 {
             if case .loaded? = store.catalog("s", database: "app"), case .connected = store.state("s") { break }
@@ -109,11 +109,13 @@ private struct OneTableDriver: DatabaseDriver {
     /// An arrow does not wait out the double click its row listens for.
     @Test func anArrowActsAtOnce() async {
         let limit = Duration.milliseconds(200)
-        let table = await shortestToggle("s/app/shop/orders", at: Self.arrow(3, Row.table))
+        let table = await shortestToggle("s/app/shop/Tables/orders", at: Self.arrow(4, Row.table))
+        let folder = await shortestToggle("s/app/shop/Tables", at: Self.arrow(3, Row.folder))
         let schema = await shortestToggle("s/app/shop", at: Self.arrow(2, Row.schema))
         let database = await shortestToggle("s/app", at: Self.arrow(1, Row.database))
-        print("arrow delays: table \(table), schema \(schema), database \(database)")
+        print("arrow delays: table \(table), folder \(folder), schema \(schema), database \(database)")
         #expect(table < limit)
+        #expect(folder < limit)
         #expect(schema < limit)
         #expect(database < limit)
     }
@@ -122,7 +124,7 @@ private struct OneTableDriver: DatabaseDriver {
         var opened: [String] = []
         model.onOpenTable = { opened.append([$0, $1 ?? "", $2 ?? "", $3].joined(separator: "/")) }
         click(NSPoint(x: 100, y: Row.table))
-        await wait { model.selected == "s/app/shop/orders" }
+        await wait { model.selected == "s/app/shop/Tables/orders" }
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         #expect(opened.isEmpty)
         // On the name, and on the empty end of the row.
@@ -131,12 +133,15 @@ private struct OneTableDriver: DatabaseDriver {
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         doubleClick(NSPoint(x: 270, y: Row.table))
         await wait { opened.count == 2 }
-        #expect(!model.expanded.contains("s/app/shop/orders"))
+        #expect(!model.expanded.contains("s/app/shop/Tables/orders"))
 
         model.expanded = ["s/app"]
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         doubleClick(NSPoint(x: 100, y: Row.schema))
         await wait { model.expanded.contains("s/app/shop") }
+        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        doubleClick(NSPoint(x: 100, y: Row.folder))
+        await wait { model.expanded.contains("s/app/shop/Tables") }
         model.expanded = []
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         doubleClick(NSPoint(x: 100, y: Row.database))
@@ -153,10 +158,10 @@ private struct OneTableDriver: DatabaseDriver {
     @Test func aDoubleClickOnAnArrowOpensNothing() async {
         var opened = 0
         model.onOpenTable = { _, _, _, _ in opened += 1 }
-        doubleClick(Self.arrow(3, Row.table))
-        await wait { model.selected == "s/app/shop/orders" }
+        doubleClick(Self.arrow(4, Row.table))
+        await wait { model.selected == "s/app/shop/Tables/orders" }
         try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         #expect(opened == 0)
-        #expect(!model.expanded.contains("s/app/shop/orders"))
+        #expect(!model.expanded.contains("s/app/shop/Tables/orders"))
     }
 }

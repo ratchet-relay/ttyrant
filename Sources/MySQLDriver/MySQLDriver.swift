@@ -31,10 +31,36 @@ public struct MySQLDriver: DatabaseDriver {
     public var dialect: SQLDialect { .mysql }
     public var urlSchemes: [String] { ["mysql", "mariadb"] }
     public var databaseField: String? { "database" }
+    public var hasSchemas: Bool { false }
 
     /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
     /// table always counts from 1 again, so neither is offered.
     public var capabilities: DriverCapabilities { DriverCapabilities() }
+
+    public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
+        switch kind {
+        case .table, .foreignTable, .materializedView: nil
+        case .view: "CREATE VIEW \(name) AS\nSELECT 1 AS id;\n"
+        case .function:
+            """
+            CREATE FUNCTION \(name)(a INT, b INT)
+            RETURNS INT
+            DETERMINISTIC
+            BEGIN
+                RETURN a + b;
+            END;
+
+            """
+        case .procedure:
+            """
+            CREATE PROCEDURE \(name)(IN a INT)
+            BEGIN
+                SELECT a;
+            END;
+
+            """
+        }
+    }
 
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings

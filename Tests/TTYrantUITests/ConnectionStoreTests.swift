@@ -1,5 +1,6 @@
 import DatabaseDriver
 import Foundation
+import MySQLDriver
 import PostgresDriver
 import Testing
 import TTYrantKit
@@ -65,6 +66,7 @@ private final class FakeConnection: DatabaseConnection, @unchecked Sendable {
 private struct FakeDriver: DatabaseDriver {
     var delay: Duration = .zero
     var hasDatabases = false
+    var hasSchemas = true
     var ledger = Ledger()
     let id = "fake"
     let name = "Fake"
@@ -249,6 +251,7 @@ private struct FakeDriver: DatabaseDriver {
         model.reveal("s", database: "scratch", named: ["c", "sales"], current: "public")
         #expect(model.expanded.contains("s/scratch"))
         await until { model.expanded.contains("s/scratch/sales") }
+        #expect(model.expanded.contains("s/scratch/sales/Tables"))
         #expect(!model.expanded.contains("s/scratch/public") && !model.expanded.contains("s/scratch/c"))
         model.reveal("s", database: "app", named: ["c"], current: "public")
         await until { model.expanded.contains("s/app/public") }
@@ -261,6 +264,17 @@ private struct FakeDriver: DatabaseDriver {
         #expect(!model.expanded.contains("s/app/public"))
         model.reveal("gone", database: "x", named: ["y"], current: nil)
         #expect(!model.expanded.contains("gone/x"))
+    }
+
+    /// Without schemas a query run opens the database's own tables, whatever
+    /// it wrote before a dot.
+    @Test func aQueryRunOpensTheTablesOfADatabaseWithoutSchemas() async {
+        let (store, _) = store(FakeDriver(hasDatabases: true, hasSchemas: false))
+        store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
+        let model = ConnectionsPanelModel(store: store)
+        model.reveal("s", database: "app", named: ["sales"], current: nil)
+        await until { model.expanded.contains("s/app/Tables") }
+        #expect(model.expanded == ["s/app", "s/app/Tables"])
     }
 
     private func until(_ condition: () -> Bool) async {
@@ -394,17 +408,54 @@ private struct FakeDriver: DatabaseDriver {
     }
 }
 
-@MainActor @Suite struct ListedCatalogTests {
-    /// Read with the rest, but not shown among the tables.
-    @Test func functionsAndProceduresAreNotListedYet() {
-        let store = ConnectionStore(registry: DriverRegistry([]), secrets: MemorySecrets(), fileURL: nil)
-        let table = CatalogNode(name: "orders", kind: "table")
-        let routine = CatalogNode(name: "add", kind: "function", signature: "a integer")
-        let procedure = CatalogNode(name: "tidy", kind: "procedure", signature: "")
-        let schema = CatalogNode(name: "shop", kind: "schema", children: [table, routine, procedure])
-        #expect(
-            ConnectionsPanelModel(store: store).listed([schema, table, routine, procedure], on: "s")
-                == [CatalogNode(name: "shop", kind: "schema", children: [table]), table])
+@MainActor @Suite struct CatalogFolderTests {
+    private func model(_ driver: any DatabaseDriver) -> ConnectionsPanelModel {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: MemorySecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: driver.id, values: [:]))
+        return ConnectionsPanelModel(store: store)
+    }
+
+    /// Everything a driver lists is in one folder, and in one only.
+    @Test func everyKindHasOneFolder() {
+        let kinds: [CatalogObject.Kind] = [.table, .foreignTable, .view, .materializedView, .function, .procedure]
+        let nodes = kinds.map { CatalogNode(name: $0.rawValue, kind: $0.rawValue) }
+        #expect(CatalogFolder.tables.contents(of: nodes) == Array(nodes[0...1]))
+        #expect(CatalogFolder.views.contents(of: nodes) == Array(nodes[2...3]))
+        #expect(CatalogFolder.functions.contents(of: nodes) == Array(nodes[4...5]))
+    }
+
+    @Test func aFolderHasTheIconOfItsRows() {
+        #expect(CatalogFolder.allCases.map(\.style.icon) == [.table, .pictureInPicture, .function])
+    }
+
+    /// Rows are told apart by path, so no two in a folder may share one.
+    @Test func overloadsAreRowsOfTheirOwn() {
+        let nodes = [
+            CatalogNode(name: "add", kind: "function", signature: "a integer"),
+            CatalogNode(name: "add", kind: "function", signature: ""),
+            CatalogNode(name: "add", kind: "procedure", signature: ""),
+        ]
+        #expect(Set(nodes.map(\.rowName)).count == 3)
+        #expect(CatalogNode(name: "orders", kind: "table").rowName == "orders")
+    }
+
+    @Test func emptyFoldersShow() {
+        #expect(model(PostgresDriver()).folders([], schema: "public", on: "s") == [.tables, .views, .functions])
+        #expect(model(MySQLDriver()).folders([], schema: nil, on: "s") == [.tables, .views, .functions])
+        // The server's own functions are not read, so none are claimed.
+        #expect(model(PostgresDriver()).folders([], schema: "pg_catalog", on: "s") == [.tables, .views])
+    }
+
+    /// Tables wait for the table designer (issue 144).
+    @Test func createOffersWhatTheDriverHasAStatementFor() {
+        let postgres = model(PostgresDriver()), mysql = model(MySQLDriver())
+        #expect(postgres.creatable(in: .tables, schema: "public", on: "s").isEmpty)
+        #expect(postgres.creatable(in: .views, schema: "public", on: "s") == [.view, .materializedView])
+        #expect(postgres.creatable(in: .functions, schema: "public", on: "s") == [.function, .procedure])
+        #expect(postgres.creatable(in: .views, schema: "pg_catalog", on: "s").isEmpty)
+        #expect(mysql.creatable(in: .tables, schema: nil, on: "s").isEmpty)
+        #expect(mysql.creatable(in: .views, schema: nil, on: "s") == [.view])
+        #expect(mysql.creatable(in: .functions, schema: nil, on: "s") == [.function, .procedure])
     }
 }
 

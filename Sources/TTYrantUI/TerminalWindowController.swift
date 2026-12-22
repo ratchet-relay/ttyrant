@@ -1,4 +1,5 @@
 import AppKit
+import DatabaseDriver
 import TTYrantKit
 
 /// One window: a tab bar over the selected workspace's selected tab, the left
@@ -194,6 +195,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
         connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
+        connectionsModel.onCreate = { [weak self] in self?.openTemplate($0, database: $1, schema: $2, creating: $3) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
@@ -394,6 +396,19 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         newQueryTab(
             connection: connection, database: database,
             text: QueryText.preview(schema: schema, table: table, in: dialect), runs: true)
+    }
+
+    /// Create in one of the Connections panel's folders: a statement to fill
+    /// in, in a new query tab. It does not run by itself.
+    func openTemplate(_ connection: String, database: String?, schema: String?, creating kind: CatalogObject.Kind) {
+        guard let saved = app?.connections.saved.connection(connection),
+            let driver = app?.connections.driver(of: saved),
+            let text = driver.template(
+                creating: kind,
+                named: QueryText.qualified(
+                    "new_\(kind.rawValue.replacingOccurrences(of: " ", with: "_"))", schema: schema, in: driver.dialect))
+        else { return NSSound.beep() }
+        newQueryTab(connection: connection, database: database, text: text)
     }
 
     private func wire(_ pane: any Pane, _ id: PaneID) {
