@@ -46,7 +46,7 @@ final class ConnectionsPanelModel {
         return CatalogFolder.allCases.filter { $0 != .functions || !$0.contents(of: nodes).isEmpty }
     }
 
-    /// What Create offers in a folder: tables where the driver can design
+    /// What New offers in a folder: tables where the driver can design
     /// them, else what it has a statement for, and nothing in a system schema.
     func creatable(
         in folder: CatalogFolder, database: String? = nil, schema: String?, on id: String
@@ -118,6 +118,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the object whose DDL to show.
     @ObservationIgnored var onViewDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// The same, to copy it.
+    @ObservationIgnored var onCopyDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table or view, and what of it to export.
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
@@ -244,7 +246,7 @@ enum CatalogFolder: String, CaseIterable {
     case views = "Views"
     case functions = "Functions"
 
-    /// What goes in it, in the order Create offers them.
+    /// What goes in it, in the order New offers them.
     var kinds: [CatalogObject.Kind] {
         switch self {
         case .tables: [.table, .foreignTable]
@@ -457,9 +459,6 @@ private struct ConnectionRow: View {
 
     private var state: ConnectionStore.State { model.store.state(connection.id) }
     private var driver: (any DatabaseDriver)? { model.store.driver(of: connection) }
-    private var isConnected: Bool {
-        if case .connected = state { true } else { false }
-    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -495,25 +494,7 @@ private struct ConnectionRow: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .simultaneousGesture(TapGesture().onEnded { model.selected = connection.id })
-        .contextMenu {
-            if driver != nil {
-                Button("New Query Tab") { model.onOpenQuery(connection.id, nil, nil) }
-                Divider()
-                if state == .disconnected, !model.store.isLive(connection.id) {
-                    Button("Connect") { model.connect(connection.id) }
-                } else {
-                    Button("Refresh") { model.store.refresh(connection.id) }
-                        .disabled(!isConnected)
-                    Button("Disconnect") { model.onDisconnect(connection.id, nil) }
-                }
-                Divider()
-            }
-            CopyNameButton(name: connection.name)
-            Button("Edit…") { model.onEdit(connection.id) }
-            Button("Duplicate") { model.selected = model.store.duplicate(connection.id)?.id }
-            Divider()
-            Button("Remove…") { model.onRemove(connection.id) }
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(helpText)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(model.selected == connection.id ? [.isButton, .isSelected] : .isButton)
@@ -593,24 +574,7 @@ private struct DatabaseRow: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .simultaneousGesture(TapGesture().onEnded { model.selected = path })
-        .contextMenu {
-            if lamp == .off || lamp == .failed {
-                Button("Connect") { model.openDatabase(connection, database) }
-            } else {
-                Button("Refresh") { model.store.reread(connection, database: database) }
-                    .disabled(model.store.catalog(connection, database: database) == nil)
-                Button("Disconnect") { model.onDisconnect(connection, database) }
-            }
-            Divider()
-            Button("New Query Tab") { model.onOpenQuery(connection, database, nil) }
-            // With schemas, a table is created in one of those.
-            if !model.hasSchemas(connection),
-                model.creatable(in: .tables, database: database, schema: nil, on: connection).contains(.table)
-            {
-                Button("Create Table…") { model.onCreate(connection, database, nil, .table) }
-            }
-            CopyNameButton(name: database)
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .accessibilityAddTraits(model.selected == path ? .isSelected : [])
     }
 }
@@ -692,33 +656,6 @@ private struct RowTitle: View {
     }
 }
 
-private struct NewQueryButton: View {
-    let model: ConnectionsPanelModel
-    let row: ConnectionsRow
-
-    var body: some View {
-        Button("New Query Tab") { model.onOpenQuery(row.connection, row.database, row.schema) }
-    }
-}
-
-private struct CopyNameButton: View {
-    let name: String
-
-    var body: some View {
-        Button("Copy Name") { ConnectionsPanelModel.copy(name) }
-    }
-}
-
-/// Reads a database's catalog again and leaves the tree as it is meanwhile.
-private struct RefreshButton: View {
-    let model: ConnectionsPanelModel
-    let row: ConnectionsRow
-
-    var body: some View {
-        Button("Refresh") { model.store.reread(row.connection, database: row.database) }
-    }
-}
-
 private struct SchemaRow: View {
     let model: ConnectionsPanelModel
     let row: ConnectionsRow
@@ -740,29 +677,8 @@ private struct SchemaRow: View {
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth) {
             model.onOpenQuery(row.connection, row.database, row.schema)
         })
-        .contextMenu {
-            NewQueryButton(model: model, row: row)
-            CreateButtons(model: model, row: row, kinds: model.creatable(inSchema: node.name, on: row.connection))
-            RefreshButton(model: model, row: row)
-            CopyNameButton(name: node.name)
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help("\(node.kind) \(node.name)")
-    }
-}
-
-/// Create for each kind, set off from what follows.
-private struct CreateButtons: View {
-    let model: ConnectionsPanelModel
-    let row: ConnectionsRow
-    let kinds: [CatalogObject.Kind]
-
-    var body: some View {
-        ForEach(kinds, id: \.self) { kind in
-            Button("Create \(kind.rawValue.capitalized)…") {
-                model.onCreate(row.connection, row.database, row.schema, kind)
-            }
-        }
-        if !kinds.isEmpty { Divider() }
     }
 }
 
@@ -785,12 +701,7 @@ private struct FolderRow: View {
             .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
-        .contextMenu {
-            NewQueryButton(model: model, row: row)
-            CreateButtons(
-                model: model, row: row, kinds: model.creatable(in: folder, database: row.database, schema: row.schema, on: row.connection))
-            RefreshButton(model: model, row: row)
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(contents.isEmpty ? "No \(folder.rawValue.lowercased())" : folder.rawValue)
     }
 }
@@ -813,18 +724,7 @@ private struct QueriesFolder: View {
             .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
-        .contextMenu {
-            NewQueryButton(model: model, row: row)
-            if let files = model.store.queries.files {
-                Button("Show in Finder") {
-                    let folder = files.folder(
-                        connection: row.connection, database: row.database ?? ConnectionStore.onlyDatabase)
-                    NSWorkspace.shared.activateFileViewerSelecting([folder])
-                }
-                // The folder is made when the first query is saved.
-                .disabled(queries.isEmpty)
-            }
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(queries.isEmpty ? "No saved queries" : "Saved queries")
     }
 }
@@ -846,14 +746,7 @@ private struct SavedQueryRow: View {
             .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
-        .contextMenu {
-            Button("Open") { model.onOpenSavedQuery(query) }
-            NewQueryButton(model: model, row: row)
-            if let files = model.store.queries.files {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.url(query)]) }
-            }
-            CopyNameButton(name: query.name)
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help("Saved query \(query.name)")
     }
 }
@@ -863,15 +756,6 @@ private struct CatalogRow: View {
     let model: ConnectionsPanelModel
     let row: ConnectionsRow
     let node: CatalogNode
-
-    /// Tables and views open in a query tab; a function or a column does not.
-    private var opensAsTable: Bool { object.map { !$0.kind.isRoutine } ?? false }
-    /// What it is in the database; nil for a column.
-    private var object: CatalogObject? { CatalogObject(node, schema: row.schema) }
-    /// The table it is; nil for a view, a function or a column.
-    private var table: CatalogObject? {
-        object.flatMap { CatalogFolder.tables.kinds.contains($0.kind) ? $0 : nil }
-    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -894,40 +778,7 @@ private struct CatalogRow: View {
             .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
-        .contextMenu {
-            if opensAsTable {
-                Button(table == nil ? "Open in Query Tab" : "Open Table") { model.activate(row) }
-            }
-            if let table, model.canDesign(table, database: row.database, on: row.connection) {
-                Button("Design Table…") { model.onDesignTable(row.connection, row.database, table) }
-            }
-            NewQueryButton(model: model, row: row)
-            if let object {
-                Button("View DDL") { model.onViewDDL(row.connection, row.database, object) }
-            }
-            CopyNameButton(name: node.name)
-            if let name = model.qualifiedName(of: row) {
-                Button("Copy Qualified Name") { ConnectionsPanelModel.copy(name) }
-            }
-            if let object, !object.kind.isRoutine {
-                Divider()
-                if table != nil {
-                    Menu("Export Table") {
-                        ForEach(TableExport.choices(for: object.kind), id: \.self) { export in
-                            Button("\(export.rawValue)…") { model.onExport(row.connection, row.database, object, export) }
-                        }
-                    }
-                } else {
-                    Button("Export View…") { model.onExport(row.connection, row.database, object, .data) }
-                }
-            }
-            if let table, model.canChangeTables(database: row.database, schema: row.schema, on: row.connection) {
-                Divider()
-                ForEach(TableChange.allCases, id: \.self) { change in
-                    Button("\(change.rawValue)…") { model.onChangeTable(row.connection, row.database, table, change) }
-                }
-            }
-        }
+        .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(node.detail.map { "\(node.title): \($0)" } ?? "\(node.kind) \(node.title)")
     }
 }

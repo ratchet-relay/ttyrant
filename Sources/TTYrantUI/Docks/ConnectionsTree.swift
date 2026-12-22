@@ -215,7 +215,7 @@ extension ConnectionsPanelModel {
         }
     }
 
-    /// Every kind Create offers in a schema.
+    /// Every kind that can be made in a schema.
     func creatable(inSchema schema: String, on id: String) -> [CatalogObject.Kind] {
         CatalogFolder.allCases.flatMap { creatable(in: $0, schema: schema, on: id) }
     }
@@ -351,6 +351,18 @@ final class ConnectionsPanelHostingView: PanelHostingView<ConnectionsPanelView> 
             key = .text(text)
         }
         return model.press(key)
+    }
+
+    /// The shortcuts of the selected row's menu. Another command may have the
+    /// same key, and the menu bar would take it first.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, let chord = KeyChord(event: event), chord.modifiers == .command,
+            let shortcut = chord.key.first.flatMap(ConnectionsMenuItem.Shortcut.init), chord.key.count == 1,
+            model.press(shortcut)
+        {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     /// Edit > Copy, whatever its shortcut is.
