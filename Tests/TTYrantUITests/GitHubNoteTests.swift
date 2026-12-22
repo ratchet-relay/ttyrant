@@ -70,6 +70,29 @@ import TTYrantKit
         try await wait { store.pulls[url] != nil }
     }
 
+    /// After a `/clear`, GitHub is still asked how the earlier session's
+    /// pull request stands, and it does not become the new session's.
+    @Test func aPullRequestFromBeforeAClearIsKeptCurrent() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func answer(_ state: String) throws {
+            try install(#"[ "$1" = api ] || echo '{"number":7,"state":"\#(state)","url":"\#(url)","title":"T"}'"#)
+        }
+        try answer("OPEN")
+        let store = AgentStore(cli: GitHubCLI(places: [folder.path]))
+        try start(store)
+        try openPullRequest(store)
+        try await wait { store.pulls[url] != nil }
+        let open = store.pulls[url]
+
+        try answer("MERGED")
+        try apply(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s2"}"#, to: store)
+        try await wait { store.pulls[url] != open }
+        let agent = try #require(store.roster["p"])
+        #expect(store.pulls[url] != nil)
+        #expect(agent.pullRequests == [])
+        #expect(agent.earlierPullRequests == [url])
+    }
+
     @Test func aDismissedNoteStaysAwayUntilTheTroubleIsAnother() async throws {
         let suite = "ttyrant-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
