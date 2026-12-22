@@ -481,7 +481,7 @@ final class QueryPane: NSObject, Pane {
     private static func open(
         _ driver: any DatabaseDriver, _ settings: ConnectionSettings, schema: String?
     ) async throws -> any DatabaseConnection {
-        let opened = try await driver.connect(settings)
+        let opened = try await driver.open(settings)
         guard let schema, driver.hasSchemas else { return opened }
         do {
             try await opened.setSchema(schema)
@@ -784,7 +784,7 @@ final class QueryPane: NSObject, Pane {
         let settings = Result { try connectionSettings(driver, target).0 }
         Task { [weak self] in
             do {
-                let opened = try await driver.connect(settings.get())
+                let opened = try await driver.open(settings.get())
                 do {
                     let current = await opened.currentSchema()
                     let names = try await opened.schemas()

@@ -294,7 +294,7 @@ final class ConnectionStore {
         }
         Task { [weak self] in
             do {
-                let opened = try await driver.connect(settings)
+                let opened = try await driver.open(settings)
                 let catalog = try await Self.readCatalog(opened)
                 guard let self, wanted() else { return }
                 self.catalogs[id, default: [:]][key] = .loaded(catalog)
@@ -449,7 +449,7 @@ final class ConnectionStore {
         guard let connection = saved.connection(id), let driver = driver(of: connection), var settings = settings(for: id)
         else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
         if let field = driver.databaseField, let database { settings[field] = database }
-        return try await driver.connect(settings)
+        return try await driver.open(settings)
     }
 
     /// Forgets a database's catalog, and has the tabs on it let go of it.
@@ -515,15 +515,17 @@ final class ConnectionStore {
     static func connectToBrowse(
         _ driver: any DatabaseDriver, _ settings: ConnectionSettings
     ) async throws -> any DatabaseConnection {
+        // Once for both tries: a tunnel that fails has nothing to do with the database.
+        let settings = try await driver.tunneled(settings)
         do {
-            return try await driver.connect(settings)
+            return try await driver.open(settings)
         } catch let error as DatabaseError where error.kind == .connection {
             guard let field = driver.databaseField, settings[field] == nil, let fallback = driver.serverDatabase else {
                 throw error
             }
             var settings = settings
             settings[field] = fallback
-            guard let opened = try? await driver.connect(settings) else { throw error }
+            guard let opened = try? await driver.open(settings) else { throw error }
             return opened
         }
     }
@@ -538,7 +540,7 @@ final class ConnectionStore {
     /// Connects to what a sheet holds, to see whether it works. Gives the
     /// connection's summary, or throws.
     static func test(_ driver: any DatabaseDriver, _ settings: ConnectionSettings) async throws -> String {
-        let opened = try await driver.connect(settings)
+        let opened = try await driver.open(settings)
         let summary = opened.summary
         await opened.close()
         return summary

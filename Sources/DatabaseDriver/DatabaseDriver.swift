@@ -20,6 +20,9 @@ public protocol DatabaseDriver: Sendable {
     /// `postgresql`: a query tab's connection line picks its driver by them.
     var urlSchemes: [String] { get }
 
+    /// The port its servers listen on when the settings name none.
+    var defaultPort: Int? { get }
+
     /// The connection field that picks one database on a server, for a
     /// driver whose servers hold several; nil for one that has no such thing.
     var databaseField: String? { get }
@@ -62,6 +65,7 @@ public protocol DatabaseDriver: Sendable {
 
 extension DatabaseDriver {
     public var urlSchemes: [String] { [] }
+    public var defaultPort: Int? { nil }
     public var databaseField: String? { nil }
     public var serverDatabase: String? { nil }
     public var hasSchemas: Bool { true }
