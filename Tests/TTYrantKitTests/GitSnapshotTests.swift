@@ -91,6 +91,40 @@ import Testing
         #expect(!GitSnapshot.names("/p/x-1", in: "cd ../x-12"))
     }
 
+    @Test(arguments: [
+        "git -C ../repo-b1 push -u origin HEAD",
+        "cd /p/repo-b1 && swift build && git commit -m 'Fix it; then (some) more'",
+        "cd \"../repo-b1/Sources\"\ngit --no-pager -c user.name=x commit -qF msg",
+        "cd ../repo-b1; cd Sources; gh pr create --fill",
+        "(cd repo-b1 && GIT_EDITOR=true git commit --amend)",
+        "if cd ../repo-b1; then /usr/bin/git push; fi",
+        "W=../repo-b1\ncd $W && git push",
+        "for w in ../repo-b1 ../other; do git -C \"$w\" push; done",
+        "cat > ../msg <<'EOF'\nIt's done\nEOF\ncd ../repo-b1 && git commit -F ../msg",
+        "cd ../repo-b1 && # don't wait\ngit push",
+    ])
+    func aCommandPublishesFromATree(command: String) {
+        #expect(GitSnapshot.publishes(from: "/p/repo-b1", in: command))
+    }
+
+    @Test(arguments: [
+        "cd ../repo-b1 && git status --short && git diff",
+        "git -C ../repo-b1 log --grep commit",
+        "git -C ../repo-b1 status; git push",
+        "cd ../repo-b1 && git status; cd ../repo && git push",
+        "git worktree remove ../repo-b1 && git commit -m x",
+        "git -C ../repo-b12 push",
+        "cd /p/repo-b1-0.3 && git push",
+        "git commit -m 'Read ../repo-b1' -m 'cd ../repo-b1 && git push'",
+        "gh pr view 7 # cd ../repo-b1 && git push",
+        "cat > issue.md <<'EOF'\nThe session ran this:\ncd ../repo-b1 && gh pr create\ngit -C ../repo-b1 push\nEOF\ngh issue create -F issue.md",
+        "grep -rn 'git push' ../repo-b1",
+        "/p/repo-b1/Sources/a.swift",
+    ])
+    func aCommandThatOnlyReadsOrMentionsATreeDoesNot(command: String) {
+        #expect(!GitSnapshot.publishes(from: "/p/repo-b1", in: command))
+    }
+
     @Test func outsideARepositoryThereIsNoRoot() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-plain-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
