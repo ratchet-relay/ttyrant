@@ -711,7 +711,7 @@ final class AgentStore {
         return sessions.map { session, turns in
             TurnArchive(
                 sessionID: session, transcriptPath: agent.transcripts[session], turns: turns,
-                pullRequests: session == agent.sessionID && !agent.pullRequests.isEmpty ? agent.pullRequests : nil)
+                pullRequests: agent.sessionPullRequests[session])
         }
     }
 

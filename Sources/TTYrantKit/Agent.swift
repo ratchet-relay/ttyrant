@@ -296,9 +296,15 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public static let rootHistory = 8
     /// The URLs of the pull requests the session has worked on, oldest
     /// first: one it opened, or one of a branch its turns worked in. A
-    /// `/clear` starts the list over, as does a new or resumed session; a
-    /// compaction keeps it.
-    public var pullRequests: [String] = []
+    /// `/clear` starts the list over, as does a new session; a compaction
+    /// keeps it, and a session resumed has its own again.
+    public var pullRequests: [String] {
+        get { sessionPullRequests[sessionID ?? ""] ?? [] }
+        set { sessionPullRequests[sessionID ?? ""] = newValue.isEmpty ? nil : newValue }
+    }
+    /// Each session's pull requests, by session id: kept across a `/clear`
+    /// with the turns, to be saved with them.
+    public internal(set) var sessionPullRequests: [String: [String]] = [:]
 
     /// One prompt and the work Claude did for it.
     public struct Turn: Codable, Equatable, Identifiable, Sendable {
@@ -428,10 +434,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
         if let transcript = archive.transcriptPath, transcripts[archive.sessionID] == nil {
             transcripts[archive.sessionID] = transcript
         }
-        // The session's pull requests come back with it: those it found
-        // since, after them.
-        if archive.sessionID == sessionID, let saved = archive.pullRequests, !saved.isEmpty {
-            pullRequests = saved + pullRequests.filter { !saved.contains($0) }
+        // The session's pull requests come back with it, even when a
+        // `/clear` has ended it since: those it found since, after them.
+        if let saved = archive.pullRequests, !saved.isEmpty {
+            let found = sessionPullRequests[archive.sessionID] ?? []
+            sessionPullRequests[archive.sessionID] = saved + found.filter { !saved.contains($0) }
         }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
@@ -887,12 +894,12 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
                 agent.sessionName = nil
             }
-            // A resumed session's turns come back, and with them its branches.
-            if ["startup", "clear", "resume"].contains(event.reason) { agent.pullRequests = [] }
+            if event.reason == "clear" { agent.pullRequests = [] }
             if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []
+                agent.sessionPullRequests = [:]
                 agent.roots = []
             }
             // A compaction can come in the middle of a turn; any other start
