@@ -78,7 +78,8 @@ public struct PostgresDriver: DatabaseDriver {
                 "timetz": "time with time zone", "time": "time without time zone",
             ],
             typesWithLength: [["character", "bpchar"], ["bit"], ["numeric"], ["timestamp", "time", "interval"]],
-            typesWithDecimals: ["numeric"])
+            typesWithDecimals: ["numeric"],
+            foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

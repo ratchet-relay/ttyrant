@@ -29,11 +29,30 @@ final class TableDesignModel {
         case ready
     }
 
+    enum Page: String, CaseIterable {
+        case columns = "Columns"
+        case foreignKeys = "Foreign Keys"
+    }
+
     private(set) var place: TablePlace
     private(set) var phase: Phase
     var design: TableDesign {
         didSet { if design != oldValue { onChange() } }
     }
+    /// What of the table the grid shows.
+    var page = Page.columns {
+        didSet { if page != oldValue { loadTablesIfNeeded() } }
+    }
+    /// What the database holds, for a foreign key to point at, where the
+    /// panel has not read it.
+    private var readCatalog: [CatalogNode]?
+    private(set) var isReadingTables = false
+    /// Why the tables could not be read.
+    private(set) var tablesProblem: String?
+    /// The foreign keys picked in their grid.
+    var pickedForeignKeys: Set<TableDesign.ForeignKey.ID> = []
+    /// The foreign key whose name the grid is to put the keyboard in.
+    var foreignKeyToEdit: TableDesign.ForeignKey.ID?
     /// The rows picked in the grid, for the toolbar to act on.
     var selection: Set<TableDesign.Row.ID> = []
     /// The one row picked, whose details show under the grid.
@@ -129,6 +148,9 @@ final class TableDesignModel {
         design = TableDesign(editing: place.object, description)
         isHalfApplied = false
         selection = []
+        pickedForeignKeys = []
+        readCatalog = nil
+        loadTablesIfNeeded()
         phase = .ready
         onChange()
     }
@@ -140,6 +162,7 @@ final class TableDesignModel {
         if place.table == nil {
             design = TableDesign(creating: place.object)
             selection = []
+            pickedForeignKeys = []
             problem = nil
         } else {
             load()
@@ -179,6 +202,193 @@ final class TableDesignModel {
         let isIn = ids.allSatisfy(design.key.contains)
         edit { design in
             for id in ids where isIn || !design.key.contains(id) { design.setInKey(id, !isIn) }
+        }
+    }
+
+    // MARK: Foreign keys
+
+    /// A table a foreign key can point at.
+    struct ReferencedTable: Equatable {
+        /// Nil where the driver has no schemas.
+        var schema: String?
+        var name: String
+        var columns: [String]
+    }
+
+    /// As the panel has it, which follows what is run elsewhere.
+    private var catalog: [CatalogNode]? {
+        if case .loaded(let nodes)? = store?.catalog(place.connection, database: place.database) { return nodes }
+        return readCatalog
+    }
+
+    func loadTablesIfNeeded() {
+        guard page == .foreignKeys, catalog == nil, !isReadingTables else { return }
+        isReadingTables = true
+        tablesProblem = nil
+        let (place, store) = (place, store)
+        Task { [weak self] in
+            do {
+                guard let store else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
+                let nodes = try await store.readTables(place.connection, database: place.database)
+                self?.readCatalog = nodes
+            } catch {
+                self?.tablesProblem = ConnectionStore.describe(error)
+            }
+            self?.isReadingTables = false
+        }
+    }
+
+    /// Without the server's own, nor the one being designed.
+    var referencedTables: [ReferencedTable] {
+        guard let driver, let catalog else { return [] }
+        func tables(_ nodes: [CatalogNode], in schema: String?) -> [ReferencedTable] {
+            nodes.filter { $0.kind == CatalogObject.Kind.table.rawValue }.map { node in
+                ReferencedTable(
+                    schema: schema, name: node.name, columns: node.children.filter { $0.kind == "column" }.map(\.name))
+            }
+        }
+        let all = driver.hasSchemas
+            ? catalog.filter { !driver.isSystemSchema($0.name) }.flatMap { tables($0.children, in: $0.name) }
+            : tables(catalog, in: nil)
+        return all.filter { $0.schema != place.schema || $0.name != place.table }
+    }
+
+    /// The schema of a table a key points at, where it goes without saying.
+    private func isHere(_ schema: String?) -> Bool {
+        schema == nil || schema == (driver?.hasSchemas == false ? place.database : place.schema)
+    }
+
+    private func referencedTable(_ schema: String?, _ name: String) -> ReferencedTable? {
+        let schema = driver?.hasSchemas == false ? nil : schema
+        return referencedTables.first { $0.name == name && $0.schema == schema }
+    }
+
+    func addForeignKey() {
+        guard phase == .ready, !isHalfApplied else { return }
+        edit { pickedForeignKeys = [$0.addForeignKey()] }
+        foreignKeyToEdit = pickedForeignKeys.first
+    }
+
+    private var pickedKeys: [TableDesign.ForeignKey] { design.foreignKeys.filter { pickedForeignKeys.contains($0.id) } }
+    /// As `keepsSelection`.
+    var keepsForeignKeys: Bool { !pickedKeys.isEmpty && pickedKeys.allSatisfy(\.isDropped) }
+    var canEditForeignKeys: Bool { phase == .ready && !isHalfApplied && !pickedKeys.isEmpty }
+
+    func dropForeignKeys() {
+        guard canEditForeignKeys else { return }
+        let (ids, keeps) = (pickedKeys.map(\.id), keepsForeignKeys)
+        edit { design in ids.forEach { keeps ? design.keepForeignKey($0) : design.dropForeignKey($0) } }
+        pickedForeignKeys.formIntersection(design.foreignKeys.map(\.id))
+    }
+
+    func text(in field: ForeignKeyField, of key: TableDesign.ForeignKey) -> String {
+        func names(_ ids: [TableDesign.Row.ID]) -> String { ids.compactMap { design[$0]?.name }.joined(separator: ", ") }
+        return switch (field, key.value.reference) {
+        case (.name, _): key.value.name
+        case (.columns, _): names(key.value.columns)
+        case (.table, nil), (.referencedColumns, nil): ""
+        case (.table, .itself?): isNew ? "This table" : design.table.name
+        case (.table, .table(let schema, let name, _)?): isHere(schema) ? name : "\(schema ?? "").\(name)"
+        case (.referencedColumns, .itself(let columns)?): names(columns)
+        case (.referencedColumns, .table(_, _, let columns)?): columns.joined(separator: ", ")
+        case (.onDelete, _): key.value.onDelete
+        case (.onUpdate, _): key.value.onUpdate
+        }
+    }
+
+    /// Something to pick in a cell. Picking a column that is in takes it out.
+    struct ForeignKeyChoice {
+        var title: String
+        var isPicked: Bool
+        /// The schema whose menu it is in, when not the table's own.
+        var group: String?
+        var pick: @MainActor () -> Void
+    }
+
+    func choices(in field: ForeignKeyField, of id: TableDesign.ForeignKey.ID) -> [ForeignKeyChoice] {
+        guard let value = design[foreignKey: id] else { return [] }
+        func change(_ change: @escaping (inout TableDesign.ForeignKey.Value) -> Void) -> @MainActor () -> Void {
+            {
+                guard var value = self.design[foreignKey: id] else { return }
+                change(&value)
+                self.edit { $0[foreignKey: id] = value }
+            }
+        }
+        func own(
+            _ picked: [TableDesign.Row.ID], _ set: @escaping (inout TableDesign.ForeignKey.Value, [TableDesign.Row.ID]) -> Void
+        ) -> [ForeignKeyChoice] {
+            design.rows.filter { (!$0.isDropped && !$0.column.name.isEmpty) || picked.contains($0.id) }.map { row in
+                ForeignKeyChoice(
+                    title: row.column.name, isPicked: picked.contains(row.id), pick: change { set(&$0, picked.toggling(row.id)) })
+            }
+        }
+        func actions(_ path: WritableKeyPath<TableDesign.ForeignKey.Value, String>) -> [ForeignKeyChoice] {
+            let (all, now) = (capabilities.foreignKeyActions, value[keyPath: path])
+            return (all.contains(now) ? all : all + [now]).map { action in
+                ForeignKeyChoice(title: action, isPicked: action == now, pick: change { $0[keyPath: path] = action })
+            }
+        }
+        switch field {
+        case .name: return []
+        case .columns: return own(value.columns) { $0.columns = $1 }
+        case .onDelete: return actions(\.onDelete)
+        case .onUpdate: return actions(\.onUpdate)
+        case .referencedColumns:
+            switch value.reference {
+            case nil: return []
+            case .itself(let picked)?: return own(picked) { $0.reference = .itself($1) }
+            case .table(let schema, let name, let picked)?:
+                let known = referencedTable(schema, name)?.columns ?? []
+                return (known + picked.filter { !known.contains($0) }).map { column in
+                    ForeignKeyChoice(
+                        title: column, isPicked: picked.contains(column),
+                        pick: change { $0.reference = .table(schema: schema, name: name, columns: picked.toggling(column)) })
+                }
+            }
+        case .table:
+            var isItself = false
+            if case .itself? = value.reference { isItself = true }
+            let itself = ForeignKeyChoice(title: isNew ? "This table" : design.table.name, isPicked: isItself) {
+                self.point(id, at: nil)
+            }
+            return [itself]
+                + referencedTables.map { table in
+                    var isPicked = false
+                    if case .table(let schema, let name, _)? = value.reference {
+                        isPicked = referencedTable(schema, name) == table
+                    }
+                    return ForeignKeyChoice(title: table.name, isPicked: isPicked, group: isHere(table.schema) ? nil : table.schema) {
+                        self.point(id, at: table)
+                    }
+                }
+        }
+    }
+
+    /// Points a key at another table, nil for the one being designed, and at
+    /// that table's primary key: what a foreign key nearly always means.
+    private func point(_ id: TableDesign.ForeignKey.ID, at table: ReferencedTable?) {
+        guard let key = design.foreignKeys.first(where: { $0.id == id }) else { return }
+        guard let table else {
+            if case .itself? = key.value.reference { return }
+            let primaryKey = design.key
+            return edit { $0[foreignKey: id]?.reference = .itself(primaryKey) }
+        }
+        var schema = table.schema
+        // Where there are no schemas, a key is read with its database: the same table still.
+        if schema == nil, key.original?.referencedTable == table.name, key.original?.referencedSchema == place.database {
+            schema = place.database
+        }
+        if case .table(schema, table.name, _)? = key.value.reference { return }
+        let empty = TableDesign.ForeignKey.Reference.table(schema: schema, name: table.name, columns: [])
+        edit { $0[foreignKey: id]?.reference = empty }
+        let (place, store) = (place, store)
+        Task { [weak self] in
+            let object = CatalogObject(kind: .table, schema: table.schema, name: table.name)
+            let read = try? await store?.readForDesign(place.connection, database: place.database, table: object)
+            // Unless the user picked something else meanwhile.
+            guard let self, let columns = read?.description?.primaryKey?.columns, design[foreignKey: id]?.reference == empty
+            else { return }
+            edit { $0[foreignKey: id]?.reference = .table(schema: schema, name: table.name, columns: columns) }
         }
     }
 
@@ -416,6 +626,13 @@ final class TableDesignModel {
     }
 }
 
+extension Array where Element: Equatable {
+    /// Without the element, or with it at the end.
+    fileprivate func toggling(_ element: Element) -> [Element] {
+        contains(element) ? filter { $0 != element } : self + [element]
+    }
+}
+
 /// Whether the database makes a column's value, as the designer's menu lists it.
 enum ColumnSource: String, CaseIterable {
     case plain = "No"
@@ -454,7 +671,7 @@ extension TableDescription.Column.Generation {
     var isCounter: Bool { expression == nil }
 }
 
-/// A tab that designs one table: its columns and its primary key.
+/// A tab that designs one table: its columns, its primary key and its foreign keys.
 @MainActor
 final class TableDesignPane: NSObject, Pane {
     static let kind = "design"

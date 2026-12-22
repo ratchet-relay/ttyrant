@@ -337,6 +337,12 @@ final class ConnectionStore {
         }
     }
 
+    /// What a database holds, read on a connection of its own. The panel's
+    /// tree does not change.
+    func readTables(_ id: String, database: String?) async throws -> [CatalogNode] {
+        try await Self.readCatalog(try await open(id, database: database))
+    }
+
     /// Runs a statement that changes what a database holds, on a connection
     /// of its own, then reads the database's catalog again. Returns once the
     /// statement is done; the tree follows. `check` is asked first, on the

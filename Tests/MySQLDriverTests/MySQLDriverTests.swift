@@ -816,6 +816,68 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// The designer's foreign keys: each made, changed and dropped, then read back.
+    @Test func foreignKeysAreDesigned() async throws {
+        let connection = try await freshDatabase("design_foreign_keys")
+        _ = try await connection.run(
+            """
+            create table customers (id int primary key);
+            create table `Bills` (shop int, number int, primary key (shop, number))
+            """, rowLimit: 1)
+        func table(_ name: String) -> CatalogObject { CatalogObject(kind: .table, schema: nil, name: name) }
+        func apply(_ design: TableDesign) async throws -> (TableDesign, [String: TableDescription.ForeignKey]) {
+            let sql = try driver.script(for: design.draft()).sql
+            // The first action offered is the one a key has already.
+            if !sql.isEmpty { _ = try await connection.run(sql, rowLimit: 1) }
+            let made = try await connection.describe(design.table)
+            return (TableDesign(editing: design.table, made), Dictionary(uniqueKeysWithValues: made.foreignKeys.map { ($0.name, $0) }))
+        }
+
+        var new = TableDesign(creating: table("Orders"))
+        let id = new.addColumn(.init(name: "id", type: "int"))
+        new.setInKey(id, true)
+        for name in ["parent", "customer", "shop", "number"] { new.addColumn(.init(name: name, type: "int")) }
+        new.addForeignKey(.init(name: "to_self", columns: [1], reference: .itself([id]), onDelete: "SET NULL"))
+        new.addForeignKey(
+            .init(columns: [2], reference: .table(schema: nil, name: "customers", columns: ["id"])))
+        var (design, keys) = try await apply(new)
+        #expect(keys.count == 2)
+        #expect(keys["to_self"]?.referencedColumns == ["id"] && keys["to_self"]?.onDelete == "SET NULL")
+        let unnamed = try #require(design.foreignKeys.first { $0.value.name != "to_self" })
+        #expect(unnamed.value.columns == [2])
+
+        // Every action offered is taken and read back as it was picked.
+        for action in driver.capabilities.foreignKeyActions {
+            design[foreignKey: unnamed.id]?.onDelete = action
+            design[foreignKey: unnamed.id]?.onUpdate = action
+            (design, keys) = try await apply(design)
+            let key = try #require(keys[unnamed.value.name])
+            #expect(key.onDelete == action && key.onUpdate == action)
+            #expect(design.foreignKeys.contains { $0.id == unnamed.id && $0.value.name == key.name })
+        }
+
+        // Renamed, moved to two columns of another table, beside renamed columns and a new key.
+        design[1]?.name = "above"
+        design[3]?.name = "store"
+        let extra = design.addColumn(.init(name: "extra", type: "int"))
+        design[foreignKey: unnamed.id] = .init(
+            name: "To Bills", columns: [3, 4], reference: .table(schema: nil, name: "Bills", columns: ["shop", "number"]),
+            onDelete: "CASCADE")
+        design.addForeignKey(.init(name: "extra_up", columns: [extra], reference: .itself([id])))
+        (design, keys) = try await apply(design)
+        #expect(Set(keys.keys) == ["to_self", "To Bills", "extra_up"])
+        #expect(keys["to_self"]?.columns == ["above"] && keys["to_self"]?.onDelete == "SET NULL")
+        let bills = try #require(keys["To Bills"])
+        #expect(bills.columns == ["store", "number"] && bills.referencedTable == "Bills")
+        #expect(bills.referencedColumns == ["shop", "number"] && bills.onDelete == "CASCADE" && bills.onUpdate == "NO ACTION")
+
+        for key in design.foreignKeys where key.value.name != "To Bills" { design.dropForeignKey(key.id) }
+        (design, keys) = try await apply(design)
+        #expect(Array(keys.keys) == ["To Bills"] && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        await connection.close()
+    }
+
     /// A collation picked from the list is read back as the one picked.
     @Test func aCollationIsPickedFromTheServers() async throws {
         let connection = try await freshDatabase("design_collations")
