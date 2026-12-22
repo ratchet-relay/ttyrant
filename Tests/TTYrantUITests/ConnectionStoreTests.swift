@@ -305,23 +305,32 @@ private struct FakeDriver: DatabaseDriver {
         for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    /// Reads no names, which takes a second connection for a moment: only
+    /// the tab's own is counted.
+    private var withoutNames: Appearance {
+        var appearance = Appearance()
+        appearance.databaseCompletes = false
+        return appearance
+    }
+
     /// A tab's connection lights the panel while it is open, and closes
     /// once it has sat unused.
     @Test func anUnusedTabLetsItsConnectionGo() async {
         let driver = FakeDriver(hasDatabases: true)
         let (store, _) = store(driver)
-        store.idleTimeout = .milliseconds(100)
+        store.idleTimeout = nil
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
-        let pane = QueryPane(settings: ["connection": "s", "text": "select 1"], appearance: Appearance(), connections: store)
+        let pane = QueryPane(settings: ["connection": "s", "text": "select 1"], appearance: withoutNames, connections: store)
         await runAndWait(pane)
-        // The one that reads the names closes by itself.
-        await waitFor { driver.ledger.open == 1 }
         #expect(driver.ledger.open == 1)
         #expect(store.isLive("s") && store.isLive("s", database: "app") && !store.isLive("s", database: "scratch"))
+        store.idleTimeout = .milliseconds(50)
+        await runAndWait(pane)
         await waitFor { driver.ledger.open == 0 }
         #expect(driver.ledger.open == 0)
         #expect(!store.isLive("s"))
         // The next run connects again.
+        store.idleTimeout = nil
         await runAndWait(pane)
         #expect(driver.ledger.open == 1)
         pane.terminate()
@@ -334,7 +343,7 @@ private struct FakeDriver: DatabaseDriver {
         let (store, _) = store(driver)
         store.idleTimeout = .milliseconds(50)
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
-        let pane = QueryPane(settings: ["connection": "s", "text": "begin"], appearance: Appearance(), connections: store)
+        let pane = QueryPane(settings: ["connection": "s", "text": "begin"], appearance: withoutNames, connections: store)
         driver.ledger.reason = "in a transaction"
         await runAndWait(pane)
         try? await Task.sleep(for: .milliseconds(200))
