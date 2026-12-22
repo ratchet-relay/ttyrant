@@ -48,7 +48,7 @@ if [ -n "$notes" ] && [ -s "$notes" ]; then
       <description sparkle:format=\"markdown\"><![CDATA[$text]]></description>"
 fi
 
-url=https://github.com/willfitch/ttyrant/releases/download/$tag/$(basename "$dmg")
+url=https://github.com/ratchet-relay/ttyrant/releases/download/$tag/$(basename "$dmg")
 out=dist/appcast-$chip.xml
 cat > "$out" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -57,11 +57,11 @@ cat > "$out" <<XML
     <title>TTYrant</title>
     <item>
       <title>TTYrant $version</title>
-      <link>https://github.com/willfitch/ttyrant/releases/tag/$tag</link>
+      <link>https://github.com/ratchet-relay/ttyrant/releases/tag/$tag</link>
       <sparkle:version>$version</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>$requirement
-      <sparkle:fullReleaseNotesLink>https://github.com/willfitch/ttyrant/releases</sparkle:fullReleaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/ratchet-relay/ttyrant/releases</sparkle:fullReleaseNotesLink>
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>$description
       <enclosure url="$url" type="application/octet-stream" $signature/>
     </item>

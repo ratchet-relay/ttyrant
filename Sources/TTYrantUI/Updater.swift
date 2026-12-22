@@ -18,9 +18,9 @@ final class Updater: NSObject {
     /// Each release attaches one appcast per chip, as it does one disk image per chip.
     static var feedURL: String {
         #if arch(arm64)
-            "https://github.com/willfitch/ttyrant/releases/latest/download/appcast-silicon.xml"
+            "https://github.com/ratchet-relay/ttyrant/releases/latest/download/appcast-silicon.xml"
         #else
-            "https://github.com/willfitch/ttyrant/releases/latest/download/appcast-intel.xml"
+            "https://github.com/ratchet-relay/ttyrant/releases/latest/download/appcast-intel.xml"
         #endif
     }
 
