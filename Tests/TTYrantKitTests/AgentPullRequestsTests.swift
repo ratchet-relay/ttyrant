@@ -52,6 +52,19 @@ import Testing
         #expect(roster["p"]?.pullRequests == [])
     }
 
+    @Test func resumingAClearedSessionShowsItsListAgain() throws {
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(created))
+        roster.apply(try start("clear", session: "s2"))
+        roster.note(pullRequests: ["https://github.com/o/r/pull/82"], paneID: "p")
+
+        roster.apply(try start("resume", session: "s1"))
+        #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/80"])
+        roster.apply(try start("resume", session: "s2"))
+        #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/82"])
+    }
+
     @Test func theSessionsRootsAreThoseOfItsOwnTurns() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
