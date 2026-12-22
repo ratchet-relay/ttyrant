@@ -203,13 +203,6 @@ extension ConnectionsPanelModel {
         }
     }
 
-    /// A blank query tab where the row is. False when nothing can run there.
-    func openQuery(on row: ConnectionsRow) -> Bool {
-        guard store.saved.connection(row.connection).flatMap(store.driver) != nil else { return false }
-        onOpenQuery(row.connection, row.database)
-        return true
-    }
-
     /// A table's, a view's, a function's or a column's name with what it is
     /// in before it, as SQL writes them. Without schemas that is the database.
     func qualifiedName(of row: ConnectionsRow) -> String? {

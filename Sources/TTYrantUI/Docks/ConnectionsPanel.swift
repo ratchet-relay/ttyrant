@@ -59,6 +59,26 @@ final class ConnectionsPanelModel {
 
     func hasSchemas(_ id: String) -> Bool { driver(of: id)?.hasSchemas ?? true }
 
+    /// What the selected row is on: its connection, and its database and
+    /// schema as far as it is in one. Names can hold the `/` that joins them,
+    /// so the longest that fits is taken.
+    var selectedPlace: (connection: String, database: String?, schema: String?)? {
+        guard let selected else { return nil }
+        func longest(_ names: [String], under root: String) -> String? {
+            names.filter { selected == root + $0 || selected.hasPrefix(root + $0 + "/") }.max { $0.count < $1.count }
+        }
+        guard let id = longest(store.saved.connections.map(\.id), under: "") else { return nil }
+        var database: String?
+        if case .connected(_, let databases?, _) = store.state(id) {
+            database = longest(databases, under: id + "/")
+            if database == nil { return (id, nil, nil) }
+        }
+        guard hasSchemas(id), case .loaded(let nodes)? = store.catalog(id, database: database) else {
+            return (id, database, nil)
+        }
+        return (id, database, longest(nodes.map(\.name), under: "\(id)/\(database ?? "")/"))
+    }
+
     private func driver(of id: String) -> (any DatabaseDriver)? {
         store.saved.connection(id).flatMap(store.driver)
     }
@@ -73,8 +93,9 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onNew: () -> Void = {}
     @ObservationIgnored var onEdit: (String) -> Void = { _ in }
     @ObservationIgnored var onRemove: (String) -> Void = { _ in }
-    /// A connection's id, and the database when it is not the connection's own.
-    @ObservationIgnored var onOpenQuery: (String, String?) -> Void = { _, _ in }
+    /// A connection's id, the database when it is not the connection's own,
+    /// and the schema when the row is one or in one.
+    @ObservationIgnored var onOpenQuery: (String, String?, String?) -> Void = { _, _, _ in }
     @ObservationIgnored var onOpenSavedQuery: (SavedQuery) -> Void = { _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
@@ -419,7 +440,7 @@ private struct ConnectionRow: View {
             .opens(row, in: model, minHeight: 26)
             if driver != nil, isHovered {
                 Button {
-                    model.onOpenQuery(connection.id, nil)
+                    model.onOpenQuery(connection.id, nil, nil)
                 } label: {
                     IconView(.compose)
                 }
@@ -437,7 +458,7 @@ private struct ConnectionRow: View {
         .simultaneousGesture(TapGesture().onEnded { model.selected = connection.id })
         .contextMenu {
             if driver != nil {
-                Button("New Query Tab") { model.onOpenQuery(connection.id, nil) }
+                Button("New Query Tab") { model.onOpenQuery(connection.id, nil, nil) }
                 Divider()
                 if state == .disconnected, !model.store.isLive(connection.id) {
                     Button("Connect") { model.connect(connection.id) }
@@ -517,7 +538,7 @@ private struct DatabaseRow: View {
             .opens(row, in: model)
             if isHovered {
                 Button {
-                    model.onOpenQuery(connection, database)
+                    model.onOpenQuery(connection, database, nil)
                 } label: {
                     IconView(.compose)
                 }
@@ -540,7 +561,7 @@ private struct DatabaseRow: View {
                 Button("Disconnect") { model.closeDatabase(connection, database) }
             }
             Divider()
-            Button("New Query Tab") { model.onOpenQuery(connection, database) }
+            Button("New Query Tab") { model.onOpenQuery(connection, database, nil) }
             CopyNameButton(name: database)
         }
         .accessibilityAddTraits(model.selected == path ? .isSelected : [])
@@ -587,10 +608,20 @@ private struct TreeRow: ViewModifier {
     let model: ConnectionsPanelModel
     let path: String
     let depth: Int
+    /// What the button shown under the pointer does, for a row that has it.
+    var onNewQuery: (() -> Void)?
     @State private var isHovered = false
 
     func body(content: Content) -> some View {
-        content
+        HStack(spacing: 4) {
+            content
+            if let onNewQuery, isHovered {
+                Button(action: onNewQuery) { IconView(.compose) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.ink(0.72))
+                    .help("New Query Tab")
+            }
+        }
             .padding(.leading, 2 + CGFloat(depth) * indentStep)
             .padding(.trailing, 6)
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
@@ -611,6 +642,15 @@ private struct RowTitle: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .foregroundStyle(Color.ink(isSelected ? 0.97 : 0.8))
+    }
+}
+
+private struct NewQueryButton: View {
+    let model: ConnectionsPanelModel
+    let row: ConnectionsRow
+
+    var body: some View {
+        Button("New Query Tab") { model.onOpenQuery(row.connection, row.database, row.schema) }
     }
 }
 
@@ -650,8 +690,11 @@ private struct SchemaRow: View {
             // A double click opens it; only the chevron folds.
             .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth) {
+            model.onOpenQuery(row.connection, row.database, row.schema)
+        })
         .contextMenu {
+            NewQueryButton(model: model, row: row)
             CreateButtons(model: model, row: row, kinds: model.creatable(inSchema: node.name, on: row.connection))
             RefreshButton(model: model, row: row)
             CopyNameButton(name: node.name)
@@ -696,6 +739,7 @@ private struct FolderRow: View {
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
+            NewQueryButton(model: model, row: row)
             CreateButtons(
                 model: model, row: row, kinds: model.creatable(in: folder, schema: row.schema, on: row.connection))
             RefreshButton(model: model, row: row)
@@ -723,6 +767,7 @@ private struct QueriesFolder: View {
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
+            NewQueryButton(model: model, row: row)
             if let files = model.store.queries.files {
                 Button("Show in Finder") {
                     let folder = files.folder(
@@ -756,6 +801,7 @@ private struct SavedQueryRow: View {
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
             Button("Open") { model.onOpenSavedQuery(query) }
+            NewQueryButton(model: model, row: row)
             if let files = model.store.queries.files {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.url(query)]) }
             }
@@ -807,6 +853,7 @@ private struct CatalogRow: View {
             if opensAsTable {
                 Button(table == nil ? "Open in Query Tab" : "Open Table") { model.activate(row) }
             }
+            NewQueryButton(model: model, row: row)
             if let object {
                 Button("View DDL") { model.onViewDDL(row.connection, row.database, object) }
             }

@@ -458,7 +458,7 @@ final class ConnectionStore {
 
     /// Connects as the settings say; when they name no database and the
     /// driver's default one is missing, connects to the one every server has.
-    private static func connectToBrowse(
+    static func connectToBrowse(
         _ driver: any DatabaseDriver, _ settings: ConnectionSettings
     ) async throws -> any DatabaseConnection {
         do {

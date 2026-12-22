@@ -53,9 +53,12 @@ final class SavedQueryStore {
         return try files.text(of: query)
     }
 
-    func save(_ text: String, as query: SavedQuery) throws {
+    /// The schema it was saved with, if any.
+    func schema(of query: SavedQuery) -> String? { files?.schema(of: query) }
+
+    func save(_ text: String, as query: SavedQuery, schema: String? = nil) throws {
         guard let files else { throw NoFolder() }
-        try files.save(text, as: query)
+        try files.save(text, as: query, schema: schema)
         load(connection: query.connection, database: query.database)
     }
 }

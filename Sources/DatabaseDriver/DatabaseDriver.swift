@@ -124,6 +124,19 @@ public protocol DatabaseConnection: Sendable {
     /// schemas; nil when there is none or it cannot be asked now.
     func currentSchema() async -> String?
 
+    /// The schemas a query can be run in, the server's own among them, for
+    /// a driver that has schemas; empty for one without.
+    func schemas() async throws -> [String]
+
+    /// Has unqualified names land in a schema first, and after it wherever
+    /// they would without this. It is no reason to stay open: whoever set it
+    /// sets it again on a new connection. Throws when the schema is not there.
+    func setSchema(_ name: String) async throws
+
+    /// The database the session is on now, which a statement can have
+    /// changed since it connected to `database`.
+    func currentDatabase() async -> String?
+
     /// Runs one query that returns rows and hands its rows over in batches
     /// of at most `batchSize`, each after the last has been handled, until
     /// the rows run out, `limit` rows have been handed over or `handle`
@@ -142,6 +155,9 @@ extension DatabaseConnection {
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
     public func currentSchema() async -> String? { nil }
+    public func schemas() async throws -> [String] { [] }
+    public func setSchema(_ name: String) async throws {}
+    public func currentDatabase() async -> String? { database }
 
     /// Runs the query whole and hands its rows over in batches: for a
     /// driver with no way to fetch part of a result.

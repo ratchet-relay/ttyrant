@@ -255,6 +255,16 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(model.store.state("b") == .connecting)
     }
 
+    /// Every row says where a query tab opened on it runs, however deep it is.
+    @Test func everyRowKnowsItsPlace() async {
+        let model = await openModel()
+        for row in model.rows where row.name != nil {
+            model.selected = row.id
+            let place = model.selectedPlace
+            #expect(place?.connection == row.connection && place?.database == row.database && place?.schema == row.schema)
+        }
+    }
+
     @Test(arguments: [true, false]) func qualifiedNamesAreWrittenAsSQL(hasSchemas: Bool) async throws {
         let model = await openModel(TreeDriver(hasSchemas: hasSchemas))
         model.expanded.formUnion(["a/app/shop/Functions", "a/app/Functions"])
@@ -477,7 +487,8 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect((controller.activePane as? QueryPane)?.savedSettings?["connection"] == "b")
         // The new tab has the keyboard now, not the tree.
         #expect(controller.paneWithKeyboard is QueryPane)
-        controller.newQueryTabHere()
-        #expect((controller.activePane as? QueryPane)?.savedSettings?["connection"] == nil)
+        // So a row selected since does not count: the tab's own place does.
+        controller.connectionsModel.selected = "c"
+        #expect(controller.newQueryTabHere().savedConnectionID == "b")
     }
 }

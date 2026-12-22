@@ -399,7 +399,12 @@ struct MySQLDriverTests {
 
         let moved = try await connect()
         _ = try await moved.run("use mysql", rowLimit: 1)
-        #expect(await moved.reasonToStayOpen() == "switched database with USE")
+        // A new connection can be made to where it went.
+        #expect(await moved.currentDatabase() == "mysql")
+        #expect(await moved.reasonToStayOpen() == nil)
+        _ = try await moved.run("use ttyrant_test; set @kept = 1", rowLimit: 1)
+        #expect(await moved.currentDatabase() == "ttyrant_test")
+        #expect(await moved.reasonToStayOpen() == "holds session state (SET, variables or temporary tables)")
         await moved.close()
     }
 

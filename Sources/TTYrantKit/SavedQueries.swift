@@ -59,13 +59,36 @@ public struct SavedQueryFiles: Sendable {
         try String(contentsOf: url(query), encoding: .utf8)
     }
 
+    /// The attribute of its file that holds a query's schema: beside the
+    /// text, which stays only the user's, and kept when the file is renamed
+    /// or copied. An editor that writes a new file in its place loses it.
+    static let schemaAttribute = "com.ttyrant.schema"
+
+    /// The schema it was saved with, or nil for none.
+    public func schema(of query: SavedQuery) -> String? {
+        let path = url(query).path
+        let size = getxattr(path, Self.schemaAttribute, nil, 0, 0, 0)
+        guard size > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard getxattr(path, Self.schemaAttribute, &bytes, size, 0, 0) == size else { return nil }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
     /// Writes it, over what was there. Its folders are its owner's alone, as
-    /// the connections file is.
-    public func save(_ text: String, as query: SavedQuery) throws {
+    /// the connections file is. A disk that keeps no attributes loses the
+    /// schema and not the text.
+    public func save(_ text: String, as query: SavedQuery, schema: String? = nil) throws {
         try FileManager.default.createDirectory(
             at: folder(connection: query.connection, database: query.database), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        try Data(text.utf8).write(to: url(query), options: .atomic)
+        let url = url(query)
+        try Data(text.utf8).write(to: url, options: .atomic)
+        if let schema {
+            let bytes = Array(schema.utf8)
+            setxattr(url.path, Self.schemaAttribute, bytes, bytes.count, 0, 0)
+        } else {
+            removexattr(url.path, Self.schemaAttribute, 0)
+        }
     }
 
     /// A database's name, or a connection's id, as a folder's: anything is
