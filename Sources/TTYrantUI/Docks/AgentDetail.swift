@@ -200,10 +200,15 @@ private struct AgentDetailBody: View {
             if !agent.subagents.isEmpty {
                 block("Subagents") {
                     ForEach(agent.subagents) { subagent in
-                        HStack {
-                            Text(subagent.type ?? "Subagent").foregroundStyle(Color.ink(0.85))
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(subagent.title).foregroundStyle(Color.ink(0.85)).lineLimit(2)
+                                if let subtitle = subagent.subtitle {
+                                    Text(subtitle).foregroundStyle(Color.ink(0.5)).lineLimit(1)
+                                }
+                            }
                             Spacer()
-                            ElapsedTime(since: subagent.since)
+                            ElapsedTime(since: subagent.started)
                                 .foregroundStyle(Color.ink(0.5))
                         }
                     }
