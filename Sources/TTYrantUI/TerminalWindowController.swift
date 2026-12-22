@@ -213,7 +213,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
-        connectionsModel.onCreate = { [weak self] in self?.openTemplate($0, database: $1, schema: $2, creating: $3) }
+        connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
+        connectionsModel.onDesignTable = { [weak self] in self?.openDesign($0, database: $1, of: $2) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
@@ -423,9 +424,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Brings forward the tab a saved query is open in, if this window has it.
     func reveal(query: SavedQuery) -> Bool {
-        guard let id = panes.first(where: { ($0.value as? QueryPane)?.file == query })?.key,
-            let tab = layout.tab(containing: id)
-        else { return false }
+        guard let id = panes.first(where: { ($0.value as? QueryPane)?.file == query })?.key else { return false }
+        return reveal(id)
+    }
+
+    /// Brings a pane of this window forward, and the window with it.
+    private func reveal(_ id: PaneID) -> Bool {
+        guard let tab = layout.tab(containing: id) else { return false }
         layout.select(tab.id)
         layout.update(tab.id) { $0.activate(id) }
         refresh()
@@ -433,24 +438,86 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
+    /// Save in a designer tab shows what it would run.
     func saveActiveQuery(asNew: Bool = false) {
+        if !asNew, let design = activePane as? TableDesignPane { return design.model.review() }
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
     /// Asks about each of these panes that holds a query with unsaved
-    /// changes, showing it as it asks. False when the user calls it off.
+    /// changes, or a design not applied, showing it as it asks. False when
+    /// the user calls it off.
     private func offerToSave(_ ids: [PaneID]) -> Bool {
         for id in ids {
-            guard let pane = panes[id] as? QueryPane, pane.isEdited else { continue }
+            let (query, design) = (panes[id] as? QueryPane, panes[id] as? TableDesignPane)
+            guard query?.isEdited == true || design?.model.isEdited == true else { continue }
             if let tab = layout.tab(containing: id), layout.selected?.id != tab.id || tab.activePane != id {
                 layout.select(tab.id)
                 layout.update(tab.id) { $0.activate(id) }
                 refresh()
             }
-            guard pane.offerToSave(queryPrompts) else { return false }
+            if let query, !query.offerToSave(queryPrompts) { return false }
+            if let design, !queryPrompts.discardDesign(design.model.name) { return false }
         }
         return true
+    }
+
+    /// The tables with changes nobody applied, which quitting would lose.
+    var unappliedDesigns: [String] {
+        layout.panes.compactMap { panes[$0] as? TableDesignPane }.filter(\.model.isEdited).map(\.model.name)
+    }
+
+    // MARK: Designing tables
+
+    /// Opens a table in a designer tab, or brings forward the one it is in,
+    /// in whatever window.
+    func openDesign(_ connection: String, database: String?, of table: CatalogObject) {
+        let place = TablePlace(connection: connection, database: database, schema: table.schema, table: table.name)
+        if reveal(design: place) || app?.reveal(design: place) == true { return }
+        openDesign(place)
+    }
+
+    /// Brings forward the tab a table is designed in, if this window has it.
+    func reveal(design place: TablePlace) -> Bool {
+        guard let id = panes.first(where: { ($0.value as? TableDesignPane)?.model.place == place })?.key else { return false }
+        return reveal(id)
+    }
+
+    /// Opens a new designer tab, whether or not the table is in another.
+    func openDesign(_ place: TablePlace) {
+        let id = PaneID()
+        let pane = TableDesignPane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        panes[id] = pane
+        wire(pane, id)
+        layout.insert(Tab(pane: id))
+        refresh()
+    }
+
+    /// Create in the Connections panel: a designer for a table, a statement
+    /// to fill in for anything else.
+    private func create(_ connection: String, database: String?, schema: String?, kind: CatalogObject.Kind) {
+        let store = app?.connections
+        let driver = store?.saved.connection(connection).flatMap { store?.driver(of: $0) }
+        guard kind == .table, driver?.capabilities.canDesignTables == true else {
+            return openTemplate(connection, database: database, schema: schema, creating: kind)
+        }
+        openDesign(TablePlace(connection: connection, database: database, schema: schema))
+    }
+
+    private var designReviewSheet: NSWindow?
+
+    private func show(_ review: TableDesignReview) {
+        guard let window, window.attachedSheet == nil else { return NSSound.beep() }
+        let sheet = TableDesignReviewSheet.window(review)
+        designReviewSheet = sheet
+        review.onClose = { [weak self] in
+            guard let self, let sheet = designReviewSheet else { return }
+            designReviewSheet = nil
+            self.window?.endSheet(sheet)
+            if sheet.isVisible { sheet.orderOut(nil) }
+        }
+        window.beginSheet(sheet)
     }
 
     /// Opens a turn of an agent's in a review tab, beside the selected tab,
@@ -524,6 +591,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         pane.onClose = { [weak self] in self?.remove(id) }
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
+        }
+        if let design = pane as? TableDesignPane {
+            design.model.onReview = { [weak self] in self?.show($0) }
         }
         if let review = pane as? ReviewPane {
             let agentPane = review.model.agentPane
@@ -915,6 +985,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return QueryPane(
                 settings: was?.settings ?? [:], appearance: app?.appearance ?? Appearance(),
                 connections: app?.connections)
+        }
+        if was?.kind == TableDesignPane.kind,
+            let design = TableDesignPane(
+                settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        {
+            return design
         }
         // A pane saved as a kind this build does not know, by a later one,
         // comes back as a shell in its place so the tabs and splits stay as
@@ -1645,6 +1721,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func kind(of tab: Tab) -> TabBarItem.Kind {
         if app?.agents.roster[tab.activePane.rawValue.uuidString] != nil { return .agent }
         if panes[tab.activePane] is ReviewPane { return .review }
+        if panes[tab.activePane] is TableDesignPane { return .design }
         return panes[tab.activePane] is QueryPane ? .query : .terminal
     }
 

@@ -1,0 +1,365 @@
+import AppKit
+import DatabaseDriver
+import SwiftUI
+
+struct TableDesignView: View {
+    @Bindable var model: TableDesignModel
+    @FocusState private var nameHasFocus: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            notice
+            Divider()
+            switch model.phase {
+            case .waiting, .loading:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let reason):
+                VStack(spacing: 12) {
+                    Label(reason, icon: .error).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Try Again") { model.load() }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .ready:
+                DesignSplit(model: model)
+            }
+        }
+        .font(Font(model.font as CTFont))
+        .foregroundStyle(Color(nsColor: model.text))
+        .background(Color(nsColor: model.background))
+        .onAppear { if model.isNew, model.phase == .ready { nameHasFocus = true } }
+    }
+
+    // MARK: Above the grid
+
+    private var toolbar: some View {
+        HStack(spacing: 4) {
+            ToolButton(icon: .save, help: "Show the SQL, then run it (⌘S)") { model.review() }
+                .disabled(!model.canReview)
+            Divider().frame(height: 18).padding(.horizontal, 4)
+            ToolButton(icon: .addCircle, help: "Add a column", color: .green) { model.addColumn() }
+                .disabled(model.phase != .ready || model.isHalfApplied)
+            ToolButton(
+                icon: model.keepsSelection ? .undo : .subtractCircle,
+                help: model.keepsSelection ? "Keep the selected columns" : "Drop the selected columns",
+                color: model.keepsSelection ? nil : .red
+            ) { model.dropSelection() }
+                .disabled(!model.canEditSelection)
+            ToolButton(icon: .key, help: "Put the selected columns in the primary key, or take them out", color: .orange) {
+                model.keySelection()
+            }
+            .disabled(!model.canKeySelection)
+            Divider().frame(height: 18).padding(.horizontal, 4)
+            if model.isNew, model.phase == .ready {
+                TextField("Table name", text: Binding(
+                    get: { model.design.table.name }, set: { name in model.edit { $0.table.name = name } }))
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .focused($nameHasFocus)
+                    .frame(minWidth: 80, maxWidth: 220)
+            } else {
+                Text(model.name).fontWeight(.semibold).lineLimit(1)
+            }
+            Text(model.whereItIs).opacity(0.55).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            ToolButton(
+                icon: .refresh, help: model.isNew ? "Start over" : "Read the table again, without your changes"
+            ) { model.reload() }
+                .disabled(model.phase == .loading || (model.isNew && !model.isEdited))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var notice: some View {
+        if model.isHalfApplied {
+            Label("Some statements ran and others did not. Reload to see what the table is now.", icon: .warning)
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .bottom], 10)
+        } else if let problem = model.problem {
+            Label(problem, icon: .error)
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .bottom], 10)
+        }
+    }
+}
+
+/// The grid over the SQL. Not SwiftUI's `VSplitView`, which moves the divider
+/// when what is in a half changes.
+private struct DesignSplit: NSViewRepresentable {
+    let model: TableDesignModel
+
+    func makeNSView(context: Context) -> DesignSplitView { DesignSplitView(model) }
+    func updateNSView(_ split: DesignSplitView, context: Context) {}
+}
+
+private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
+    private let model: TableDesignModel
+    private var placedHeight: CGFloat = 0
+
+    init(_ model: TableDesignModel) {
+        self.model = model
+        super.init(frame: .zero)
+        isVertical = false
+        dividerStyle = .thin
+        delegate = self
+        for half in [AnyView(DesignHalf(model: model) { DesignFields(model: model) }),
+                     AnyView(DesignHalf(model: model) { DesignPreview(model: model) })] {
+            let view = NSHostingView(rootView: half)
+            // The divider says how large a half is, not what is in it.
+            view.sizingOptions = []
+            addArrangedSubview(view)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        if bounds.height > 0, bounds.height != placedHeight {
+            placedHeight = bounds.height
+            let share = model.gridShare
+            setPosition(bounds.height * share, ofDividerAt: 0)
+            // Kept as the user chose it, whatever a small window made of it.
+            model.gridShare = share
+        }
+        super.layout()
+    }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        // Only a divider that moved, not the whole view.
+        guard notification.userInfo?["NSSplitViewDividerIndex"] != nil, bounds.height == placedHeight, placedHeight > 0
+        else { return }
+        model.gridShare = arrangedSubviews[0].frame.height / bounds.height
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+        min(120, bounds.height / 2)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+        max(bounds.height - 60, bounds.height / 2)
+    }
+}
+
+/// The look a half does not get from the view around the split.
+private struct DesignHalf<Content: View>: View {
+    let model: TableDesignModel
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .font(Font(model.font as CTFont))
+            .foregroundStyle(Color(nsColor: model.text))
+            .background(Color(nsColor: model.background))
+    }
+}
+
+/// The grid, and what it has no column for.
+private struct DesignFields: View {
+    @Bindable var model: TableDesignModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TableDesignGridView(
+                model: model, design: model.design, selection: model.selection, rowToEdit: model.rowToEdit,
+                isLocked: model.isHalfApplied, font: model.font, text: model.text, background: model.background)
+            if let id = model.selected, let row = model.design.rows.first(where: { $0.id == id }), !row.isDropped {
+                Divider()
+                details(row)
+            }
+        }
+    }
+
+    /// What has no column in the grid, for the row picked there: in a line
+    /// where there is room for it.
+    private func details(_ row: TableDesign.Row) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 18) { detailFields(row) }
+            VStack(alignment: .leading, spacing: 6) { detailFields(row) }
+        }
+        .textFieldStyle(.roundedBorder)
+        .autocorrectionDisabled()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(model.isHalfApplied)
+    }
+
+    @ViewBuilder private func detailFields(_ row: TableDesign.Row) -> some View {
+        let id = row.id
+        HStack(spacing: 6) {
+            Text("Generated").opacity(0.55)
+            Picker("Generated", selection: model.source(id)) {
+                ForEach(model.sources(id), id: \.self) { Text($0.rawValue) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            if case .expression? = row.column.generation {
+                TextField("SQL, such as price * amount", text: model.expression(id)).frame(width: 220)
+            }
+        }
+        if model.hasCollation(row.column) {
+            HStack(spacing: 6) {
+                Text("Collation").opacity(0.55)
+                CollationPicker(name: model.collation(id), names: model.choices.collations.map(\.name))
+                    .frame(width: 210)
+            }
+        }
+        if model.canUpdateToNow(row.column) {
+            Toggle("Set to the current time on update", isOn: model.updatesToNow(id)).fixedSize()
+        }
+    }
+}
+
+/// The SQL the edits come to, as they are made.
+private struct DesignPreview: View {
+    let model: TableDesignModel
+
+    var body: some View {
+        let (sql, note) = model.preview
+        if let note {
+            Text(note).opacity(0.55).padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            SQLPreview(
+                sql: sql, dialect: model.driver?.dialect, colors: model.sqlColors, font: model.codeFont,
+                background: model.background)
+        }
+    }
+}
+
+/// An icon in the designer's toolbar, with a patch behind it under the pointer.
+private struct ToolButton: View {
+    let icon: Icon
+    let help: String
+    var color: Color?
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            IconView(icon, size: 18)
+                .foregroundStyle(isEnabled ? color ?? .primary : .primary)
+                .opacity(isEnabled ? 1 : 0.3)
+                .frame(width: 28, height: 26)
+                .background(Color.primary.opacity(isHovered && isEnabled ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// SQL to read and copy, colored as in a query tab.
+private struct SQLPreview: NSViewRepresentable {
+    let sql: String
+    let dialect: SQLDialect?
+    let colors: SQLColors
+    let font: NSFont
+    let background: NSColor
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let view = QueryTextView()
+        view.isEditable = false
+        view.isRichText = false
+        view.usesFindBar = true
+        view.textContainerInset = NSSize(width: 8, height: 8)
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        let scroll = NSScrollView()
+        scroll.documentView = view
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? QueryTextView else { return }
+        if view.string != sql { view.string = sql }
+        view.font = font
+        view.backgroundColor = background
+        scroll.backgroundColor = background
+        view.dialect = dialect
+        view.colors = colors
+    }
+}
+
+/// The server's collations, down to those with what is typed in their name:
+/// there can be hundreds. One not in the list can be typed.
+struct CollationPicker: NSViewRepresentable {
+    @Binding var name: String
+    let names: [String]
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSComboBox {
+        let box = NSComboBox()
+        box.usesDataSource = true
+        box.dataSource = context.coordinator
+        box.delegate = context.coordinator
+        box.placeholderString = "Default"
+        box.numberOfVisibleItems = 12
+        box.completes = false
+        box.setAccessibilityLabel("Collation")
+        return box
+    }
+
+    func updateNSView(_ box: NSComboBox, context: Context) {
+        let coordinator = context.coordinator
+        let isNew = coordinator.picker.names != names
+        coordinator.picker = self
+        if isNew { coordinator.show(names, in: box) }
+        if box.currentEditor() == nil, box.stringValue != name { box.stringValue = name }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSComboBoxDataSource, NSComboBoxDelegate {
+        var picker: CollationPicker
+        private(set) var shown: [String]
+        /// The list opens for what is typed, not to show everything.
+        private var isTyping = false
+
+        init(_ picker: CollationPicker) {
+            self.picker = picker
+            shown = picker.names
+        }
+
+        func show(_ names: [String], in box: NSComboBox) {
+            shown = names
+            box.reloadData()
+        }
+
+        func numberOfItems(in box: NSComboBox) -> Int { shown.count }
+        func comboBox(_ box: NSComboBox, objectValueForItemAt index: Int) -> Any? {
+            shown.indices.contains(index) ? shown[index] : nil
+        }
+
+        func comboBoxWillPopUp(_ notification: Notification) {
+            guard !isTyping, let box = notification.object as? NSComboBox else { return }
+            show(picker.names, in: box)
+        }
+
+        func comboBoxSelectionDidChange(_ notification: Notification) {
+            guard let box = notification.object as? NSComboBox, shown.indices.contains(box.indexOfSelectedItem) else { return }
+            picker.name = shown[box.indexOfSelectedItem]
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let box = notification.object as? NSComboBox else { return }
+            let text = box.stringValue
+            show(text.isEmpty ? picker.names : picker.names.filter { $0.localizedCaseInsensitiveContains(text) }, in: box)
+            picker.name = text
+            isTyping = true
+            box.cell?.setAccessibilityExpanded(!shown.isEmpty && !text.isEmpty)
+            isTyping = false
+        }
+    }
+}

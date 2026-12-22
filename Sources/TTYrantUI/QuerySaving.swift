@@ -78,6 +78,12 @@ struct QueryPrompts {
     /// An edited tab is closing: its title, and whether it has a file.
     var closing: @MainActor (String, Bool) -> Closing = Self.askClosing
     var saveAs: @MainActor (Destination, ConnectionStore) -> SavedQuery? = Self.askSaveAs
+    /// A designer tab with changes not applied is closing: the table's name.
+    /// True to lose them.
+    var discardDesign: @MainActor (String) -> Bool = {
+        Confirm.ask(
+            "Discard the changes to “\($0)”?", detail: "They were not applied to the database.", button: "Discard")
+    }
     /// The question, and what it would do.
     var replace: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Replace") }
     var failed: @MainActor (String, String) -> Void = { Confirm.tell($0, detail: $1) }

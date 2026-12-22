@@ -56,7 +56,28 @@ public struct PostgresDriver: DatabaseDriver {
 
     public var capabilities: DriverCapabilities {
         DriverCapabilities(
-            truncateOptions: [.restartIdentity, .cascade], dropOptions: [.cascade], hasTransactionalDDL: true)
+            truncateOptions: [.restartIdentity, .cascade], dropOptions: [.cascade], hasTransactionalDDL: true,
+            canDesignTables: true, identityTypes: ["smallint", "integer", "bigint"],
+            collatedTypes: ["text", "character", "bpchar", "name", "citext"],
+            columnTypes: [
+                "integer", "bigint", "text", "boolean", "timestamp with time zone", "date", "numeric", "uuid", "jsonb",
+                "character varying", "smallint", "double precision", "real", "timestamp without time zone",
+                "time without time zone", "interval", "bytea", "json", "inet", "text[]",
+            ],
+            otherColumnTypes: [
+                "serial", "bigserial", "smallserial", "character", "bpchar", "time with time zone", "bit", "bit varying", "money",
+                "xml", "cidr", "macaddr", "macaddr8", "tsvector", "tsquery", "int4range", "int8range", "numrange", "tsrange",
+                "tstzrange", "daterange", "point", "line", "lseg", "box", "path", "polygon", "circle", "jsonpath", "name", "oid",
+            ],
+            typeAliases: [
+                "int2": "smallint", "int": "integer", "int4": "integer", "int8": "bigint", "float4": "real",
+                "float": "double precision", "float8": "double precision", "bool": "boolean", "decimal": "numeric",
+                "varchar": "character varying", "char": "character", "varbit": "bit varying",
+                "timestamptz": "timestamp with time zone", "timestamp": "timestamp without time zone",
+                "timetz": "time with time zone", "time": "time without time zone",
+            ],
+            typesWithLength: [["character", "bpchar"], ["bit"], ["numeric"], ["timestamp", "time", "interval"]],
+            typesWithDecimals: ["numeric"])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

@@ -113,6 +113,9 @@ public protocol DatabaseConnection: Sendable {
     /// What a table is made of. A view answers too, with what it has of it.
     func describe(_ table: CatalogObject) async throws -> TableDescription
 
+    /// What there is here for a column to be made with.
+    func columnChoices() async throws -> ColumnChoices
+
     /// The statements that make an object as it is now, each ended with a
     /// semicolon: for a table, its indexes, constraints, triggers and
     /// comments as well.
@@ -164,6 +167,7 @@ extension DatabaseConnection {
     public func isInTransaction() async -> Bool { false }
     public func currentSchema() async -> String? { nil }
     public func schemas() async throws -> [String] { [] }
+    public func columnChoices() async throws -> ColumnChoices { ColumnChoices() }
     public func setSchema(_ name: String) async throws {}
     public func currentDatabase() async -> String? { database }
 

@@ -31,7 +31,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries
   saved per database as plain `.sql` files, SQL highlighting, a result grid, and
-  export to CSV or JSON. MySQL tabs reach MariaDB servers too.
+  export to CSV or JSON. Create and change tables in a designer tab that shows
+  its SQL before it runs. MySQL tabs reach MariaDB servers too.
 - **Plain-text config.** Settings, keybindings and themes live in
   `~/.config/ttyrant` and apply live when the files change, with no restart.
   The settings window edits the same files.

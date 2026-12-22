@@ -63,7 +63,29 @@ public struct MySQLDriver: DatabaseDriver {
 
     /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
     /// table always counts from 1 again, so neither is offered.
-    public var capabilities: DriverCapabilities { DriverCapabilities() }
+    public var capabilities: DriverCapabilities {
+        DriverCapabilities(
+            canDesignTables: true, autoIncrementTypes: ["tinyint", "smallint", "mediumint", "int", "bigint"],
+            onUpdateTypes: ["timestamp", "datetime"],
+            collatedTypes: ["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"],
+            columnTypes: [
+                "int", "bigint", "varchar(255)", "text", "tinyint(1)", "datetime", "timestamp", "date", "decimal", "json",
+                "int unsigned", "bigint unsigned", "smallint", "double", "float", "char(36)", "time", "mediumtext", "longtext",
+                "blob", "varbinary(255)", "enum('a','b')",
+            ],
+            otherColumnTypes: [
+                "mediumint", "year", "binary", "bit", "tinytext", "tinyblob", "mediumblob", "longblob",
+                "smallint unsigned", "mediumint unsigned", "tinyint unsigned", "decimal unsigned", "geometry", "point",
+                "linestring", "polygon", "set('a','b')",
+            ],
+            neededLengths: ["varchar": 255, "varbinary": 255], typesNeedingLength: ["decimal", "varchar", "varbinary"],
+            typeAliases: ["integer": "int", "numeric": "decimal", "dec": "decimal"],
+            typesWithLength: [
+                ["char", "varchar"], ["binary", "varbinary"], ["bit"], ["decimal"], ["float", "double"],
+                ["datetime", "timestamp", "time"], ["tinyint"],
+            ],
+            typesWithDecimals: ["decimal", "float", "double"])
+    }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
         switch kind {

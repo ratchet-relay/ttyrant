@@ -287,10 +287,80 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var dropOptions: [Option]
     /// Whether a transaction can take back a `CREATE`, `ALTER` or `DROP`.
     public var hasTransactionalDDL: Bool
+    /// Whether `DatabaseDriver.script(for:)` can write its tables.
+    public var canDesignTables: Bool
+    /// The types a column of which can be an identity column, or MySQL's
+    /// `AUTO_INCREMENT`. These sets, and those below, hold a type's first word.
+    public var identityTypes: Set<String>
+    public var autoIncrementTypes: Set<String>
+    /// Those a column of which can be set to the current time by an update.
+    public var onUpdateTypes: Set<String>
+    /// Those that hold text, and have a collation.
+    public var collatedTypes: Set<String>
+    /// Types to suggest for a column, the most used first. Others may be typed.
+    public var columnTypes: [String]
+    /// Less used ones, for completing what is typed.
+    public var otherColumnTypes: [String]
+    /// The length to give a type typed without one that cannot go without.
+    public var neededLengths: [String: Int]
+    /// The types not to be written without a length: the server refuses them,
+    /// or picks one that loses data, as MySQL's `decimal` does the decimals.
+    public var typesNeedingLength: Set<String>
+    /// Other names types go by, in lower case, each with the name the
+    /// database itself gives: `int8` for `bigint`.
+    public var typeAliases: [String: String]
+    /// The types that can have a length or a precision, in groups for which
+    /// it means the same.
+    public var typesWithLength: [Set<String>]
+    /// Those that can have a number of decimals too.
+    public var typesWithDecimals: Set<String>
 
-    public init(truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false) {
+    public init(
+        truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
+        canDesignTables: Bool = false, identityTypes: Set<String> = [], autoIncrementTypes: Set<String> = [],
+        onUpdateTypes: Set<String> = [], collatedTypes: Set<String> = [], columnTypes: [String] = [],
+        otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
+        typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = []
+    ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
         self.hasTransactionalDDL = hasTransactionalDDL
+        self.canDesignTables = canDesignTables
+        self.identityTypes = identityTypes
+        self.autoIncrementTypes = autoIncrementTypes
+        self.onUpdateTypes = onUpdateTypes
+        self.collatedTypes = collatedTypes
+        self.columnTypes = columnTypes
+        self.otherColumnTypes = otherColumnTypes
+        self.neededLengths = neededLengths
+        self.typesNeedingLength = typesNeedingLength
+        self.typeAliases = typeAliases
+        self.typesWithLength = typesWithLength
+        self.typesWithDecimals = typesWithDecimals
+    }
+}
+
+/// What a server has for a column to be made with, which another server of
+/// its kind may not.
+public struct ColumnChoices: Equatable, Sendable {
+    public struct Collation: Equatable, Sendable {
+        /// What the user reads and types.
+        public var name: String
+        /// How `TableDescription.Column.collation` has it.
+        public var sql: String
+
+        public init(name: String, sql: String) {
+            self.name = name
+            self.sql = sql
+        }
+    }
+
+    public var collations: [Collation]
+    /// Whether a computed column need not be stored.
+    public var computesOnRead: Bool
+
+    public init(collations: [Collation] = [], computesOnRead: Bool = true) {
+        self.collations = collations
+        self.computesOnRead = computesOnRead
     }
 }
