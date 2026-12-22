@@ -270,15 +270,23 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    func isInTransaction() async -> Bool {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.isInTransactionBlocking()) }
+        }
+    }
+
+    private func isInTransactionBlocking() -> Bool {
+        guard let connection else { return false }
+        return [PQTRANS_INTRANS, PQTRANS_INERROR, PQTRANS_ACTIVE].contains(PQtransactionStatus(connection))
+    }
+
     /// A transaction, or what the session was told or given: `SET` values
     /// (not the ones the connection itself set, which are `client`) and
     /// temporary tables. A new connection would have none of them.
     private func reasonToStayOpenBlocking() -> String? {
-        guard let connection else { return nil }
-        switch PQtransactionStatus(connection) {
-        case PQTRANS_INTRANS, PQTRANS_INERROR, PQTRANS_ACTIVE: return "in a transaction"
-        default: break
-        }
+        guard connection != nil else { return nil }
+        if isInTransactionBlocking() { return "in a transaction" }
         // The path `setSchema` made is set again on the next connection.
         let made = schemaPaths.keys.map(Self.literal).joined(separator: ", ")
         let ours = made.isEmpty ? "" : " and not (name = 'search_path' and setting in (\(made)))"

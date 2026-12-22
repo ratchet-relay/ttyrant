@@ -120,6 +120,10 @@ public protocol DatabaseConnection: Sendable {
     /// connection would serve as well.
     func reasonToStayOpen() async -> String?
 
+    /// Whether a transaction is open, a failed one included: what it changed
+    /// is not there for other connections to see.
+    func isInTransaction() async -> Bool
+
     /// The schema unqualified names land in, for a driver that has
     /// schemas; nil when there is none or it cannot be asked now.
     func currentSchema() async -> String?
@@ -154,6 +158,7 @@ extension DatabaseConnection {
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }
+    public func isInTransaction() async -> Bool { false }
     public func currentSchema() async -> String? { nil }
     public func schemas() async throws -> [String] { [] }
     public func setSchema(_ name: String) async throws {}
