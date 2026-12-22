@@ -244,6 +244,9 @@ private struct SQLPlace {
     private(set) var takesTable = false
     /// And a query reads from it, so a function that gives rows can stand there too.
     private(set) var readsTable = false
+    /// Between `select` and what ends its list, also inside a call there:
+    /// a table that no `from` names yet can be meant.
+    private(set) var isSelectList = false
     /// The word before the innermost open parenthesis.
     private(set) var opener: String?
     /// Those of the innermost query first.
@@ -254,6 +257,7 @@ private struct SQLPlace {
         var opener: String?
         /// In a list of tables, where a comma brings another.
         var listsTables = false
+        var isSelectList = false
     }
 
     init(before: [SQLWord], after: [SQLWord], dialect: SQLDialect) {
@@ -281,6 +285,7 @@ private struct SQLPlace {
                 takesTable = expectsTable
                 readsTable = expectsTable && isRead
                 opener = frames.last?.opener
+                isSelectList = frames.last?.isSelectList ?? false
                 scope = frames.map(\.scope)
                 expectsTable = false
                 index += 1
@@ -305,7 +310,8 @@ private struct SQLPlace {
             let top = frames.count - 1
             if words[index].isMark("(") {
                 lastScope += 1
-                frames.append(Frame(scope: lastScope, opener: word(index - 1)))
+                // A call's arguments are still in the list it is in.
+                frames.append(Frame(scope: lastScope, opener: word(index - 1), isSelectList: frames[top].isSelectList))
             } else if words[index].isMark(")") {
                 if frames.count > 1 { frames.removeLast() }
             } else if words[index].isMark(",") {
@@ -318,6 +324,7 @@ private struct SQLPlace {
                     let isOperator = ["extract", "substring", "trim", "overlay"].contains(frames[top].opener)
                         || word(index - 1) == "distinct"
                     if !isOperator {
+                        frames[top].isSelectList = false
                         frames[top].listsTables = true
                         expectsTable = true
                         isRead = word(index - 1) != "delete"
@@ -326,6 +333,7 @@ private struct SQLPlace {
                     expectsTable = true
                     isRead = true
                 case "into":
+                    frames[top].isSelectList = false
                     expectsTable = true
                 case "update":
                     // `for update`, `on update`, `do update`, `on duplicate key update`.
@@ -342,8 +350,10 @@ private struct SQLPlace {
                     lastScope += 1
                     frames[top].scope = lastScope
                     frames[top].listsTables = false
+                    frames[top].isSelectList = false
                 case "select", "set", "where", "group", "having", "order", "limit", "values", "returning", "window", "with":
                     frames[top].listsTables = false
+                    frames[top].isSelectList = current == "select"
                 default:
                     break
                 }
@@ -424,6 +434,8 @@ private struct Finder {
             guard let node = node(of: table) else { continue }
             add(node, title: table.alias ?? node.name, detail: table.alias == nil ? node.kind : node.name)
         }
+        // The `from` is often written last.
+        if place.isSelectList { addTables(isValue: true) }
         addRoutines(.function)
         addFunctions(dialect.functions)
         // `left` is both, and a value goes here.
@@ -479,6 +491,13 @@ private struct Finder {
 
     private func node(of table: SQLPlace.Table) -> CatalogNode? { self.table(table.names) }
 
+    /// The schema `table` finds a table written so in.
+    private func schema(of written: [String]) -> CatalogNode? {
+        guard names.hasSchemas, let name = written.last else { return nil }
+        if let owner = written.dropLast().last { return named(owner, in: names.catalog) }
+        return schemas.first { named(name, in: tables(in: $0.children)) != nil }
+    }
+
     private func columns(of table: CatalogNode) -> [CatalogNode] { table.children.filter { $0.kind == "column" } }
 
     // MARK: Adding
@@ -531,9 +550,14 @@ private struct Finder {
         for column in columns(of: table) { add(column, detail: column.detail) }
     }
 
-    private mutating func addTables() {
+    /// Where a value goes (`isValue`), without the schemas and without the
+    /// tables the query names, which are offered there as it knows them.
+    private mutating func addTables(isValue: Bool = false) {
+        let named = isValue ? place.tables.compactMap { table in node(of: table).map { (schema: schema(of: table.names)?.name, name: $0.name) } } : []
         guard names.hasSchemas else {
-            for table in tables(in: names.catalog) { add(table, detail: table.kind) }
+            for table in tables(in: names.catalog) where !named.contains(where: { $0.name == table.name }) {
+                add(table, detail: table.kind)
+            }
             return
         }
         let schemas = schemas
@@ -541,9 +565,11 @@ private struct Finder {
             let owner = isCurrent(schema) || isQuoted ? nil : schema.name
             // A quote already open leaves no room for a schema before it.
             if isQuoted, !isCurrent(schema) { continue }
-            for table in tables(in: schema.children) { add(table, detail: owner ?? table.kind, owner: owner) }
+            for table in tables(in: schema.children) where !named.contains(where: { $0 == (schema.name, table.name) }) {
+                add(table, detail: owner ?? table.kind, owner: owner)
+            }
         }
-        for schema in schemas { add(schema, detail: "schema") }
+        if !isValue { for schema in schemas { add(schema, detail: "schema") } }
     }
 
     /// The columns of the tables in sight. One that several have is offered
