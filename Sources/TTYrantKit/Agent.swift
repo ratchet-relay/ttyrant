@@ -305,6 +305,25 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// Each session's pull requests, by session id: kept across a `/clear`
     /// with the turns, to be saved with them.
     public internal(set) var sessionPullRequests: [String: [String]] = [:]
+    /// The pull requests of the agent's other sessions, those before a
+    /// `/clear`, without any the current one has too: the session prompted
+    /// last comes last, and each session's are oldest first.
+    public var earlierPullRequests: [String] {
+        var prompted: [String: Date] = [:]
+        for turn in turns {
+            if let session = turn.sessionID { prompted[session] = turn.started }
+        }
+        let sessions = sessionPullRequests.keys.filter { $0 != sessionID ?? "" }.sorted {
+            // A session whose turns are all removed goes first.
+            (prompted[$0] ?? .distantPast, $0) < (prompted[$1] ?? .distantPast, $1)
+        }
+        var found: [String] = []
+        for url in sessions.flatMap({ sessionPullRequests[$0] ?? [] })
+        where !found.contains(url) && !pullRequests.contains(url) {
+            found.append(url)
+        }
+        return found
+    }
 
     /// One prompt and the work Claude did for it.
     public struct Turn: Codable, Equatable, Identifiable, Sendable {
