@@ -749,6 +749,24 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].note(pullRequests: urls, opened: false)
     }
 
+    /// GitHub has these pull requests at other URLs now, by their old ones,
+    /// as when their repository was moved: the new take the old ones' place
+    /// in every session, those before a `/clear` too.
+    public mutating func follow(movedPullRequests moves: [String: String]) {
+        guard !moves.isEmpty else { return }
+        for agent in agents.indices {
+            for (session, listed) in agents[agent].sessionPullRequests {
+                var urls = listed
+                let was = agents[agent].sessionDetails[session] ?? Agent.SessionDetails()
+                var details = was
+                PullRequest.follow(
+                    moves, in: &urls, titles: &details.pullRequestTitles, opened: &details.openedPullRequests)
+                agents[agent].sessionPullRequests[session] = urls
+                if details != was { agents[agent].sessionDetails[session] = details }
+            }
+        }
+    }
+
     /// The branches the current session has worked on, and what its pull
     /// requests are called.
     public mutating func note(branches: [String], pullRequestTitles: [String: String], paneID: String) {

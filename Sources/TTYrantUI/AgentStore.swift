@@ -89,6 +89,9 @@ final class AgentStore {
     /// How the pull requests the sessions worked on stand, by URL, as
     /// GitHub last said.
     private(set) var pulls: [String: PullRequest] = [:]
+    /// The new URLs of pull requests GitHub has moved, by their old ones, to
+    /// correct saved sessions with.
+    @ObservationIgnored private var movedPulls: [String: String] = [:]
     @ObservationIgnored private var pullsAsked: [String: Date] = [:]
     @ObservationIgnored private var pullsLoading: Set<String> = []
     /// The panes to ask again once the search running for them ends.
@@ -513,16 +516,22 @@ final class AgentStore {
                     isPushed = true
                 }
             }
+            // GitHub answers with another URL once the repository has moved.
+            var moved: [String: String] = [:]
             for url in known where !found.contains(where: { $0.url == url }) {
-                if let pull = PullRequest.find(url: url, with: cli) { found.append(pull) }
+                guard let pull = PullRequest.find(url: url, with: cli) else { continue }
+                if pull.url != url { moved[url] = pull.url }
+                if !found.contains(where: { $0.url == pull.url }) { found.append(pull) }
             }
             // Apart from the rest: these are not the current session's.
             var before: [PullRequest] = []
-            for url in earlier where !found.contains(where: { $0.url == url }) {
-                if let pull = PullRequest.find(url: url, with: cli) { before.append(pull) }
+            for url in earlier where !(found + before).contains(where: { $0.url == url }) {
+                guard let pull = PullRequest.find(url: url, with: cli) else { continue }
+                if pull.url != url { moved[url] = pull.url }
+                if !(found + before).contains(where: { $0.url == pull.url }) { before.append(pull) }
             }
             await self?.loadedPulls(
-                pane, session: session, found, earlier: before, branches: branches, isPushed: isPushed)
+                pane, session: session, found, earlier: before, moved: moved, branches: branches, isPushed: isPushed)
         }
     }
 
@@ -568,8 +577,8 @@ final class AgentStore {
     }
 
     private func loadedPulls(
-        _ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], branches: [String],
-        isPushed: Bool
+        _ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], moved: [String: String],
+        branches: [String], isPushed: Bool
     ) {
         pullsLoading.remove(pane)
         defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
@@ -580,8 +589,15 @@ final class AgentStore {
         }
         // An answer from GitHub says more than the last check.
         if !(found.isEmpty && earlier.isEmpty), gitHub != nil, gitHub != .ready { checkedGitHub(.ready) }
+        for (old, new) in moved {
+            // One moved before may have moved on, or back.
+            movedPulls = movedPulls.mapValues { $0 == old ? new : $0 }
+            movedPulls[old] = new
+        }
         let titles = Dictionary(found.filter { !$0.title.isEmpty }.map { ($0.url, $0.title) }) { $1 }
         change {
+            // First, so that none is taken for one not listed before.
+            $0.follow(movedPullRequests: moved)
             $0.note(pullRequests: found.map(\.url), paneID: pane)
             $0.note(branches: branches, pullRequestTitles: titles, paneID: pane)
         }
@@ -654,7 +670,9 @@ final class AgentStore {
                 restore(session: session, pane: agent.paneID)
             }
             let was = before[agent.paneID]
-            if agent.turns != was?.turns || agent.pullRequests != was?.pullRequests || agent.sessionDetails != was?.sessionDetails {
+            if agent.turns != was?.turns || agent.sessionPullRequests != was?.sessionPullRequests
+                || agent.sessionDetails != was?.sessionDetails
+            {
                 scheduleSave(agent.paneID)
             }
         }
@@ -726,13 +744,14 @@ final class AgentStore {
         guard let archive else { return }
         let agents = unsaved.compactMap { roster[$0] }
         let archives = agents.flatMap(Self.archives)
+        let moved = movedPulls
         unsaved = []
         guard !agents.isEmpty else { return }
         let write: @Sendable () -> Void = {
             for saved in archives {
                 do { try saved.save(in: archive) } catch { NSLog("Could not save the turns of \(saved.sessionID): \(error)") }
             }
-            for agent in agents { Self.saveTurnless(of: agent, in: archive) }
+            for agent in agents { Self.saveTurnless(of: agent, moved: moved, in: archive) }
         }
         if synchronously { Self.archiveQueue.sync(execute: write) } else { Self.archiveQueue.async(execute: write) }
     }
@@ -754,11 +773,13 @@ final class AgentStore {
     /// Saves what is known of an agent's sessions that have no turns, as
     /// when the user removed them. Added to what is in the file, never in
     /// place of it: a session just resumed may not have its turns back yet.
-    private nonisolated static func saveTurnless(of agent: Agent, in archive: URL) {
+    /// Only a pull request that has moved gives up its old URL there.
+    private nonisolated static func saveTurnless(of agent: Agent, moved: [String: String], in archive: URL) {
         let withTurns = Set(agent.turns.compactMap(\.sessionID))
         for session in Set(agent.sessionPullRequests.keys).union(agent.sessionDetails.keys).subtracting(withTurns) {
             let was = TurnArchive.load(sessionID: session, from: archive)
             var saved = was ?? TurnArchive(sessionID: session, transcriptPath: nil, turns: [])
+            saved.follow(movedPullRequests: moved)
             saved.merge(
                 details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
                 transcriptPath: agent.transcripts[session])
