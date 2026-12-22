@@ -82,6 +82,16 @@ private func texts(
         #expect(SQLDialect.postgres.identifier("call") == "call")
     }
 
+    @Test func aReservedWordIsQuotedAsANameButNotAsAFunction() {
+        let names = SQLCompletion.Names(
+            catalog: [
+                CatalogNode(name: "public", kind: "schema", children: [table("logins", ["user", "verbose", "concurrently"])]),
+            ], schema: "public", database: "app", isSystemSchema: { _ in false })
+        #expect(texts("select use| from logins", names: names).first == "\"user\"")
+        #expect(texts("select l.| from logins l", names: names) == ["\"user\"", "\"verbose\"", "\"concurrently\""])
+        #expect(texts("select current_sch|") == ["current_schema()"])
+    }
+
     @Test func tablesOfOtherSchemasBringTheirSchemaAndSchemasComeAfter() {
         #expect(texts("select * from lea|") == ["sales.leads"])
         #expect(texts("select * from sal|") == ["sales"])

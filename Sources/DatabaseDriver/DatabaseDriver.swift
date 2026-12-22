@@ -333,8 +333,12 @@ public struct SQLDialect: Equatable, Sendable {
     /// Reserved words, in lower case: colored, and a name that is one is quoted.
     public var keywords: Set<String>
     /// Words colored as keywords that are still plain names where a name
-    /// goes, such as `returns`, so a name that is one needs no quotes.
+    /// goes, such as `returns`. A name that is one needs no quotes, unless
+    /// it is in `reservedWords` too.
     public var unreservedKeywords: Set<String>
+    /// Words, in lower case, that are quoted as names besides `keywords`,
+    /// whether they are colored or not.
+    public var reservedWords: Set<String>
     /// Type names, in lower case, each word of one written in several
     /// (`double`, `precision`). Colored only where a type goes, as many
     /// are column names too (`name`, `date`, `text`).
@@ -392,7 +396,8 @@ public struct SQLDialect: Equatable, Sendable {
     }
 
     public init(
-        keywords: Set<String>, unreservedKeywords: Set<String> = [], typeNames: Set<String> = [],
+        keywords: Set<String>, unreservedKeywords: Set<String> = [], reservedWords: Set<String> = [],
+        typeNames: Set<String> = [],
         functions: Set<String> = [], functionsWithoutArguments: Set<String> = [],
         tableFunctions: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
@@ -401,6 +406,7 @@ public struct SQLDialect: Equatable, Sendable {
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
+        self.reservedWords = reservedWords
         self.typeNames = typeNames
         self.functions = functions.union(functionsWithoutArguments)
         self.functionsWithoutArguments = functionsWithoutArguments
@@ -416,11 +422,11 @@ public struct SQLDialect: Equatable, Sendable {
     }
 
     /// An identifier as it is written: bare when it is a plain lower-case
-    /// word that is not a keyword, quoted otherwise.
+    /// word that is neither a keyword nor reserved, quoted otherwise.
     public func identifier(_ name: String) -> String {
         let plain = name.first.map { $0 == "_" || ($0.isASCII && $0.isLowercase) } ?? false
             && name.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLowercase || $0.isNumber)) }
-        guard !plain || keywords.contains(name) else { return name }
+        guard !plain || keywords.contains(name) || reservedWords.contains(name) else { return name }
         let quote = identifierQuotes.first ?? QuotePair("\"", "\"")
         let doubled = name.replacingOccurrences(of: String(quote.close), with: String(quote.close) + String(quote.close))
         return "\(quote.open)\(doubled)\(quote.close)"

@@ -916,6 +916,28 @@ struct PostgresDriverTests {
 
     private static let orders = CatalogObject(kind: .table, schema: "shop", name: "Order Lines")
 
+    /// The server's own list, so a version that reserves another word fails this.
+    @Test func everyReservedWordCanBeAName() async throws {
+        let connection = try await freshDatabase("reserved_words")
+        let listed = try await connection.run(
+            "select word from pg_get_keywords() where catcode in ('R', 'T') order by word", rowLimit: .max)
+        let words = listed[0].rows.compactMap { $0[0] }
+        #expect(words.count > 90)
+        #expect(Set(words).subtracting(driver.dialect.reservedWords).sorted() == [])
+
+        let table = CatalogObject(kind: .table, schema: "public", name: "user")
+        var draft = TableDraft(creating: table)
+        draft.columns = words.map { .init(.init(name: $0, type: "integer")) }
+        draft.uniqueConstraints = [.init(.init(name: "both", columns: ["user", "verbose"]))]
+        let sql = try driver.script(for: draft).sql
+        _ = try await connection.run(sql, rowLimit: 1)
+        let made = try await connection.describe(table)
+        #expect(made.columns.map(\.name) == words)
+        #expect(made.uniqueConstraints.map(\.name) == ["both"])
+        #expect(made.uniqueConstraints.map(\.columns) == [["user", "verbose"]])
+        await connection.close()
+    }
+
     /// What the designer tab does: rows edited, and what rests on a dropped
     /// column dropped with it.
     @Test func aDesignIsApplied() async throws {
