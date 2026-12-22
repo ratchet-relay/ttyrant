@@ -6,8 +6,8 @@ import Testing
 
 @MainActor @Suite struct ReviewModelTests {
     private func wait(until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(10)
-        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        // Counted, not timed: other tests can hold the main thread past any deadline.
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) }
     }
 
     @Test func readsEachFilesChangeFollowsTheTurnAndMarksItReviewed() async throws {

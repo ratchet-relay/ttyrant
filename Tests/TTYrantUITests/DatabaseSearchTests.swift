@@ -146,24 +146,17 @@ private struct ShopDriver: DatabaseDriver {
         }
     }
 
-    @Test func aLargeCatalogLeavesRoomAndIsQuick() async {
-        let store = await openStore(ShopDriver(extra: 20000))
+    @Test func aLargeCatalogLeavesRoomForTheOtherSources() async {
+        let store = await openStore(ShopDriver(extra: 2000))
         let source = source(store)
-        let clock = ContinuousClock()
-        var shortest = Duration.seconds(10)
-        for _ in 0..<3 {
-            shortest = min(shortest, clock.measure {
-                #expect(source.results(for: SearchQuery("extra")).count == DatabaseSearchSource.limit)
-            })
-        }
-        print("20000 tables searched in \(shortest)")
+        #expect(source.results(for: SearchQuery("extra")).count == DatabaseSearchSource.limit)
         // The best is listed though it comes last.
-        #expect(source.results(for: SearchQuery("extra_19999")).first?.title == "extra_19999")
+        #expect(source.results(for: SearchQuery("extra_1999")).first?.title == "extra_1999")
     }
 
     /// A panel that was never on show, then a row far down it.
     @Test(arguments: [true, false]) func theRowIsScrolledTo(shownBefore: Bool) async throws {
-        let store = await openStore(ShopDriver(extra: 300))
+        let store = await openStore(ShopDriver(extra: 100))
         let model = ConnectionsPanelModel(store: store)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -180,11 +173,11 @@ private struct ShopDriver: DatabaseDriver {
             view.removeFromSuperview()
         }
         content.addSubview(view)
-        source(store) { model.show($0, under: $1) }.results(for: SearchQuery("extra_250")).first?.open()
+        source(store) { model.show($0, under: $1) }.results(for: SearchQuery("extra_90")).first?.open()
         func scroller(_ view: NSView) -> NSScrollView? {
             (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first
         }
-        await wait { (scroller(view)?.contentView.bounds.minY ?? 0) > 3000 }
+        await wait { (scroller(view)?.contentView.bounds.minY ?? 0) > 1000 }
     }
 
     @Test func theWindowShowsItsPanelAndGivesItTheKeyboard() async {

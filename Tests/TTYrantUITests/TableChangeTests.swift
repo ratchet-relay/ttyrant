@@ -17,6 +17,8 @@ private final class Server: Sendable {
     struct State {
         var ran: [String] = []
         var open = 0
+        /// Every connection there has been.
+        var opened = 0
         var cancels = 0
         /// Cancels that come too early, and are lost.
         var deafTo = 0
@@ -40,7 +42,10 @@ private struct ServerDriver: DatabaseDriver {
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         // As the real ones do, it connects whether or not it is canceled.
         await Task.detached { [connectDelay] in try? await Task.sleep(for: connectDelay) }.value
-        server.state.withLock { $0.open += 1 }
+        server.state.withLock {
+            $0.open += 1
+            $0.opened += 1
+        }
         return Connection(driver: self, database: settings["db"] ?? "app")
     }
 
@@ -130,6 +135,7 @@ private struct ServerDriver: DatabaseDriver {
 
     private var ran: [String] { server.state.withLock { $0.ran } }
     private var open: Int { server.state.withLock { $0.open } }
+    private var opened: Int { server.state.withLock { $0.opened } }
 
     private func sheet(_ store: ConnectionStore, _ driver: ServerDriver, closed: @escaping () -> Void) -> TableChangeModel {
         let model = TableChangeModel(change: .drop, table: orders, place: "", driver: driver)
@@ -179,13 +185,16 @@ private struct ServerDriver: DatabaseDriver {
         let store = await store(slow)
         var closed = 0
         let model = sheet(store, quick) { closed += 1 }
+        let before = opened
         model.typedName = "orders"
         model.run()
         #expect(model.phase == .connecting)
         model.cancel()
         #expect(closed == 1)
-        try? await Task.sleep(for: .milliseconds(250))
-        #expect(ran.isEmpty && open == 0 && closed == 1)
+        // It connects all the same, and closes that with nothing sent.
+        await waitFor { opened == before + 1 && open == 0 }
+        #expect(ran.isEmpty)
+        #expect(closed == 1)
     }
 
     /// The sheet waits to hear that it stopped, and a cancel the connection
