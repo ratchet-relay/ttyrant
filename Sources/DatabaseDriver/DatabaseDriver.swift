@@ -36,6 +36,10 @@ public protocol DatabaseDriver: Sendable {
     /// system tables, which the schema browser hides unless asked.
     func isSystemSchema(_ name: String) -> Bool
 
+    /// Whether a database on a server is the server's own, holding such
+    /// things as its accounts, whose tables are not the user's to drop.
+    func isSystemDatabase(_ name: String) -> Bool
+
     /// What its statements can do that not every database's can.
     var capabilities: DriverCapabilities { get }
 
@@ -57,6 +61,7 @@ extension DatabaseDriver {
     public var serverDatabase: String? { nil }
     public var hasSchemas: Bool { true }
     public func isSystemSchema(_ name: String) -> Bool { false }
+    public func isSystemDatabase(_ name: String) -> Bool { false }
     public var capabilities: DriverCapabilities { DriverCapabilities() }
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? { nil }
 

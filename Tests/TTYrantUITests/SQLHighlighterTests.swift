@@ -24,7 +24,7 @@ import TTYrantKit
             "keyword:select", "number:1", "comment:-- note", "keyword:select", "number:2", "number:1",
         ])
         #expect(QueryText.identifier("select", in: .mysql) == "`select`")
-        #expect(QueryText.preview(schema: nil, table: "Orders", in: .mysql) == "select * from `Orders` limit 100;")
+        #expect(QueryText.preview(schema: nil, table: "Orders", in: .mysql) == "select * from `Orders`;")
     }
 
     @Test func keywordsInAnyCaseAndNotPlainNames() {

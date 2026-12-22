@@ -159,6 +159,6 @@ import TTYrantKit
     @Test func aPreviewNamesTheTableInItsSchema() {
         let dialect = SQLDialect(keywords: [])
         #expect(QueryText.preview(schema: "public", table: "Users", in: dialect)
-            == "select * from public.\"Users\" limit 100;")
+            == "select * from public.\"Users\";")
     }
 }

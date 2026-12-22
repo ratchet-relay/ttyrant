@@ -195,6 +195,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
         connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
+        connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
+        connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onCreate = { [weak self] in self?.openTemplate($0, database: $1, schema: $2, creating: $3) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
@@ -386,6 +388,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             pane.model.show(ReviewModel.key(root: part.root, path: file))
         }
         refresh()
+    }
+
+    /// The statements that make a table, a view or a function, in a new query
+    /// tab. They do not run by themselves.
+    func openDDL(_ connection: String, database: String?, of object: CatalogObject) {
+        guard let store = app?.connections else { return }
+        Task { [weak self] in
+            do {
+                let ddl = try await store.ddl(connection, database: database, for: object)
+                self?.newQueryTab(connection: connection, database: database, text: ddl)
+            } catch {
+                Confirm.tell("Could not read the DDL of “\(object.name)”.", detail: ConnectionStore.describe(error))
+            }
+        }
     }
 
     /// A table from the Connections panel: its first rows, in a new query tab.
@@ -1690,6 +1706,33 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func closeConnectionSheet() {
         guard let sheet = connectionSheet else { return }
         connectionSheet = nil
+        window?.endSheet(sheet)
+        if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    private var tableChangeSheet: NSWindow?
+
+    /// Asks for a table's name before truncating or dropping it.
+    func showTableChangeSheet(_ id: String, database: String?, table: CatalogObject, change: TableChange) {
+        guard let window, window.attachedSheet == nil, let store = app?.connections,
+            let connection = store.saved.connection(id), let driver = store.driver(of: connection)
+        else { return }
+        let container = [database, table.schema].compactMap { $0 }.joined(separator: ".")
+        let model = TableChangeModel(
+            change: change, table: table,
+            place: container.isEmpty ? "On \(connection.name)" : "In \(container) on \(connection.name)", driver: driver)
+        model.perform = { sql, willSend in
+            try await store.change(id, database: database, sql: sql, willSend: willSend)
+        }
+        let sheet = TableChangeSheet.window(model)
+        tableChangeSheet = sheet
+        model.onClose = { [weak self] in self?.closeTableChangeSheet() }
+        window.beginSheet(sheet)
+    }
+
+    private func closeTableChangeSheet() {
+        guard let sheet = tableChangeSheet else { return }
+        tableChangeSheet = nil
         window?.endSheet(sheet)
         if sheet.isVisible { sheet.orderOut(nil) }
     }

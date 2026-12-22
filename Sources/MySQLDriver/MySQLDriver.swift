@@ -33,6 +33,11 @@ public struct MySQLDriver: DatabaseDriver {
     public var databaseField: String? { "database" }
     public var hasSchemas: Bool { false }
 
+    /// In any case: a server may list `INFORMATION_SCHEMA`.
+    public func isSystemDatabase(_ name: String) -> Bool {
+        ["mysql", "sys", "information_schema", "performance_schema"].contains(name.lowercased())
+    }
+
     /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
     /// table always counts from 1 again, so neither is offered.
     public var capabilities: DriverCapabilities { DriverCapabilities() }

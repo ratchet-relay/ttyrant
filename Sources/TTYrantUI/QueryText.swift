@@ -216,9 +216,10 @@ extension QueryText {
         return found
     }
 
-    /// What opening a table from the schema tree puts in a new query tab.
+    /// What opening a table from the schema tree puts in a new query tab. It
+    /// names no LIMIT, so the usual row limit stops it.
     static func preview(schema: String?, table: String, in dialect: SQLDialect) -> String {
-        "select * from \(qualified(table, schema: schema, in: dialect)) limit 100;"
+        "select * from \(qualified(table, schema: schema, in: dialect));"
     }
 
     /// A name with its schema before it, each quoted where it has to be.
