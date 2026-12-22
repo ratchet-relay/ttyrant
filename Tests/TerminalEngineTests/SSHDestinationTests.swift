@@ -42,8 +42,11 @@ struct SSHDestinationTests {
 
     @Test func aProcesssArgumentsAreReadFromTheKernel() async throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = ["5", "prod db"]
+        process.executableURL = URL(fileURLWithPath: "/bin/cat")
+        process.arguments = ["-", "prod db"]
+        // It reads this first, which nothing is written to, so it stays
+        // alive until the test ends it.
+        process.standardInput = Pipe()
         try process.run()
         defer { process.terminate() }
         // The kernel has no arguments to give until the child has started
@@ -54,6 +57,6 @@ struct SSHDestinationTests {
             try await Task.sleep(for: .milliseconds(20))
             arguments = PTYProcess.arguments(of: process.processIdentifier)
         }
-        #expect(arguments == ["/bin/sleep", "5", "prod db"])
+        #expect(arguments == ["/bin/cat", "-", "prod db"])
     }
 }
