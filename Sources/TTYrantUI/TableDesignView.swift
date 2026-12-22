@@ -49,6 +49,7 @@ struct TableDesignView: View {
             switch model.page {
             case .columns: columnTools
             case .foreignKeys: foreignKeyTools
+            case .constraints: constraintTools
             }
             Divider().frame(height: 18).padding(.horizontal, 4)
             if model.isNew, model.phase == .ready {
@@ -96,6 +97,17 @@ struct TableDesignView: View {
             color: model.keepsForeignKeys ? nil : .red
         ) { model.dropForeignKeys() }
             .disabled(!model.canEditForeignKeys)
+    }
+
+    @ViewBuilder private var constraintTools: some View {
+        ToolButton(icon: .addCircle, help: "Add a unique or check constraint", color: .green) { model.addConstraint() }
+            .disabled(model.phase != .ready || model.isHalfApplied)
+        ToolButton(
+            icon: model.keepsConstraints ? .undo : .subtractCircle,
+            help: model.keepsConstraints ? "Keep the selected constraints" : "Drop the selected constraints",
+            color: model.keepsConstraints ? nil : .red
+        ) { model.dropConstraints() }
+            .disabled(!model.canEditConstraints)
     }
 
     @ViewBuilder private var notice: some View {
@@ -194,9 +206,15 @@ private struct DesignFields: View {
         switch model.page {
         case .columns: columns
         case .foreignKeys:
-            ForeignKeyGridView(
-                model: model, design: model.design, selection: model.pickedForeignKeys, keyToEdit: model.foreignKeyToEdit,
-                isLocked: model.isHalfApplied, font: model.font, text: model.text, background: model.background)
+            DesignListView(
+                list: ForeignKeyList(model: model), design: model.design, selection: model.pickedForeignKeys,
+                rowToEdit: model.foreignKeyToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                background: model.background)
+        case .constraints:
+            DesignListView(
+                list: ConstraintList(model: model), design: model.design, selection: model.pickedConstraints,
+                rowToEdit: model.constraintToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                background: model.background)
         }
     }
 

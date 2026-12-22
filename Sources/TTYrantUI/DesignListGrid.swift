@@ -2,65 +2,92 @@ import AppKit
 import DatabaseDriver
 import SwiftUI
 
-/// The columns of the designer's grid of foreign keys, in order.
-enum ForeignKeyField: String, CaseIterable {
-    case name = "Name"
-    case columns = "Columns"
-    case table = "Referenced Table"
-    case referencedColumns = "Referenced Columns"
-    case onDelete = "On Delete"
-    case onUpdate = "On Update"
-
-    fileprivate var width: CGFloat {
-        switch self {
-        case .name: 210
-        case .columns, .referencedColumns: 180
-        case .table: 200
-        case .onDelete, .onUpdate: 120
-        }
-    }
+/// A column of a page of the designer that lists what a table has, such as
+/// its foreign keys. The raw value is its heading.
+protocol DesignListField: RawRepresentable<String>, CaseIterable, Equatable, Sendable {
+    var width: CGFloat { get }
+    /// Whether it is typed in; otherwise it is picked from a menu.
+    var isTyped: Bool { get }
 }
 
-struct ForeignKeyGridView: NSViewRepresentable {
-    let model: TableDesignModel
+struct DesignListRow {
+    var id: Int
+    var isDropped: Bool
+    /// Dropped, or going along with something that is.
+    var isGone: Bool
+}
+
+/// What such a page shows, and what is done to it there.
+@MainActor
+protocol DesignList {
+    associatedtype Field: DesignListField
+
+    var rows: [DesignListRow] { get }
+    var isLocked: Bool { get }
+    var picked: Set<Int> { get nonmutating set }
+    /// The row the grid is to put the keyboard in.
+    var rowToEdit: Int? { get nonmutating set }
+    func text(in field: Field, of id: Int) -> String
+    /// Whether a row that is not dropped has something to say there.
+    func has(_ field: Field, _ id: Int) -> Bool
+    func type(_ text: String, in field: Field, of id: Int)
+    func menu(for field: Field, of id: Int) -> NSMenu
+    func drop()
+}
+
+/// Something to pick in a cell. Picking a column that is in takes it out.
+struct DesignChoice {
+    var title: String
+    var isPicked: Bool
+    /// The schema whose menu it is in, when not the table's own.
+    var group: String?
+    var pick: @MainActor () -> Void
+}
+
+/// The grid of a list. What it is given besides the list is there for SwiftUI
+/// to see that something changed.
+struct DesignListView<List: DesignList>: NSViewRepresentable {
+    let list: List
     let design: TableDesign
-    let selection: Set<TableDesign.ForeignKey.ID>
-    let keyToEdit: TableDesign.ForeignKey.ID?
+    let selection: Set<Int>
+    let rowToEdit: Int?
     let isLocked: Bool
     let font: NSFont
     let text: NSColor
     let background: NSColor
 
-    func makeCoordinator() -> ForeignKeyGrid { ForeignKeyGrid(model: model) }
+    func makeCoordinator() -> DesignListGrid<List> { DesignListGrid(list) }
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
     func updateNSView(_ view: NSScrollView, context: Context) {
         context.coordinator.apply(font: font, text: text, background: background)
         context.coordinator.sync()
-        if keyToEdit != nil {
+        if rowToEdit != nil {
             // Once the row is on screen, and this update is over.
             DispatchQueue.main.async { [grid = context.coordinator] in grid.editRequestedRow() }
         }
     }
 }
 
-/// A row for each foreign key. Its name is typed, as in the grid of columns;
-/// the rest is picked from menus made when they open.
+/// A row for each thing in a list. Menus are made when they open.
 @MainActor
-final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class DesignListGrid<List: DesignList>: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    typealias Field = List.Field
+
     let scrollView = NSScrollView()
     let table = TableDesignTableView()
-    private let model: TableDesignModel
-    private var shownIDs: [TableDesign.ForeignKey.ID] = []
+    private let list: List
+    private let fields = Array(Field.allCases)
+    private var shownIDs: [Int] = []
     private var isSyncing = false
-    private var editing: (id: TableDesign.ForeignKey.ID, name: String)?
+    private var editing: (id: Int, field: Field, text: String)?
     private var font = NSFont.systemFont(ofSize: 13)
     private var textColor = NSColor.textColor
     private var fills = (row: NSColor.clear, stripe: NSColor.clear)
 
-    init(model: TableDesignModel) {
-        self.model = model
+    init(_ list: List) {
+        self.list = list
         super.init()
-        for field in ForeignKeyField.allCases {
+        for field in fields {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(field.rawValue))
             column.headerCell = GridHeaderCell(textCell: field.rawValue)
             column.width = field.width
@@ -77,9 +104,9 @@ final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate
         table.style = .plain
         table.onEdit = { [weak self] in
             guard let self, let row = table.selectedRowIndexes.first else { return }
-            editName(row)
+            edit(row)
         }
-        table.onDelete = { [weak self] in self?.model.dropForeignKeys() }
+        table.onDelete = { [weak self] in self?.list.drop() }
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -103,40 +130,44 @@ final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate
         shownIDs = []
     }
 
-    /// Shows the design as it is. The name being typed is left alone.
+    /// Shows the design as it is. What is being typed is left alone.
     func sync() {
         isSyncing = true
         defer { isSyncing = false }
-        let ids = model.design.foreignKeys.map(\.id)
+        let ids = list.rows.map(\.id)
         if ids != shownIDs {
             shownIDs = ids
             table.reloadData()
         } else {
             table.enumerateAvailableRowViews { _, row in
-                for column in ForeignKeyField.allCases.indices {
-                    guard let cell = self.table.view(atColumn: column, row: row, makeIfNecessary: false) as? ForeignKeyCell
+                for column in self.fields.indices {
+                    guard let cell = self.table.view(atColumn: column, row: row, makeIfNecessary: false) as? DesignListCell<Field>
                     else { continue }
                     self.fill(cell, row: row)
                 }
             }
         }
-        let selected = IndexSet(ids.indices.filter { model.pickedForeignKeys.contains(ids[$0]) })
+        let selected = IndexSet(ids.indices.filter { list.picked.contains(ids[$0]) })
         if selected != table.selectedRowIndexes { table.selectRowIndexes(selected, byExtendingSelection: false) }
     }
 
     func editRequestedRow() {
-        guard let id = model.foreignKeyToEdit else { return }
-        model.foreignKeyToEdit = nil
-        guard let row = model.design.foreignKeys.firstIndex(where: { $0.id == id }) else { return }
+        guard let id = list.rowToEdit else { return }
+        list.rowToEdit = nil
+        guard let row = list.rows.firstIndex(where: { $0.id == id }) else { return }
         sync()
-        editName(row)
+        edit(row)
     }
 
-    func editName(_ row: Int) {
-        guard shownIDs.indices.contains(row) else { return }
+    /// Puts the keyboard in a cell that is typed in: the first of the row,
+    /// unless told which.
+    func edit(_ row: Int, _ field: Field? = nil) {
+        guard shownIDs.indices.contains(row),
+            let column = fields.firstIndex(where: { field == nil ? $0.isTyped : $0 == field })
+        else { return }
         table.scrollRowToVisible(row)
-        table.scrollColumnToVisible(0)
-        guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? ForeignKeyCell else { return }
+        table.scrollColumnToVisible(column)
+        guard let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? DesignListCell<Field> else { return }
         table.window?.makeFirstResponder(cell.textField)
     }
 
@@ -145,8 +176,8 @@ final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate
     func numberOfRows(in tableView: NSTableView) -> Int { shownIDs.count }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let column, let field = ForeignKeyField(rawValue: column.identifier.rawValue) else { return nil }
-        let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? ForeignKeyCell ?? makeCell(field)
+        guard let column, let field = Field(rawValue: column.identifier.rawValue) else { return nil }
+        let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? DesignListCell<Field> ?? makeCell(field)
         cell.identifier = column.identifier
         fill(cell, row: row)
         return cell
@@ -161,84 +192,51 @@ final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isSyncing else { return }
-        model.pickedForeignKeys = Set(
+        list.picked = Set(
             table.selectedRowIndexes.compactMap { shownIDs.indices.contains($0) ? shownIDs[$0] : nil })
     }
 
-    private func makeCell(_ field: ForeignKeyField) -> ForeignKeyCell {
-        let cell = ForeignKeyCell(field)
+    private func makeCell(_ field: Field) -> DesignListCell<Field> {
+        let cell = DesignListCell(field)
         cell.textField?.delegate = self
         cell.onFocus = { [weak self, weak cell] in
-            guard let self, let cell, let key = shownKey(of: cell) else { return }
-            editing = (key.id, key.value.name)
-            if model.pickedForeignKeys != [key.id] { model.pickedForeignKeys = [key.id] }
+            guard let self, let cell, let id = shownRow(of: cell)?.id else { return }
+            editing = (id, cell.field, list.text(in: cell.field, of: id))
+            if list.picked != [id] { list.picked = [id] }
         }
         cell.menuToOpen = { [weak self, weak cell] in
-            guard let self, let cell, let key = shownKey(of: cell) else { return nil }
+            guard let self, let cell, let id = shownRow(of: cell)?.id else { return nil }
             table.window?.makeFirstResponder(table)
-            model.pickedForeignKeys = [key.id]
-            return menu(for: cell.field, of: key.id)
+            list.picked = [id]
+            return list.menu(for: cell.field, of: id)
         }
         return cell
     }
 
-    private func shownKey(of cell: NSView) -> TableDesign.ForeignKey? {
-        let row = table.row(for: cell)
-        return model.design.foreignKeys.indices.contains(row) ? model.design.foreignKeys[row] : nil
+    private func shownRow(of cell: NSView) -> DesignListRow? {
+        let (row, rows) = (table.row(for: cell), list.rows)
+        return rows.indices.contains(row) ? rows[row] : nil
     }
 
-    private func fill(_ cell: ForeignKeyCell, row: Int) {
-        guard model.design.foreignKeys.indices.contains(row) else { return }
-        let key = model.design.foreignKeys[row]
-        let isGone = model.design.isGone(key)
+    private func canEdit(_ field: Field, _ row: DesignListRow) -> Bool {
+        // One that goes only with a column can still be moved to another.
+        !row.isDropped && !list.isLocked && list.has(field, row.id)
+    }
+
+    private func fill(_ cell: DesignListCell<Field>, row: Int) {
+        let rows = list.rows
+        guard rows.indices.contains(row) else { return }
+        let shown = rows[row]
         cell.show(
-            model.text(in: cell.field, of: key), font: font, color: textColor.withAlphaComponent(isGone ? 0.4 : 1),
-            // One that goes only with its column can still be moved to another.
-            isGone: isGone, isEnabled: !key.isDropped && !model.isHalfApplied)
-    }
-
-    // MARK: Picking
-
-    func menu(for field: ForeignKeyField, of id: TableDesign.ForeignKey.ID) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        var groups: [String: NSMenu] = [:]
-        for choice in model.choices(in: field, of: id) {
-            let item = ForeignKeyMenuItem(choice)
-            guard let group = choice.group else {
-                menu.addItem(item)
-                continue
-            }
-            if groups[group] == nil {
-                let inner = NSMenu()
-                inner.autoenablesItems = false
-                groups[group] = inner
-                let holder = menu.addItem(withTitle: group, action: nil, keyEquivalent: "")
-                holder.submenu = inner
-            }
-            groups[group]?.addItem(item)
-            if choice.isPicked { groups[group]?.supermenu?.items.first { $0.submenu === groups[group] }?.state = .on }
-        }
-        func say(_ text: String) { menu.addItem(withTitle: text, action: nil, keyEquivalent: "").isEnabled = false }
-        if field == .table || field == .referencedColumns {
-            // One that failed is tried again, for the next time the menu opens.
-            let failure = model.tablesProblem
-            model.loadTablesIfNeeded()
-            if let failure {
-                say("The tables could not be read: \(failure)")
-            } else if model.isReadingTables {
-                say("Reading the tables…")
-            }
-        }
-        if menu.items.isEmpty { say(field == .referencedColumns ? "Pick a table first" : "The table has no columns yet") }
-        return menu
+            list.text(in: cell.field, of: shown.id), font: font, color: textColor.withAlphaComponent(shown.isGone ? 0.4 : 1),
+            isGone: shown.isGone, isEnabled: canEdit(cell.field, shown))
     }
 
     // MARK: Typing
 
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let editing else { return }
-        model.edit { $0[foreignKey: editing.id]?.name = field.stringValue }
+        list.type(field.stringValue, in: editing.field, of: editing.id)
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
@@ -247,28 +245,37 @@ final class ForeignKeyGrid: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         switch command {
-        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
-            // The name is all there is to type: on to that of the next key.
-            let row = table.row(for: control) + (command == #selector(NSResponder.insertTab(_:)) ? 1 : -1)
-            let keys = model.design.foreignKeys
-            if keys.indices.contains(row), !keys[row].isDropped { editName(row) } else { table.window?.makeFirstResponder(table) }
+        case #selector(NSResponder.insertTab(_:)): move(from: control, by: 1)
+        case #selector(NSResponder.insertBacktab(_:)): move(from: control, by: -1)
         case #selector(NSResponder.insertNewline(_:)): table.window?.makeFirstResponder(table)
         case #selector(NSResponder.cancelOperation(_:)):
             if let editing {
-                (control as? NSTextField)?.stringValue = editing.name
-                model.edit { $0[foreignKey: editing.id]?.name = editing.name }
+                (control as? NSTextField)?.stringValue = editing.text
+                list.type(editing.text, in: editing.field, of: editing.id)
             }
             table.window?.makeFirstResponder(table)
         default: return false
         }
         return true
     }
+
+    /// On to the next cell that is typed in, in this row or another.
+    private func move(from control: NSView, by step: Int) {
+        let rows = list.rows
+        var place = table.row(for: control) * fields.count + table.column(for: control) + step
+        while place >= 0, place < rows.count * fields.count {
+            let (row, field) = (place / fields.count, fields[place % fields.count])
+            if field.isTyped, canEdit(field, rows[row]) { return edit(row, field) }
+            place += step
+        }
+        table.window?.makeFirstResponder(table)
+    }
 }
 
-final class ForeignKeyMenuItem: NSMenuItem {
-    private let choice: TableDesignModel.ForeignKeyChoice
+final class DesignMenuItem: NSMenuItem {
+    private let choice: DesignChoice
 
-    init(_ choice: TableDesignModel.ForeignKeyChoice) {
+    init(_ choice: DesignChoice) {
         self.choice = choice
         super.init(title: choice.title, action: #selector(pick), keyEquivalent: "")
         target = self
@@ -281,30 +288,47 @@ final class ForeignKeyMenuItem: NSMenuItem {
     @MainActor @objc func pick() { choice.pick() }
 }
 
-/// One cell of the grid of foreign keys: a name to type, or a button that
-/// opens a menu.
-final class ForeignKeyCell: NSTableCellView {
-    let field: ForeignKeyField
+extension NSMenu {
+    /// The choices of a cell, those of another schema in a menu of their own.
+    convenience init(_ choices: [DesignChoice]) {
+        self.init()
+        autoenablesItems = false
+        var groups: [String: NSMenu] = [:]
+        for choice in choices {
+            let item = DesignMenuItem(choice)
+            guard let group = choice.group else {
+                addItem(item)
+                continue
+            }
+            if groups[group] == nil {
+                let inner = NSMenu()
+                inner.autoenablesItems = false
+                groups[group] = inner
+                addItem(withTitle: group, action: nil, keyEquivalent: "").submenu = inner
+            }
+            groups[group]?.addItem(item)
+            if choice.isPicked { items.first { $0.submenu === groups[group] }?.state = .on }
+        }
+    }
+
+    /// A line that cannot be picked.
+    func say(_ text: String) { addItem(withTitle: text, action: nil, keyEquivalent: "").isEnabled = false }
+}
+
+/// One cell of the grid: text to type, or a button that opens a menu.
+final class DesignListCell<Field: DesignListField>: NSTableCellView {
+    let field: Field
     var onFocus: () -> Void = {}
     var menuToOpen: () -> NSMenu? = { nil }
     private(set) var button: NSButton?
     /// Kept while it is open: its items are their own targets.
     private var menuShown: NSMenu?
 
-    /// Says when the keyboard comes to it.
-    private final class Field: NSTextField {
-        var onFocus: () -> Void = {}
-        override func becomeFirstResponder() -> Bool {
-            onFocus()
-            return super.becomeFirstResponder()
-        }
-    }
-
-    init(_ field: ForeignKeyField) {
+    init(_ field: Field) {
         self.field = field
         super.init(frame: .zero)
-        guard field != .name else {
-            let text = Field(string: "")
+        guard !field.isTyped else {
+            let text = DesignTextField(string: "")
             text.isBordered = false
             text.drawsBackground = false
             text.focusRingType = .none
@@ -320,7 +344,6 @@ final class ForeignKeyCell: NSTableCellView {
         let button = NSButton(title: "", target: self, action: #selector(open))
         button.isBordered = false
         button.alignment = .left
-        button.image = Icon.chevronDown.image(size: 12)
         button.imagePosition = .imageTrailing
         button.lineBreakMode = .byTruncatingTail
         button.setAccessibilityLabel(field.rawValue)
@@ -351,6 +374,7 @@ final class ForeignKeyCell: NSTableCellView {
             style.lineBreakMode = .byTruncatingTail
             attributes[.paragraphStyle] = style
             button.isEnabled = isEnabled
+            button.image = isEnabled ? Icon.chevronDown.image(size: 12) : nil
             button.contentTintColor = color
             button.attributedTitle = NSAttributedString(string: string, attributes: attributes)
             button.setAccessibilityValue(string)
@@ -371,5 +395,14 @@ final class ForeignKeyCell: NSTableCellView {
     @objc private func open() {
         menuShown = menuToOpen()
         menuShown?.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY : 0), in: self)
+    }
+}
+
+/// Says when the keyboard comes to it.
+private final class DesignTextField: NSTextField {
+    var onFocus: () -> Void = {}
+    override func becomeFirstResponder() -> Bool {
+        onFocus()
+        return super.becomeFirstResponder()
     }
 }

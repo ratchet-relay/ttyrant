@@ -592,12 +592,12 @@ private struct ServerDriver: DatabaseDriver {
         await waitFor {
             pane.view.layoutSubtreeIfNeeded()
             found = find(pane.view)
-            return found?.delegate is ForeignKeyGrid && found?.numberOfRows == 1
+            return found?.delegate is DesignListGrid<ForeignKeyList> && found?.numberOfRows == 1
         }
         let shown = try #require(found)
-        let grid = try #require(shown.delegate as? ForeignKeyGrid)
-        func cell(_ field: ForeignKeyField) -> ForeignKeyCell? {
-            shown.view(atColumn: ForeignKeyField.allCases.firstIndex(of: field)!, row: 0, makeIfNecessary: true) as? ForeignKeyCell
+        let list = ForeignKeyList(model: model)
+        func cell(_ field: ForeignKeyField) -> DesignListCell<ForeignKeyField>? {
+            shown.view(atColumn: ForeignKeyField.allCases.firstIndex(of: field)!, row: 0, makeIfNecessary: true) as? DesignListCell<ForeignKeyField>
         }
         // The keyboard goes to the new key's name.
         await waitFor { ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(.name) }
@@ -605,13 +605,13 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.design[foreignKey: id]?.name == "to_customer")
 
         func pick(_ title: String, _ field: ForeignKeyField, in group: String? = nil) throws {
-            var menu = grid.menu(for: field, of: id)
+            var menu = list.menu(for: field, of: id)
             if let group { menu = try #require(menu.item(withTitle: group)?.submenu) }
-            try #require(menu.item(withTitle: title) as? ForeignKeyMenuItem).pick()
+            try #require(menu.item(withTitle: title) as? DesignMenuItem).pick()
         }
-        #expect(grid.menu(for: .referencedColumns, of: id).items.map(\.isEnabled) == [false])
+        #expect(list.menu(for: .referencedColumns, of: id).items.map(\.isEnabled) == [false])
         try pick("note", .columns)
-        #expect(grid.menu(for: .table, of: id).items.map(\.title) == ["orders", "crm", "customers"])
+        #expect(list.menu(for: .table, of: id).items.map(\.title) == ["orders", "crm", "customers"])
         try pick("customers", .table)
         // It points at the primary key unless told otherwise.
         await waitFor { model.design[foreignKey: id]?.reference == .table(schema: "shop", name: "customers", columns: ["id"]) }
@@ -651,6 +651,88 @@ private struct ServerDriver: DatabaseDriver {
         let people = try #require(model.choices(in: .table, of: 0).first { $0.title == "people" })
         #expect(people.isPicked && people.group == nil)
         people.pick()
+        #expect(!model.isEdited)
+    }
+
+    // MARK: Unique and check constraints
+
+    @Test func constraintsAreEditedInTheirGrid() async throws {
+        let driver = ServerDriver(capabilities: PostgresDriver().capabilities)
+        driver.state.withLock {
+            $0.table?.uniqueConstraints = [.init(name: "one_note", columns: ["note"])]
+            $0.table?.checks = [.init(name: "positive", expression: "(id > 0)")]
+        }
+        kept.append(store(driver))
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: Appearance())
+        let model = pane.model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        defer { window.close() }
+        pane.viewDidAttach()
+        await waitFor { model.phase == .ready }
+        model.page = .constraints
+        var found: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            found = find(pane.view)
+            return found?.delegate is DesignListGrid<ConstraintList> && found?.numberOfRows == 2
+        }
+        let shown = try #require(found)
+        let grid = try #require(shown.delegate as? DesignListGrid<ConstraintList>)
+        let list = ConstraintList(model: model)
+        func cell(_ field: ConstraintField, _ row: Int) -> DesignListCell<ConstraintField>? {
+            shown.view(atColumn: ConstraintField.allCases.firstIndex(of: field)!, row: row, makeIfNecessary: true)
+                as? DesignListCell<ConstraintField>
+        }
+        func hasKeyboard(_ field: ConstraintField, _ row: Int) -> Bool {
+            ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(field, row)
+        }
+        func press(_ command: Selector) { window.firstResponder?.doCommand(by: command) }
+        func pick(_ title: String, _ field: ConstraintField, of id: Int) throws {
+            try #require(list.menu(for: field, of: id).item(withTitle: title) as? DesignMenuItem).pick()
+        }
+
+        // Each kind has only what is its own, and one that is there stays of its kind.
+        #expect(cell(.columns, 0)?.button?.title == "note" && cell(.columns, 0)?.button?.isEnabled == true)
+        #expect(cell(.expression, 0)?.textField?.isEditable == false && cell(.kind, 0)?.button?.isEnabled == false)
+        #expect(cell(.expression, 1)?.textField?.stringValue == "(id > 0)" && cell(.columns, 1)?.button?.isEnabled == false)
+
+        // Tab goes over what cannot be typed in; Escape takes back what was typed.
+        grid.edit(0)
+        #expect(hasKeyboard(.name, 0))
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(hasKeyboard(.name, 1))
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(hasKeyboard(.expression, 1) && model.pickedConstraints == [1])
+        (window.firstResponder as? NSTextView)?.insertText("(id > 5)", replacementRange: NSRange(location: 0, length: 8))
+        #expect(model.design[constraint: 1]?.expression == "(id > 5)")
+        press(#selector(NSResponder.cancelOperation(_:)))
+        #expect(!model.isEdited)
+
+        // A new one starts at its name, and can still be made the other kind.
+        model.addConstraint()
+        let id = try #require(model.pickedConstraints.first)
+        await waitFor { shown.numberOfRows == 3 && hasKeyboard(.name, 2) }
+        #expect(hasKeyboard(.name, 2))
+        #expect(model.preview.note == "The new unique constraint needs a column.")
+        try pick("id", .columns, of: id)
+        try pick("note", .columns, of: id)
+        #expect(model.text(in: .columns, of: model.design.constraints[2]) == "id, note" && model.preview.note == nil)
+        try pick("Check", .kind, of: id)
+        #expect(model.preview.note == "The new check needs an expression.")
+        await waitFor { cell(.expression, 2)?.textField?.isEditable == true && cell(.columns, 2)?.button?.title == "" }
+        #expect(cell(.expression, 2)?.textField?.isEditable == true)
+
+        model.dropConstraints()
+        #expect(!model.isEdited && model.pickedConstraints.isEmpty)
+        model.pickedConstraints = [0, 1]
+        model.dropConstraints()
+        #expect(model.keepsConstraints && model.isEdited)
+        model.dropConstraints()
         #expect(!model.isEdited)
     }
 

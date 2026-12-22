@@ -878,6 +878,58 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// The designer's unique and check constraints: each made, changed and
+    /// dropped, then read back.
+    @Test func constraintsAreDesigned() async throws {
+        let connection = try await freshDatabase("designed_constraints")
+        func apply(_ design: TableDesign) async throws -> TableDesign {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return TableDesign(editing: design.table, try await connection.describe(design.table))
+        }
+        func id(_ name: String, _ design: TableDesign) throws -> Int {
+            try #require(design.constraints.first { $0.value.name == name }).id
+        }
+
+        var new = TableDesign(creating: CatalogObject(kind: .table, schema: nil, name: "Items"))
+        for name in ["code", "Shop", "price", "size"] { new.addColumn(.init(name: name, type: "int")) }
+        new.addConstraint(.init(name: "one_code", columns: [1, 0]))
+        new.addConstraint(.init(columns: [3]))
+        new.addConstraint(.init(name: "priced", kind: .check, expression: "price > 0"))
+        new.addConstraint(.init(kind: .check, expression: "size < 100"))
+        var design = try await apply(new)
+        #expect(design.constraints.count == 4 && !design.constraints.contains { $0.value.name.isEmpty })
+        #expect(design[constraint: try id("one_code", design)]?.columns == [1, 0])
+        #expect(design[constraint: try id("priced", design)]?.expression == "(`price` > 0)")
+        let unnamed = try #require(design.constraints.first { $0.value.kind == .check && $0.value.name != "priced" }).id
+
+        // A new name alone, new columns, a new expression, and a column renamed beside them.
+        design[0]?.name = "number"
+        design[constraint: try id("one_code", design)] = .init(name: "One Number", columns: [0, 2])
+        design[constraint: try id("priced", design)]?.expression = "price > 5 and 'it''s' <> ''"
+        design[constraint: unnamed]?.name = "Small"
+        design = try await apply(design)
+        #expect(design.constraints.count == 4)
+        #expect(design[constraint: try id("One Number", design)]?.columns == [0, 2])
+        #expect(design[constraint: try id("Small", design)]?.expression == "(`size` < 100)")
+        #expect(design[constraint: try id("priced", design)]?.expression.contains("> 5") == true)
+        await #expect(throws: DatabaseError.self) {
+            try await connection.run("insert into `Items` (price) values (3)", rowLimit: 1)
+        }
+
+        // One moved off a dropped column stays; the other on it goes.
+        design[constraint: try id("One Number", design)]?.columns = [2]
+        design.dropConstraint(try id("Small", design))
+        design.drop(3)
+        design.addConstraint(.init(name: "pair", columns: [0, 1]))
+        design = try await apply(design)
+        #expect(Set(design.constraints.map(\.value.name)) == ["One Number", "priced", "pair"])
+        for constraint in design.constraints { design.dropConstraint(constraint.id) }
+        design = try await apply(design)
+        #expect(design.constraints.isEmpty && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        await connection.close()
+    }
+
     /// A collation picked from the list is read back as the one picked.
     @Test func aCollationIsPickedFromTheServers() async throws {
         let connection = try await freshDatabase("design_collations")
