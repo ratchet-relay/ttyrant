@@ -47,9 +47,7 @@ public struct ContextBreakdown: Equatable, Sendable {
 /// prompt and tools, which the transcript does not hold.
 public struct ContextReader: Sendable {
     public let path: String
-    private var offset: UInt64 = 0
-    /// The end of the last read, short of a line's end.
-    private var partial = Data()
+    private var lines: TranscriptLines
 
     /// The tokens of each kind so far.
     private var tokens: [String: Double] = [:]
@@ -73,13 +71,12 @@ public struct ContextReader: Sendable {
     public static let kept = "Kept through compaction"
     public static let other = "Other"
 
-    /// How much is read at once.
-    static let chunk = 8 << 20
     /// About what an image costs, in characters.
     static let imageSize = 6000
 
     public init(path: String) {
         self.path = path
+        lines = TranscriptLines(path: path)
     }
 
     /// What has been read so far, or nil before the session's first reply.
@@ -95,29 +92,18 @@ public struct ContextReader: Sendable {
     /// Reads what the transcript has gained since the last read. A
     /// transcript that shrank was written over, so is read again.
     public mutating func read() {
-        guard let file = FileHandle(forReadingAtPath: path) else { return }
-        defer { try? file.close() }
-        let size = (try? file.seekToEnd()) ?? 0
-        if size < offset { self = ContextReader(path: path) }
-        try? file.seek(toOffset: offset)
-        while offset < size {
-            guard let data = try? file.read(upToCount: Self.chunk), !data.isEmpty else { break }
-            offset += UInt64(data.count)
-            read(data)
-        }
+        if lines.wasWrittenOver { self = ContextReader(path: path) }
+        while let next = lines.next() { note(next) }
     }
 
     /// Reads part of a transcript, which goes on from the last part.
     public mutating func read(_ data: Data) {
-        var bytes = partial
-        bytes.append(data)
-        guard let end = bytes.lastIndex(of: UInt8(ascii: "\n")) else {
-            partial = bytes
-            return
-        }
-        partial = Data(bytes[bytes.index(after: end)...])
-        for line in bytes[..<end].split(separator: UInt8(ascii: "\n")) {
-            guard let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+        note(lines.lines(adding: data))
+    }
+
+    private mutating func note(_ lines: [Data]) {
+        for line in lines {
+            guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                 record["isSidechain"] as? Bool != true
             else { continue }
             note(record)
