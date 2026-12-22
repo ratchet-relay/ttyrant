@@ -478,18 +478,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let window, window.isVisible, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
     }
 
-    /// The panes here that run on a saved connection, or on one of its
-    /// databases, in the order of their tabs.
-    func queryPanes(on connection: String, database: String?) -> [(id: PaneID, pane: QueryPane)] {
+    /// The query and designer panes here on a saved connection, or on one of
+    /// its databases, in the order of their tabs.
+    func databasePanes(on connection: String, database: String?) -> [(id: PaneID, pane: any Pane)] {
         layout.panes.compactMap { id in
-            guard let pane = panes[id] as? QueryPane, pane.runs(on: connection, database: database) else { return nil }
-            return (id, pane)
+            switch panes[id] {
+            case let query as QueryPane where query.runs(on: connection, database: database): (id, query)
+            case let design as TableDesignPane where design.model.isOn(connection, database: database): (id, design)
+            default: nil
+            }
         }
     }
 
     /// Closes panes the user has been asked about. A tab goes with its last
     /// pane, but the window stays: a terminal takes the last tab's place.
-    func closeQueryPanes(_ ids: [PaneID]) {
+    func closePanes(_ ids: [PaneID]) {
         let closing = Set(ids)
         guard !closing.isEmpty else { return }
         if layout.panes.allSatisfy(closing.contains) { newTab(directory: nil) }
@@ -550,14 +553,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private var designReviewSheet: NSWindow?
+    /// The designer pane whose statements the sheet shows.
+    private(set) var reviewedDesign: PaneID?
 
-    private func show(_ review: TableDesignReview) {
+    private func show(_ review: TableDesignReview, of id: PaneID) {
         guard let window, window.attachedSheet == nil else { return NSSound.beep() }
         let sheet = TableDesignReviewSheet.window(review)
         designReviewSheet = sheet
+        reviewedDesign = id
         review.onClose = { [weak self] in
             guard let self, let sheet = designReviewSheet else { return }
             designReviewSheet = nil
+            reviewedDesign = nil
             self.window?.endSheet(sheet)
             if sheet.isVisible { sheet.orderOut(nil) }
         }
@@ -638,7 +645,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
         }
         if let design = pane as? TableDesignPane {
-            design.model.onReview = { [weak self] in self?.show($0) }
+            design.model.onReview = { [weak self] in self?.show($0, of: id) }
         }
         if let review = pane as? ReviewPane {
             let agentPane = review.model.agentPane
@@ -1981,8 +1988,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let store = app.connections
         let windows = app.allWindows(first: self)
         var detail = "Its password is removed from the Keychain."
-        if windows.contains(where: { !$0.queryPanes(on: id, database: nil).isEmpty }) {
-            detail += " The query tabs open on it are closed."
+        if windows.contains(where: { !$0.databasePanes(on: id, database: nil).isEmpty }) {
+            detail += " The tabs open on it are closed."
         }
         let count = store.queries.count(connection: id)
         if count > 0 {

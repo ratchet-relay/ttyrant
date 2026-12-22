@@ -26,6 +26,9 @@ private struct FakeServer: DatabaseDriver {
     let dialect = SQLDialect(keywords: ["select", "from"])
     let connectionFields = [ConnectionField(id: "host", label: "Host"), ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
+    let capabilities = DriverCapabilities(canDesignTables: true)
+
+    func script(for draft: TableDraft) throws -> TableScript { TableScript(statements: ["one"], isAtomic: true) }
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.connects += 1 }
@@ -69,6 +72,7 @@ private struct FakeServer: DatabaseDriver {
     @MainActor private final class Answers {
         var closing: [QueryPrompts.Closing] = []
         var confirms = true
+        var discards = true
         var asked: [String] = []
     }
 
@@ -100,7 +104,12 @@ private struct FakeServer: DatabaseDriver {
                 answers.asked.append("save \(title)")
                 return answers.closing.isEmpty ? .cancel : answers.closing.removeFirst()
             },
-            saveAs: { _, _ in nil }, replace: { _, _ in false }, failed: { title, _ in answers.asked.append("failed \(title)") })
+            saveAs: { _, _ in nil },
+            discardDesign: { name in
+                answers.asked.append("discard \(name)")
+                return answers.discards
+            },
+            replace: { _, _ in false }, failed: { title, _ in answers.asked.append("failed \(title)") })
         window.confirm = { question, detail, _ in
             answers.asked.append("\(question) \(detail)")
             return answers.confirms
@@ -221,6 +230,83 @@ private struct FakeServer: DatabaseDriver {
         answers.closing = [.dontSave, .dontSave]
         await window.disconnect("s", database: nil)
         #expect(queries(window).isEmpty)
+        finish(window)
+    }
+
+    private func designs(_ window: TerminalWindowController) -> [TableDesignPane] {
+        window.layout.panes.compactMap { window.pane($0) as? TableDesignPane }
+    }
+
+    /// A designer tab for a table still to be made.
+    private func design(
+        _ name: String? = nil, on connection: String = "s", database: String? = "app", in window: TerminalWindowController
+    ) throws -> TableDesignPane {
+        window.openDesign(TablePlace(connection: connection, database: database, schema: "public"))
+        let pane = try #require(window.activePane as? TableDesignPane)
+        if let name { pane.model.edit { $0.table.name = name } }
+        return pane
+    }
+
+    @Test func aDatabaseTakesItsDesignerTabsAndNoOthers() async throws {
+        await turnOn("app")
+        let window = window()
+        _ = try design(in: window)
+        // In the connection's own database, without its name.
+        _ = try design(database: nil, in: window)
+        let other = try design(database: "other", in: window)
+        let elsewhere = try design(on: "t", in: window)
+
+        await window.disconnect("s", database: "app")
+        #expect(designs(window).map(ObjectIdentifier.init) == [other, elsewhere].map(ObjectIdentifier.init))
+        await window.disconnect("s", database: nil)
+        #expect(designs(window).map(ObjectIdentifier.init) == [elsewhere].map(ObjectIdentifier.init))
+        // Nothing was edited in them.
+        #expect(answers.asked.isEmpty)
+        finish(window)
+    }
+
+    @Test func keepingADesignKeepsEveryTabAndTheConnection() async throws {
+        await turnOn("app")
+        let window = window()
+        window.newQueryTab(connection: "s")
+        _ = try design("fresh", in: window)
+
+        answers.discards = false
+        await window.disconnect("s", database: nil)
+        #expect(answers.asked == ["discard fresh"])
+        await window.removeConnection("s")
+        #expect(answers.asked.last == "discard fresh")
+        #expect(queries(window).count == 1 && designs(window).count == 1)
+        #expect(store.saved.connection("s") != nil && store.catalog("s", database: "app") != nil)
+
+        answers.discards = true
+        await window.removeConnection("s")
+        #expect(queries(window).isEmpty && designs(window).isEmpty)
+        #expect(store.saved.connection("s") == nil)
+        finish(window)
+    }
+
+    @Test func aDesignUnderReviewStopsTheDisconnect() async throws {
+        await turnOn("app")
+        let window = window()
+        let pane = try design("fresh", in: window)
+        pane.model.edit { design in
+            let column = design.addColumn()
+            design[column]?.name = "id"
+            design[column]?.type = "int"
+        }
+        var review: TableDesignReview?
+        let show = pane.model.onReview
+        pane.model.onReview = { review = $0; show($0) }
+        pane.model.review()
+
+        await window.disconnect("s", database: nil)
+        #expect(answers.asked == ["failed The changes to “fresh” are being reviewed."])
+        #expect(designs(window).count == 1 && store.catalog("s", database: "app") != nil)
+
+        try #require(review).cancel()
+        await window.disconnect("s", database: nil)
+        #expect(answers.asked.last == "discard fresh" && designs(window).isEmpty)
         finish(window)
     }
 
