@@ -22,12 +22,32 @@ final class QueryPane: NSObject, Pane {
     /// For a tab on no saved connection, they follow its connection line.
     private var driverID: String
     private var driver: (any DatabaseDriver)?
-    /// The saved connection it runs on, by id, or nil when the connection
-    /// line says where.
-    let savedConnectionID: String?
+    /// The saved connection it runs on, by id, or nil when none is chosen yet
+    /// or the connection line says where.
+    private(set) var savedConnectionID: String?
+    /// Whether it runs where its connection line says: only a tab saved with
+    /// a URL. A new one runs on a saved connection.
+    private var usesURL: Bool
     /// The database on that connection's server, when it is not the one
     /// the connection names.
-    private let database: String?
+    private(set) var database: String?
+    /// The schema unqualified names land in first, or nil for wherever the
+    /// server has them land.
+    private(set) var schema: String?
+    /// Where the session is, as last heard from the server: what the bar
+    /// shows when nothing was chosen.
+    private var sessionDatabase: String?
+    private var sessionSchema: String?
+    /// The names the bar's menus list, once asked for; nil until then.
+    private var databaseNames: [String]?
+    private var schemaNames: [String]?
+    /// Why a menu could not be filled, until it can.
+    private var databaseProblem: String?
+    private var schemaProblem: String?
+    /// Goes up when what the menus list is for somewhere else, so names that
+    /// arrive late are dropped.
+    private var listing = 0
+    private var showsSystemSchemas = false
     private weak var connections: ConnectionStore?
     /// The database the store was told this tab is connected to, while it is.
     private var reportedDatabase: String??
@@ -45,6 +65,8 @@ final class QueryPane: NSObject, Pane {
     private var shownSQL: String?
     /// The schema unqualified names landed in when it ran, if known.
     private var shownSchema: String?
+    /// Where it ran, which the bar may since have left.
+    private var shownTarget: QueryTarget?
     private var exportSheet: NSWindow?
     /// Rows shown when a query ends in no LIMIT, and at most, from the settings.
     private var rowLimit = Appearance.defaultDatabaseRowLimit
@@ -80,7 +102,14 @@ final class QueryPane: NSObject, Pane {
     /// schema unqualified names land in, when known.
     var onRan: ((String, String?, [String], String?) -> Void)?
 
+    /// Asks before a session with something to lose is closed: the question,
+    /// what would be lost, and the button. Tests answer.
+    var confirm: @MainActor (String, String, String) -> Bool = { Confirm.ask($0, detail: $1, button: $2) }
+
     private let padded = PaddedView()
+    let connectionPicker = TargetPicker(label: "Connection", icon: .plug, color: .systemGray)
+    let databasePicker = TargetPicker(label: "Database", icon: .databaseFilled, color: .systemGreen)
+    let schemaPicker = TargetPicker(label: "Schema", icon: .cube, color: CatalogIcon.schemaColor)
     private let connectionField = NSTextField()
     private let runButton = NSButton()
     private let editor = QueryTextView()
@@ -99,6 +128,7 @@ final class QueryPane: NSObject, Pane {
     private var toolbar: ToolbarStrip?
     private let split = NSSplitView()
     private var hasPlacedDivider = false
+    private var bar: RowView?
     private var bottomRow: RowView?
     private var resultsStack: StackedView?
 
@@ -138,10 +168,11 @@ final class QueryPane: NSObject, Pane {
     }
 
     private var connectionToSave: [String: String] {
+        var chosen: [String: String] = [:]
+        if let database { chosen["database"] = database }
+        if let schema { chosen["schema"] = schema }
         if let savedConnectionID {
-            var settings = ["driver": driverID, "connection": savedConnectionID]
-            if let database { settings["database"] = database }
-            return settings
+            return chosen.merging(["driver": driverID, "connection": savedConnectionID]) { $1 }
         }
         var connection = ConnectionSettings()
         connection["url"] = connectionField.stringValue
@@ -151,6 +182,29 @@ final class QueryPane: NSObject, Pane {
         let kept = saving?.savable(connection) ?? connection
         var settings = ["driver": saving?.id ?? driverID]
         if let url = kept["url"] { settings["url"] = url }
+        return settings.merging(chosen) { $1 }
+    }
+
+    /// Where the next run goes. A URL keeps its password: this is for this
+    /// app's own use, never for a file.
+    private var target: QueryTarget {
+        QueryTarget(
+            connection: savedConnectionID,
+            url: savedConnectionID == nil
+                ? connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            database: database, schema: schema)
+    }
+
+    /// Settings for another tab that runs where this one does, or nil when
+    /// this one says nowhere yet.
+    var settingsForAnotherTab: [String: String]? {
+        let target = target
+        guard hasPlace else { return nil }
+        var settings = ["driver": driverID]
+        settings["connection"] = target.connection
+        settings["url"] = target.url
+        settings["database"] = target.database
+        settings["schema"] = target.schema
         return settings
     }
 
@@ -159,7 +213,9 @@ final class QueryPane: NSObject, Pane {
     /// has; its driver is the saved connection's.
     init(settings: [String: String], appearance: Appearance, connections: ConnectionStore? = nil) {
         savedConnectionID = settings["connection"]
-        database = savedConnectionID == nil ? nil : settings["database"]
+        usesURL = savedConnectionID == nil && settings["url"]?.isEmpty == false
+        database = settings["database"]
+        schema = settings["schema"]
         self.connections = connections
         defer { if savedConnectionID != nil { connections?.register(self) } }
         let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
@@ -167,15 +223,8 @@ final class QueryPane: NSObject, Pane {
         driver = (connections?.registry ?? Drivers.registry).driver(driverID)
         super.init()
         build()
-        if savedConnectionID != nil {
-            let name = [saved?.name, database].compactMap { $0 }.joined(separator: " · ")
-            connectionField.stringValue = saved == nil ? "A saved connection that is gone" : name
-            connectionField.isEditable = false
-            connectionField.isSelectable = false
-            source = saved == nil ? "Query" : name
-        } else {
-            connectionField.stringValue = settings["url"] ?? ""
-        }
+        connectionField.stringValue = savedConnectionID == nil ? settings["url"] ?? "" : ""
+        nameSource()
         editor.string = settings["text"] ?? ""
         file = Self.file(in: settings)
         let isUnedited = settings[Self.uneditedKey] != nil
@@ -193,12 +242,22 @@ final class QueryPane: NSObject, Pane {
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
-            say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
+            sayHint(driver)
         } else {
             sayStatus("Unavailable")
             say("This tab was made for “\(driverID)”, which this build of TTYrant has no driver for.")
         }
     }
+
+    /// What to do first in a tab that has run nothing.
+    private func sayHint(_ driver: any DatabaseDriver) {
+        guard hasPlace else { return say(Self.choosing) }
+        say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
+    }
+
+    private static let choosing = "Choose a connection above to run queries on."
+    /// Whether there is anywhere to run.
+    private var hasPlace: Bool { savedConnectionID != nil || usesURL }
 
     // MARK: Pane
 
@@ -211,6 +270,8 @@ final class QueryPane: NSObject, Pane {
     func apply(_ appearance: Appearance) {
         rowLimit = appearance.databaseRowLimit
         maxRows = appearance.databaseMaxRows
+        showsSystemSchemas = appearance.connectionsShowSystemSchemas
+        for picker in pickers { picker.font = appearance.appFont }
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -229,6 +290,7 @@ final class QueryPane: NSObject, Pane {
             label.textColor = text.withAlphaComponent(0.7)
         }
         connectionField.font = appearance.font
+        showTarget()
     }
 
     func terminate() {
@@ -293,11 +355,17 @@ final class QueryPane: NSObject, Pane {
 
     func run() {
         guard running == nil else { return NSSound.beep() }
+        guard hasPlace else {
+            say(Self.choosing)
+            return NSSound.beep()
+        }
         followConnectionLine()
         guard let driver else { return NSSound.beep() }
         guard let (sql, offset) = QueryText.toRun(editor.string, selection: editor.selectedRange()) else {
             return NSSound.beep()
         }
+        // The last run's error says nothing about this one.
+        editor.clearErrorMark()
         running = Task { [weak self] in
             await self?.run(sql, offset: offset, on: driver)
         }
@@ -337,39 +405,90 @@ final class QueryPane: NSObject, Pane {
         }
         let schema = await connection.currentSchema()
         shownSchema = schema
+        follow(database: await connection.currentDatabase(), schema: schema, driver)
+        shownTarget = target
         if let savedConnectionID {
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
     }
 
+    /// After a run: where the session is now, when the SQL moved it, is what
+    /// the tab runs on from then on. Nil is not known, and changes nothing.
+    private func follow(database now: String?, schema current: String?, _ driver: any DatabaseDriver) {
+        if driver.databaseField != nil, let now, now != sessionDatabase {
+            sessionDatabase = now
+            database = now
+            forgetNames()
+            // The open connection is the one these settings now ask for.
+            if connection != nil {
+                connectedTo = try? connectionSettings(driver, target).1
+                if let old = reportedDatabase, let savedConnectionID {
+                    connections?.sessionClosed(savedConnectionID, database: old)
+                    connections?.sessionOpened(savedConnectionID, database: now)
+                    reportedDatabase = .some(now)
+                }
+            }
+            nameSource()
+            onTitleChange?()
+        }
+        if let current, current != sessionSchema {
+            sessionSchema = current
+            schema = current
+        }
+        showTarget()
+    }
+
     /// What the tab connects with, and a key that changes when that does.
-    private func connectionSettings(_ driver: any DatabaseDriver) throws -> (ConnectionSettings, String) {
-        let target = connectionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The schema is in neither: it is set on a connection that is open.
+    private func connectionSettings(
+        _ driver: any DatabaseDriver, _ target: QueryTarget
+    ) throws -> (ConnectionSettings, String) {
         var settings = ConnectionSettings()
-        settings["url"] = target
-        if let savedConnectionID {
-            guard let saved = connections?.settings(for: savedConnectionID) else {
+        settings["url"] = target.url
+        if let id = target.connection {
+            guard let saved = connections?.settings(for: id) else {
                 throw DatabaseError(kind: .connection, message: "This tab's saved connection has been removed.")
             }
             settings = saved
-            if let database, let field = driver.databaseField { settings[field] = database }
         }
+        if let database = target.database, let field = driver.databaseField { settings[field] = database }
         // Editing a saved connection changes what this tab connects with.
-        let key = savedConnectionID.map { "\($0) \(settings.values.sorted { $0.key < $1.key })" } ?? target
-        return (settings, key)
+        return (settings, "\(target.connection ?? "") \(settings.values.sorted { $0.key < $1.key })")
+    }
+
+    /// A new connection, with the target's schema set on it.
+    private static func open(
+        _ driver: any DatabaseDriver, _ settings: ConnectionSettings, schema: String?
+    ) async throws -> any DatabaseConnection {
+        let opened = try await driver.connect(settings)
+        guard let schema, driver.hasSchemas else { return opened }
+        do {
+            try await opened.setSchema(schema)
+            return opened
+        } catch {
+            // Not left open in some other schema for the next run to land in.
+            await opened.close()
+            throw error
+        }
     }
 
     /// Puts up the export wizard for the query whose results are shown.
     private func showExportWizard() {
-        guard exportSheet == nil, let window = view.window, let driver, let shownSQL else { return NSSound.beep() }
+        guard exportSheet == nil, let window = view.window, let shownSQL else { return NSSound.beep() }
+        let target = shownTarget ?? target
+        // The driver of where it ran, which the bar may have left for another.
+        let savedDriver = target.connection.flatMap { connections?.saved.connection($0) }.flatMap { connections?.driver(of: $0) }
+        let urlDriver = target.url.flatMap { (connections?.registry ?? Drivers.registry).driver(forURL: $0) }
+        guard let driver = savedDriver ?? urlDriver ?? driver else { return NSSound.beep() }
         let model = ExportWizardModel(
             query: QueryText.exportQuery(shownSQL, dialect: driver.dialect),
             source: connection?.summary ?? title,
             name: QueryText.exportFileName(
-                database: connection?.database ?? database, schema: shownSchema, sql: shownSQL, dialect: driver.dialect),
+                database: target.database ?? connection?.database, schema: shownSchema, sql: shownSQL,
+                dialect: driver.dialect),
             connect: { [weak self] in
                 guard let self else { throw CancellationError() }
-                return try await driver.connect(try connectionSettings(driver).0)
+                return try await Self.open(driver, try connectionSettings(driver, target).0, schema: target.schema)
             })
         let sheet = ExportWizard.window(model)
         exportSheet = sheet
@@ -389,15 +508,18 @@ final class QueryPane: NSObject, Pane {
     /// The open connection, or a new one when there is none or the
     /// connection line has changed since.
     private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
-        let (settings, key) = try connectionSettings(driver)
+        let (settings, key) = try connectionSettings(driver, target)
         if let connection, connectedTo == key { return connection }
         dropConnection()
         sayStatus("Connecting…")
         wait(for: "Connecting…")
         do {
-            let opened = try await driver.connect(settings)
+            let opened = try await Self.open(driver, settings, schema: schema)
+            sessionDatabase = opened.database
+            sessionSchema = await opened.currentSchema()
             connection = opened
             connectedTo = key
+            showTarget()
             if let savedConnectionID {
                 reportedDatabase = .some(opened.database)
                 connections?.sessionOpened(savedConnectionID, database: opened.database)
@@ -492,10 +614,16 @@ final class QueryPane: NSObject, Pane {
         resultsStack?.needsLayout = true
     }
 
-    private func showRunning(_ isRunning: Bool) {
+    private func showRunButton(isRunning: Bool) {
         runButton.title = isRunning ? "Cancel" : "Run"
+        runButton.image = (isRunning ? Icon.stop : .play).image(size: 14, color: isRunning ? .systemRed : .systemBlue)
+    }
+
+    private func showRunning(_ isRunning: Bool) {
+        showRunButton(isRunning: isRunning)
         runButton.keyEquivalent = ""
-        connectionField.isEnabled = !isRunning || savedConnectionID != nil
+        connectionField.isEnabled = !isRunning
+        for picker in pickers { picker.isEnabled = !isRunning }
         ticker?.cancel()
         ticker = nil
         if isRunning {
@@ -530,6 +658,225 @@ final class QueryPane: NSObject, Pane {
         }
         let elapsed = ContinuousClock.now - waiting.since
         say(elapsed < .seconds(1) ? waiting.label : "\(waiting.label) \(QueryText.waited(elapsed))")
+    }
+
+    // MARK: Where it runs
+
+    private var pickers: [TargetPicker] { [connectionPicker, databasePicker, schemaPicker] }
+
+    /// The database the next run is on, as far as is known.
+    private var knownDatabase: String? {
+        if let name = database ?? sessionDatabase { return name }
+        return savedConnectionID.flatMap { connections?.ownDatabase(of: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The title of a tab on a saved connection; one on a URL is named by
+    /// what it connects to.
+    private func nameSource() {
+        guard let savedConnectionID else { return }
+        let saved = connections?.saved.connection(savedConnectionID)
+        source = saved.map { [$0.name, database].compactMap { $0 }.joined(separator: " · ") } ?? "Query"
+    }
+
+    private func forgetNames() {
+        listing += 1
+        databaseNames = nil
+        schemaNames = nil
+        databaseProblem = nil
+        schemaProblem = nil
+    }
+
+    /// Puts what the tab runs on in the bar, with what its menus offer.
+    private func showTarget() {
+        let saved = connections?.saved.connections ?? []
+        let isGone = savedConnectionID.map { id in !saved.contains { $0.id == id } } ?? false
+        connectionPicker.show(
+            isGone ? nil : savedConnectionID,
+            placeholder: isGone ? "A saved connection that is gone" : "Choose a connection",
+            choices: saved.map {
+                .init(id: $0.id, title: $0.name, icon: .driver($0.driver), color: Icon.driverColor($0.driver))
+            },
+            note: saved.isEmpty ? "Add one in the Connections panel" : nil)
+
+        // A URL's are not known until it has connected.
+        let isKnown = savedConnectionID != nil || database != nil || schema != nil || sessionDatabase != nil
+        databasePicker.isHidden = !isKnown || driver?.databaseField == nil
+        schemaPicker.isHidden = !isKnown || driver?.hasSchemas != true
+        connectionField.isHidden = !usesURL
+
+        var databases = databaseNames
+        if databases == nil, let savedConnectionID, case .connected(_, let listed, _)? = connections?.state(savedConnectionID) {
+            databases = listed
+        }
+        databasePicker.show(
+            knownDatabase, placeholder: "Default database", choices: (databases ?? []).map(databasePicker.choice),
+            note: databaseProblem ?? (databases == nil ? "Reading…" : nil))
+
+        var schemas = schemaNames
+        if schemas == nil, let savedConnectionID, driver?.hasSchemas == true,
+            case .loaded(let nodes)? = connections?.catalog(savedConnectionID, database: knownDatabase)
+        {
+            schemas = nodes.map(\.name)
+        }
+        let listed = schemas?.filter { showsSystemSchemas || driver?.isSystemSchema($0) != true }
+        schemaPicker.show(
+            schema ?? sessionSchema, placeholder: "Default schema", choices: (listed ?? []).map(schemaPicker.choice),
+            note: schemaProblem ?? (schemas == nil ? "Reading…" : nil))
+
+        bar?.needsLayout = true
+        bar?.superview?.needsLayout = true
+    }
+
+    /// Asks the server for the databases, on a connection of its own: the
+    /// tab's may be in a transaction that has failed, or not open.
+    private func readDatabases() {
+        showTarget()
+        guard let driver, driver.databaseField != nil else { return }
+        let listing = listing
+        var target = target
+        // The connection's own, which is there when the chosen one is not.
+        target.database = nil
+        let settings = Result { try connectionSettings(driver, target).0 }
+        Task { [weak self] in
+            do {
+                let opened = try await ConnectionStore.connectToBrowse(driver, settings.get())
+                let names = try? await opened.databases()
+                await opened.close()
+                guard let self, self.listing == listing else { return }
+                // Not allowed to list them: the one it is on is still there.
+                databaseNames = names ?? [opened.database].compactMap { $0 }
+                databaseProblem = nil
+            } catch {
+                guard let self, self.listing == listing else { return }
+                databaseProblem = ConnectionStore.describe(error)
+            }
+            self?.showTarget()
+        }
+    }
+
+    /// The same for the database's schemas, and which one the server has
+    /// names land in when none was chosen.
+    private func readSchemas() {
+        showTarget()
+        guard let driver, driver.hasSchemas else { return }
+        let listing = listing
+        let settings = Result { try connectionSettings(driver, target).0 }
+        Task { [weak self] in
+            do {
+                let opened = try await driver.connect(settings.get())
+                do {
+                    let current = await opened.currentSchema()
+                    let names = try await opened.schemas()
+                    await opened.close()
+                    guard let self, self.listing == listing else { return }
+                    schemaNames = names
+                    schemaProblem = nil
+                    if connection == nil, schema == nil { sessionSchema = current }
+                } catch {
+                    await opened.close()
+                    throw error
+                }
+            } catch {
+                guard let self, self.listing == listing else { return }
+                schemaProblem = ConnectionStore.describe(error)
+            }
+            self?.showTarget()
+        }
+    }
+
+    /// Whether the open session may be closed: it has nothing to lose, or the
+    /// user says so.
+    private func mayLeaveSession() async -> Bool {
+        guard let reason = await connection?.reasonToStayOpen() else { return true }
+        return confirm(
+            "Close this tab's session?",
+            "It \(reason.hasPrefix("in ") ? "is " : "")\(reason). Changing where the tab runs closes the session, and that is lost.",
+            "Close Session")
+    }
+
+    /// Runs a change the bar asked for, with the bar and Run off meanwhile.
+    private func change(_ body: @escaping @MainActor (QueryPane) async -> Void) {
+        // The menu shows its choice already; the bar shows what is so.
+        showTarget()
+        guard running == nil else { return NSSound.beep() }
+        idleClose?.cancel()
+        running = Task { [weak self] in
+            guard let self else { return }
+            await body(self)
+            running = nil
+            showRunning(false)
+            showTarget()
+            scheduleIdleClose()
+        }
+        showRunning(true)
+    }
+
+    /// Another saved connection. It starts on that one's own database and
+    /// schema.
+    func choose(connection id: String) {
+        guard id != savedConnectionID, let saved = connections?.saved.connection(id) else { return showTarget() }
+        change { pane in
+            guard await pane.mayLeaveSession() else { return }
+            pane.dropConnection()
+            let isFirst = !pane.hasPlace
+            pane.editor.clearErrorMark()
+            pane.savedConnectionID = id
+            pane.usesURL = false
+            pane.connectionField.stringValue = ""
+            pane.clearChoices()
+            pane.driverID = saved.driver
+            pane.driver = pane.connections?.driver(of: saved)
+            pane.connections?.register(pane)
+            pane.nameSource()
+            if isFirst, let driver = pane.driver { pane.sayHint(driver) }
+            pane.editor.dialect = pane.driver?.dialect
+            pane.sayStatus(pane.driver == nil ? "Unavailable" : "Not connected")
+            pane.onTitleChange?()
+        }
+    }
+
+    /// Another database on the same server, which takes a new connection. It
+    /// starts in the schema that database has names land in.
+    func choose(database name: String) {
+        guard name != knownDatabase else { return showTarget() }
+        change { pane in
+            guard await pane.mayLeaveSession() else { return }
+            pane.dropConnection()
+            pane.clearChoices()
+            pane.editor.clearErrorMark()
+            pane.database = name
+            pane.nameSource()
+            pane.sayStatus("Not connected")
+            pane.onTitleChange?()
+            pane.readSchemas()
+        }
+    }
+
+    /// Another schema, on the connection that is open.
+    func choose(schema name: String) {
+        guard name != schema else { return showTarget() }
+        change { pane in
+            if let connection = pane.connection {
+                do {
+                    try await connection.setSchema(name)
+                } catch {
+                    pane.say((error as? DatabaseError).map { QueryText.describe($0, in: "") } ?? String(describing: error))
+                    return
+                }
+            }
+            pane.editor.clearErrorMark()
+            pane.schema = name
+            pane.sessionSchema = name
+        }
+    }
+
+    /// Nothing chosen, and nothing known, of wherever it runs now.
+    private func clearChoices() {
+        database = nil
+        schema = nil
+        sessionDatabase = nil
+        sessionSchema = nil
+        forgetNames()
     }
 
     // MARK: Saving
@@ -594,7 +941,9 @@ final class QueryPane: NSObject, Pane {
         let text = editor.string
         do {
             guard let queries = connections?.queries else { throw SavedQueryStore.NoFolder() }
-            try queries.save(text, as: query)
+            // The schema of somewhere else would mean nothing there.
+            let isHere = query.connection == savedConnectionID && query.database == (knownDatabase ?? ConnectionStore.onlyDatabase)
+            try queries.save(text, as: query, schema: isHere ? schema ?? sessionSchema : queries.schema(of: query))
         } catch {
             prompts.failed("“\(query.name)” could not be saved.", error.localizedDescription)
             return false
@@ -619,14 +968,23 @@ final class QueryPane: NSObject, Pane {
         connectionField.cell?.isScrollable = true
         connectionField.target = self
         connectionField.action = #selector(connectionEntered)
+        connectionField.delegate = self
+        connectionPicker.onOpen = { [weak self] in self?.showTarget() }
+        connectionPicker.onChoose = { [weak self] in self?.choose(connection: $0) }
+        databasePicker.onOpen = { [weak self] in self?.readDatabases() }
+        databasePicker.onChoose = { [weak self] in self?.choose(database: $0) }
+        schemaPicker.onOpen = { [weak self] in self?.readSchemas() }
+        schemaPicker.onChoose = { [weak self] in self?.choose(schema: $0) }
 
-        runButton.title = "Run"
+        showRunButton(isRunning: false)
+        runButton.imagePosition = .imageLeading
         runButton.bezelStyle = .rounded
         runButton.target = self
         runButton.action = #selector(runOrCancel)
         runButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        let bar = RowView(leading: [], flexible: connectionField, trailing: [runButton], spacing: 8)
+        let bar = RowView(leading: pickers, flexible: connectionField, trailing: [runButton], spacing: 8)
+        self.bar = bar
 
         editor.onRun = { [weak self] in self?.run() }
         editor.onCancel = { [weak self] in self?.cancel() }
@@ -718,6 +1076,7 @@ final class QueryPane: NSObject, Pane {
         driverID = chosen.id
         driver = chosen
         editor.dialect = chosen.dialect
+        showTarget()
     }
 
     @objc private func connectionEntered() {
@@ -741,6 +1100,118 @@ final class QueryPane: NSObject, Pane {
             editor.window?.makeFirstResponder(editor)
         }
         showRunning(true)
+    }
+}
+
+extension QueryPane: NSTextFieldDelegate {
+    /// What was chosen was on the server the URL named before.
+    func controlTextDidChange(_ notification: Notification) {
+        guard notification.object as? NSTextField === connectionField else { return }
+        clearChoices()
+        showTarget()
+    }
+}
+
+/// Where a query tab runs.
+struct QueryTarget: Equatable {
+    /// A saved connection's id, or nil when the URL says where.
+    var connection: String?
+    var url: String?
+    var database: String?
+    var schema: String?
+}
+
+/// One of the menus in a query tab's bar. It shows what is so, and its choices
+/// are asked for as it opens.
+final class TargetPicker: NSPopUpButton, NSMenuDelegate {
+    struct Choice: Equatable {
+        var id: String
+        var title: String
+        var icon: Icon
+        var color: NSColor
+    }
+
+    private static let widest: CGFloat = 240
+    private static let iconSize: CGFloat = 16
+    /// What stands for a choice that has no icon of its own.
+    private let icon: Icon
+    private let color: NSColor
+
+    var onOpen: (() -> Void)?
+    var onChoose: ((String) -> Void)?
+    private var shown: (current: Choice, choices: [Choice], note: String?)?
+
+    init(label: String, icon: Icon, color: NSColor) {
+        self.icon = icon
+        self.color = color
+        super.init(frame: .zero, pullsDown: false)
+        autoenablesItems = false
+        menu?.delegate = self
+        target = self
+        action = #selector(chosen)
+        toolTip = label
+        setAccessibilityLabel(label)
+        (cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// A choice that is its own name, with the menu's icon.
+    func choice(_ name: String) -> Choice { Choice(id: name, title: name, icon: icon, color: color) }
+
+    /// Shows a choice by its id, listed or not, or the placeholder for none.
+    /// The note is a line that cannot be chosen, such as why there are no more.
+    func show(_ id: String?, placeholder: String, choices: [Choice], note: String? = nil) {
+        let current =
+            id.map { id in choices.first { $0.id == id } ?? choice(id) }
+            ?? Choice(id: "", title: placeholder, icon: icon, color: color)
+        if let shown, shown.current == current, shown.choices == choices, shown.note == note {
+            // A choice just made may have been turned down.
+            select(itemArray.first { $0.representedObject as? String == current.id })
+            return
+        }
+        shown = (current, choices, note)
+        removeAllItems()
+        // Items and not titles: adding a title twice moves the first.
+        func add(_ choice: Choice) {
+            let item = NSMenuItem(title: choice.title, action: nil, keyEquivalent: "")
+            item.representedObject = choice.id
+            item.image = choice.icon.image(size: Self.iconSize, color: choice.color)
+            menu?.addItem(item)
+            if choice == current { select(item) }
+        }
+        if !choices.contains(current) {
+            add(current)
+            if id == nil { lastItem?.isEnabled = false }
+        }
+        choices.forEach(add)
+        if let note {
+            menu?.addItem(.separator())
+            let item = NSMenuItem(title: note, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu?.addItem(item)
+        }
+        toolTip = "\(accessibilityLabel() ?? ""): \(current.title)"
+        invalidateIntrinsicContentSize()
+    }
+
+    /// As wide as what it shows, not as its longest choice.
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        let title = (titleOfSelectedItem ?? "") as NSString
+        let text = title.size(withAttributes: [.font: font ?? .systemFont(ofSize: NSFont.systemFontSize)]).width
+        size.width = min(text.rounded(.up) + 40 + Self.iconSize + 6, Self.widest)
+        return size
+    }
+
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { onOpen?() }
+
+    @objc private func chosen() {
+        guard let id = selectedItem?.representedObject as? String else { return }
+        onChoose?(id)
     }
 }
 
@@ -817,14 +1288,20 @@ final class RowView: NSView {
         var size: NSSize
     }
 
+    /// The width to cut views down to so that they fit: the widest give way
+    /// first, and a short one keeps its room. No limit when they all fit.
+    static func widest(_ widths: [CGFloat], in room: CGFloat) -> CGFloat {
+        var left = room
+        for (index, width) in widths.sorted().enumerated() {
+            let share = left / CGFloat(widths.count - index)
+            if width > share { return share.rounded(.down) }
+            left -= width
+        }
+        return .greatestFiniteMagnitude
+    }
+
     private func place(width: CGFloat) -> [Placement] {
         var placements: [Placement] = []
-        var x: CGFloat = 0
-        for view in leading where !view.isHidden {
-            let size = view.fittingSize
-            placements.append(Placement(view: view, x: x, size: size))
-            x += size.width + spacing
-        }
         var right = width
         for view in trailing.reversed() where !view.isHidden {
             var size = view.fittingSize
@@ -832,6 +1309,16 @@ final class RowView: NSView {
             right -= size.width
             placements.append(Placement(view: view, x: right, size: size))
             right -= spacing
+        }
+        var x: CGFloat = 0
+        let shown = leading.filter { !$0.isHidden }
+        let room = max(right - spacing * CGFloat(max(shown.count - 1, 0)), 0)
+        let widest = Self.widest(shown.map(\.fittingSize.width), in: room)
+        for view in shown {
+            var size = view.fittingSize
+            size.width = min(size.width, widest)
+            placements.append(Placement(view: view, x: x, size: size))
+            x += size.width + spacing
         }
         let flexibleWidth = max(right - x, 0)
         var size = flexible.fittingSize
@@ -879,7 +1366,8 @@ final class QueryTextView: NSTextView {
         onEdit?()
     }
 
-    /// Underlines where an error points, in red, until the text changes.
+    /// Underlines where an error points, in red, until the text changes, it
+    /// runs again or the tab runs somewhere else.
     /// The cursor and the selection stay where they are.
     func markError(_ range: NSRange) {
         guard let storage = textStorage, NSMaxRange(range) <= storage.length, range.length > 0 else { return }
@@ -888,14 +1376,20 @@ final class QueryTextView: NSTextView {
         scrollRangeToVisible(range)
     }
 
+    func clearErrorMark() {
+        guard let storage = textStorage else { return }
+        let whole = NSRange(location: 0, length: storage.length)
+        storage.removeAttribute(.underlineStyle, range: whole)
+        storage.removeAttribute(.underlineColor, range: whole)
+    }
+
     /// Colors all of it again, and drops an error's mark. Attributes are set
     /// on the storage directly, so they are no step to undo.
     func highlight() {
         guard let storage = textStorage, let colors else { return }
         let whole = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
-        storage.removeAttribute(.underlineStyle, range: whole)
-        storage.removeAttribute(.underlineColor, range: whole)
+        clearErrorMark()
         storage.addAttribute(.foregroundColor, value: colors.text, range: whole)
         if let dialect {
             for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect, opensBodies: true) {

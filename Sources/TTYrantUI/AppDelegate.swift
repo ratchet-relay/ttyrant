@@ -426,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 openWindow()
             }
-        case .newQueryTab: (activeController ?? openWindow()).newQueryTab()
+        case .newQueryTab: (activeController ?? openWindow()).newQueryTabHere()
         case .saveQuery: activeController?.saveActiveQuery()
         case .saveQueryAs: activeController?.saveActiveQuery(asNew: true)
         case .reopenClosedTab:

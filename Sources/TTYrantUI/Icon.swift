@@ -70,6 +70,7 @@ enum Icon: String, CaseIterable {
     case pictureInPicture = "media/picture-in-picture/line"
     case pin = "essential/pin/line"
     case pinFilled = "essential/pin/solid"
+    case play = "media/play/line"
     case plug = "media/plug/solid"
     case plusMinus = "text/plus-minus/line"
     case postgresql = "brands/postgresql/solid"
@@ -120,6 +121,16 @@ enum Icon: String, CaseIterable {
         case "mysql": .mysql
         case "postgres": .postgresql
         default: .plug
+        }
+    }
+
+    /// The color of a database's logo where it says which one it is, and not
+    /// whether it is connected: near its own, and clear on light and dark.
+    static func driverColor(_ id: String) -> NSColor {
+        switch id {
+        case "mysql": .systemOrange
+        case "postgres": .systemBlue
+        default: .systemGray
         }
     }
 

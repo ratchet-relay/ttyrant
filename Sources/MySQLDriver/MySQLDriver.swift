@@ -255,6 +255,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// Why a new connection would not serve as well, once something the
     /// server tracks for the session has changed; it does not change back.
     private var sessionChange: String?
+    /// The database the session is on, which `USE` changes.
+    private var sessionDatabase: String?
     /// The result an export is reading, between `startFetch` and `endFetch`.
     private var fetching: UnsafeMutablePointer<MYSQL_RES>?
     private var fetchingBinary: [Bool] = []
@@ -280,8 +282,9 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         self.mysql = mysql
         threadID = mysql_thread_id(mysql)
         database = endpoint.database
+        sessionDatabase = endpoint.database
         // Have the server say when a statement leaves something in the
-        // session (a variable, a temporary table, USE), for reasonToStayOpen.
+        // session (a variable, a temporary table), for reasonToStayOpen.
         if mysql_query(mysql, "SET SESSION session_track_state_change = ON") == 0 {
             mysql_free_result(mysql_store_result(mysql))
         }
@@ -348,6 +351,14 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             }
         }
         return tables + routines
+    }
+
+    /// As the server reported it with the last `USE`. Asking would clear the
+    /// warnings and row counts the user's next statement may be about.
+    func currentDatabase() async -> String? {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.sessionDatabase) }
+        }
     }
 
     func reasonToStayOpen() async -> String? {
@@ -496,14 +507,17 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    /// What the server says the last statement left in the session.
+    /// What the server says the last statement left in the session. `USE`
+    /// is noted as the database it is on, and is nothing to lose: a new
+    /// connection can be made to that one.
     private func noteSessionChange(_ mysql: UnsafeMutablePointer<MYSQL>) {
-        guard sessionChange == nil else { return }
         var data: UnsafePointer<CChar>?
         var length = 0
         if mysql_session_track_get_first(mysql, SESSION_TRACK_SCHEMA, &data, &length) == 0 {
-            sessionChange = "switched database with USE"
-        } else if mysql_session_track_get_first(mysql, SESSION_TRACK_STATE_CHANGE, &data, &length) == 0 {
+            sessionDatabase = data.map {
+                String(decoding: UnsafeRawBufferPointer(start: $0, count: length), as: UTF8.self)
+            }
+        } else if sessionChange == nil, mysql_session_track_get_first(mysql, SESSION_TRACK_STATE_CHANGE, &data, &length) == 0 {
             sessionChange = "holds session state (SET, variables or temporary tables)"
         }
     }
