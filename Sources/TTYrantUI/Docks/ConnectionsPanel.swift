@@ -45,6 +45,13 @@ final class ConnectionsPanelModel {
         return folder.kinds.filter { driver.template(creating: $0, named: "x") != nil }
     }
 
+    /// Whether Truncate and Drop are offered: not in a schema or a database
+    /// that is the server's own.
+    func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
+        guard let driver = driver(of: id) else { return false }
+        return database.map(driver.isSystemDatabase) != true && schema.map(driver.isSystemSchema) != true
+    }
+
     func hasSchemas(_ id: String) -> Bool { driver(of: id)?.hasSchemas ?? true }
 
     private func driver(of id: String) -> (any DatabaseDriver)? {
@@ -65,6 +72,10 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onOpenQuery: (String, String?) -> Void = { _, _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, and the table whose DDL to show.
+    @ObservationIgnored var onViewDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
+    @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and what to create.
     @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}
@@ -734,6 +745,10 @@ private struct CatalogRow: View {
     private var isOpen: Bool { model.expanded.contains(path) }
     /// Tables and views open in a query tab; a function or a column does not.
     private var opensAsTable: Bool { CatalogObject(node).map { !$0.kind.isRoutine } ?? false }
+    /// The table it is; nil for a view, a function or a column.
+    private var table: CatalogObject? {
+        CatalogObject(node, schema: schema).flatMap { CatalogFolder.tables.kinds.contains($0.kind) ? $0 : nil }
+    }
     /// Its name as it reads: a function's or procedure's with its arguments.
     private var title: String { node.name + (node.signature.map { "(\($0))" } ?? "") }
 
@@ -759,10 +774,19 @@ private struct CatalogRow: View {
         }
         .modifier(TreeRow(model: model, path: path, depth: depth))
         .contextMenu {
-            if opensAsTable {
+            if let table {
+                Button("Open Table", action: openTable)
+                Button("View DDL") { model.onViewDDL(connection, database, table) }
+            } else if opensAsTable {
                 Button("Open in Query Tab", action: openTable)
             }
             CopyNameButton(name: node.name)
+            if let table, model.canChangeTables(database: database, schema: schema, on: connection) {
+                Divider()
+                ForEach(TableChange.allCases, id: \.self) { change in
+                    Button("\(change.rawValue)…") { model.onChangeTable(connection, database, table, change) }
+                }
+            }
         }
         .help(node.detail.map { "\(title): \($0)" } ?? "\(node.kind) \(title)")
 

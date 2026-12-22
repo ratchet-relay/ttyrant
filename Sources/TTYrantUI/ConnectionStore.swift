@@ -1,6 +1,7 @@
 import DatabaseDriver
 import Foundation
 import Observation
+import os
 import Security
 import TTYrantKit
 
@@ -281,6 +282,81 @@ final class ConnectionStore {
                 self.catalogs[id, default: [:]][key] = .failed(Self.describe(error))
             }
         }
+    }
+
+    /// The statements that make an object, read on a connection of its own.
+    func ddl(_ id: String, database: String?, for object: CatalogObject) async throws -> String {
+        let opened = try await open(id, database: database)
+        do {
+            let ddl = try await opened.ddl(for: object)
+            await opened.close()
+            return ddl
+        } catch {
+            await opened.close()
+            throw error
+        }
+    }
+
+    /// Runs a statement that changes what a database holds, on a connection
+    /// of its own, then reads the database's catalog again. Returns once the
+    /// statement is done; the tree follows. `willSend` is called right before
+    /// the statement is sent: canceled before that, it never is.
+    func change(
+        _ id: String, database: String?, sql: String, willSend: @MainActor () -> Void = {}
+    ) async throws {
+        let opened = try await open(id, database: database)
+        do {
+            try Task.checkCancellation()
+            willSend()
+            try await Self.runStoppably(sql, on: opened)
+        } catch {
+            await opened.close()
+            throw error
+        }
+        let attempt = attempts[id]
+        let key = database ?? Self.onlyDatabase
+        Task { [weak self] in
+            let catalog: Catalog
+            do {
+                catalog = .loaded(try await Self.readCatalog(opened))
+            } catch {
+                catalog = .failed(Self.describe(error))
+            }
+            // Not when it was turned off, or closed, since.
+            guard let self, self.attempts[id] == attempt, self.catalogs[id]?[key] != nil else { return }
+            self.catalogs[id, default: [:]][key] = catalog
+        }
+    }
+
+    /// Runs a statement that canceling the task is sure to stop, if it is not
+    /// done first. A connection drops a cancel that comes just before its
+    /// statement starts, and a DROP waiting for a lock would then go through
+    /// later, so the cancel is sent until the statement ends.
+    private static func runStoppably(_ sql: String, on connection: any DatabaseConnection) async throws {
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        // Not a child of this task, whose canceling is passed on below.
+        let statement = Task {
+            defer { isOver.withLock { $0 = true } }
+            _ = try await connection.run(sql, rowLimit: 1)
+        }
+        try await withTaskCancellationHandler {
+            try await statement.value
+        } onCancel: {
+            Task.detached {
+                while !isOver.withLock({ $0 }) {
+                    connection.cancel()
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
+    }
+
+    /// A new connection to one of a saved connection's databases.
+    private func open(_ id: String, database: String?) async throws -> any DatabaseConnection {
+        guard let connection = saved.connection(id), let driver = driver(of: connection), var settings = settings(for: id)
+        else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
+        if let field = driver.databaseField, let database { settings[field] = database }
+        return try await driver.connect(settings)
     }
 
     /// Forgets a database's catalog, and has the tabs on it let go of it.
