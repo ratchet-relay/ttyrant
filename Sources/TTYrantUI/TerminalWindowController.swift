@@ -36,6 +36,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
+    /// The panels that can have the keyboard, by id: those "Next in Side
+    /// Panel" steps through.
+    let keyboardPanels: [String: any KeyboardPanel]
     private let git = GitMonitor()
     /// How the Diff panel asks git for a change, from the settings.
     private var diffOptions = GitDiff.Options()
@@ -95,6 +98,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel = ConnectionsPanelModel(store: app.connections)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         workspacesView = workspaces
+        let gitView = GitPanelView.hosted(gitModel)
+        let agentsView = AgentsPanelView.hosted(agentsModel)
+        let connectionsView = ConnectionsPanelView.hosted(connectionsModel)
+        keyboardPanels = [
+            Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
+            Self.connectionsPanel: connectionsView,
+        ]
         area = DockAreaView(
             frame: NSRect(
                 x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
@@ -102,13 +112,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 DockPanel(id: Self.workspacesPanel, title: "Workspaces", icon: .stack, view: workspaces),
                 DockPanel(
                     id: Self.gitPanel, title: "Git", icon: .merge,
-                    view: GitPanelView.hosted(gitModel)),
+                    view: gitView),
                 DockPanel(
                     id: Self.agentsPanel, title: "Agents", icon: .sparkle,
-                    view: AgentsPanelView.hosted(agentsModel)),
+                    view: agentsView),
                 DockPanel(
                     id: Self.connectionsPanel, title: "Connections", icon: .database,
-                    view: ConnectionsPanelView.hosted(connectionsModel)),
+                    view: connectionsView),
                 DockPanel(
                     id: Self.agentDetailPanel, title: "Agent Detail", icon: .textLines,
                     view: AgentDetailView.hosted(agentsModel)),
@@ -143,7 +153,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.autoresizingMask = [.width, .maxYMargin]
         statusBar.onOpenDirectory = { [weak self] in self?.openActiveDirectoryInFinder() }
         area.autoresizingMask = [.width, .height]
-        area.onToggle = { [weak self] in self?.togglePanel($0) }
+        area.onToggle = { [weak self] in self?.togglePanel($0, byClick: true) }
         area.onMove = { [weak self] in self?.movePanel($0, to: $1, at: $2) }
         area.onResize = { [weak self] edge, length in
             guard let self else { return }
@@ -173,6 +183,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.docks = Self.arranged(docks)
         area.show(layout.docks)
 
+        workspaces.onStep = { [weak self] in self?.stepThroughPanel(offset: $0) }
+        workspaces.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
+        agentsView.onStep = { [weak self] in self?.stepThroughPanel(offset: $0) }
+        agentsView.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
+        connectionsModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         workspacesModel.onSelect = { [weak self] in self?.selectWorkspace($0) }
         workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
         workspacesModel.onClose = { [weak self] in self?.closeWorkspace($0) }
@@ -364,13 +379,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// A blank query tab that runs where the user is: where the active query
     /// tab does, or on the Connections panel's selected row, or nowhere yet.
+    /// While the tree has the keyboard, its selected row comes first.
     @discardableResult
     func newQueryTabHere() -> QueryPane {
-        if let settings = (activePane as? QueryPane)?.settingsForAnotherTab { return openQueryTab(settings) }
         // Only a row that can be seen.
-        if layout.isShowing(Self.connectionsPanel), let place = connectionsModel.selectedPlace {
-            return newQueryTab(connection: place.connection, database: place.database, schema: place.schema)
-        }
+        let place = layout.isShowing(Self.connectionsPanel) ? connectionsModel.selectedPlace : nil
+        let isInTree = place != nil && keyboardPanels[Self.connectionsPanel]?.hasKeyboard == true
+        if !isInTree, let settings = (activePane as? QueryPane)?.settingsForAnotherTab { return openQueryTab(settings) }
+        if let place { return newQueryTab(connection: place.connection, database: place.database, schema: place.schema) }
         return newQueryTab()
     }
 
@@ -1000,17 +1016,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Steps through what a panel on show lists: agents, changed files (the
-    /// Git panel taking the keyboard) or the tabs listed under the
-    /// workspaces when their panel is up, workspaces otherwise. With more
-    /// than one of those on show, the first in reading order: left dock,
-    /// right dock, bottom.
+    /// Git panel taking the keyboard), the rows of the connections' tree (which
+    /// takes it too) or the tabs listed under the workspaces when their panel
+    /// is up, workspaces otherwise. With more than one of those on show, the
+    /// one that has the keyboard, which it keeps; when none has it, the first
+    /// in reading order: left dock, right dock, bottom.
     func stepThroughPanel(offset: Int) {
         let order = [
             DockPlace(.left), DockPlace(.left, .lower), DockPlace(.right), DockPlace(.right, .lower), DockPlace(.bottom),
         ]
         let shown = layout.shownPanels
-        let stepping = [Self.agentsPanel, Self.gitPanel, Self.workspacesPanel]
-        switch order.compactMap({ shown[$0] }).first(where: stepping.contains) {
+        let stepping = order.compactMap { shown[$0] }.filter { keyboardPanels[$0] != nil }
+        let focused = stepping.first { keyboardPanels[$0]?.hasKeyboard == true }
+        // Going to an agent or a tab gives its pane the keyboard.
+        defer { focused.flatMap { keyboardPanels[$0] }?.takeKeyboard() }
+        switch focused ?? stepping.first {
         case Self.agentsPanel:
             if let agent = app?.agents.roster.neighbor(of: activePaneName, offset: offset) {
                 app?.reveal(pane: agent.paneID)
@@ -1020,6 +1040,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             // move it, showing each file's diff.
             gitModel.onTakeKeyboard()
             _ = gitModel.press(offset > 0 ? .down : .up)
+        case Self.connectionsPanel:
+            keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
+            connectionsModel.move(by: offset)
         case Self.workspacesPanel:
             layout.selectListedTab(offset: offset)
             refresh()
@@ -1067,18 +1090,32 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Docks
 
-    /// Shows a panel where it lives, or hides it when it is on show. The Git
-    /// panel's shortcut gives it the keyboard before it hides it.
-    func togglePanel(_ panel: String) {
-        if panel == Self.gitPanel, let place = layout.place(of: panel), let dock = layout.docks[place.edge] {
-            switch dock.shortcutStep(for: panel, panelHasKeyboard: gitModel.hasKeyboard()) {
+    /// Whether a panel's shortcut gives it the keyboard before it hides it.
+    /// The Git and Connections panels have keys of their own. The others only
+    /// need it to be the one stepped through, when there is a choice.
+    private func shortcutGivesKeyboard(to panel: String, byClick: Bool) -> Bool {
+        if panel == Self.gitPanel { return true }
+        guard !byClick, keyboardPanels[panel] != nil else { return false }
+        if panel == Self.connectionsPanel { return true }
+        return layout.isShowing(panel)
+            && layout.shownPanels.values.contains { $0 != panel && keyboardPanels[$0] != nil }
+    }
+
+    /// Shows a panel where it lives, or hides it when it is on show. A
+    /// shortcut may give it the keyboard first; a click on its button does
+    /// that for the Git panel only.
+    func togglePanel(_ panel: String, byClick: Bool = false) {
+        if shortcutGivesKeyboard(to: panel, byClick: byClick), let view = keyboardPanels[panel],
+            let place = layout.place(of: panel), let dock = layout.docks[place.edge]
+        {
+            switch dock.shortcutStep(for: panel, panelHasKeyboard: view.hasKeyboard) {
             case .showWithKeyboard:
                 layout.togglePanel(panel)
                 showDocks()
-                gitModel.onTakeKeyboard()
+                view.takeKeyboard()
                 return
             case .takeKeyboard:
-                gitModel.onTakeKeyboard()
+                view.takeKeyboard()
                 return
             case .hide:
                 break
@@ -1471,6 +1508,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// on none while the broadcast bar has the keyboard: typing goes to the
     /// panes the bar picks then, not to the one used last.
     private func showFocusRings() {
+        area.panelWithKeyboard = keyboardPanels.first { $0.value.hasKeyboard }?.key
         guard let tab = layout.selected else { return }
         let barHasKeyboard = broadcasts[tab.id]?.isOpen == true && broadcastBar.hasKeyboard
         for id in tab.panes {

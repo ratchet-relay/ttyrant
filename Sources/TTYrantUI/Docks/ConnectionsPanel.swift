@@ -23,6 +23,11 @@ final class ConnectionsPanelModel {
     /// Connections turned on from the panel whose own database is still to
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
+    /// Bumped when a key selects a row, for the tree to scroll to it.
+    var keyMoves = 0
+    /// What was typed to find a row, and when its last letter was.
+    @ObservationIgnored var typed = ""
+    @ObservationIgnored var typedAt = Date.distantPast
 
     /// What of a catalog is listed: all of it, or what is not the server's own.
     func listed(_ catalog: [CatalogNode], on id: String) -> [CatalogNode] {
@@ -101,6 +106,10 @@ final class ConnectionsPanelModel {
     /// A connection's id, its database, the schema if it has them, and what to create.
     @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}
+    /// Called when a row is clicked, to give the tree the keyboard.
+    @ObservationIgnored var onTakeKeyboard: () -> Void = {}
+    /// Called on Escape, to give the keyboard back to the active pane.
+    @ObservationIgnored var onReturnKeyboard: () -> Void = {}
 
     init(store: ConnectionStore) {
         self.store = store
@@ -195,11 +204,6 @@ final class ConnectionsPanelModel {
         }
     }
 
-    /// What a chevron does.
-    func toggle(path: String) {
-        if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }
-    }
-
     private func collapse(under path: String) {
         expanded = expanded.filter { $0 != path && !$0.hasPrefix(path + "/") }
     }
@@ -237,36 +241,44 @@ extension CatalogNode {
     var rowName: String { signature.map { "\(kind) \(name)(\($0))" } ?? name }
 }
 
-/// The arrow that folds a row, and the only thing that does. A row
+/// The arrow that folds a row, and the only thing a click folds it by. A row
 /// without one keeps its room, so the icons line up.
 private struct Chevron: View {
-    let isOpen: Bool
-    var isShown = true
-    let action: () -> Void
+    let model: ConnectionsPanelModel
+    let row: ConnectionsRow
 
     var body: some View {
-        Button(action: action) {
-            IconView(isOpen ? .chevronDown : .chevronRight, size: 12)
+        Button {
+            model.onTakeKeyboard()
+            model.toggle(row)
+        } label: {
+            IconView(row.isOpen ? .chevronDown : .chevronRight, size: 12)
                 .frame(width: 12, height: 18)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.ink(0.55))
-        .opacity(isShown ? 1 : 0)
-        .disabled(!isShown)
-        .help(isOpen ? "Collapse" : "Expand")
-        .accessibilityLabel(isOpen ? "Collapse" : "Expand")
+        .opacity(row.canOpen ? 1 : 0)
+        .disabled(!row.canOpen)
+        .help(row.isOpen ? "Collapse" : "Expand")
+        .accessibilityLabel(row.isOpen ? "Collapse" : "Expand")
     }
 }
 
 private extension View {
     /// The part of a row that a double click opens: all of it but its buttons.
     /// A double click on the row itself would hold each button's click until
-    /// a second one could be ruled out.
-    func opensOnDoubleClick(minHeight: CGFloat, perform action: @escaping () -> Void) -> some View {
+    /// a second one could be ruled out. The first click gives the tree the
+    /// keyboard; the second does not, as what it opened may have it by then.
+    func opens(_ row: ConnectionsRow, in model: ConnectionsPanelModel, minHeight: CGFloat = 22) -> some View {
         frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: action)
+            .onTapGesture(count: 2) { model.activate(row) }
+            .simultaneousGesture(TapGesture().onEnded {
+                let event = NSApplication.shared.currentEvent
+                let isSecond = event.map { [.leftMouseDown, .leftMouseUp].contains($0.type) && $0.clickCount > 1 } ?? false
+                if !isSecond { model.onTakeKeyboard() }
+            })
     }
 }
 
@@ -279,9 +291,10 @@ struct ConnectionsPanelView: View {
     let model: ConnectionsPanelModel
 
     @MainActor
-    static func hosted(_ model: ConnectionsPanelModel) -> NSView {
-        let view = NSHostingView(rootView: ConnectionsPanelView(model: model))
+    static func hosted(_ model: ConnectionsPanelModel) -> ConnectionsPanelHostingView {
+        let view = ConnectionsPanelHostingView(model: model)
         view.sizingOptions = []
+        model.onTakeKeyboard = { [weak view] in view?.takeKeyboard() }
         return view
     }
 
@@ -308,17 +321,15 @@ struct ConnectionsPanelView: View {
                 .font(Font(model.font as CTFont))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(model.store.saved.connections) { connection in
-                            ConnectionRow(model: model, connection: connection)
-                            if model.store.state(connection.id) != .disconnected {
-                                ConnectionContents(model: model, connection: connection)
-                            }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            TreeRows(model: model)
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
+                    .background(KeyFollower(model: model) { proxy.scrollTo($0) })
                 }
             }
         }
@@ -328,14 +339,71 @@ struct ConnectionsPanelView: View {
     }
 }
 
-/// A row of the tree under the path to it. The tree is one lazy list, so
-/// two schemas named `public` in two databases need ids that differ.
-private struct Keyed<Value>: Identifiable {
-    let id: String
-    let value: Value
+/// Scrolls to the row a key selected. A view of its own, so that a key
+/// draws only what it changes.
+private struct KeyFollower: View {
+    let model: ConnectionsPanelModel
+    let scroll: (String) -> Void
 
-    static func under(_ path: String, _ values: [Value], name: (Value) -> String) -> [Keyed] {
-        values.map { Keyed(id: "\(path)/\(name($0))", value: $0) }
+    var body: some View {
+        Color.clear.onChange(of: model.keyMoves) { if let selected = model.selected { scroll(selected) } }
+    }
+}
+
+private struct TreeRows: View {
+    let model: ConnectionsPanelModel
+
+    var body: some View {
+        ForEach(model.rows) { TreeRowView(model: model, row: $0) }
+    }
+}
+
+private struct TreeRowView: View {
+    let model: ConnectionsPanelModel
+    let row: ConnectionsRow
+
+    var body: some View {
+        switch row.content {
+        case .connection(let connection):
+            ConnectionRow(model: model, row: row, connection: connection)
+        case .database(let database):
+            DatabaseRow(model: model, row: row, connection: row.connection, database: database)
+                .onAppear {
+                    if case .connected(_, _, let current) = model.store.state(row.connection), database == current {
+                        model.listedCurrent(row.connection, database)
+                    }
+                }
+        case .schema(let node):
+            SchemaRow(model: model, row: row, node: node)
+        case .folder(let folder, let contents):
+            FolderRow(model: model, row: row, folder: folder, contents: contents)
+        case .object(let node), .column(let node, _):
+            CatalogRow(model: model, row: row, node: node)
+        case .queries(let queries):
+            QueriesFolder(model: model, row: row, queries: queries)
+                .onAppear { model.store.queries.load(connection: row.connection, database: row.database) }
+        case .query(let query):
+            SavedQueryRow(model: model, row: row, query: query)
+        case .connecting:
+            LoadingRow(depth: row.depth, text: "Connecting…")
+        case .connectionFailed(let message):
+            FailureRow(depth: row.depth, message: message) {
+                Button("Retry") { model.store.connect(row.connection) }
+                Button("Edit…") { model.onEdit(row.connection) }
+            }
+        case .reading:
+            LoadingRow(depth: row.depth, text: "Reading…")
+                .onAppear { model.store.loadCatalog(row.connection, database: row.database) }
+        case .readingFailed(let message):
+            FailureRow(depth: row.depth, message: message) {
+                Button("Retry") { model.store.loadCatalog(row.connection, database: row.database) }
+            }
+        case .nothing:
+            Text("Nothing here")
+                .foregroundStyle(Color.ink(0.5))
+                .padding(.leading, indent(row.depth))
+                .frame(minHeight: 22)
+        }
     }
 }
 
@@ -344,6 +412,7 @@ private let indentStep: CGFloat = 14
 
 private struct ConnectionRow: View {
     let model: ConnectionsPanelModel
+    let row: ConnectionsRow
     let connection: SavedConnection
     @State private var isHovered = false
 
@@ -368,7 +437,7 @@ private struct ConnectionRow: View {
                         .help("This build of TTYrant has no driver for “\(connection.driver)”.")
                 }
             }
-            .opensOnDoubleClick(minHeight: 26) { if driver != nil { model.connect(connection.id) } }
+            .opens(row, in: model, minHeight: 26)
             if driver != nil, isHovered {
                 Button {
                     model.onOpenQuery(connection.id, nil, nil)
@@ -400,6 +469,7 @@ private struct ConnectionRow: View {
                 }
                 Divider()
             }
+            CopyNameButton(name: connection.name)
             Button("Edit…") { model.onEdit(connection.id) }
             Button("Duplicate") { model.selected = model.store.duplicate(connection.id)?.id }
             Divider()
@@ -407,7 +477,7 @@ private struct ConnectionRow: View {
         }
         .help(helpText)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(model.selected == connection.id ? [.isButton, .isSelected] : .isButton)
     }
 
     /// On while the panel shows what it read, or a query tab is connected.
@@ -433,55 +503,15 @@ private struct ConnectionRow: View {
 /// The indent of a row's contents at a depth of the tree.
 private func indent(_ depth: Int) -> CGFloat { 6 + CGFloat(depth) * indentStep + 10 }
 
-/// What shows under an open connection: its databases or its tree, or why
-/// there is none.
-private struct ConnectionContents: View {
-    let model: ConnectionsPanelModel
-    let connection: SavedConnection
-
-    var body: some View {
-        switch model.store.state(connection.id) {
-        case .disconnected:
-            EmptyView()
-        case .connecting:
-            LoadingRow(depth: 1, text: "Connecting…")
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 4) {
-                FailureText(message: message)
-                HStack {
-                    Button("Retry") { model.store.connect(connection.id) }
-                    Button("Edit…") { model.onEdit(connection.id) }
-                }
-                .controlSize(.small)
-            }
-            .padding(.leading, indent(1))
-            .padding(.vertical, 4)
-        case .connected(_, let databases, let current):
-            if let databases {
-                ForEach(Keyed.under(connection.id, databases, name: { $0 })) { keyed in
-                    let database = keyed.value
-                    DatabaseRow(model: model, connection: connection.id, database: database)
-                        .onAppear {
-                            if database == current { model.listedCurrent(connection.id, database) }
-                        }
-                }
-            } else {
-                CatalogContents(model: model, connection: connection.id, database: nil, depth: 1)
-                QueriesFolder(model: model, connection: connection.id, database: nil, depth: 1)
-            }
-        }
-    }
-}
-
-/// One database on a server; open, its schemas.
+/// One database on a server.
 private struct DatabaseRow: View {
     let model: ConnectionsPanelModel
+    let row: ConnectionsRow
     let connection: String
     let database: String
     @State private var isHovered = false
 
-    private var path: String { "\(connection)/\(database)" }
-    private var isOpen: Bool { model.expanded.contains(path) }
+    private var path: String { row.id }
 
     /// Lit while its schemas are read, whether or not they show.
     private var lamp: Lamp {
@@ -495,7 +525,7 @@ private struct DatabaseRow: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Chevron(isOpen: isOpen) { model.toggle(path: path) }
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 LampIcon(icon: .databaseFilled, lamp: lamp)
                     .help("Database, \(lamp.meaning)")
@@ -505,7 +535,7 @@ private struct DatabaseRow: View {
                     .foregroundStyle(Color.ink(model.selected == path ? 0.97 : 0.8))
                 Spacer(minLength: 4)
             }
-            .opensOnDoubleClick(minHeight: 22) { model.openDatabase(connection, database) }
+            .opens(row, in: model)
             if isHovered {
                 Button {
                     model.onOpenQuery(connection, database, nil)
@@ -532,59 +562,9 @@ private struct DatabaseRow: View {
             }
             Divider()
             Button("New Query Tab") { model.onOpenQuery(connection, database, nil) }
-            Button("Copy Name") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(database, forType: .string)
-            }
+            CopyNameButton(name: database)
         }
-
-        if isOpen {
-            CatalogContents(model: model, connection: connection, database: database, depth: 2)
-                .onAppear { model.store.loadCatalog(connection, database: database) }
-            QueriesFolder(model: model, connection: connection, database: database, depth: 2)
-        }
-    }
-}
-
-/// A database's schemas, or where reading them has got to.
-private struct CatalogContents: View {
-    let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
-    let depth: Int
-
-    var body: some View {
-        switch model.store.catalog(connection, database: database) {
-        case nil, .loading?:
-            LoadingRow(depth: depth, text: "Reading…")
-        case .failed(let message)?:
-            VStack(alignment: .leading, spacing: 4) {
-                FailureText(message: message)
-                Button("Retry") { model.store.loadCatalog(connection, database: database) }
-                    .controlSize(.small)
-            }
-            .padding(.leading, indent(depth))
-            .padding(.vertical, 4)
-        case .loaded(let all)?:
-            let catalog = model.listed(all, on: connection)
-            let path = "\(connection)/\(database ?? "")"
-            if !model.hasSchemas(connection) {
-                FolderRows(
-                    model: model, connection: connection, database: database, schema: nil, nodes: catalog, parent: path,
-                    depth: depth)
-            } else if catalog.isEmpty {
-                Text("Nothing here")
-                    .foregroundStyle(Color.ink(0.5))
-                    .padding(.leading, indent(depth))
-                    .frame(minHeight: 22)
-            } else {
-                ForEach(Keyed.under(path, catalog, name: \.name)) { keyed in
-                    SchemaRow(
-                        model: model, connection: connection, database: database, node: keyed.value, path: keyed.id,
-                        depth: depth)
-                }
-            }
-        }
+        .accessibilityAddTraits(model.selected == path ? .isSelected : [])
     }
 }
 
@@ -602,14 +582,23 @@ private struct LoadingRow: View {
     }
 }
 
-private struct FailureText: View {
+/// Why there is nothing to show, and what to do about it.
+private struct FailureRow<Buttons: View>: View {
+    let depth: Int
     let message: String
+    @ViewBuilder let buttons: Buttons
 
     var body: some View {
-        Text(message)
-            .foregroundStyle(Color.hue(red: 1, green: 0.45, blue: 0.4))
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(message)
+                .foregroundStyle(Color.hue(red: 1, green: 0.45, blue: 0.4))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            HStack { buttons }
+                .controlSize(.small)
+        }
+        .padding(.leading, indent(depth))
+        .padding(.vertical, 4)
     }
 }
 
@@ -640,6 +629,7 @@ private struct TreeRow: ViewModifier {
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .simultaneousGesture(TapGesture().onEnded { model.selected = path })
+            .accessibilityAddTraits(model.selected == path ? .isSelected : [])
     }
 }
 
@@ -655,180 +645,163 @@ private struct RowTitle: View {
     }
 }
 
+private struct NewQueryButton: View {
+    let model: ConnectionsPanelModel
+    let row: ConnectionsRow
+
+    var body: some View {
+        Button("New Query Tab") { model.onOpenQuery(row.connection, row.database, row.schema) }
+    }
+}
+
 private struct CopyNameButton: View {
     let name: String
 
     var body: some View {
-        Button("Copy Name") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(name, forType: .string)
-        }
+        Button("Copy Name") { ConnectionsPanelModel.copy(name) }
     }
 }
 
-/// A schema, and its folders when it is open.
+/// Reads a database's catalog again and leaves the tree as it is meanwhile.
+private struct RefreshButton: View {
+    let model: ConnectionsPanelModel
+    let row: ConnectionsRow
+
+    var body: some View {
+        Button("Refresh") { model.store.reread(row.connection, database: row.database) }
+    }
+}
+
 private struct SchemaRow: View {
     let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
+    let row: ConnectionsRow
     let node: CatalogNode
-    let path: String
-    let depth: Int
-
-    private var isOpen: Bool { model.expanded.contains(path) }
 
     var body: some View {
         HStack(spacing: 4) {
-            Chevron(isOpen: isOpen) { model.toggle(path: path) }
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 // Lit while open, in its own color: open is not connected.
-                LampIcon(icon: .cube, lamp: isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                LampIcon(icon: .cube, lamp: row.isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
                     .help(CatalogIcon.meaning(node))
-                RowTitle(text: node.name, isSelected: model.selected == path)
+                RowTitle(text: node.name, isSelected: model.selected == row.id)
                 Spacer(minLength: 0)
             }
             // A double click opens it; only the chevron folds.
-            .opensOnDoubleClick(minHeight: 22) { model.expanded.insert(path) }
+            .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: path, depth: depth) { model.onOpenQuery(connection, database, node.name) })
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth) {
+            model.onOpenQuery(row.connection, row.database, row.schema)
+        })
         .contextMenu {
-            Button("New Query Tab") { model.onOpenQuery(connection, database, node.name) }
+            NewQueryButton(model: model, row: row)
+            CreateButtons(model: model, row: row, kinds: model.creatable(inSchema: node.name, on: row.connection))
+            RefreshButton(model: model, row: row)
             CopyNameButton(name: node.name)
         }
         .help("\(node.kind) \(node.name)")
-
-        if isOpen {
-            FolderRows(
-                model: model, connection: connection, database: database, schema: node.name, nodes: node.children,
-                parent: path, depth: depth + 1)
-        }
     }
 }
 
-/// The folders of a schema, or of a database without schemas.
-private struct FolderRows: View {
+/// Create for each kind, set off from what follows.
+private struct CreateButtons: View {
     let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
-    let schema: String?
-    let nodes: [CatalogNode]
-    let parent: String
-    let depth: Int
+    let row: ConnectionsRow
+    let kinds: [CatalogObject.Kind]
 
     var body: some View {
-        let folders = model.folders(nodes, schema: schema, on: connection)
-        ForEach(Keyed.under(parent, folders, name: \.rawValue)) { keyed in
-            FolderRow(
-                model: model, connection: connection, database: database, schema: schema, folder: keyed.value,
-                nodes: nodes, path: keyed.id, depth: depth)
+        ForEach(kinds, id: \.self) { kind in
+            Button("Create \(kind.rawValue.capitalized)…") {
+                model.onCreate(row.connection, row.database, row.schema, kind)
+            }
         }
+        if !kinds.isEmpty { Divider() }
     }
 }
 
+/// A folder of a schema, or of a database without schemas.
 private struct FolderRow: View {
     let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
-    let schema: String?
+    let row: ConnectionsRow
     let folder: CatalogFolder
-    /// All its schema holds, of which it shows its own kinds.
-    let nodes: [CatalogNode]
-    let path: String
-    let depth: Int
-
-    private var isOpen: Bool { model.expanded.contains(path) }
+    let contents: [CatalogNode]
 
     var body: some View {
-        let contents = folder.contents(of: nodes)
         HStack(spacing: 4) {
-            Chevron(isOpen: isOpen, isShown: !contents.isEmpty) { model.toggle(path: path) }
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 IconView(folder.style.icon)
                     .foregroundStyle(Color(nsColor: folder.style.color))
-                RowTitle(text: folder.rawValue, isSelected: model.selected == path)
+                RowTitle(text: folder.rawValue, isSelected: model.selected == row.id)
                 Spacer(minLength: 0)
             }
-            .opensOnDoubleClick(minHeight: 22) { if !contents.isEmpty { model.expanded.insert(path) } }
+            .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
-            Button("New Query Tab") { model.onOpenQuery(connection, database, schema) }
-            ForEach(model.creatable(in: folder, schema: schema, on: connection), id: \.self) { kind in
-                Button("Create \(kind.rawValue.capitalized)…") { model.onCreate(connection, database, schema, kind) }
-            }
+            NewQueryButton(model: model, row: row)
+            CreateButtons(
+                model: model, row: row, kinds: model.creatable(in: folder, schema: row.schema, on: row.connection))
+            RefreshButton(model: model, row: row)
         }
         .help(contents.isEmpty ? "No \(folder.rawValue.lowercased())" : folder.rawValue)
-
-        if isOpen {
-            ForEach(Keyed.under(path, contents, name: \.rowName)) { keyed in
-                CatalogRow(
-                    model: model, connection: connection, database: database, schema: schema, node: keyed.value,
-                    path: keyed.id, depth: depth + 1)
-            }
-        }
     }
 }
 
-/// The queries saved with a database, after its schemas. Shown whether or not
-/// the catalog could be read: they are files of the user's own.
+/// The folder of the queries saved with a database.
 private struct QueriesFolder: View {
     let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
-    let depth: Int
-
-    /// The empty part keeps it apart from a schema named Queries.
-    private var path: String { "\(connection)/\(database ?? "")//Queries" }
-    private var isOpen: Bool { model.expanded.contains(path) }
+    let row: ConnectionsRow
+    let queries: [SavedQuery]
 
     var body: some View {
-        let queries = model.store.queries.queries(connection: connection, database: database)
         HStack(spacing: 4) {
-            Chevron(isOpen: isOpen, isShown: !queries.isEmpty) { model.toggle(path: path) }
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 IconView(.document)
                     .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
-                RowTitle(text: "Queries", isSelected: model.selected == path)
+                RowTitle(text: "Queries", isSelected: model.selected == row.id)
                 Spacer(minLength: 0)
             }
-            .opensOnDoubleClick(minHeight: 22) { if !queries.isEmpty { model.expanded.insert(path) } }
+            .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: path, depth: depth))
-        .contextMenu { Button("New Query Tab") { model.onOpenQuery(connection, database, nil) } }
-        .help(queries.isEmpty ? "No saved queries" : "Saved queries")
-        .onAppear { model.store.queries.load(connection: connection, database: database) }
-
-        if isOpen {
-            ForEach(Keyed.under(path, queries, name: \.name)) { keyed in
-                SavedQueryRow(model: model, query: keyed.value, path: keyed.id, depth: depth + 1)
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .contextMenu {
+            NewQueryButton(model: model, row: row)
+            if let files = model.store.queries.files {
+                Button("Show in Finder") {
+                    let folder = files.folder(
+                        connection: row.connection, database: row.database ?? ConnectionStore.onlyDatabase)
+                    NSWorkspace.shared.activateFileViewerSelecting([folder])
+                }
+                // The folder is made when the first query is saved.
+                .disabled(queries.isEmpty)
             }
         }
+        .help(queries.isEmpty ? "No saved queries" : "Saved queries")
     }
 }
 
 private struct SavedQueryRow: View {
     let model: ConnectionsPanelModel
+    let row: ConnectionsRow
     let query: SavedQuery
-    let path: String
-    let depth: Int
 
     var body: some View {
         HStack(spacing: 4) {
-            Chevron(isOpen: false, isShown: false) {}
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 IconView(.document)
                     .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
-                RowTitle(text: query.name, isSelected: model.selected == path)
+                RowTitle(text: query.name, isSelected: model.selected == row.id)
                 Spacer(minLength: 0)
             }
-            .opensOnDoubleClick(minHeight: 22) { model.onOpenSavedQuery(query) }
+            .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
             Button("Open") { model.onOpenSavedQuery(query) }
-            Button("New Query Tab") {
-                model.onOpenQuery(query.connection, query.database.isEmpty ? nil : query.database, nil)
-            }
+            NewQueryButton(model: model, row: row)
             if let files = model.store.queries.files {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([files.url(query)]) }
             }
@@ -838,22 +811,16 @@ private struct SavedQueryRow: View {
     }
 }
 
-/// A table, a view or a function, or a column of one, and its columns when
-/// it is open.
+/// A table, a view or a function, or a column of one.
 private struct CatalogRow: View {
     let model: ConnectionsPanelModel
-    let connection: String
-    let database: String?
-    let schema: String?
+    let row: ConnectionsRow
     let node: CatalogNode
-    let path: String
-    let depth: Int
 
-    private var isOpen: Bool { model.expanded.contains(path) }
     /// Tables and views open in a query tab; a function or a column does not.
-    private var opensAsTable: Bool { CatalogObject(node).map { !$0.kind.isRoutine } ?? false }
+    private var opensAsTable: Bool { object.map { !$0.kind.isRoutine } ?? false }
     /// What it is in the database; nil for a column.
-    private var object: CatalogObject? { CatalogObject(node, schema: schema) }
+    private var object: CatalogObject? { CatalogObject(node, schema: row.schema) }
     /// The table it is; nil for a view, a function or a column.
     private var table: CatalogObject? {
         object.flatMap { CatalogFolder.tables.kinds.contains($0.kind) ? $0 : nil }
@@ -863,13 +830,13 @@ private struct CatalogRow: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Chevron(isOpen: isOpen, isShown: !node.children.isEmpty) { model.toggle(path: path) }
+            Chevron(model: model, row: row)
             HStack(spacing: 4) {
                 let style = CatalogIcon.style(node)
                 IconView(style.icon)
                     .foregroundStyle(Color(nsColor: style.color))
                     .help(CatalogIcon.meaning(node))
-                RowTitle(text: title, isSelected: model.selected == path)
+                RowTitle(text: title, isSelected: model.selected == row.id)
                 if let detail = node.detail {
                     Text(detail)
                         .lineLimit(1)
@@ -879,38 +846,29 @@ private struct CatalogRow: View {
                 Spacer(minLength: 0)
             }
             // A double click opens a table in a query tab; only the chevron folds.
-            .opensOnDoubleClick(minHeight: 22) { if opensAsTable { openTable() } }
+            .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: path, depth: depth))
+        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu {
             if opensAsTable {
-                Button(table == nil ? "Open in Query Tab" : "Open Table", action: openTable)
+                Button(table == nil ? "Open in Query Tab" : "Open Table") { model.activate(row) }
             }
-            Button("New Query Tab") { model.onOpenQuery(connection, database, schema) }
+            NewQueryButton(model: model, row: row)
             if let object {
-                Button("View DDL") { model.onViewDDL(connection, database, object) }
+                Button("View DDL") { model.onViewDDL(row.connection, row.database, object) }
             }
             CopyNameButton(name: node.name)
-            if let table, model.canChangeTables(database: database, schema: schema, on: connection) {
+            if let name = model.qualifiedName(of: row) {
+                Button("Copy Qualified Name") { ConnectionsPanelModel.copy(name) }
+            }
+            if let table, model.canChangeTables(database: row.database, schema: row.schema, on: row.connection) {
                 Divider()
                 ForEach(TableChange.allCases, id: \.self) { change in
-                    Button("\(change.rawValue)…") { model.onChangeTable(connection, database, table, change) }
+                    Button("\(change.rawValue)…") { model.onChangeTable(row.connection, row.database, table, change) }
                 }
             }
         }
         .help(node.detail.map { "\(title): \($0)" } ?? "\(node.kind) \(title)")
-
-        if isOpen {
-            ForEach(Keyed.under(path, node.children, name: \.name)) { keyed in
-                CatalogRow(
-                    model: model, connection: connection, database: database, schema: schema, node: keyed.value,
-                    path: keyed.id, depth: depth + 1)
-            }
-        }
-    }
-
-    private func openTable() {
-        model.onOpenTable(connection, database, schema, node.name)
     }
 }
 

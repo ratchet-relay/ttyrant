@@ -154,8 +154,8 @@ struct WorkspacesPanelView: View {
 
     /// The panel as an AppKit view, sized by the dock and not by its contents.
     @MainActor
-    static func hosted(_ model: WorkspacesPanelModel) -> NSView {
-        let view = NSHostingView(rootView: WorkspacesPanelView(model: model))
+    static func hosted(_ model: WorkspacesPanelModel) -> PanelHostingView<WorkspacesPanelView> {
+        let view = PanelHostingView(rootView: WorkspacesPanelView(model: model))
         view.sizingOptions = []
         return view
     }

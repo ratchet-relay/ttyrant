@@ -100,8 +100,8 @@ struct AgentsPanelView: View {
 
     /// The panel as an AppKit view, sized by the dock and not by its contents.
     @MainActor
-    static func hosted(_ model: AgentsPanelModel) -> NSView {
-        let view = NSHostingView(rootView: AgentsPanelView(model: model))
+    static func hosted(_ model: AgentsPanelModel) -> PanelHostingView<AgentsPanelView> {
+        let view = PanelHostingView(rootView: AgentsPanelView(model: model))
         view.sizingOptions = []
         return view
     }

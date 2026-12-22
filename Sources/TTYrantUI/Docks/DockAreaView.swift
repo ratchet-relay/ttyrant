@@ -58,6 +58,12 @@ final class DockAreaView: NSView {
         didSet { if blursBehind != oldValue { paint() } }
     }
 
+    /// The panel that has the keyboard: its island is outlined, as the pane
+    /// with the keyboard is.
+    var panelWithKeyboard: String? {
+        didSet { if panelWithKeyboard != oldValue { outline() } }
+    }
+
     /// Where the selected tab's panes go.
     let center = NSView()
     /// The selected pane's agent's usage, drawn around the center.
@@ -219,6 +225,14 @@ final class DockAreaView: NSView {
         bottomTabs.refresh()
     }
 
+    private func outline() {
+        for (place, island) in islands {
+            let hasKeyboard = panelWithKeyboard != nil && docks[place.edge]?[place.slot].shown == panelWithKeyboard
+            island.layer?.borderWidth = hasKeyboard ? 1.5 : 0
+            island.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+
     private func paint() {
         for island in islands.values { island.layer?.backgroundColor = islandColor.cgColor }
         center.layer?.backgroundColor = isTranslucent ? NSColor.clear.cgColor : islandColor.cgColor
@@ -273,6 +287,7 @@ final class DockAreaView: NSView {
         bottomTabs.show(
             bottom.panels.compactMap { id in panels[id].map { (id: id, title: $0.title) } },
             selected: bottom[.upper].shown)
+        outline()
         arrange()
     }
 

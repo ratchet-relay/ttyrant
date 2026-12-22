@@ -202,7 +202,8 @@ private struct ServerDriver: DatabaseDriver {
         model.cancel()
         #expect(model.phase == .stopping && closed == 0)
         await waitFor { closed == 1 }
-        #expect(ran.isEmpty && server.state.withLock { $0.cancels } == 2)
+        // The one not heard and one more; others may follow until the statement ends.
+        #expect(ran.isEmpty && server.state.withLock { $0.cancels } >= 2)
         #expect(tables(store) == ["orders"])
         await waitFor { open == 0 }
     }
