@@ -1,5 +1,7 @@
 import AppKit
+import SwiftTerm
 import Testing
+import TerminalEngine
 import TTYrantKit
 @testable import TTYrantUI
 
@@ -12,6 +14,7 @@ import TTYrantKit
         var gate: CheckedContinuation<Void, Never>?
         var waits = false
         var canceled = 0
+        var comesLast = false
 
         func results(for query: SearchQuery) -> [SearchResult] { quick }
         func slowResults(for query: SearchQuery) async -> [SearchResult] {
@@ -19,6 +22,13 @@ import TTYrantKit
             if Task.isCancelled { canceled += 1 }
             return slow
         }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
     }
 
     private func result(_ id: String, _ rank: SearchScore.Rank = .name, open: @escaping @MainActor () -> Void = {}) -> SearchResult {
@@ -49,6 +59,63 @@ import TTYrantKit
         try await wait { !model.isSearching }
         #expect(model.results.map(\.id) == ["a", "b", "late", "c", "later"])
         #expect(model.highlighted == "b")
+    }
+
+    /// What comes last waits, or the others' would have to go below it.
+    @Test func theLastSourceWaitsForTheOthers() async throws {
+        let last = Source(), other = Source()
+        last.comesLast = true
+        last.slow = [result("output", .output)]
+        other.slow = [result("text", .text)]
+        other.waits = true
+        let model = SearchModel(prompt: "", sources: [last, other])
+        model.query = "x"
+        try await wait { other.gate != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.results.isEmpty)
+        other.gate?.resume()
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.id) == ["text", "output"])
+        #expect(model.highlighted == "text")
+    }
+
+    @Test func outputListsAFewOfEachPaneAndTheRestWhenAsked() async throws {
+        let counter = Counter()
+        func terminal(_ pane: String, _ count: Int) -> SearchableTerminal {
+            SearchableTerminal(pane: pane, title: "me@mac:~/\(pane)", workspace: "Work") {
+                counter.add()
+                return (0..<count).reversed().map { TerminalLine(text: "\($0) error", row: $0) }
+            }
+        }
+        var revealed: (pane: String, line: TerminalLine, range: Range<Int>)?
+        let source = OutputSearchSource(terminals: [terminal("a", 10), terminal("b", 4), terminal("c", 600)]) {
+            revealed = ($0, $1, $2)
+        }
+        let model = SearchModel(prompt: "", sources: [source])
+        var opened: [String] = []
+        model.onOpen = { opened.append($0.id); $0.open() }
+        model.query = "error"
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.title) == [
+            "9 error", "8 error", "7 error", "Show all 10 matches", "3 error", "2 error", "1 error", "0 error",
+            "599 error", "598 error", "597 error", "Show the latest 500 matches",
+        ])
+        #expect(model.results[0].detail == "~/a · Work")
+        model.move(3)
+        model.openHighlighted()
+        // The panel stays, with the rest in the row's place.
+        #expect(opened.isEmpty)
+        #expect(model.results.prefix(11).map(\.title) == (0..<10).reversed().map { "\($0) error" } + ["3 error"])
+        #expect(model.highlighted == "output:a:6")
+        model.openHighlighted()
+        #expect(opened == ["output:a:6"])
+        #expect(revealed?.pane == "a" && revealed?.line.row == 6 && revealed?.range == 2..<7)
+
+        model.query = "599 err"
+        try await wait { !model.isSearching }
+        #expect(model.results.map(\.title) == ["599 error"])
+        // The panes were read once, for the first query.
+        #expect(counter.count == 3)
     }
 
     @Test func aNewQueryCancelsTheLast() async throws {
@@ -260,5 +327,27 @@ import TTYrantKit
         // Clicks go through to the pane.
         #expect(mark.hitTest(NSPoint(x: 5, y: 5)) == nil)
         try await wait { marks() == 0 }
+    }
+
+    /// The whole way in a real window: output in a tab out of sight is
+    /// found, and its tab comes forward with the match selected.
+    @Test func outputInAnotherTabIsShownSelected() async throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let name = try #require(controller.activePaneName)
+        let pane = try #require(controller.terminalPane(named: name))
+        pane.engine.feed(Array("\r\nfirst xyzzy here\r\n".utf8)[...])
+        controller.newQueryTab()
+        #expect(controller.activePaneName != name)
+        let source = OutputSearchSource(terminals: controller.searchableTerminals()) { pane, line, range in
+            #expect(controller.reveal(range, of: line, in: pane))
+        }
+        let found = await source.slowResults(for: SearchQuery("xyzzy"))
+        #expect(found.map(\.title) == ["first xyzzy here"])
+        try #require(found.first).open()
+        #expect(controller.activePaneName == name)
+        #expect((pane.engine.view as? TerminalView)?.getSelection() == "xyzzy")
     }
 }

@@ -45,6 +45,29 @@ public struct SearchQuery: Equatable, Sendable {
         return SearchScore(.name, closeness: closeness)
     }
 
+    /// Where a line of a terminal answers the query, in characters: nil
+    /// unless it holds every word. The words as they were typed if they are
+    /// there, else the first of them.
+    public func match(line: String) -> Range<Int>? {
+        guard !isEmpty else { return nil }
+        var first: Range<String.Index>?
+        for word in words {
+            guard let found = range(of: word, in: line) else { return nil }
+            first = first ?? found
+        }
+        let whole = words.count > 1 ? range(of: text, in: line) : nil
+        guard let found = whole ?? first else { return nil }
+        let start = line.distance(from: line.startIndex, to: found.lowerBound)
+        return start..<start + line.distance(from: found.lowerBound, to: found.upperBound)
+    }
+
+    /// What to show of a line for a match in it, begun shortly before it.
+    public static func excerpt(of line: String, around match: Range<Int>) -> String {
+        let from = match.lowerBound > 60 ? match.lowerBound - 30 : 0
+        let text = line.dropFirst(from).prefix(200).trimmingCharacters(in: .whitespaces)
+        return from == 0 ? text : "…" + text
+    }
+
     /// How well something in a database answers the query: nil unless its own
     /// name holds a word, as `places`, what it is in from the inside out,
     /// would find all there is in them. A query with a dot is matched
@@ -59,6 +82,8 @@ public struct SearchQuery: Equatable, Sendable {
 /// How well a result answers a query. The kind of match counts first.
 public struct SearchScore: Comparable, Sendable {
     public enum Rank: Int, Comparable, Sendable {
+        /// Found in a terminal's output.
+        case output
         /// Found in prompts, messages or changed files.
         case text
         /// Found in a name or a title.

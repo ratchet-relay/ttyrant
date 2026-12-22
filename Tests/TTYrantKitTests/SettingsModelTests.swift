@@ -274,6 +274,16 @@ import Testing
         #expect(Appearance(json: Data(#"{"selection": {"copy": true}}"#.utf8)).copyOnSelect)
     }
 
+    @Test func theScrollbackIsReadCheckedAndWrittenOnlyWhenChanged() {
+        var appearance = Appearance()
+        #expect(appearance.scrollbackLines == 5_000)
+        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("scrollback"))
+        appearance.scrollbackLines = 20_000
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        let bad = Appearance(json: Data(#"{"scrollback": {"lines": 5}}"#.utf8))
+        #expect(bad.scrollbackLines == 5_000 && !bad.problems.isEmpty)
+    }
+
     @Test func theCursorBlinksUnlessTheFileSaysOtherwise() {
         var appearance = Appearance()
         #expect(appearance.cursorBlinks)
@@ -345,6 +355,7 @@ import Testing
         changed.backgroundOpacity = 0.8
         changed.cursorShape = .bar
         changed.copyOnSelect = true
+        changed.scrollbackLines = 20_000
         changed.agentClearPercent = 60
         changed.gitShowsUntracked = false
         changed.workspaceSummary = false
@@ -364,6 +375,7 @@ import Testing
         #expect(terminal.backgroundOpacity == 1)
         #expect(terminal.cursorShape == .block)
         #expect(!terminal.copyOnSelect)
+        #expect(terminal.scrollbackLines == Appearance.defaultScrollbackLines)
         #expect(terminal.themeID == "nord")
         #expect(terminal.appFontFamily == "Helvetica Neue")
         #expect(terminal.agentClearPercent == 60)

@@ -46,9 +46,33 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// colors, as output that draws them again when fed back. Nil when
     /// there is nothing.
     func transcript(maxLines: Int) -> String?
+    /// How many lines are kept above the screen. Fewer than there are drops
+    /// the oldest.
+    func setScrollback(_ lines: Int)
+    /// Reads the text of the screen and the scrollback, the newest line
+    /// first, without touching the selection. For any thread: it holds
+    /// output and typing up only for a moment at a time, and it does not
+    /// keep the engine. It stops early when its task is canceled.
+    func lineReader() -> @Sendable () -> [TerminalLine]
+    /// Selects characters of a line that was read, and scrolls to them.
+    /// False when the line is gone.
+    func reveal(_ range: Range<Int>, of line: TerminalLine) -> Bool
     /// Finds the file a Command-clicked path means, given the path and the
     /// shell's folder: an absolute path, or nil for the engine's own rules.
     func setLinkResolver(_ resolver: (@MainActor (String, String?) -> String?)?)
+}
+
+/// A line of a terminal's text, whole even where the terminal wrapped it.
+public struct TerminalLine: Equatable, Sendable {
+    public var text: String
+    /// Where it begins, counted from the first line the terminal ever had,
+    /// so output that comes later does not change it.
+    public var row: Int
+
+    public init(text: String, row: Int) {
+        self.text = text
+        self.row = row
+    }
 }
 
 public struct TerminalCursor: Equatable, Sendable {

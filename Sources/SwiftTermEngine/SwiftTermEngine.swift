@@ -117,6 +117,38 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
 
     public func transcript(maxLines: Int) -> String? { terminalView.ttyrantTranscript(maxLines: maxLines) }
 
+    public func setScrollback(_ lines: Int) { terminalView.ttyrantSetScrollback(lines) }
+
+    /// How many rows are read under one hold of the terminal's lock: about
+    /// 0.3 ms in a release build.
+    private nonisolated static let rowsPerRead = 100
+
+    public func lineReader() -> @Sendable () -> [TerminalLine] {
+        let read = terminalView.ttyrantRowReader()
+        return {
+            var lines: [TerminalLine] = []
+            // The rows of a line whose start has not been read yet, the last first.
+            var tail: [String] = []
+            var end: Int?
+            while !Task.isCancelled, let part = read(end, Self.rowsPerRead) {
+                for (index, row) in part.rows.enumerated().reversed() {
+                    tail.append(row.text)
+                    // The top row may go on a line whose start was trimmed off.
+                    guard !row.isWrapped else { continue }
+                    lines.append(TerminalLine(text: tail.reversed().joined(), row: part.first + index))
+                    tail = []
+                }
+                end = part.first
+            }
+            if let end, !tail.isEmpty { lines.append(TerminalLine(text: tail.reversed().joined(), row: end)) }
+            return lines
+        }
+    }
+
+    public func reveal(_ range: Range<Int>, of line: TerminalLine) -> Bool {
+        terminalView.ttyrantReveal(line: line.text, row: line.row, offset: range.lowerBound, length: range.count)
+    }
+
     public func setFont(_ font: NSFont) {
         guard font != terminalView.font else { return }
         terminalView.font = font

@@ -676,6 +676,11 @@ final class SearchEngine {
         return SearchResult(term: matchTerm, col: startColIndex, row: row + startRowOffset, size: size)
     }
 
+    // TTYrant: `result(term:at:row:offsets:)` for `ttyrantReveal`, which has the match already.
+    func ttyrantResult (term: String, at offset: Int, row: Int, offsets: [Int]) -> SearchResult {
+        result(term: term, at: offset, row: row, offsets: offsets)
+    }
+
     private func stringLengthToBufferSize(row: Int, offset: Int,
                                           roundUp: Bool) -> Int {
         let buffer = terminal.displayBuffer

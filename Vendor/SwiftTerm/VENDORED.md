@@ -28,6 +28,16 @@ upstream has no public API for.
   `TerminalView.ttyrantScrollToPrompt(forward:)`, in
   `Mac/TTYrantPrompts.swift`. Upstream marks the prompt rows but has no way
   to scroll to them.
+- The buffer's text can be read from any thread without touching the
+  selection, a match in it selected later, and the scrollback resized with
+  the view kept right: `TerminalView.ttyrantRowReader()`,
+  `ttyrantReveal(line:row:offset:length:)` and `ttyrantSetScrollback(_:)`, in
+  `Mac/TTYrantSearch.swift`, with small openings in
+  `Apple/TerminalRenderOwner.swift` and `SearchEngine.swift`. Upstream's
+  `SearchEngine.findAll` is internal and holds the lock for the whole buffer.
+- Making the scrollback smaller leaves the saved cursor's row alone and counts
+  the dropped lines as trimmed (`Buffer.changeHistorySize`). Upstream moves
+  the saved cursor up, so leaving a full-screen program put it on the wrong row.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.
