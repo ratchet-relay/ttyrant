@@ -46,7 +46,7 @@ private final class TestServer: Sendable {
                 bin + "/pg_ctl",
                 [
                     "-D", directory + "/data", "-l", directory + "/log", "-w",
-                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c fsync=off -k \(directory) -p \(port)", "start",
+                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)", "start",
                 ])
         else { return nil }
 
@@ -117,6 +117,37 @@ struct PostgresDriverTests {
         #expect(row?.first == "t")
         #expect(row?.last??.hasPrefix("TLSv1.") == true)
         await connection.close()
+    }
+
+    /// The SSL page's fields. The server's certificate, self-signed, is its
+    /// own authority, and stands in for a client's too.
+    @Test func theSSLFieldsCountOnlyWithAModeThatUsesSSL() async throws {
+        let server = try #require(TestServer.shared)
+        let certificate = server.directory + "/data/server.crt"
+        func session(_ ssl: [String: String], host: String = "localhost") async throws -> [String?] {
+            var settings = server.settings
+            settings["host"] = host
+            settings.values.merge(ssl) { $1 }
+            let connection = try await driver.connect(settings)
+            let row = try await connection.run(
+                "select ssl, client_dn from pg_catalog.pg_stat_ssl where pid = pg_catalog.pg_backend_pid()", rowLimit: 1
+            ).first?.rows.first
+            await connection.close()
+            return try #require(row)
+        }
+        let full = ["sslmode": "verify-full", "sslrootcert": certificate]
+        #expect(try await session(full).first == "t")
+        // The certificate is for localhost, and says nothing of this address.
+        await #expect(throws: DatabaseError.self) { try await session(full, host: "127.0.0.1") }
+        #expect(try await session(full.merging(["sslmode": "verify-ca"]) { $1 }, host: "127.0.0.1").first == "t")
+
+        let missing = ["sslrootcert": "/nonexistent/ca.crt"]
+        await #expect(throws: DatabaseError.self) { try await session(missing.merging(["sslmode": "verify-full"]) { $1 }) }
+        #expect(try await session(missing).first == "t")
+        #expect(try await session(missing.merging(["sslmode": "disable"]) { $1 }).first == "f")
+
+        let client = ["sslmode": "require", "sslcert": certificate, "sslkey": server.directory + "/data/server.key"]
+        #expect(try await session(client) == ["t", "/CN=localhost"])
     }
 
     @Test func aServerThatIsNotThereIsAConnectionError() async throws {
@@ -1099,6 +1130,7 @@ struct PostgresSavableSettingsTests {
 
     @Test func dropsThePasswordField() {
         #expect(saved(["host": "db", "password": "secret"]) == ["host": "db"])
+        #expect(saved(["ssh-host": "jump", "ssh-password": "a", "ssh-passphrase": "b"]) == ["ssh-host": "jump"])
     }
 
     @Test func takesThePasswordOutOfAURL() {

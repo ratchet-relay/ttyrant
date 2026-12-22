@@ -18,14 +18,34 @@ public struct PostgresDriver: DatabaseDriver {
     }
 
     public var connectionFields: [ConnectionField] {
-        [
+        let usesSSL = ConnectionField.Condition("sslmode", in: ["require", "verify-ca", "verify-full"], hides: false)
+        return [
             // `connect` also takes a `url` setting, a URL or a `key=value`
             // string, for the query tab's connection line; the form does not show it.
-            ConnectionField(id: "host", label: "Host", placeholder: "localhost"),
+            ConnectionField(id: "host", label: "Host", placeholder: "such as localhost", isRequired: true),
             ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "5432"),
             ConnectionField(id: "dbname", label: "Database", placeholder: "same as the user"),
             ConnectionField(id: "user", label: "User", placeholder: NSUserName()),
             ConnectionField(id: "password", label: "Password", kind: .secret, placeholder: "from ~/.pgpass"),
+        ] + ConnectionField.sshTunnel + [
+            ConnectionField(
+                id: "sslmode", label: "Mode",
+                kind: .choice([
+                    .init("", "Automatic", note: "Uses SSL if the server offers it and plain text if not, unless your environment says otherwise."),
+                    .init("disable", "Disable", note: "Never uses SSL."),
+                    .init("require", "Require", note: "Uses SSL or does not connect. Does not check that it is the right server."),
+                    .init("verify-ca", "Verify certificate", note: "Uses SSL or does not connect, and checks who signed the server's certificate, but not whose it is."),
+                    .init("verify-full", "Verify certificate and host name", note: "Uses SSL or does not connect, and checks that it is the right server."),
+                ]), section: .ssl),
+            ConnectionField(
+                id: "sslrootcert", label: "CA Certificate", kind: .file, placeholder: "~/.postgresql/root.crt",
+                section: .ssl, condition: usesSSL),
+            ConnectionField(
+                id: "sslcert", label: "Client Certificate", kind: .file, placeholder: "~/.postgresql/postgresql.crt",
+                section: .ssl, condition: usesSSL),
+            ConnectionField(
+                id: "sslkey", label: "Client Key", kind: .file, placeholder: "~/.postgresql/postgresql.key",
+                section: .ssl, condition: usesSSL),
         ]
     }
 
@@ -71,8 +91,7 @@ public struct PostgresDriver: DatabaseDriver {
     }
 
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
-        var kept = settings
-        kept.values["password"] = nil
+        var kept = withoutSecrets(settings)
         if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
         return kept
     }
@@ -180,6 +199,13 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         if let url = settings["url"] { pairs.append(("dbname", url)) }
         for key in ["host", "port", "dbname", "user", "password"] {
             if let value = settings[key] { pairs.append((key, value)) }
+        }
+        // With no mode chosen, or SSL off, the certificates do not count.
+        if let mode = settings["sslmode"] {
+            pairs.append(("sslmode", mode))
+            for key in ["sslrootcert", "sslcert", "sslkey"] where mode != "disable" {
+                if let path = settings.path(key) { pairs.append((key, path)) }
+            }
         }
         // Values come back as text in this encoding whatever the database's own.
         pairs.append(("client_encoding", "UTF8"))

@@ -75,7 +75,10 @@ extension DatabaseDriver {
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.
-    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
+    public func savable(_ settings: ConnectionSettings) -> ConnectionSettings { withoutSecrets(settings) }
+
+    /// The settings without the driver's secret fields.
+    public func withoutSecrets(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = settings
         for field in connectionFields where field.kind == .secret { kept.values[field.id] = nil }
         return kept
@@ -180,48 +183,6 @@ extension DatabaseConnection {
             guard try await handle(result.columns, rows) else { return }
             start += batchSize
         } while start < result.rows.count
-    }
-}
-
-/// One part of what a connection is made of.
-public struct ConnectionField: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
-        case text
-        case number
-        /// A password: never shown, never written to a plain file.
-        case secret
-        case file
-    }
-
-    /// The key in `ConnectionSettings.values`.
-    public var id: String
-    public var label: String
-    public var kind: Kind
-    /// What an empty field stands for, shown in gray.
-    public var placeholder: String
-
-    public init(id: String, label: String, kind: Kind = .text, placeholder: String = "") {
-        self.id = id
-        self.label = label
-        self.kind = kind
-        self.placeholder = placeholder
-    }
-}
-
-/// The values of a driver's connection fields, by field id. A field left
-/// out or empty means the driver's own default, which may come from the
-/// user's environment.
-public struct ConnectionSettings: Equatable, Sendable {
-    public var values: [String: String]
-
-    public init(_ values: [String: String] = [:]) {
-        self.values = values
-    }
-
-    /// The value, or nil when it is missing or empty.
-    public subscript(field: String) -> String? {
-        get { values[field].flatMap { $0.isEmpty ? nil : $0 } }
-        set { values[field] = newValue }
     }
 }
 

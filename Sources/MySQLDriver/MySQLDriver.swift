@@ -17,14 +17,37 @@ public struct MySQLDriver: DatabaseDriver {
     public var name: String { "MySQL" }
 
     public var connectionFields: [ConnectionField] {
-        [
+        let usesSSL = ConnectionField.Condition("ssl-mode", in: ["required", "verify_identity"], hides: false)
+        return [
             // `connect` also takes a `url` setting, `mysql://user@host:port/database`,
             // for the query tab's connection line; the form does not show it.
-            ConnectionField(id: "host", label: "Host", placeholder: "localhost"),
+            ConnectionField(id: "host", label: "Host", placeholder: "such as localhost", isRequired: true),
             ConnectionField(id: "port", label: "Port", kind: .number, placeholder: "3306"),
             ConnectionField(id: "database", label: "Database", placeholder: "none"),
             ConnectionField(id: "user", label: "User", placeholder: NSUserName()),
             ConnectionField(id: "password", label: "Password", kind: .secret, placeholder: "from ~/.my.cnf"),
+        ] + ConnectionField.sshTunnel + [
+            // The library checks a certificate and its host name together, so
+            // there is no choice of the certificate alone.
+            ConnectionField(
+                id: "ssl-mode", label: "Mode",
+                kind: .choice([
+                    .init("", "Automatic", note: "Uses SSL if the server offers it and plain text if not."),
+                    .init("disabled", "Disable", note: "Never uses SSL."),
+                    .init("required", "Require", note: "Uses SSL or does not connect. Does not check that it is the right server."),
+                    .init("verify_identity", "Verify certificate and host name", note: "Uses SSL or does not connect, and checks that it is the right server."),
+                ]), section: .ssl),
+            ConnectionField(
+                id: "ssl-ca", label: "CA Certificate", kind: .file, placeholder: "the driver's default", section: .ssl,
+                condition: usesSSL),
+            ConnectionField(
+                id: "ssl-cert", label: "Client Certificate", kind: .file, placeholder: "none", section: .ssl,
+                condition: usesSSL),
+            ConnectionField(
+                id: "ssl-key", label: "Client Key", kind: .file, placeholder: "none", section: .ssl, condition: usesSSL),
+            ConnectionField(
+                id: "ssl-cipher", label: "Cipher", placeholder: "any (for TLS 1.2 and older)", section: .ssl,
+                condition: usesSSL),
         ]
     }
 
@@ -68,8 +91,7 @@ public struct MySQLDriver: DatabaseDriver {
     }
 
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
-        var kept = settings
-        kept.values["password"] = nil
+        var kept = withoutSecrets(settings)
         if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
         return kept
     }
@@ -123,12 +145,26 @@ struct Endpoint: Sendable {
     var tls: TLS = .preferred
     /// A file of authorities to trust, for the verifying modes.
     var certificateAuthority: String?
+    /// The files of the certificate that says who we are, and of its key.
+    var clientCertificate: String?
+    var clientKey: String?
+    /// The ciphers allowed, as OpenSSL lists them. TLS 1.3 has its own and
+    /// does not heed this.
+    var cipher: String?
 
     init(_ settings: ConnectionSettings) throws {
         var values: [String: String] = [:]
         if let url = settings["url"] { values = try Self.values(fromURL: url) }
         for key in ["host", "port", "database", "user", "password"] {
             if let value = settings[key] { values[key] = value }
+        }
+        // With no mode chosen the other fields do not count.
+        if let mode = settings["ssl-mode"] {
+            values["ssl-mode"] = mode
+            for key in ["ssl-ca", "ssl-cert", "ssl-key"] {
+                if let path = settings.path(key) { values[key] = path }
+            }
+            if let cipher = settings["ssl-cipher"] { values["ssl-cipher"] = cipher }
         }
         if let host = values["host"] {
             // A path is a socket, as libpq takes one.
@@ -152,6 +188,9 @@ struct Endpoint: Sendable {
             self.tls = tls
         }
         certificateAuthority = values["ssl-ca"]
+        clientCertificate = values["ssl-cert"]
+        clientKey = values["ssl-key"]
+        cipher = values["ssl-cipher"]
     }
 
     /// `mysql://user:password@host:port/database?ssl-mode=required&ssl-ca=/path`.
@@ -219,7 +258,13 @@ struct Endpoint: Sendable {
         case .verifyCA, .verifyIdentity:
             mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &yes)
         }
-        if let certificateAuthority { mysql_options(mysql, MYSQL_OPT_SSL_CA, certificateAuthority) }
+        // Any of these has the library use TLS, so none is given when it is off.
+        if tls != .disabled {
+            if let certificateAuthority { mysql_options(mysql, MYSQL_OPT_SSL_CA, certificateAuthority) }
+            if let clientCertificate { mysql_options(mysql, MYSQL_OPT_SSL_CERT, clientCertificate) }
+            if let clientKey { mysql_options(mysql, MYSQL_OPT_SSL_KEY, clientKey) }
+            if let cipher { mysql_options(mysql, MYSQL_OPT_SSL_CIPHER, cipher) }
+        }
         // The library takes no host, or `localhost`, to mean the socket and
         // then ignores the port. A port given means TCP.
         var host = host
