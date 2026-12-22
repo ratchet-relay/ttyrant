@@ -65,6 +65,61 @@ struct ForeignKeyList: DesignList {
     }
 }
 
+/// The columns of the designer's grid of indexes, in order.
+enum IndexField: String, DesignListField {
+    case name = "Name"
+    case columns = "Columns"
+    case unique = "Unique"
+    case method = "Method"
+
+    var isTyped: Bool { self == .name }
+    var width: CGFloat {
+        switch self {
+        case .name: 210
+        case .columns: 400
+        case .unique: 80
+        case .method: 110
+        }
+    }
+}
+
+/// The indexes of the table being designed, without those of its keys.
+struct IndexList: DesignList {
+    let model: TableDesignModel
+
+    var rows: [DesignListRow] {
+        model.design.indexes.map { .init(id: $0.id, isDropped: $0.isDropped, isGone: model.design.isGone($0)) }
+    }
+    var isLocked: Bool { model.isHalfApplied }
+    var picked: Set<Int> {
+        get { model.pickedIndexes }
+        nonmutating set { model.pickedIndexes = newValue }
+    }
+    var rowToEdit: Int? {
+        get { model.indexToEdit }
+        nonmutating set { model.indexToEdit = newValue }
+    }
+
+    private func index(_ id: Int) -> TableDesign.Index? { model.design.indexes.first { $0.id == id } }
+
+    func text(in field: IndexField, of id: Int) -> String { index(id).map { model.text(in: field, of: $0) } ?? "" }
+    func has(_ field: IndexField, _ id: Int) -> Bool {
+        guard let index = index(id), !index.isForConstraint else { return false }
+        return field != .unique || index.value.isUnique || TableDesignModel.isOrdered(index.value.method)
+    }
+    func type(_ text: String, in field: IndexField, of id: Int) {
+        guard field == .name else { return }
+        model.edit { $0[index: id]?.name = text }
+    }
+    func drop() { model.dropIndexes() }
+
+    func menu(for field: IndexField, of id: Int) -> NSMenu {
+        let menu = NSMenu(model.choices(in: field, of: id))
+        if menu.items.isEmpty { menu.say("The table has no columns yet") }
+        return menu
+    }
+}
+
 /// The columns of the designer's grid of unique and check constraints.
 enum ConstraintField: String, DesignListField {
     case name = "Name"

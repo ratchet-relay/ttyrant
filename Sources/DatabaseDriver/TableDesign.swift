@@ -1,4 +1,4 @@
-/// A table's columns, keys and constraints as they are being edited,
+/// A table's columns, keys, constraints and indexes as they are being edited,
 /// one row for each column. `draft()` says what they come to. Unlike `TableDraft` it can
 /// be halfway: a name half typed, two columns of one name.
 public struct TableDesign: Equatable, Sendable {
@@ -104,6 +104,67 @@ public struct TableDesign: Equatable, Sendable {
         }
     }
 
+    /// An index as it is being edited. It holds its columns as a foreign key
+    /// does. Not one of a primary key or a unique constraint, which follows that.
+    public struct Index: Equatable, Sendable, Identifiable {
+        /// One thing it is ordered by.
+        public struct Part: Equatable, Sendable {
+            public enum Term: Equatable, Sendable {
+                case column(Row.ID)
+                /// SQL, which follows nothing.
+                case expression(String)
+            }
+
+            public var term: Term
+            public var isDescending: Bool
+            /// As `TableDescription.Index.Part.prefixLength`.
+            public var prefixLength: Int?
+
+            public init(_ term: Term, isDescending: Bool = false, prefixLength: Int? = nil) {
+                self.term = term
+                self.isDescending = isDescending
+                self.prefixLength = prefixLength
+            }
+        }
+
+        public struct Value: Equatable, Sendable {
+            /// Blank for a new one the server is to name.
+            public var name: String
+            public var parts: [Part]
+            public var isUnique: Bool
+            public var method: String
+
+            public init(name: String = "", parts: [Part] = [], isUnique: Bool = false, method: String = "btree") {
+                self.name = name
+                self.parts = parts
+                self.isUnique = isUnique
+                self.method = method
+            }
+        }
+
+        public let id: Int
+        /// The index in the database; nil for a new one. What it has that
+        /// `value` does not say, such as a condition, it keeps.
+        public let original: TableDescription.Index?
+        /// What `value` was before any edit.
+        public let start: Value?
+        public fileprivate(set) var value: Value
+        /// The columns it only includes.
+        public let included: [Row.ID]
+        /// Whether the user dropped it. One may also go with a column: see `isGone`.
+        public fileprivate(set) var isDropped = false
+
+        /// Whether it enforces a constraint of another kind, such as
+        /// PostgreSQL's `EXCLUDE`: it can be dropped, but not changed.
+        public var isForConstraint: Bool { original?.constraint != nil }
+        fileprivate var isChanged: Bool { value != start }
+        fileprivate var label: String { value.name.isBlank ? "The new index" : "The index \(value.name)" }
+        fileprivate var expressions: [String] {
+            value.parts.compactMap { if case .expression(let text) = $0.term { text } else { nil } }
+                + [original?.predicate].compactMap { $0 }
+        }
+    }
+
     /// Its name can be changed only while the table is not made.
     public var table: CatalogObject
     /// Nil for a table that is to be made.
@@ -121,6 +182,8 @@ public struct TableDesign: Equatable, Sendable {
     /// The unique ones the table has, then its checks, then the new ones.
     public private(set) var constraints: [Constraint] = []
     private var nextConstraintID = 0
+    public private(set) var indexes: [Index] = []
+    private var nextIndexID = 0
 
     /// A new table.
     public init(creating table: CatalogObject) {
@@ -157,16 +220,34 @@ public struct TableDesign: Equatable, Sendable {
             + description.checks.map { (.check($0), .init(name: $0.name, kind: .check, expression: $0.expression)) }
         constraints = made.enumerated().map { Constraint(id: $0, original: $1.0, start: $1.1, value: $1.1) }
         nextConstraintID = constraints.count
+        let keys = Set((description.uniqueConstraints + [description.primaryKey].compactMap { $0 }).map(\.name))
+        indexes = description.indexes.filter { $0.constraint.map(keys.contains) != true }.enumerated().map { place, index in
+            let parts = index.parts.compactMap { part -> Index.Part? in
+                let term: Index.Part.Term
+                switch part.term {
+                case .column(let name):
+                    guard let id = ids[name] else { return nil }
+                    term = .column(id)
+                case .expression(let text): term = .expression(text)
+                }
+                return .init(term, isDescending: part.isDescending, prefixLength: part.prefixLength)
+            }
+            let value = Index.Value(name: index.name, parts: parts, isUnique: index.isUnique, method: index.method)
+            return Index(
+                id: place, original: index, start: value, value: value, included: index.includedColumns.compactMap { ids[$0] })
+        }
+        nextIndexID = indexes.count
     }
 
     /// Whether there is anything to lose.
     public var isEdited: Bool {
         guard original != nil else {
-            return !rows.isEmpty || !foreignKeys.isEmpty || !constraints.isEmpty || !table.name.isEmpty
+            return !rows.isEmpty || !foreignKeys.isEmpty || !constraints.isEmpty || !indexes.isEmpty || !table.name.isEmpty
         }
         return key != originalKey || rows.contains { $0.isDropped || $0.original != $0.column }
             || foreignKeys.contains { $0.isDropped || $0.isChanged }
             || constraints.contains { $0.isDropped || $0.isChanged }
+            || indexes.contains { $0.isDropped || $0.isChanged }
     }
 
     // MARK: Editing
@@ -202,6 +283,7 @@ public struct TableDesign: Equatable, Sendable {
                 }
             }
             for place in constraints.indices { constraints[place].value.columns.removeAll { $0 == id } }
+            for place in indexes.indices { indexes[place].value.parts.removeAll { $0.term == .column(id) } }
             return
         }
         rows[place].isDropped = true
@@ -419,6 +501,88 @@ public struct TableDesign: Equatable, Sendable {
         return check
     }
 
+    // MARK: Indexes
+
+    public subscript(index id: Index.ID) -> Index.Value? {
+        get { indexes.first { $0.id == id }?.value }
+        set {
+            guard let newValue, let place = indexes.firstIndex(where: { $0.id == id }), !indexes[place].isForConstraint
+            else { return }
+            indexes[place].value = newValue
+        }
+    }
+
+    @discardableResult
+    public mutating func addIndex(_ value: Index.Value = .init()) -> Index.ID {
+        defer { nextIndexID += 1 }
+        indexes.append(Index(id: nextIndexID, original: nil, start: nil, value: value, included: []))
+        return nextIndexID
+    }
+
+    /// Takes a new one out, and marks one the database has to be dropped.
+    public mutating func dropIndex(_ id: Index.ID) {
+        guard let place = indexes.firstIndex(where: { $0.id == id }) else { return }
+        if indexes[place].original == nil {
+            indexes.remove(at: place)
+        } else {
+            indexes[place].isDropped = true
+        }
+    }
+
+    public mutating func keepIndex(_ id: Index.ID) {
+        guard let place = indexes.firstIndex(where: { $0.id == id }) else { return }
+        indexes[place].isDropped = false
+    }
+
+    /// As for a foreign key. What an expression in it uses is the database's to read.
+    public func isGone(_ index: Index) -> Bool {
+        index.isDropped || (index.original != nil && droppedColumn(of: index) != nil)
+    }
+
+    private func droppedColumn(of index: Index) -> String? {
+        rows.first { row in
+            row.isDropped && (index.included.contains(row.id) || index.value.parts.contains { $0.term == .column(row.id) })
+        }?.column.name
+    }
+
+    private var indexProblem: String? {
+        let kept = indexes.filter { !isGone($0) }
+        for index in kept where index.isChanged {
+            if index.original != nil, index.value.name.isBlank { return "An index has no name." }
+            if let column = droppedColumn(of: index) { return "\(index.label) uses the column \(column), which is dropped." }
+            if index.value.parts.isEmpty { return "\(index.label) needs a column." }
+            let name = index.value.name
+            guard !name.isBlank else { continue }
+            if kept.contains(where: { $0.id != index.id && $0.value.name == name }) { return "Two indexes are called \(name)." }
+            // A unique constraint is an index of its name too.
+            if constraints.contains(where: { $0.value.kind == .unique && $0.value.name == name && !isGone($0) }) {
+                return "An index and a unique constraint are both called \(name)."
+            }
+        }
+        return nil
+    }
+
+    /// The index by the names its columns have now.
+    private func description(of index: Index) -> TableDescription.Index {
+        let value = index.value
+        var made = index.original ?? .init(name: "", parts: [], method: "")
+        made.name = value.name.isBlank ? "" : value.name
+        made.parts = value.parts.compactMap { part in
+            let term: TableDescription.Index.Part.Term
+            switch part.term {
+            case .column(let id):
+                guard let name = self[id]?.name else { return nil }
+                term = .column(name)
+            case .expression(let text): term = .expression(text)
+            }
+            return .init(term, isDescending: part.isDescending, prefixLength: part.prefixLength)
+        }
+        made.includedColumns = index.included.compactMap { self[$0]?.name }
+        made.isUnique = value.isUnique
+        made.method = value.method
+        return made
+    }
+
     // MARK: What it comes to
 
     /// What is still missing, in the user's words; nil when it can be written.
@@ -437,7 +601,7 @@ public struct TableDesign: Equatable, Sendable {
         if let twice = kept.first(where: { !names.insert($0.name).inserted }) {
             return "Two columns are called \(twice.name)."
         }
-        return constraintProblem ?? foreignKeyProblem
+        return constraintProblem ?? foreignKeyProblem ?? indexProblem
     }
 
     /// The draft of it. What uses a dropped column is dropped as well.
@@ -450,6 +614,7 @@ public struct TableDesign: Equatable, Sendable {
             draft.foreignKeys = foreignKeys.map { .init(description(of: $0)) }
             draft.uniqueConstraints = constraints.filter { $0.value.kind == .unique }.map { .init(key(of: $0)) }
             draft.checks = constraints.filter { $0.value.kind == .check }.map { .init(check(of: $0)) }
+            draft.indexes = indexes.map { .init(description(of: $0)) }
             return draft
         }
 
@@ -465,8 +630,8 @@ public struct TableDesign: Equatable, Sendable {
         }
         let goneForeignKeys = Set(foreignKeys.filter(isGone).compactMap { $0.original?.name })
         draft.foreignKeys.removeAll { goneForeignKeys.contains($0.value.name) }
-        let indexes = Set(droppedIndexes.map(\.name))
-        draft.indexes.removeAll { indexes.contains($0.value.name) }
+        let goneIndexes = Set(indexes.filter(isGone).compactMap { $0.original?.name })
+        draft.indexes.removeAll { goneIndexes.contains($0.value.name) }
 
         let old = rows.filter { !$0.isDropped }.compactMap { row in row.original.map { ($0, row.column) } }
         let renamed = old.filter { $0.0.name != $0.1.name }.map { (old: $0.0.name, new: $0.1.name) }
@@ -506,6 +671,15 @@ public struct TableDesign: Equatable, Sendable {
             }
         }
 
+        for index in indexes where index.isChanged && !isGone(index) {
+            if let old = index.original {
+                guard let place = draft.indexes.firstIndex(where: { $0.original?.name == old.name }) else { continue }
+                draft.indexes[place].value = description(of: index)
+            } else {
+                draft.indexes.append(.init(description(of: index)))
+            }
+        }
+
         if key.isEmpty {
             draft.primaryKey = nil
         } else if let old = original.primaryKey, keyIndexes(of: old).contains(where: { index in
@@ -524,14 +698,13 @@ public struct TableDesign: Equatable, Sendable {
     /// What goes along with the dropped columns, and what might: a sentence
     /// for each, to read before the statements are run.
     public var warnings: [String] {
-        guard let original, !droppedColumns.isEmpty else { return [] }
+        guard original != nil, !droppedColumns.isEmpty else { return [] }
         var warnings: [String] = []
         if key.isEmpty, !originalKey.isEmpty { warnings.append("The primary key is dropped, and the table is left without one.") }
         warnings += droppedUniqueConstraints.map { "The unique constraint \($0.name) is dropped with its column." }
         warnings += droppedForeignKeys.map { "The foreign key \($0.name) is dropped with its column." }
         warnings += droppedIndexes.map { "The index \($0.name) is dropped with its column." }
         // Expressions are the database's to read: this only finds the name in them.
-        let gone = Set(droppedIndexes.map(\.name))
         for column in droppedColumns.sorted() {
             // One with a new expression is made after the column is gone, and stays or is refused.
             for check in constraints
@@ -539,8 +712,9 @@ public struct TableDesign: Equatable, Sendable {
                 && check.value.expression == check.start?.expression && check.value.expression.mentions(column) {
                 warnings.append("The check \(check.value.name) mentions \(column): the database may drop it too.")
             }
-            for index in original.indexes where !gone.contains(index.name) && index.expressions.contains(where: { $0.mentions(column) }) {
-                warnings.append("The index \(index.name) mentions \(column): the database may drop it too.")
+            for index in indexes
+            where index.original != nil && !isGone(index) && index.expressions.contains(where: { $0.mentions(column) }) {
+                warnings.append("The index \(index.value.name) mentions \(column): the database may drop it too.")
             }
         }
         return warnings
@@ -565,22 +739,14 @@ public struct TableDesign: Equatable, Sendable {
         foreignKeys.filter { !$0.isDropped && isGone($0) }.compactMap(\.original)
     }
 
-    /// Not those of keys, which follow them.
     private var droppedIndexes: [TableDescription.Index] {
-        let dropped = droppedColumns
-        let keys = Set(((original?.uniqueConstraints ?? []) + [original?.primaryKey].compactMap { $0 }).map(\.name))
-        return (original?.indexes ?? []).filter { index in
-            index.constraint.map(keys.contains) != true && dropped.contains(where: index.uses)
-        }
+        indexes.filter { !$0.isDropped && isGone($0) }.compactMap(\.original)
     }
 }
 
 extension TableDescription.Index {
     fileprivate func uses(_ column: String) -> Bool {
         includedColumns.contains(column) || parts.contains { $0.term == .column(column) }
-    }
-    fileprivate var expressions: [String] {
-        parts.compactMap { if case .expression(let text) = $0.term { text } else { nil } } + [predicate].compactMap { $0 }
     }
 }
 

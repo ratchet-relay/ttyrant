@@ -48,6 +48,7 @@ struct TableDesignView: View {
             Divider().frame(height: 18).padding(.horizontal, 4)
             switch model.page {
             case .columns: columnTools
+            case .indexes: indexTools
             case .foreignKeys: foreignKeyTools
             case .constraints: constraintTools
             }
@@ -86,6 +87,17 @@ struct TableDesignView: View {
             model.keySelection()
         }
         .disabled(!model.canKeySelection)
+    }
+
+    @ViewBuilder private var indexTools: some View {
+        ToolButton(icon: .addCircle, help: "Add an index", color: .green) { model.addIndex() }
+            .disabled(model.phase != .ready || model.isHalfApplied)
+        ToolButton(
+            icon: model.keepsIndexes ? .undo : .subtractCircle,
+            help: model.keepsIndexes ? "Keep the selected indexes" : "Drop the selected indexes",
+            color: model.keepsIndexes ? nil : .red
+        ) { model.dropIndexes() }
+            .disabled(!model.canEditIndexes)
     }
 
     @ViewBuilder private var foreignKeyTools: some View {
@@ -205,6 +217,22 @@ private struct DesignFields: View {
     var body: some View {
         switch model.page {
         case .columns: columns
+        case .indexes:
+            VStack(spacing: 0) {
+                DesignListView(
+                    list: IndexList(model: model), design: model.design, selection: model.pickedIndexes,
+                    rowToEdit: model.indexToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                    background: model.background)
+                if let note = model.indexNote {
+                    Divider()
+                    Text(note)
+                        .opacity(0.7)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         case .foreignKeys:
             DesignListView(
                 list: ForeignKeyList(model: model), design: model.design, selection: model.pickedForeignKeys,

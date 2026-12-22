@@ -930,6 +930,76 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// The designer's indexes: each made, changed and dropped, then read back.
+    @Test func indexesAreDesigned() async throws {
+        let connection = try await freshDatabase("designed_indexes")
+        func apply(_ design: TableDesign) async throws -> TableDesign {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return TableDesign(editing: design.table, try await connection.describe(design.table))
+        }
+        func id(_ name: String, _ design: TableDesign) throws -> Int {
+            try #require(design.indexes.first { $0.value.name == name }).id
+        }
+
+        var new = TableDesign(creating: CatalogObject(kind: .table, schema: nil, name: "Items"))
+        for name in ["code", "Shop", "price"] { new.addColumn(.init(name: name, type: "int")) }
+        new.addColumn(.init(name: "note", type: "text"))
+        new.addColumn(.init(name: "place", type: "point", isNullable: false))
+        new.addIndex(.init(name: "by_shop", parts: [.init(.column(1)), .init(.column(0))]))
+        new.addIndex(.init(parts: [.init(.column(2))]))
+        new.addIndex(.init(name: "words", parts: [.init(.column(3))], method: "fulltext"))
+        new.addIndex(.init(name: "places", parts: [.init(.column(4))], method: "spatial"))
+        var design = try await apply(new)
+        #expect(design.indexes.count == 4 && !design.indexes.contains { $0.value.name.isEmpty })
+        for (name, place) in [("by_shop", 0), ("words", 2), ("places", 3)] {
+            #expect(design[index: try id(name, design)] == new[index: place])
+        }
+        let unnamed = try #require(design.indexes.first { $0.value.parts == [.init(.column(2))] }).id
+
+        // Another order, a new name alone, and a column renamed beside them.
+        design[0]?.name = "number"
+        design[index: try id("by_shop", design)]?.parts = [.init(.column(0)), .init(.column(1))]
+        design[index: unnamed]?.name = "By Price"
+        #expect(try driver.script(for: design.draft()).sql.contains("RENAME INDEX `price` TO `By Price`"))
+        design = try await apply(design)
+        #expect(design.indexes.count == 4)
+        #expect(design[index: try id("by_shop", design)]?.parts == [.init(.column(0)), .init(.column(1))])
+
+        // Of whole columns, a unique index is a unique constraint here.
+        design[index: try id("By Price", design)]?.isUnique = true
+        design = try await apply(design)
+        #expect(design.indexes.count == 3 && design.constraints.map(\.value) == [.init(name: "By Price", columns: [2])])
+
+        // The parser of a full-text index does not stay with another method.
+        _ = try await connection.run(
+            "alter table `Items` drop index words, add fulltext index words (note) with parser ngram", rowLimit: 1)
+        design = TableDesign(editing: design.table, try await connection.describe(design.table))
+        let words = try id("words", design)
+        design[index: words] = .init(name: "words", parts: [.init(.column(3), prefixLength: 9)])
+        design = try await apply(design)
+        #expect(design[index: try id("words", design)]?.method == "btree")
+        #expect(design[index: try id("words", design)]?.parts == [.init(.column(3), prefixLength: 9)])
+
+        // The index the server made for a foreign key goes along with the key.
+        design.addForeignKey(.init(name: "to_code", columns: [1], reference: .itself([2])))
+        design = try await apply(design)
+        let made = try id("to_code", design)
+        design.dropForeignKey(0)
+        design.dropIndex(made)
+        design = try await apply(design)
+        #expect(design.foreignKeys.isEmpty && design.indexes.count == 3)
+
+        // One moved off a dropped column stays.
+        design[index: try id("by_shop", design)]?.parts = [.init(.column(0))]
+        design.drop(1)
+        design = try await apply(design)
+        #expect(design[index: try id("by_shop", design)]?.parts == [.init(.column(0))])
+        for index in design.indexes { design.dropIndex(index.id) }
+        design = try await apply(design)
+        #expect(design.indexes.isEmpty && !design.isEdited)
+        await connection.close()
+    }
+
     /// A collation picked from the list is read back as the one picked.
     @Test func aCollationIsPickedFromTheServers() async throws {
         let connection = try await freshDatabase("design_collations")

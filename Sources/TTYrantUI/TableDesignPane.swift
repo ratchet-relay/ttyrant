@@ -31,6 +31,7 @@ final class TableDesignModel {
 
     enum Page: String, CaseIterable {
         case columns = "Columns"
+        case indexes = "Indexes"
         case foreignKeys = "Foreign Keys"
         case constraints = "Constraints"
     }
@@ -57,6 +58,9 @@ final class TableDesignModel {
     /// As for the foreign keys, of the unique and check constraints.
     var pickedConstraints: Set<TableDesign.Constraint.ID> = []
     var constraintToEdit: TableDesign.Constraint.ID?
+    /// And of the indexes.
+    var pickedIndexes: Set<TableDesign.Index.ID> = []
+    var indexToEdit: TableDesign.Index.ID?
     /// The rows picked in the grid, for the toolbar to act on.
     var selection: Set<TableDesign.Row.ID> = []
     /// The one row picked, whose details show under the grid.
@@ -161,6 +165,7 @@ final class TableDesignModel {
         selection = []
         pickedForeignKeys = []
         pickedConstraints = []
+        pickedIndexes = []
         readCatalog = nil
         loadTablesIfNeeded()
         phase = .ready
@@ -176,6 +181,7 @@ final class TableDesignModel {
             selection = []
             pickedForeignKeys = []
             pickedConstraints = []
+            pickedIndexes = []
             problem = nil
         } else {
             load()
@@ -448,6 +454,118 @@ final class TableDesignModel {
             }
         case .columns:
             return ownColumns(value.columns) { columns in { self.edit { $0[constraint: id]?.columns = columns } } }
+        }
+    }
+
+    // MARK: Indexes
+
+    /// Whether an index of a method keeps its columns in order: only such a
+    /// one can be unique, or have a column descending.
+    static func isOrdered(_ method: String) -> Bool { method == "btree" }
+
+    func addIndex() {
+        guard phase == .ready, !isHalfApplied else { return }
+        let method = capabilities.indexMethods.first ?? ""
+        edit { pickedIndexes = [$0.addIndex(.init(method: method))] }
+        indexToEdit = pickedIndexes.first
+    }
+
+    private var pickedRows: [TableDesign.Index] { design.indexes.filter { pickedIndexes.contains($0.id) } }
+    /// As `keepsSelection`.
+    var keepsIndexes: Bool { !pickedRows.isEmpty && pickedRows.allSatisfy(\.isDropped) }
+    var canEditIndexes: Bool { phase == .ready && !isHalfApplied && !pickedRows.isEmpty }
+
+    func dropIndexes() {
+        guard canEditIndexes else { return }
+        let (ids, keeps) = (pickedRows.map(\.id), keepsIndexes)
+        edit { design in ids.forEach { keeps ? design.keepIndex($0) : design.dropIndex($0) } }
+        pickedIndexes.formIntersection(design.indexes.map(\.id))
+    }
+
+    /// Said under the indexes when one of them will be listed elsewhere once
+    /// it is applied, and would seem to be lost.
+    var indexNote: String? {
+        guard let driver, capabilities.uniqueIndexesAreConstraints else { return nil }
+        let moves = design.indexes.contains { index in
+            index.value.isUnique && !design.isGone(index) && !index.value.parts.isEmpty
+                && index.value.parts.allSatisfy { part in
+                    if case .column = part.term { part.prefixLength == nil } else { false }
+                }
+        }
+        return moves
+            ? "\(driver.name) treats a unique index as a unique constraint: once applied, it is listed under Constraints." : nil
+    }
+
+    /// A part's column by its name now, or its expression.
+    private func title(_ part: TableDesign.Index.Part) -> String {
+        switch part.term {
+        case .column(let id): design[id]?.name ?? ""
+        case .expression(let text): "(\(text))"
+        }
+    }
+
+    func text(in field: IndexField, of index: TableDesign.Index) -> String {
+        switch field {
+        case .name: return index.value.name
+        case .unique: return index.value.isUnique ? "Yes" : "No"
+        case .method: return index.value.method
+        case .columns:
+            var text = index.value.parts.map { part in
+                title(part) + (part.prefixLength.map { "(\($0))" } ?? "") + (part.isDescending ? " DESC" : "")
+            }.joined(separator: ", ")
+            // Not changed here, but not to be missed either.
+            if !index.included.isEmpty { text += " INCLUDE (\(names(index.included)))" }
+            if let predicate = index.original?.predicate { text += " WHERE \(predicate)" }
+            return text
+        }
+    }
+
+    func choices(in field: IndexField, of id: TableDesign.Index.ID) -> [DesignChoice] {
+        guard let index = design.indexes.first(where: { $0.id == id }) else { return [] }
+        let value = index.value
+        switch field {
+        case .name: return []
+        case .unique:
+            return [true, false].map { isUnique in
+                DesignChoice(title: isUnique ? "Yes" : "No", isPicked: isUnique == value.isUnique) {
+                    self.edit { $0[index: id]?.isUnique = isUnique }
+                }
+            }
+        case .method:
+            let all = capabilities.indexMethods
+            return (all.contains(value.method) ? all : all + [value.method]).map { method in
+                DesignChoice(title: method, isPicked: method == value.method) {
+                    guard var value = self.design[index: id], value.method != method else { return }
+                    value.method = method
+                    if !Self.isOrdered(method) {
+                        value.isUnique = false
+                        for place in value.parts.indices { value.parts[place].isDescending = false }
+                    }
+                    self.edit { $0[index: id] = value }
+                }
+            }
+        case .columns:
+            func set(_ parts: [TableDesign.Index.Part]) -> @MainActor () -> Void {
+                { self.edit { $0[index: id]?.parts = parts } }
+            }
+            // One it had comes back as it was. An expression can only be taken out and put back.
+            let had = index.start?.parts ?? []
+            let columns = design.rows.filter { row in
+                (!row.isDropped && !row.column.name.isEmpty) || value.parts.contains { $0.term == .column(row.id) }
+            }.map { row in had.first { $0.term == .column(row.id) } ?? .init(.column(row.id)) }
+            let expressions = had.filter { if case .expression = $0.term { true } else { false } }
+            let all = (columns + expressions).map { part in
+                let rest = value.parts.filter { $0.term != part.term }
+                let isIn = rest.count != value.parts.count
+                return DesignChoice(title: title(part), isPicked: isIn, pick: set(isIn ? rest : value.parts + [part]))
+            }
+            guard Self.isOrdered(value.method) else { return all }
+            return all + value.parts.indices.map { place in
+                var parts = value.parts
+                parts[place].isDescending.toggle()
+                return DesignChoice(
+                    title: title(parts[place]), isPicked: value.parts[place].isDescending, group: "Descending", pick: set(parts))
+            }
         }
     }
 
@@ -730,7 +848,7 @@ extension TableDescription.Column.Generation {
     var isCounter: Bool { expression == nil }
 }
 
-/// A tab that designs one table: its columns, its keys and its constraints.
+/// A tab that designs one table: its columns, indexes, keys and constraints.
 @MainActor
 final class TableDesignPane: NSObject, Pane {
     static let kind = "design"

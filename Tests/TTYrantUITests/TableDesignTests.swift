@@ -736,6 +736,119 @@ private struct ServerDriver: DatabaseDriver {
         #expect(!model.isEdited)
     }
 
+    // MARK: Indexes
+
+    @Test func indexesAreEditedInTheirGrid() async throws {
+        let driver = ServerDriver(capabilities: PostgresDriver().capabilities)
+        driver.state.withLock {
+            $0.table?.indexes = [
+                .init(
+                    name: "some", parts: [.init(.expression("lower(note)")), .init(.column("id"), isDescending: true)],
+                    includedColumns: ["note"], method: "btree", predicate: "(id > 0)"),
+                .init(name: "apart", parts: [.init(.column("id"))], method: "gist", constraint: "apart"),
+            ]
+        }
+        kept.append(store(driver))
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: Appearance())
+        let model = pane.model
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        defer { window.close() }
+        pane.viewDidAttach()
+        await waitFor { model.phase == .ready }
+        model.page = .indexes
+        var found: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            found = find(pane.view)
+            return found?.delegate is DesignListGrid<IndexList> && found?.numberOfRows == 2
+        }
+        let shown = try #require(found)
+        let list = IndexList(model: model)
+        func cell(_ field: IndexField, _ row: Int) -> DesignListCell<IndexField>? {
+            shown.view(atColumn: IndexField.allCases.firstIndex(of: field)!, row: row, makeIfNecessary: true)
+                as? DesignListCell<IndexField>
+        }
+        func pick(_ title: String, _ field: IndexField, of id: Int, in group: String? = nil) throws {
+            var menu = list.menu(for: field, of: id)
+            if let group { menu = try #require(menu.item(withTitle: group)?.submenu) }
+            try #require(menu.item(withTitle: title) as? DesignMenuItem).pick()
+        }
+        func columns(_ place: Int) -> String { model.text(in: .columns, of: model.design.indexes[place]) }
+
+        #expect(cell(.columns, 0)?.button?.title == "(lower(note)), id DESC INCLUDE (note) WHERE (id > 0)")
+        // One of a constraint can only be dropped.
+        #expect(cell(.name, 1)?.textField?.isEditable == false && cell(.columns, 1)?.button?.isEnabled == false)
+
+        // Taken out and put back, a part is as it was, but last.
+        try pick("id", .columns, of: 0)
+        try pick("id", .columns, of: 0)
+        #expect(!model.isEdited)
+        try pick("(lower(note))", .columns, of: 0)
+        try pick("(lower(note))", .columns, of: 0)
+        #expect(columns(0) == "id DESC, (lower(note)) INCLUDE (note) WHERE (id > 0)")
+        model.pickedIndexes = [0]
+        model.dropIndexes()
+        #expect(model.keepsIndexes)
+        model.dropIndexes()
+
+        model.addIndex()
+        let id = try #require(model.pickedIndexes.first)
+        await waitFor {
+            shown.numberOfRows == 3
+                && ((window.firstResponder as? NSTextView)?.delegate as? NSView)?.superview === cell(.name, 2)
+        }
+        #expect(shown.numberOfRows == 3 && model.design[index: id]?.method == "btree")
+        try pick("note", .columns, of: id)
+        try pick("id", .columns, of: id)
+        try pick("note", .columns, of: id, in: "Descending")
+        try pick("Yes", .unique, of: id)
+        #expect(columns(2) == "note DESC, id" && model.design[index: id]?.isUnique == true)
+        // Only an ordered index is unique, or has an order.
+        try pick("gin", .method, of: id)
+        #expect(columns(2) == "note, id" && model.design[index: id]?.isUnique == false && !list.has(.unique, id))
+        #expect(list.menu(for: .columns, of: id).item(withTitle: "Descending") == nil)
+        #expect(list.menu(for: .method, of: id).items.map(\.title) == driver.capabilities.indexMethods)
+        model.dropIndexes()
+        #expect(model.design.indexes.count == 2)
+    }
+
+    @Test func aUniqueIndexSaysWhereItGoes() async throws {
+        func model(_ capabilities: DriverCapabilities) async throws -> TableDesignModel {
+            let driver = ServerDriver(capabilities: capabilities)
+            driver.state.withLock {
+                $0.table?.indexes = [
+                    .init(name: "start", parts: [.init(.column("note"), prefixLength: 9)], isUnique: true, method: "btree")
+                ]
+            }
+            kept.append(store(driver))
+            let model = TableDesignModel(
+                place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), store: kept.last)
+            model.load()
+            await waitFor { model.phase == .ready }
+            // Of part of a column, it stays an index.
+            #expect(model.phase == .ready && model.indexNote == nil)
+            return model
+        }
+        let mysql = try await model(MySQLDriver().capabilities)
+        mysql.addIndex()
+        let id = try #require(mysql.pickedIndexes.first)
+        mysql.edit { $0[index: id]?.isUnique = true }
+        #expect(mysql.indexNote == nil)
+        mysql.edit { $0[index: id]?.parts = [.init(.column(0))] }
+        #expect(mysql.indexNote?.contains("listed under Constraints") == true)
+        mysql.edit { $0[index: id]?.isUnique = false }
+        #expect(mysql.indexNote == nil)
+
+        let postgres = try await model(PostgresDriver().capabilities)
+        postgres.edit { $0.addIndex(.init(parts: [.init(.column(0))], isUnique: true)) }
+        #expect(postgres.indexNote == nil)
+    }
+
     // MARK: The split
 
     private func splitView(in view: NSView) -> NSSplitView? {

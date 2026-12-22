@@ -1092,6 +1092,70 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// The designer's indexes: each made, changed and dropped, then read back.
+    @Test func indexesAreDesigned() async throws {
+        let connection = try await freshDatabase("designed_indexes")
+        func apply(_ design: TableDesign) async throws -> TableDesign {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return TableDesign(editing: design.table, try await connection.describe(design.table))
+        }
+        func id(_ name: String, _ design: TableDesign) throws -> Int {
+            try #require(design.indexes.first { $0.value.name == name }).id
+        }
+
+        var new = TableDesign(creating: CatalogObject(kind: .table, schema: "public", name: "Items"))
+        for name in ["code", "Shop", "price"] { new.addColumn(.init(name: name, type: "integer")) }
+        new.addColumn(.init(name: "tags", type: "text[]"))
+        new.addIndex(.init(name: "by_shop", parts: [.init(.column(1)), .init(.column(0), isDescending: true)]))
+        new.addIndex(.init(parts: [.init(.column(2))]))
+        new.addIndex(.init(name: "by_tag", parts: [.init(.column(3))], method: "gin"))
+        var design = try await apply(new)
+        #expect(design.indexes.count == 3 && !design.indexes.contains { $0.value.name.isEmpty })
+        #expect(design[index: try id("by_shop", design)] == new[index: 0])
+        #expect(design[index: try id("by_tag", design)] == new[index: 2])
+        let unnamed = try #require(design.indexes.first { $0.value.parts == [.init(.column(2))] }).id
+
+        // Another order, unique, another method, a new name alone, and a column renamed beside them.
+        design[0]?.name = "number"
+        let shop = TableDesign.Index.Value(
+            name: "One Shop", parts: [.init(.column(0)), .init(.column(1), isDescending: true)], isUnique: true)
+        design[index: try id("by_shop", design)] = shop
+        design[index: unnamed]?.method = "brin"
+        design[index: try id("by_tag", design)]?.name = "Tagged"
+        #expect(try driver.script(for: design.draft()).sql.contains("ALTER INDEX public.by_tag RENAME TO \"Tagged\""))
+        design = try await apply(design)
+        #expect(try design.indexes.count == 3 && design[index: try id("One Shop", design)] == shop)
+        #expect(design[index: try id("Tagged", design)]?.method == "gin")
+        #expect(design.indexes.contains { $0.value.method == "brin" && $0.value.parts == [.init(.column(2))] })
+
+        // What the designer does not change is kept when the index is made anew.
+        _ = try await connection.run(
+            "create index partly on \"Items\" (price, (number + 1)) include (\"Shop\") where price > 3", rowLimit: 1)
+        design = TableDesign(editing: design.table, try await connection.describe(design.table))
+        design[1]?.name = "store"
+        design[index: try id("partly", design)]?.parts.reverse()
+        design = try await apply(design)
+        let some = try #require(design.indexes.first { $0.value.name == "partly" })
+        #expect(some.included == [1] && some.original?.predicate == "(price > 3)" && some.value.parts.last == .init(.column(2)))
+        #expect(some.value.parts.count == 2)
+
+        // Every method on offer is one the server has.
+        let methods = try await connection.run("select amname from pg_am where amtype = 'i'", rowLimit: 100)
+        let known = Set(methods.flatMap(\.rows).compactMap { $0.first.flatMap { $0 } })
+        #expect(known.isSuperset(of: driver.capabilities.indexMethods))
+
+        // One moved off a dropped column stays; the other on it goes.
+        design[index: try id("One Shop", design)]?.parts = [.init(.column(0))]
+        design.drop(1)
+        design.dropIndex(try id("Tagged", design))
+        design = try await apply(design)
+        #expect(try design.indexes.count == 2 && design[index: try id("One Shop", design)]?.parts == [.init(.column(0))])
+        for index in design.indexes { design.dropIndex(index.id) }
+        design = try await apply(design)
+        #expect(design.indexes.isEmpty && !design.isEdited)
+        await connection.close()
+    }
+
     /// A collation picked from the list is read back as the one picked.
     @Test func aCollationIsPickedFromTheServers() async throws {
         let connection = try await freshDatabase("design_collations")

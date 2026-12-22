@@ -316,6 +316,11 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var typesWithDecimals: Set<String>
     /// What a foreign key can do when the row it points at goes or changes.
     public var foreignKeyActions: [String]
+    /// The methods an index can be made with, the usual one first.
+    public var indexMethods: [String]
+    /// Whether a unique index of whole columns is a unique constraint, and
+    /// is described as one.
+    public var uniqueIndexesAreConstraints: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -323,7 +328,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         onUpdateTypes: Set<String> = [], collatedTypes: Set<String> = [], columnTypes: [String] = [],
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
-        foreignKeyActions: [String] = []
+        foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
+        uniqueIndexesAreConstraints: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -341,6 +347,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.typesWithLength = typesWithLength
         self.typesWithDecimals = typesWithDecimals
         self.foreignKeyActions = foreignKeyActions
+        self.indexMethods = indexMethods
+        self.uniqueIndexesAreConstraints = uniqueIndexesAreConstraints
     }
 }
 
