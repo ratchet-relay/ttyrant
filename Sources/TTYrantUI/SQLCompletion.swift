@@ -242,6 +242,8 @@ private struct SQLPlace {
 
     /// A table's name goes here.
     private(set) var takesTable = false
+    /// And a query reads from it, so a function that gives rows can stand there too.
+    private(set) var readsTable = false
     /// The word before the innermost open parenthesis.
     private(set) var opener: String?
     /// Those of the innermost query first.
@@ -261,6 +263,7 @@ private struct SQLPlace {
         var frames = [Frame(scope: 0)]
         var lastScope = 0
         var expectsTable = false
+        var isRead = false
         var scope: [Int] = []
         var found: [Table] = []
 
@@ -276,6 +279,7 @@ private struct SQLPlace {
         while index < words.count {
             if index == cursor {
                 takesTable = expectsTable
+                readsTable = expectsTable && isRead
                 opener = frames.last?.opener
                 scope = frames.map(\.scope)
                 expectsTable = false
@@ -297,6 +301,7 @@ private struct SQLPlace {
                 continue
             }
             expectsTable = false
+            isRead = false
             let top = frames.count - 1
             if words[index].isMark("(") {
                 lastScope += 1
@@ -305,6 +310,7 @@ private struct SQLPlace {
                 if frames.count > 1 { frames.removeLast() }
             } else if words[index].isMark(",") {
                 expectsTable = frames[top].listsTables
+                isRead = expectsTable
             } else if let current = words[index].word {
                 switch current {
                 case "from":
@@ -314,8 +320,12 @@ private struct SQLPlace {
                     if !isOperator {
                         frames[top].listsTables = true
                         expectsTable = true
+                        isRead = word(index - 1) != "delete"
                     }
-                case "join", "straight_join", "into":
+                case "join", "straight_join":
+                    expectsTable = true
+                    isRead = true
+                case "into":
                     expectsTable = true
                 case "update":
                     // `for update`, `on update`, `do update`, `on duplicate key update`.
@@ -326,6 +336,7 @@ private struct SQLPlace {
                     // `delete from a using b`, not `join b using (id)`.
                     expectsTable = index + 1 >= words.count || !words[index + 1].isMark("(")
                     frames[top].listsTables = expectsTable
+                    isRead = expectsTable
                 case "union", "intersect", "except":
                     // Another query, which sees none of the tables before it.
                     lastScope += 1
@@ -380,7 +391,14 @@ private struct Finder {
 
     mutating func find(after qualifiers: [String], before: [SQLWord]) {
         guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: before.last?.word == "call") }
-        if place.takesTable { return addTables() }
+        if place.takesTable {
+            addTables()
+            if takesTableFunction {
+                addRoutines(.function)
+                addFunctions(dialect.tableFunctions)
+            }
+            return
+        }
         guard let last = before.last else { return addKeywords() }
         if last.word == "call" { return addRoutines(.procedure) }
 
@@ -407,7 +425,7 @@ private struct Finder {
             add(node, title: table.alias ?? node.name, detail: table.alias == nil ? node.kind : node.name)
         }
         addRoutines(.function)
-        addFunctions()
+        addFunctions(dialect.functions)
         // `left` is both, and a value goes here.
         addKeywords(except: dialect.functions)
     }
@@ -429,6 +447,9 @@ private struct Finder {
         case .mark: return false
         }
     }
+
+    /// Whether a function can stand where a table's name goes.
+    private var takesTableFunction: Bool { place.readsTable && !dialect.tableFunctions.isEmpty }
 
     // MARK: Looking up
 
@@ -501,7 +522,7 @@ private struct Finder {
             let inside = names.hasSchemas ? named(qualifiers[0], in: names.catalog)?.children : isDatabase ? names.catalog : nil
             if let inside {
                 if !isCall { for table in tables(in: inside) { add(table, detail: table.kind) } }
-                if !place.takesTable { for routine in routines(isCall ? .procedure : .function, in: inside) { add(routine: routine) } }
+                if !place.takesTable || takesTableFunction { for routine in routines(isCall ? .procedure : .function, in: inside) { add(routine: routine) } }
                 return
             }
         }
@@ -585,9 +606,9 @@ private struct Finder {
         found[index].item.caretFromEnd = takesArguments ? 1 : 0
     }
 
-    private mutating func addFunctions() {
+    private mutating func addFunctions(_ functions: Set<String>) {
         let count = found.count
-        add(dialect.functions.sorted { ($0.count, $0) < ($1.count, $1) }, as: .function)
+        add(functions.sorted { ($0.count, $0) < ($1.count, $1) }, as: .function)
         for index in count..<found.count {
             call(index, takesArguments: !dialect.functionsWithoutArguments.contains(found[index].item.title.lowercased()))
         }

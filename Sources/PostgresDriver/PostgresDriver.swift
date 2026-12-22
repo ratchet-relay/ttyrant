@@ -648,7 +648,7 @@ extension SQLDialect {
         // Not those often used as column names (`type`, `data`, `level`, `name`).
         unreservedKeywords: Set(
             """
-            abort always cascade cascaded checkpoint close cluster concurrently copy cursor deallocate declare
+            abort always call cascade cascaded checkpoint close cluster concurrently copy cursor deallocate declare
             definer deferred discard domain enum exclude excluding execute extension following generated
             identity immutable include including inherits inout instead invoker isolation leakproof listen
             local lock locked mode notify nowait out owned parallel policy preceding prepare procedural
@@ -697,6 +697,14 @@ extension SQLDialect {
             row_number rank dense_rank percent_rank cume_dist now clock_timestamp statement_timestamp
             transaction_timestamp random pi gen_random_uuid version current_database current_schema
             pg_backend_pid lastval
+            """.split(whereSeparator: \.isWhitespace).map(String.init)),
+        tableFunctions: Set(
+            """
+            generate_series generate_subscripts json_array_elements json_array_elements_text json_each
+            json_each_text json_object_keys json_populate_recordset json_to_record json_to_recordset
+            jsonb_array_elements jsonb_array_elements_text jsonb_each jsonb_each_text jsonb_object_keys
+            jsonb_path_query jsonb_populate_recordset jsonb_to_record jsonb_to_recordset regexp_matches
+            regexp_split_to_table string_to_table unnest
             """.split(whereSeparator: \.isWhitespace).map(String.init)),
         escapeStringPrefixes: ["e", "E"],
         hasDollarQuotedStrings: true,

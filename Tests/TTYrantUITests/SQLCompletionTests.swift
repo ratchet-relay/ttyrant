@@ -47,22 +47,49 @@ private func texts(
 
 @Suite struct SQLCompletionTests {
     @Test(arguments: [
-        "select * from or|", "select * from customers c join or|", "insert into or|", "update or|", "delete from or|",
-        "select * from customers, or|", "select 1; select * from or|", "drop table or|",
-        "select * from customers c join orders o on c.id = o.id, or|",
+        "insert into or|", "update or|", "delete from or|", "drop table or|",
     ])
     func tablesComeWhereATableGoes(_ sql: String) {
         #expect(texts(sql) == ["orders", "order_totals"])
     }
 
+    @Test(arguments: [
+        "select * from or|", "select * from customers c join or|", "select * from customers, or|",
+        "select 1; select * from or|", "select * from customers c join orders o on c.id = o.id, or|",
+        "delete from customers using or|",
+    ])
+    func functionsComeAfterTheTablesAQueryReads(_ sql: String) {
+        #expect(texts(sql) == ["orders", "order_totals", "orders_of()"])
+        // MySQL selects from no function.
+        #expect(texts(sql, .mysql) == ["orders", "order_totals"])
+    }
+
+    @Test func aFunctionReadAsATableIsACall() {
+        #expect(complete("select * from orders_|")?.items.first?.caretFromEnd == 1)
+        #expect(texts("select * from orders_|(1)") == ["orders_of"])
+        #expect(texts("select * from public.orders_|") == ["orders_of()"])
+        #expect(texts("select * from wo|") == ["sales.won()"])
+        #expect(texts("delete from sales.|") == ["leads"])
+        // The server's own that give rows, and no others.
+        #expect(texts("select * from generate_se|") == ["generate_series()"])
+        #expect(texts("select * from tou|") == [] && texts("select * from tid|") == [])
+        #expect(texts("select * from orders_of(1) wh|").first == "where")
+    }
+
+    @Test func callIsOfferedInBothDialects() {
+        #expect(texts("cal|") == ["call"] && texts("CAL|", .mysql) == ["CALL"])
+        // Still a plain name where a name goes.
+        #expect(SQLDialect.postgres.identifier("call") == "call")
+    }
+
     @Test func tablesOfOtherSchemasBringTheirSchemaAndSchemasComeAfter() {
         #expect(texts("select * from lea|") == ["sales.leads"])
         #expect(texts("select * from sal|") == ["sales"])
-        #expect(texts("select * from sales.|") == ["leads"])
+        #expect(texts("select * from sales.|") == ["leads", "won()"])
         #expect(texts("select * from pg_c|") == ["pg_catalog"])
         #expect(texts("select * from pg_catalog.pg|") == ["pg_class"])
         // Where names land is not known: every one says its schema.
-        #expect(texts("select * from orders|", names: names(schema: nil)) == ["public.orders"])
+        #expect(texts("select * from orders|", names: names(schema: nil)) == ["public.orders", "public.orders_of()"])
         #expect(texts("select * from lea|", names: names(schema: "sales")) == ["leads"])
     }
 
@@ -138,7 +165,6 @@ private func texts(
         #expect(texts("call ti|") == ["tidy()"])
         #expect(texts("call public.|") == ["tidy()"])
         #expect(!texts("select tid|").contains("tidy()"))
-        #expect(texts("select * from orders_|") == [])
     }
 
     @Test func aNameOfTheUsersOwnIsLeftAlone() {
@@ -166,7 +192,7 @@ private func texts(
     @Test func quotedNamesStayQuoted() {
         #expect(texts("select * from od|") == ["\"Odd Name\""])
         #expect(texts("select * from \"Od|") == ["\"Odd Name\""])
-        #expect(texts("select * from \"or|") == ["\"orders\"", "\"order_totals\""])
+        #expect(texts("select * from \"or|") == ["\"orders\"", "\"order_totals\"", "\"orders_of\"()"])
         #expect(texts("select \"Odd Name\".| from \"Odd Name\"") == ["\"Mixed\"", "plain"])
         // The rest of the text is not taken into the open name, and a closing quote is.
         #expect(texts("select \"pl| from \"orders\"") == ["\"placed_at\""])
@@ -324,7 +350,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
 
     @Test func returnAndTabAcceptWhatIsSelected() {
         type("select * from ord")
-        #expect(offered == ["orders", "order_totals"])
+        #expect(offered == ["orders", "order_totals", "orders_of()"])
         press(#selector(NSResponder.moveDown(_:)))
         press(#selector(NSResponder.insertNewline(_:)))
         #expect(editor.string == "select * from order_totals")
@@ -562,7 +588,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     @Test func arrowsGoRoundAndOnlyWhileItIsOpen() {
         type("select * from ord")
         press(#selector(NSResponder.moveUp(_:)))
-        #expect(editor.completions.selected?.text == "order_totals")
+        #expect(editor.completions.selected?.text == "orders_of()")
         press(#selector(NSResponder.moveDown(_:)))
         #expect(editor.completions.selected?.text == "orders")
         #expect(editor.selectedRange().location == 17)
@@ -600,7 +626,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         press(#selector(NSResponder.deleteBackward(_:)))
         type("e")
         press(#selector(NSResponder.deleteBackward(_:)))
-        #expect(offered == ["orders", "order_totals"])
+        #expect(offered == ["orders", "order_totals", "orders_of()"])
         editor.setSelectedRange(NSRange(location: 3, length: 0))
         #expect(!editor.completions.isOpen)
         editor.setSelectedRange(NSRange(location: 17, length: 0))
