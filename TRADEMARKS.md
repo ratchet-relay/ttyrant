@@ -39,4 +39,4 @@ Commands and file locations named after the project (`ttyrant`,
 `~/.config/ttyrant`) may stay as they are, for compatibility.
 
 Questions about a use not covered here: open an issue on
-[the repository](https://github.com/willfitch/ttyrant/issues).
+[the repository](https://github.com/ratchet-relay/ttyrant/issues).

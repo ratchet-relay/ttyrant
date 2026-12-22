@@ -36,7 +36,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
 ## Install
 
 Download the disk image for your Mac's chip (Apple silicon or Intel) from
-[Releases](https://github.com/willfitch/ttyrant/releases) and drag TTYrant to
+[Releases](https://github.com/ratchet-relay/ttyrant/releases) and drag TTYrant to
 Applications. Requires macOS 14 or later.
 
 If a release says it is unsigned, macOS refuses to open it the first time. Go to
