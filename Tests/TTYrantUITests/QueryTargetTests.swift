@@ -125,6 +125,25 @@ private struct FakeServer: DatabaseDriver {
         #expect(condition())
     }
 
+    @Test func theEditorCompletesFromWhatThePanelHasReadOfItsDatabase() async throws {
+        let pane = pane(["connection": "t", "database": "other", "schema": "sales"])
+        let editor = try #require(pane.keyView as? QueryTextView)
+        #expect(editor.names?().catalog.isEmpty == true)
+        store.connect("t")
+        await wait { if case .connected = store.state("t") { true } else { false } }
+        store.loadCatalog("t", database: "app")
+        await wait { if case .loaded = store.catalog("t", database: "app") { true } else { false } }
+        // Another database's names are not this tab's.
+        #expect(editor.names?().catalog.isEmpty == true)
+        store.loadCatalog("t", database: "other")
+        await wait { if case .loaded = store.catalog("t", database: "other") { true } else { false } }
+        let names = try #require(editor.names?())
+        #expect(names.catalog.map(\.name) == ["public", "sales", "sys"])
+        #expect(names.schema == "sales")
+        #expect(names.isSystemSchema("sys"))
+        #expect(log.runs.isEmpty)
+    }
+
     @Test func aTabRunsInTheSchemaItWasOpenedOnAndSaysSo() async throws {
         let pane = pane(["connection": "t", "database": "other", "schema": "sales"])
         #expect(pane.connectionPicker.titleOfSelectedItem == "Tree")

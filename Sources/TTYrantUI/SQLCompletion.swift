@@ -1,0 +1,547 @@
+import DatabaseDriver
+import Foundation
+
+/// What can be offered to finish the word at the cursor: a guess from the
+/// words around it, not a parse, so SQL that is half written still gets one.
+/// It names no database: keywords come from the dialect, names from the
+/// catalog that was read.
+struct SQLCompletion: Equatable {
+    struct Item: Equatable {
+        enum Kind: Equatable {
+            case keyword
+            case type
+            /// A schema, a table, a view or a column.
+            case object(CatalogNode)
+        }
+
+        var kind: Kind
+        /// What the list shows.
+        var title: String
+        /// More about it, such as a column's type.
+        var detail: String?
+        /// What is written in place of what was typed.
+        var text: String
+    }
+
+    /// What the names come from.
+    struct Names {
+        /// What the driver's `catalog()` gave: schemas, or tables where there
+        /// are none. Empty when it has not been read.
+        var catalog: [CatalogNode] = []
+        var hasSchemas = true
+        /// The schema unqualified names land in, when known.
+        var schema: String?
+        var database: String?
+        var isSystemSchema: (String) -> Bool = { _ in false }
+    }
+
+    /// The most that is offered; more typing finds the rest.
+    static let limit = 200
+
+    /// What was typed of the name so far, in UTF-16 units: replaced on accepting.
+    var range: NSRange
+    var typed: String
+    var items: [Item]
+
+    /// Nil when there is nothing to offer at `cursor`. With nothing typed yet
+    /// there is only something after a dot, or when `isAsked` for.
+    static func at(
+        _ cursor: Int, in text: String, dialect: SQLDialect, names: Names, isAsked: Bool = false
+    ) -> SQLCompletion? {
+        let units = Array(text.utf16)
+        guard cursor >= 0, cursor <= units.count else { return nil }
+        // In the middle of a word there is no telling what is to be replaced.
+        if cursor < units.count, SQLWords.isWord(units[cursor]) { return nil }
+        // Each side on its own: a quote still open would take in all the rest.
+        guard var before = SQLWords.words(in: Array(units[..<cursor]), dialect: dialect) else { return nil }
+        var rest = cursor
+        var range = NSRange(location: cursor, length: 0)
+        var typed = ""
+        var isQuoted = false
+        if let last = before.last, NSMaxRange(last.range) == cursor {
+            switch last.kind {
+            case .name(let name, let quoted, let isOpen):
+                // A quoted name that is closed is finished.
+                if quoted, !isOpen { return nil }
+                typed = name
+                isQuoted = quoted
+                range = last.range
+                before.removeLast()
+                // An editor's or the user's own closing quote goes with it.
+                if quoted, cursor < units.count,
+                    let quote = dialect.identifierQuotes.first(where: { String($0.open).utf16.first == units[last.range.location] }),
+                    String(quote.close).utf16.first == units[cursor]
+                {
+                    range.length += 1
+                    rest += 1
+                }
+                // `@variable` and `:parameter`, but not the type in `::text`.
+                if let mark = before.last, NSMaxRange(mark.range) == range.location,
+                    mark.isMark("@") || (mark.isMark(":") && !(before.dropLast().last?.isMark(":") ?? false))
+                {
+                    return nil
+                }
+            case .other:
+                return nil
+            case .mark:
+                break
+            }
+        }
+
+        // `sales.orders.` before what is typed, outermost first.
+        var qualifiers: [String] = []
+        while let dot = before.last, dot.isMark("."), let owner = before.dropLast().last, let name = owner.name {
+            qualifiers.insert(name, at: 0)
+            before.removeLast(2)
+        }
+        // A dot after something else, such as `(row).`.
+        if before.last?.isMark(".") == true { return nil }
+        guard isAsked || isQuoted || !typed.isEmpty || !qualifiers.isEmpty else { return nil }
+
+        before = Array(before[(before.lastIndex { $0.isMark(";") }.map { $0 + 1 } ?? 0)...])
+        let after = (SQLWords.words(in: Array(units[rest...]), dialect: dialect) ?? []).prefix { !$0.isMark(";") }
+        let place = SQLPlace(before: before, after: Array(after), dialect: dialect)
+        var finder = Finder(typed: typed, isQuoted: isQuoted, dialect: dialect, names: names, place: place)
+        finder.find(after: qualifiers, before: before)
+        let items = finder.ranked()
+        return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
+    }
+
+    /// Whether accepting would write what is there already.
+    func isWritten(_ item: Item) -> Bool {
+        item.text.caseInsensitiveCompare(typed) == .orderedSame
+    }
+}
+
+/// One word, name or mark of some SQL. Comments are left out.
+private struct SQLWord {
+    enum Kind {
+        /// Its quotes taken off. `isOpen` when it has no closing one yet.
+        case name(String, quoted: Bool, isOpen: Bool)
+        case mark(Character)
+        /// A string, a number or a parameter.
+        case other
+    }
+
+    var kind: Kind
+    var range: NSRange
+
+    var name: String? { if case .name(let name, _, _) = kind { name } else { nil } }
+    /// A bare word, lowercased.
+    var word: String? { if case .name(let name, false, _) = kind { name.lowercased() } else { nil } }
+    func isMark(_ mark: Character) -> Bool { if case .mark(mark) = kind { true } else { false } }
+}
+
+private enum SQLWords {
+    static func isWordStart(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 65...90, 97...122, 95: true
+        default: unit > 127
+        }
+    }
+
+    static func isWord(_ unit: UInt16) -> Bool { isWordStart(unit) || (48...57).contains(unit) || unit == 36 }
+
+    /// Nil when the text ends inside a string or a comment.
+    static func words(in units: [UInt16], dialect: SQLDialect) -> [SQLWord]? {
+        var tokens = SQLTokenizer.tokens(in: String(decoding: units, as: UTF16.self), dialect: dialect, opensBodies: true)[...]
+        if let last = tokens.last, last.kind == .comment, NSMaxRange(last.range) >= units.count { return nil }
+        var words: [SQLWord] = []
+        var index = 0
+        func add(_ kind: SQLWord.Kind, to end: Int) {
+            words.append(SQLWord(kind: kind, range: NSRange(location: index, length: end - index)))
+            index = end
+        }
+        while index < units.count {
+            while let token = tokens.first, token.range.location < index { tokens.removeFirst() }
+            if let token = tokens.first, token.range.location == index, token.range.length > 0 {
+                let end = min(NSMaxRange(token.range), units.count)
+                switch token.kind {
+                case .comment:
+                    index = end
+                    continue
+                case .string, .number, .parameter:
+                    add(.other, to: end)
+                    continue
+                case .quotedIdentifier:
+                    let written = String(decoding: units[index..<end], as: UTF16.self)
+                    let (name, isOpen) = unquoted(written, dialect)
+                    add(.name(name, quoted: true, isOpen: isOpen), to: end)
+                    continue
+                case .keyword, .typeName:
+                    break
+                }
+            }
+            if isWordStart(units[index]) {
+                var end = index
+                while end < units.count, isWord(units[end]) { end += 1 }
+                add(.name(String(decoding: units[index..<end], as: UTF16.self), quoted: false, isOpen: false), to: end)
+            } else if let mark = UnicodeScalar(units[index]).map(Character.init), !mark.isWhitespace {
+                add(.mark(mark), to: index + 1)
+            } else {
+                index += 1
+            }
+        }
+        return words
+    }
+
+    private static func unquoted(_ written: String, _ dialect: SQLDialect) -> (name: String, isOpen: Bool) {
+        guard let quote = dialect.identifierQuotes.first(where: { $0.open == written.first }) else { return (written, false) }
+        var name = ""
+        var rest = written.dropFirst()
+        while let character = rest.popFirst() {
+            if character == quote.close {
+                guard rest.first == quote.close else { return (name, false) }
+                rest.removeFirst()
+            }
+            name.append(character)
+        }
+        return (name, true)
+    }
+}
+
+/// Where in its statement the cursor is, and the tables that can be seen from there.
+private struct SQLPlace {
+    struct Table {
+        /// As written: a schema first when there is one.
+        var names: [String]
+        var alias: String?
+        /// The parentheses it is in, outermost first.
+        var scope: [Int]
+    }
+
+    /// A table's name goes here.
+    private(set) var takesTable = false
+    /// The word before the innermost open parenthesis.
+    private(set) var opener: String?
+    /// Those of the innermost query first.
+    private(set) var tables: [Table] = []
+
+    private struct Frame {
+        var scope: Int
+        var opener: String?
+        /// In a list of tables, where a comma brings another.
+        var listsTables = false
+    }
+
+    init(before: [SQLWord], after: [SQLWord], dialect: SQLDialect) {
+        // The cursor stands for a word of its own, so what is on either side is not read as one name.
+        let words = before + [SQLWord(kind: .other, range: NSRange())] + after
+        let cursor = before.count
+        var frames = [Frame(scope: 0)]
+        var lastScope = 0
+        var expectsTable = false
+        var scope: [Int] = []
+        var found: [Table] = []
+
+        func word(_ index: Int) -> String? { words.indices.contains(index) ? words[index].word : nil }
+        /// A name, and no reserved word.
+        func name(_ index: Int) -> String? {
+            guard words.indices.contains(index) else { return nil }
+            if let word = words[index].word, dialect.keywords.contains(word) { return nil }
+            return words[index].name
+        }
+
+        var index = 0
+        while index < words.count {
+            if index == cursor {
+                takesTable = expectsTable
+                opener = frames.last?.opener
+                scope = frames.map(\.scope)
+                expectsTable = false
+                index += 1
+                continue
+            }
+            if expectsTable, let first = name(index) {
+                expectsTable = false
+                var names = [first]
+                index += 1
+                while index + 1 < words.count, words[index].isMark("."), let next = words[index + 1].name {
+                    names.append(next)
+                    index += 2
+                }
+                if word(index) == "as", name(index + 1) != nil { index += 1 }
+                let alias = name(index)
+                if alias != nil { index += 1 }
+                found.append(Table(names: names, alias: alias, scope: frames.map(\.scope)))
+                continue
+            }
+            expectsTable = false
+            let top = frames.count - 1
+            if words[index].isMark("(") {
+                lastScope += 1
+                frames.append(Frame(scope: lastScope, opener: word(index - 1)))
+            } else if words[index].isMark(")") {
+                if frames.count > 1 { frames.removeLast() }
+            } else if words[index].isMark(",") {
+                expectsTable = frames[top].listsTables
+            } else if let current = words[index].word {
+                switch current {
+                case "from":
+                    // `extract(year from at)` and `is distinct from`.
+                    let isOperator = ["extract", "substring", "trim", "overlay"].contains(frames[top].opener)
+                        || word(index - 1) == "distinct"
+                    if !isOperator {
+                        frames[top].listsTables = true
+                        expectsTable = true
+                    }
+                case "join", "straight_join", "into":
+                    expectsTable = true
+                case "update":
+                    // `for update`, `on update`, `do update`, `on duplicate key update`.
+                    expectsTable = !["for", "on", "do", "key", "no", "or", "before", "after"].contains(word(index - 1))
+                case "table":
+                    expectsTable = !["create", "temporary", "temp", "unlogged"].contains(word(index - 1))
+                case "using":
+                    // `delete from a using b`, not `join b using (id)`.
+                    expectsTable = index + 1 >= words.count || !words[index + 1].isMark("(")
+                    frames[top].listsTables = expectsTable
+                case "union", "intersect", "except":
+                    // Another query, which sees none of the tables before it.
+                    lastScope += 1
+                    frames[top].scope = lastScope
+                    frames[top].listsTables = false
+                case "select", "set", "where", "group", "having", "order", "limit", "values", "returning", "window", "with":
+                    frames[top].listsTables = false
+                default:
+                    break
+                }
+            }
+            index += 1
+        }
+        tables = found.filter { scope.starts(with: $0.scope) }.enumerated()
+            .sorted { ($1.element.scope.count, $0.offset) < ($0.element.scope.count, $1.offset) }
+            .map(\.element)
+    }
+}
+
+/// Gathers what goes in a place and matches what was typed.
+private struct Finder {
+    let typed: String
+    let isQuoted: Bool
+    let dialect: SQLDialect
+    let names: SQLCompletion.Names
+    let place: SQLPlace
+
+    /// How well a name answers what was typed, best first.
+    private enum Match: Int {
+        case whole, start, inside
+    }
+
+    private var found: [(item: SQLCompletion.Item, match: Match)] = []
+
+    init(typed: String, isQuoted: Bool, dialect: SQLDialect, names: SQLCompletion.Names, place: SQLPlace) {
+        self.typed = typed
+        self.isQuoted = isQuoted
+        self.dialect = dialect
+        self.names = names
+        self.place = place
+    }
+
+    /// The best first, and otherwise in the order they were found.
+    func ranked() -> [SQLCompletion.Item] {
+        found.enumerated()
+            .sorted { ($0.element.match.rawValue, $0.offset) < ($1.element.match.rawValue, $1.offset) }
+            .prefix(SQLCompletion.limit)
+            .map(\.element.item)
+    }
+
+    mutating func find(after qualifiers: [String], before: [SQLWord]) {
+        guard qualifiers.isEmpty else { return addMembers(of: qualifiers) }
+        if place.takesTable { return addTables() }
+        guard let last = before.last else { return addKeywords() }
+
+        let first = before.first?.word
+        let definesTable = first == "create" || first == "alter"
+        if last.isMark(":"), before.dropLast().last?.isMark(":") == true { return addTypes() }
+        if ["returns", "setof"].contains(last.word) { return addTypes() }
+        if last.word == "as" {
+            // A name of the user's own goes here, unless it is a cast or what a view is made of.
+            if place.opener == "cast" { return addTypes() }
+            if definesTable { addKeywords() }
+            return
+        }
+        if endsValue(last, before: before) {
+            // An alias may be meant, which Return must not turn into a keyword.
+            let isStar = last.isMark("*")
+            guard isStar || typed.isEmpty || typed.count > 1 else { return }
+            if definesTable, last.name != nil { addTypes() }
+            return addKeywords()
+        }
+        addColumns()
+        for table in place.tables {
+            guard let node = node(of: table) else { continue }
+            add(node, title: table.alias ?? node.name, detail: table.alias == nil ? node.kind : node.name)
+        }
+        addKeywords()
+    }
+
+    /// Whether a value or a name is complete before the cursor, so that only
+    /// a keyword or an alias can follow.
+    private func endsValue(_ last: SQLWord, before: [SQLWord]) -> Bool {
+        switch last.kind {
+        case .other: return true
+        case .name(_, let quoted, _):
+            guard !quoted, let word = last.word else { return true }
+            return !dialect.keywords.contains(word) && !dialect.unreservedKeywords.contains(word)
+        case .mark(")"), .mark("]"): return true
+        case .mark("*"):
+            // Every column, not a product.
+            guard let previous = before.dropLast().last else { return true }
+            return previous.isMark(",") || previous.isMark(".") || previous.isMark("(")
+                || ["select", "distinct", "all", "returning"].contains(previous.word)
+        case .mark: return false
+        }
+    }
+
+    // MARK: Looking up
+
+    /// The schemas, the one unqualified names land in first and the server's own last.
+    private var schemas: [CatalogNode] {
+        guard names.hasSchemas else { return [] }
+        func rank(_ schema: CatalogNode) -> Int { isCurrent(schema) ? 0 : names.isSystemSchema(schema.name) ? 2 : 1 }
+        return names.catalog.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .map(\.element)
+    }
+
+    /// Whether names in it need no schema before them. When it is not known
+    /// where they land, only if there is nowhere else.
+    private func isCurrent(_ schema: CatalogNode) -> Bool {
+        if let current = names.schema { return schema.name == current }
+        return !names.isSystemSchema(schema.name)
+            && names.catalog.filter { !names.isSystemSchema($0.name) }.count == 1
+    }
+
+    private func tables(in nodes: [CatalogNode]) -> [CatalogNode] {
+        nodes.filter { node in CatalogObject.Kind(rawValue: node.kind).map { !$0.isRoutine } ?? false }
+    }
+
+    /// The one with that name, in its own case if there is one.
+    private func named(_ name: String, in nodes: [CatalogNode]) -> CatalogNode? {
+        nodes.first { $0.name == name } ?? nodes.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    private func table(_ written: [String]) -> CatalogNode? {
+        guard let name = written.last else { return nil }
+        let owner = written.dropLast().last
+        guard names.hasSchemas else {
+            // Only this database's tables are known.
+            if let owner, let database = names.database, owner.caseInsensitiveCompare(database) != .orderedSame { return nil }
+            return named(name, in: tables(in: names.catalog))
+        }
+        if let owner { return named(owner, in: names.catalog).flatMap { named(name, in: tables(in: $0.children)) } }
+        return schemas.lazy.compactMap { named(name, in: tables(in: $0.children)) }.first
+    }
+
+    private func node(of table: SQLPlace.Table) -> CatalogNode? { self.table(table.names) }
+
+    private func columns(of table: CatalogNode) -> [CatalogNode] { table.children.filter { $0.kind == "column" } }
+
+    // MARK: Adding
+
+    private func match(_ name: String) -> Match? {
+        if typed.isEmpty { return .start }
+        guard let range = name.range(of: typed, options: .caseInsensitive) else { return nil }
+        if range.lowerBound == name.startIndex { return range.upperBound == name.endIndex ? .whole : .start }
+        // One letter is inside nearly everything.
+        return typed.count > 1 ? .inside : nil
+    }
+
+    private func written(_ name: String) -> String {
+        guard isQuoted, let quote = dialect.identifierQuotes.first else { return dialect.identifier(name) }
+        let close = String(quote.close)
+        return "\(quote.open)\(name.replacingOccurrences(of: close, with: close + close))\(close)"
+    }
+
+    private mutating func add(_ node: CatalogNode, title: String? = nil, detail: String?, owner: String? = nil) {
+        let name = title ?? node.name
+        guard let match = match(name) else { return }
+        let prefix = owner.map { dialect.identifier($0) + "." } ?? ""
+        found.append((.init(kind: .object(node), title: name, detail: detail, text: prefix + written(name)), match))
+    }
+
+    /// What is in the table, alias or schema before a dot.
+    private mutating func addMembers(of qualifiers: [String]) {
+        if qualifiers.count == 1, !place.takesTable {
+            let name = qualifiers[0]
+            let written = place.tables.first {
+                // An alias hides the table's own name.
+                ($0.alias ?? $0.names.last)?.caseInsensitiveCompare(name) == .orderedSame
+            }
+            if let written {
+                for column in node(of: written).map(columns) ?? [] { add(column, detail: column.detail) }
+                return
+            }
+        }
+        if qualifiers.count == 1 {
+            let isDatabase = names.database?.caseInsensitiveCompare(qualifiers[0]) == .orderedSame
+            let inside = names.hasSchemas ? named(qualifiers[0], in: names.catalog)?.children : isDatabase ? names.catalog : nil
+            if let inside {
+                for table in tables(in: inside) { add(table, detail: table.kind) }
+                return
+            }
+        }
+        // A table that no FROM names yet.
+        guard !place.takesTable, let table = table(qualifiers) else { return }
+        for column in columns(of: table) { add(column, detail: column.detail) }
+    }
+
+    private mutating func addTables() {
+        guard names.hasSchemas else {
+            for table in tables(in: names.catalog) { add(table, detail: table.kind) }
+            return
+        }
+        let schemas = schemas
+        for schema in schemas where !names.isSystemSchema(schema.name) {
+            let owner = isCurrent(schema) || isQuoted ? nil : schema.name
+            // A quote already open leaves no room for a schema before it.
+            if isQuoted, !isCurrent(schema) { continue }
+            for table in tables(in: schema.children) { add(table, detail: owner ?? table.kind, owner: owner) }
+        }
+        for schema in schemas { add(schema, detail: "schema") }
+    }
+
+    /// The columns of the tables in sight. One that several have is offered
+    /// once for each, with the table before it.
+    private mutating func addColumns() {
+        let tables = place.tables.compactMap { table in
+            node(of: table).map { (name: table.alias ?? table.names.last ?? $0.name, columns: columns(of: $0)) }
+        }
+        var counts: [String: Int] = [:]
+        for table in tables { for column in table.columns { counts[column.name, default: 0] += 1 } }
+        for table in tables {
+            for column in table.columns {
+                let isShared = counts[column.name, default: 0] > 1
+                if isShared, isQuoted { continue }
+                let detail = [isShared ? table.name : nil, column.detail].compactMap { $0 }.joined(separator: " · ")
+                add(column, detail: detail, owner: isShared ? table.name : nil)
+            }
+        }
+    }
+
+    /// Those most typed, ahead of the rest of the alphabet.
+    private static let common = [
+        "select", "from", "where", "and", "or", "order", "group", "by", "join", "left", "inner", "on", "as", "insert",
+        "into", "update", "set", "delete", "values", "limit", "having", "in", "is", "not", "null", "like", "distinct",
+        "create", "table", "alter", "drop", "with", "case", "when", "then", "else", "end", "desc", "asc",
+    ]
+
+    private mutating func addKeywords() {
+        let all = dialect.keywords.union(dialect.unreservedKeywords)
+        add(Self.common.filter(all.contains) + all.subtracting(Self.common).sorted(), as: .keyword)
+    }
+
+    private mutating func addTypes() { add(dialect.typeNames.sorted(), as: .type) }
+
+    private mutating func add(_ words: [String], as kind: SQLCompletion.Item.Kind) {
+        guard !isQuoted else { return }
+        // In capitals for those who type them so.
+        let isUpper = typed.contains(where: \.isUppercase) && !typed.contains(where: \.isLowercase)
+        for word in words {
+            guard let match = match(word), match != .inside else { continue }
+            let text = isUpper ? word.uppercased() : word
+            found.append((.init(kind: kind, title: text, detail: nil, text: text), match))
+        }
+    }
+}

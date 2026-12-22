@@ -699,6 +699,22 @@ final class QueryPane: NSObject, Pane {
         source = saved.map { [$0.name, database].compactMap { $0 }.joined(separator: " · ") } ?? "Query"
     }
 
+    /// The names the editor can offer: those the Connections panel has read
+    /// of the database this tab runs on. Nothing is read for it.
+    private var completionNames: SQLCompletion.Names {
+        guard let driver else { return .init() }
+        var names = SQLCompletion.Names(
+            hasSchemas: driver.hasSchemas, schema: schema ?? sessionSchema, database: knownDatabase,
+            isSystemSchema: driver.isSystemSchema)
+        if let savedConnectionID,
+            case .loaded(let nodes)? = connections?.catalog(
+                savedConnectionID, database: driver.databaseField == nil ? nil : knownDatabase)
+        {
+            names.catalog = nodes
+        }
+        return names
+    }
+
     private func forgetNames() {
         listing += 1
         databaseNames = nil
@@ -1009,6 +1025,7 @@ final class QueryPane: NSObject, Pane {
 
         editor.onRun = { [weak self] in self?.run() }
         editor.onCancel = { [weak self] in self?.cancel() }
+        editor.names = { [weak self] in self?.completionNames ?? .init() }
         editor.isRichText = false
         editor.allowsUndo = true
         editor.usesFindBar = true
@@ -1368,24 +1385,165 @@ final class RowView: NSView {
 }
 
 /// The query editor: plain text, with Command-Return to run and
-/// Command-Period or Escape to cancel.
+/// Command-Period or Escape to cancel. It offers to finish what is typed.
 final class QueryTextView: NSTextView {
     var onRun: (() -> Void)?
     var onCancel: (() -> Void)?
     var onEdit: (() -> Void)?
     /// How the text is colored; nil leaves it plain.
     var dialect: SQLDialect? {
-        didSet { highlight() }
+        didSet {
+            closeCompletions()
+            highlight()
+        }
     }
     var colors: SQLColors? {
-        didSet { highlight() }
+        didSet {
+            closeCompletions()
+            highlight()
+        }
+    }
+    /// The names to complete from, asked for each time.
+    var names: (() -> SQLCompletion.Names)?
+
+    private(set) lazy var completions: CompletionPopup = {
+        let popup = CompletionPopup()
+        popup.onAccept = { [weak self] in self?.acceptCompletion() }
+        return popup
+    }()
+    /// Between a change being allowed and made, when the cursor moves with it.
+    private var isEditing = false
+    /// Where the name starts whose completions were dismissed: they stay
+    /// away until another is typed.
+    private var dismissed: Int?
+    /// The list was asked for, and shows with nothing typed.
+    private var isAsked = false
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        isEditing = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        return isEditing
     }
 
     override func didChangeText() {
         super.didChangeText()
+        isEditing = false
         highlight()
         onEdit?()
+        if completions.isOpen { updateCompletions() }
     }
+
+    // MARK: Completing
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
+            text.count == 1, let typed = text.first
+        else { return }
+        if typed.isLetter || typed.isNumber || typed == "_" || typed == "." {
+            updateCompletions()
+        } else {
+            dismissed = nil
+        }
+    }
+
+    /// Option-Escape or F5: the list, even with nothing typed.
+    override func complete(_ sender: Any?) {
+        dismissed = nil
+        isAsked = true
+        updateCompletions()
+        if !completions.isOpen { NSSound.beep() }
+    }
+
+    /// Shows what fits at the cursor now, or nothing.
+    private func updateCompletions() {
+        let cursor = selectedRange()
+        guard let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(), cursor.length == 0,
+            let found = SQLCompletion.at(
+                cursor.location, in: string, dialect: dialect, names: names?() ?? .init(), isAsked: isAsked),
+            found.range.location != dismissed
+        else { return closeCompletions() }
+        dismissed = nil
+        let start = firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil)
+        completions.show(
+            found, at: start, of: window, font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular),
+            background: backgroundColor, colors: colors)
+    }
+
+    func closeCompletions() {
+        isAsked = false
+        completions.close()
+    }
+
+    private func dismissCompletions() {
+        dismissed = completions.completion?.range.location
+        closeCompletions()
+    }
+
+    private func acceptCompletion() {
+        guard let completion = completions.completion, let item = completions.selected else { return }
+        closeCompletions()
+        guard NSMaxRange(completion.range) <= (string as NSString).length else { return }
+        // Undone by itself, leaving what was typed.
+        breakUndoCoalescing()
+        insertText(item.text, replacementRange: completion.range)
+        breakUndoCoalescing()
+    }
+
+    override func doCommand(by selector: Selector) {
+        guard completions.isOpen else { return super.doCommand(by: selector) }
+        switch selector {
+        case #selector(moveUp(_:)): completions.move(by: -1)
+        case #selector(moveDown(_:)): completions.move(by: 1)
+        case #selector(cancelOperation(_:)): dismissCompletions()
+        case #selector(insertNewline(_:)), #selector(insertTab(_:)):
+            // With the word written out already, Return is a new line.
+            if let item = completions.selected, completions.completion?.isWritten(item) == true {
+                closeCompletions()
+                if selector == #selector(insertNewline(_:)) { super.doCommand(by: selector) }
+                return
+            }
+            acceptCompletion()
+        default: super.doCommand(by: selector)
+        }
+    }
+
+    override func setSelectedRanges(
+        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
+        // The cursor went elsewhere.
+        if !isEditing { closeCompletions() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        closeCompletions()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        closeCompletions()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard let newWindow else { return }
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification] {
+            center.addObserver(self, selector: #selector(viewMovedAway), name: name, object: newWindow)
+        }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(viewMovedAway), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+    }
+
+    /// The list would no longer be by its word. Typing scrolls too, and then
+    /// shows it again where the word is.
+    @objc private func viewMovedAway() {
+        if !isEditing { closeCompletions() }
+    }
+
+    // MARK: Marking and coloring
 
     /// Underlines where an error points, in red, until the text changes, it
     /// runs again or the tab runs somewhere else.
@@ -1424,13 +1582,14 @@ final class QueryTextView: NSTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
+            closeCompletions()
             onRun?()
             return true
         }
         return super.performKeyEquivalent(with: event)
     }
 
-    /// Escape and Command-Period. No word completion: the tab offers none.
+    /// Escape and Command-Period.
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }
