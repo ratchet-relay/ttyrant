@@ -294,15 +294,7 @@ final class PaddedView: NSView {
         guard let type = pasteboard.availableType(from: Self.imageTypes), let data = pasteboard.data(forType: type),
             let image = NSBitmapImageRep(data: data), let png = image.representation(using: .png, properties: [:])
         else { return false }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TTYrant-drops", isDirectory: true)
-        let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
-        let file = folder.appendingPathComponent("dropped-\(stamp)-\(UUID().uuidString.prefix(4)).png")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try png.write(to: file)
-        } catch {
-            return false
-        }
+        guard let file = try? DroppedImages.save(png: png) else { return false }
         onDrop?([file.path])
         return true
     }

@@ -840,14 +840,16 @@ final class AgentStore {
             record: SessionRecord(saved))
     }
 
-    /// Deletes saved turns whose transcript Claude has deleted and trims the
-    /// restore log, at once and then once a day.
+    /// Deletes saved turns whose transcript Claude has deleted and old
+    /// dropped images, and trims the restore log, at once and then once a day.
     private func startSweeping() {
         guard let archive, sweeping == nil else { return }
         sweeping = Task.detached(priority: .background) {
             while !Task.isCancelled {
                 let removed = TurnArchive.sweep(in: archive)
                 if !removed.isEmpty { ShellIntegration.standard.log("turns swept count=\(removed.count)") }
+                let images = DroppedImages.sweep()
+                if !images.isEmpty { ShellIntegration.standard.log("dropped images swept count=\(images.count)") }
                 ShellIntegration.standard.trimRestoreLog()
                 try? await Task.sleep(for: .seconds(24 * 3600))
             }
