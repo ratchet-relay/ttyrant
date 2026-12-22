@@ -287,6 +287,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return pane
     }
 
+    /// The active terminal, when the terminal itself has the keyboard and not
+    /// a field of its own, such as its find bar: a field edits its own text.
+    var terminalTakingEdits: TerminalPane? {
+        guard let pane = activePane as? TerminalPane, window?.firstResponder === pane.keyView else { return nil }
+        return pane
+    }
+
     func pane(_ id: PaneID) -> (any Pane)? { panes[id] }
 
     func apply(_ appearance: Appearance) {

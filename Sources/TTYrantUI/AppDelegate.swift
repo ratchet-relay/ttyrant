@@ -696,9 +696,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Edit commands go to the terminal, or to whatever else has the keyboard.
+    /// Edit commands go to the terminal, or to whatever else has the keyboard:
+    /// the terminal's own find bar too.
     private func editAction(_ terminal: (TerminalPane) -> Void, otherwise selector: Selector) {
-        if let pane = activePane {
+        if let pane = controllers.first(where: { $0.window === NSApp.keyWindow })?.terminalTakingEdits {
             terminal(pane)
         } else {
             NSApp.sendAction(selector, to: nil, from: nil)
