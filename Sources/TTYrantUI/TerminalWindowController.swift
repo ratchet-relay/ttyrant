@@ -208,7 +208,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onHide = { [weak self] in self?.hidePanel(Self.connectionsPanel) }
         connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
-        connectionsModel.onRemove = { [weak self] in self?.removeConnection($0) }
+        connectionsModel.onRemove = { [weak self] id in Task { await self?.removeConnection(id) } }
+        connectionsModel.onDisconnect = { [weak self] id, database in Task { await self?.disconnect(id, database: database) } }
         connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1, schema: $2) }
         connectionsModel.onOpenSavedQuery = { [weak self] in self?.openSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
@@ -405,6 +406,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// What saving a query asks; tests answer for the user.
     var queryPrompts = QueryPrompts()
+    /// Asks before something is lost: the question, what would be, and the
+    /// button. Tests answer.
+    var confirm: @MainActor (String, String, String) -> Bool = { Confirm.ask($0, detail: $1, button: $2) }
 
     /// Opens a saved query in a tab on its connection and database, or brings
     /// forward the tab that has it.
@@ -446,22 +450,61 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
+    /// The connections whose tabs are being asked about, not to ask twice.
+    private var disconnecting: Set<String> = []
+
     /// Asks about each of these panes that holds a query with unsaved
     /// changes, or a design not applied, showing it as it asks. False when
     /// the user calls it off.
-    private func offerToSave(_ ids: [PaneID]) -> Bool {
+    func offerToSave(_ ids: [PaneID]) -> Bool {
         for id in ids {
             let (query, design) = (panes[id] as? QueryPane, panes[id] as? TableDesignPane)
             guard query?.isEdited == true || design?.model.isEdited == true else { continue }
-            if let tab = layout.tab(containing: id), layout.selected?.id != tab.id || tab.activePane != id {
-                layout.select(tab.id)
-                layout.update(tab.id) { $0.activate(id) }
-                refresh()
-            }
+            show(id)
             if let query, !query.offerToSave(queryPrompts) { return false }
             if let design, !queryPrompts.discardDesign(design.model.name) { return false }
         }
         return true
+    }
+
+    /// Brings a pane into view in this window, and this window forward when
+    /// another has the keyboard.
+    func show(_ id: PaneID) {
+        if let tab = layout.tab(containing: id), layout.selected?.id != tab.id || tab.activePane != id {
+            layout.select(tab.id)
+            layout.update(tab.id) { $0.activate(id) }
+            refresh()
+        }
+        if let window, window.isVisible, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+    }
+
+    /// The panes here that run on a saved connection, or on one of its
+    /// databases, in the order of their tabs.
+    func queryPanes(on connection: String, database: String?) -> [(id: PaneID, pane: QueryPane)] {
+        layout.panes.compactMap { id in
+            guard let pane = panes[id] as? QueryPane, pane.runs(on: connection, database: database) else { return nil }
+            return (id, pane)
+        }
+    }
+
+    /// Closes panes the user has been asked about. A tab goes with its last
+    /// pane, but the window stays: a terminal takes the last tab's place.
+    func closeQueryPanes(_ ids: [PaneID]) {
+        let closing = Set(ids)
+        guard !closing.isEmpty else { return }
+        if layout.panes.allSatisfy(closing.contains) { newTab(directory: nil) }
+        for id in ids { remove(id, remember: true) }
+    }
+
+    /// Turns off a connection, or one of its databases, once the tabs on it
+    /// have closed.
+    func disconnect(_ id: String, database: String?) async {
+        guard let app, let connection = app.connections.saved.connection(id), disconnecting.insert(id).inserted else { return }
+        defer { disconnecting.remove(id) }
+        let closing = Disconnecting(
+            windows: app.allWindows(first: self), connection: id, database: database, name: database ?? connection.name)
+        guard await closing.closeTabs() else { return }
+        if let database { connectionsModel.closeDatabase(id, database) } else { connectionsModel.disconnect(id) }
     }
 
     /// The tables with changes nobody applied, which quitting would lose.
@@ -1931,11 +1974,37 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if sheet.isVisible { sheet.orderOut(nil) }
     }
 
-    private func removeConnection(_ id: String) {
-        guard let store = app?.connections, let connection = store.saved.connection(id) else { return }
-        let detail = "Its password is removed from the Keychain. Query tabs open on it can no longer connect."
-        guard Confirm.ask("Remove “\(connection.name)”?", detail: detail, button: "Remove") else { return }
+    func removeConnection(_ id: String) async {
+        guard let app, let connection = app.connections.saved.connection(id), disconnecting.insert(id).inserted else { return }
+        defer { disconnecting.remove(id) }
+        let store = app.connections
+        let windows = app.allWindows(first: self)
+        var detail = "Its password is removed from the Keychain."
+        if windows.contains(where: { !$0.queryPanes(on: id, database: nil).isEmpty }) {
+            detail += " The query tabs open on it are closed."
+        }
+        let count = store.queries.count(connection: id)
+        if count > 0 {
+            detail += count == 1 ? " Its saved query is moved to the Trash." : " Its \(count) saved queries are moved to the Trash."
+        }
+        guard confirm("Remove “\(connection.name)”?", detail, "Remove") else { return }
+        let closing = Disconnecting(windows: windows, connection: id, database: nil, name: connection.name, verb: "Remove")
+        guard await closing.closeTabs() else { return }
+        do {
+            try store.queries.trash(connection: id, named: connection.name)
+        } catch {
+            return queryPrompts.failed(
+                "“\(connection.name)” was not removed.",
+                "Its saved queries could not be moved to the Trash. \(error.localizedDescription)")
+        }
+        for window in windows { window.forgetFiles(of: id) }
         store.remove(id)
+    }
+
+    /// The saved queries of a connection are gone: a tab that has one open
+    /// and runs elsewhere is left with text of its own.
+    private func forgetFiles(of connection: String) {
+        for case let pane as QueryPane in panes.values where pane.file?.connection == connection { pane.forgetFile() }
     }
 
     private func closeAgentSheet() {

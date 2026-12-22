@@ -53,7 +53,10 @@ private final class NoSecrets: SecretStore {
     }
 
     private func pane(_ settings: [String: String]) -> QueryPane {
-        QueryPane(settings: settings, appearance: Appearance(), connections: store)
+        // Typing would have it read names from a server, and this driver is a real one.
+        var appearance = Appearance()
+        appearance.databaseCompletes = false
+        return QueryPane(settings: settings, appearance: appearance, connections: store)
     }
 
     private func type(_ text: String, in pane: QueryPane) throws {

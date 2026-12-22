@@ -58,6 +58,9 @@ final class QueryPane: NSObject, Pane {
     /// has not read.
     private var ownNames: OwnNames?
     private var readingNames: (key: String, task: Task<Void, Never>)?
+    /// Where they were last read for because the user typed, and the
+    /// connection as it was: one that has been corrected is worth another try.
+    private var readFor: (target: QueryTarget, connection: SavedConnection)?
     /// Closes the connection once it has sat unused long enough.
     private var idleClose: Task<Void, Never>?
     private var connection: (any DatabaseConnection)?
@@ -243,7 +246,10 @@ final class QueryPane: NSObject, Pane {
             unedited = editor.string
         }
         wasEdited = isEdited
-        editor.onEdit = { [weak self] in self?.editedStateMayHaveChanged() }
+        editor.onEdit = { [weak self] in
+            self?.editedStateMayHaveChanged()
+            self?.readNamesToType()
+        }
         followConnectionLine()
         editor.dialect = driver?.dialect
         apply(appearance)
@@ -427,7 +433,7 @@ final class QueryPane: NSObject, Pane {
         follow(database: await connection.currentDatabase(), schema: schema, driver)
         shownTarget = target
         await tellOfChanges(connection, driver)
-        if isDone { readNames(driver) }
+        if isDone, self.connection != nil, let key = connectedTo { readNames(driver, key: key) }
         if let savedConnectionID {
             onRan?(savedConnectionID, reportedDatabase ?? nil, QueryText.qualifiers(in: sql, dialect: driver.dialect), schema)
         }
@@ -471,17 +477,35 @@ final class QueryPane: NSObject, Pane {
         return connections?.catalog(savedConnectionID, database: driver.databaseField == nil ? nil : knownDatabase)
     }
 
-    /// After a run: reads the names to complete from, unless the panel or
-    /// this tab has them or is reading them. On a connection of its own, as the tab's may be in
-    /// a transaction or run again meanwhile. A failure says nothing: the next
-    /// run tries again.
-    private func readNames(_ driver: any DatabaseDriver) {
+    /// The user types in a tab that has no names yet, as after a restart:
+    /// reads them, once for each place it runs on. A run tries again. Only on
+    /// a saved connection: a URL may be half typed.
+    private func readNamesToType() {
+        guard editor.assistance.usesNames, running == nil, let driver,
+            let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
+        else { return }
+        let place = namesTarget
+        guard ownNames?.target != place, readFor.map({ $0.target != place || $0.connection != saved }) ?? true else { return }
         switch panelCatalog {
         case .loading, .loaded: return
         case .failed, nil: break
         }
-        guard editor.assistance.usesNames, connection != nil, let key = connectedTo, readingNames?.key != key else { return }
-        if let ownNames, ownNames.key == key, !ownNames.isStale { return }
+        readFor = (place, saved)
+        guard let key = try? connectionSettings(driver, target).1 else { return }
+        readNames(driver, key: key)
+    }
+
+    /// Reads the names to complete from, unless the panel or this tab has
+    /// them or is reading them. On a connection of its own, as the tab's may
+    /// be in a transaction or run again meanwhile. A failure says nothing:
+    /// the next run tries again.
+    private func readNames(_ driver: any DatabaseDriver, key: String) {
+        switch panelCatalog {
+        case .loading, .loaded: return
+        case .failed, nil: break
+        }
+        guard editor.assistance.usesNames, readingNames?.key != key else { return }
+        if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }
         guard let settings = try? connectionSettings(driver, target).0 else { return }
         let target = namesTarget
         readingNames?.task.cancel()
@@ -490,7 +514,10 @@ final class QueryPane: NSObject, Pane {
             if let opened = try? await driver.open(settings) { catalog = try? await ConnectionStore.readCatalog(opened) }
             guard !Task.isCancelled, let self else { return }
             readingNames = nil
-            if let catalog { ownNames = OwnNames(key: key, target: target, catalog: catalog) }
+            if let catalog {
+                ownNames = OwnNames(key: key, target: target, catalog: catalog)
+                editor.namesArrived()
+            }
         })
     }
 
@@ -975,6 +1002,44 @@ final class QueryPane: NSObject, Pane {
         sessionDatabase = nil
         sessionSchema = nil
         forgetNames()
+    }
+
+    // MARK: Disconnecting
+
+    /// Whether its next run is on a saved connection, and on that database of
+    /// it when one is given.
+    func runs(on connection: String, database: String?) -> Bool {
+        savedConnectionID == connection && (database == nil || knownDatabase == database)
+    }
+
+    var isExporting: Bool { exportSheet != nil }
+
+    /// What is lost when it closes now, as a sentence; text aside. A server
+    /// that does not answer in time is taken to hold nothing.
+    func whatClosingLoses() async -> String? {
+        if isBusy { return "“\(title)” is running a query." }
+        guard let connection else { return nil }
+        let answers = AsyncStream<String?> { answers in
+            Task {
+                answers.yield(await connection.reasonToStayOpen())
+                answers.finish()
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                answers.finish()
+            }
+        }
+        var reason: String?
+        for await answer in answers { reason = answer }
+        return reason.map { "“\(title)” \($0.hasPrefix("in ") ? "is " : "")\($0)." }
+    }
+
+    /// Its file is gone for good: the text is the tab's own again.
+    func forgetFile() {
+        file = nil
+        unedited = nil
+        wasEdited = isEdited
+        onTitleChange?()
     }
 
     // MARK: Saving
@@ -1581,6 +1646,10 @@ final class QueryTextView: NSTextView {
         if !completions.isOpen { NSSound.beep() }
         updateHint()
     }
+
+    /// There are more names than when the last key was pressed. The list
+    /// waits for the next one, not to move under the user's hand.
+    func namesArrived() { updateHint() }
 
     /// Shows what the call at the cursor takes, or nothing outside of one.
     private func updateHint() {

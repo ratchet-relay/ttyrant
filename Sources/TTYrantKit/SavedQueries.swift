@@ -91,6 +91,37 @@ public struct SavedQueryFiles: Sendable {
         }
     }
 
+    /// How many a connection has, in all of its databases.
+    public func count(connection: String) -> Int {
+        let folder = root.appendingPathComponent(Self.component(connection), isDirectory: true)
+        let databases = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return databases.reduce(0) { count, database in
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(database).path)) ?? []
+            return count + files.filter { $0.hasSuffix(".sql") && !$0.hasPrefix(".") }.count
+        }
+    }
+
+    /// Hands a connection's folder to `trash`, under a name that says whose
+    /// queries they were: its own is only an id. Nothing changes when that fails.
+    public func trash(
+        connection: String, named name: String,
+        with trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) throws {
+        let folder = root.appendingPathComponent(Self.component(connection), isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        var renamed = root.appendingPathComponent(Self.component("\(name) queries"), isDirectory: true)
+        if FileManager.default.fileExists(atPath: renamed.path) {
+            renamed = root.appendingPathComponent(Self.component("\(name) queries \(connection)"), isDirectory: true)
+        }
+        try FileManager.default.moveItem(at: folder, to: renamed)
+        do {
+            try trash(renamed)
+        } catch {
+            try? FileManager.default.moveItem(at: renamed, to: folder)
+            throw error
+        }
+    }
+
     /// A database's name, or a connection's id, as a folder's: anything is
     /// allowed in one, and a folder's name can hold no slash nor be `..`. The
     /// empty name is a lone `%`, which no other name turns into.
