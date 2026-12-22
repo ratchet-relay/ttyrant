@@ -397,8 +397,10 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// In a database of its own: another test reading the catalog as the enum
+    /// goes would fail on the default that is a value of it.
     @Test func theCatalogSaysWhatACallTakes() async throws {
-        let connection = try await connect()
+        let connection = try await freshDatabase("call_parameters")
         _ = try await connection.run(
             """
             create schema calls;
@@ -414,7 +416,6 @@ struct PostgresDriverTests {
             create procedure calls.tidy(days int, inout kept int, out gone int) language sql as 'select 1, 2';
             """, rowLimit: 1)
         let catalog = try await connection.catalog()
-        _ = try await connection.run("drop schema calls cascade", rowLimit: 1)
         await connection.close()
         let routines = try #require(catalog.first { $0.name == "calls" }).children
         func parameters(_ name: String) -> [RoutineParameter]? { routines.first { $0.name == name }?.parameters }
