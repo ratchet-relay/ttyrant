@@ -734,7 +734,8 @@ final class AgentStore {
                 sessionID: session, transcriptPath: agent.transcripts[session], turns: turns,
                 pullRequests: agent.sessionPullRequests[session], name: details?.name,
                 branches: details.flatMap { $0.branches.isEmpty ? nil : $0.branches },
-                pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles })
+                pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles },
+                openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests })
         }
     }
 

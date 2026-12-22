@@ -18,10 +18,14 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     public var name: String?
     public var branches: [String]?
     public var pullRequestTitles: [String: String]?
+    /// Whether the session opened each pull request, by URL, or only worked
+    /// on its branch; one not here is not known.
+    public var openedPullRequests: [String: Bool]?
 
     public init(
         sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
-        name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil
+        name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
+        openedPullRequests: [String: Bool]? = nil
     ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
@@ -30,6 +34,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.name = name
         self.branches = branches
         self.pullRequestTitles = pullRequestTitles
+        self.openedPullRequests = openedPullRequests
     }
 
     public static let format = FileFormat(
@@ -40,7 +45,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             { _ in },
             // 2 to 3: a turn's part may hold `reverted`, and a comment `action`. Nothing else changes.
             { _ in },
-            // 3 to 4: the file may hold `name`, `branches` and `pullRequestTitles`. Nothing else changes.
+            // 3 to 4: the file may hold `name`, `branches`, `pullRequestTitles` and
+            // `openedPullRequests`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -110,6 +116,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         branches = all.isEmpty ? nil : all
         let titles = (pullRequestTitles ?? [:]).merging(details.pullRequestTitles) { $1 }
         pullRequestTitles = titles.isEmpty ? nil : titles
+        let opened = Agent.SessionDetails.opened(saved: openedPullRequests ?? [:], of: saved, found: details.openedPullRequests)
+        openedPullRequests = opened.isEmpty ? nil : opened
     }
 
     /// Saves the session, or deletes its file when there is nothing to keep.

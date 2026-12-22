@@ -77,15 +77,36 @@ public struct SessionRecord: Equatable, Sendable {
     public struct Pull: Equatable, Sendable {
         public var url: String
         public var title: String?
+        /// Whether the session opened it, or only worked on its branch; nil
+        /// when that is not known.
+        public var opened: Bool?
 
-        public init(url: String, title: String?) {
+        public init(url: String, title: String?, opened: Bool? = nil) {
             self.url = url
             self.title = title
+            self.opened = opened
         }
 
         public var number: Int? { url.split(separator: "/").last.flatMap { Int($0) } }
-        /// Its number and title on a line.
-        public var line: String { "PR \(number.map(String.init) ?? url)" + (title.map { " · \($0)" } ?? "") }
+        /// The repository's name, from the URL's `owner/name/pull/number`.
+        var repository: String? {
+            let parts = url.split(separator: "/")
+            return parts.count >= 4 ? String(parts[parts.count - 3]) : nil
+        }
+        private var name: String { "PR \(number.map(String.init) ?? url)" }
+        /// What a query is matched against: not the words the app adds.
+        var searched: String { [name, title].compactMap { $0 }.joined(separator: " · ") }
+        /// What the session has to do with it, its repository and its title.
+        public var line: String {
+            let role = switch opened {
+            case true?: "Opened \(name)"
+            case false?: "Worked on \(name)"
+            case nil: name
+            }
+            return role + (repository.map { " in \($0)" } ?? "") + (title.map { " · \($0)" } ?? "")
+        }
+        /// The session that opened it comes first, one that only worked on it last.
+        var closeness: Int { opened.map { $0 ? 2 : 0 } ?? 1 }
     }
 
     /// Something said or done in the session.
@@ -137,22 +158,27 @@ public struct SessionRecord: Equatable, Sendable {
         self.texts = texts
     }
 
-    private var otherNames: [String] {
-        pulls.map(\.line) + branches + [directory.map { ($0 as NSString).lastPathComponent }].compactMap { $0 }
+    /// The names besides the title: what is searched, and what is shown for it.
+    private var otherNames: [(searched: String, shown: String)] {
+        let folder = directory.map { ($0 as NSString).lastPathComponent }
+        return pulls.map { ($0.searched, $0.line) } + (branches + [folder].compactMap { $0 }).map { ($0, $0) }
     }
 
     /// Looks at its pull requests and names only, which is quick.
     public func matchNames(_ query: SearchQuery) -> Match? {
-        let asked = pulls.last {
+        let asked = pulls.filter {
             if let url = query.pullRequestURL { return $0.url.lowercased() == url }
             return query.pullRequestNumber != nil && $0.number == query.pullRequestNumber
         }
-        if let asked { return Match(score: SearchScore(.pullRequest), detail: asked.line) }
-        guard let score = query.score(names: [title] + otherNames) else { return nil }
+        // The same number in two repositories: the one it opened, else the latest.
+        if let pull = asked.reversed().max(by: { $0.closeness < $1.closeness }) {
+            return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line)
+        }
+        guard let score = query.score(names: [title] + otherNames.map(\.searched)) else { return nil }
         // What is not in the title is in another name: the one with most of it.
         let missing = query.words.filter { query.range(of: $0, in: title) == nil }
         func count(_ name: String) -> Int { missing.count { query.range(of: $0, in: name) != nil } }
-        let detail = missing.isEmpty ? nil : otherNames.max { count($0) < count($1) }
+        let detail = missing.isEmpty ? nil : otherNames.max { count($0.searched) < count($1.searched) }?.shown
         return Match(score: score, detail: detail)
     }
 
@@ -160,7 +186,7 @@ public struct SessionRecord: Equatable, Sendable {
     /// the main thread. A word in a name counts as found.
     public func matchTexts(_ query: SearchQuery) -> Match? {
         guard !query.isEmpty else { return nil }
-        let names = [title] + otherNames
+        let names = [title] + otherNames.map(\.searched)
         var missing = Set(query.words.filter { word in !names.contains { query.range(of: word, in: $0) != nil } })
         // Each word is in a name already: `matchNames` finds it.
         guard !missing.isEmpty else { return nil }
@@ -206,7 +232,9 @@ extension SessionRecord {
         self.init(
             title: saved.name ?? asked.map { String($0.prefix { !$0.isNewline }) } ?? "Claude",
             branches: saved.branches ?? [], directory: root,
-            pulls: (saved.pullRequests ?? []).map { Pull(url: $0, title: saved.pullRequestTitles?[$0]) },
+            pulls: (saved.pullRequests ?? []).map {
+                Pull(url: $0, title: saved.pullRequestTitles?[$0], opened: saved.openedPullRequests?[$0])
+            },
             turns: saved.turns)
     }
 
@@ -216,8 +244,16 @@ extension SessionRecord {
         let sessions = agent.heldSessions.filter { $0 != agent.sessionID }.sorted() + [agent.sessionID ?? ""]
         var pulls: [Pull] = []
         for session in sessions {
-            for url in agent.sessionPullRequests[session] ?? [] where !pulls.contains(where: { $0.url == url }) {
-                pulls.append(Pull(url: url, title: titles[url] ?? agent.sessionDetails[session]?.pullRequestTitles[url]))
+            let details = agent.sessionDetails[session]
+            for url in agent.sessionPullRequests[session] ?? [] {
+                let pull = Pull(
+                    url: url, title: titles[url] ?? details?.pullRequestTitles[url], opened: details?.openedPullRequests[url])
+                // Two of its sessions had it: what counts is that one opened it.
+                if let index = pulls.firstIndex(where: { $0.url == url }) {
+                    if pull.closeness > pulls[index].closeness { pulls[index] = pull }
+                } else {
+                    pulls.append(pull)
+                }
             }
         }
         var branches = [branch].compactMap { $0 }

@@ -331,6 +331,19 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var branches: [String] = []
         /// Its pull requests' titles, by URL.
         public var pullRequestTitles: [String: String] = [:]
+        /// Whether the session opened each of its pull requests, by URL, or
+        /// only worked on its branch. One not here was saved before this was
+        /// kept: nobody knows.
+        public var openedPullRequests: [String: Bool] = [:]
+
+        /// Adds what was found to what was saved. A session may have opened a
+        /// pull request without its file saying so, and then come across it
+        /// again on its branch: that is not known to be only worked on.
+        static func opened(saved: [String: Bool], of urls: [String], found: [String: Bool]) -> [String: Bool] {
+            var all = saved
+            for (url, opened) in found where opened || !urls.contains(url) { all[url] = opened }
+            return all
+        }
     }
     /// Each session's details, by session id, kept as its pull requests are.
     public internal(set) var sessionDetails: [String: SessionDetails] = [:]
@@ -479,6 +492,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
         let branches = archive.branches ?? []
         details.branches = branches + details.branches.filter { !branches.contains($0) }
         details.pullRequestTitles.merge(archive.pullRequestTitles ?? [:]) { found, _ in found }
+        details.openedPullRequests = SessionDetails.opened(
+            saved: archive.openedPullRequests ?? [:], of: archive.pullRequests ?? [], found: details.openedPullRequests)
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
@@ -511,8 +526,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
         var started: Date
     }
 
-    mutating func note(pullRequests urls: [String]) {
-        for url in urls where !pullRequests.contains(url) { pullRequests.append(url) }
+    mutating func note(pullRequests urls: [String], opened: Bool) {
+        for url in urls {
+            let isNew = !pullRequests.contains(url)
+            if isNew { pullRequests.append(url) }
+            if isNew || opened, let sessionID { sessionDetails[sessionID, default: .init()].openedPullRequests[url] = opened }
+        }
     }
 
     /// The working trees the current session's turns worked in.
@@ -725,10 +744,10 @@ public struct AgentRoster: Equatable, Sendable {
         agents[index].context = context
     }
 
-    /// The session has worked on these pull requests.
+    /// The session has worked on the branches of these pull requests.
     public mutating func note(pullRequests urls: [String], paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
-        agents[agent].note(pullRequests: urls)
+        agents[agent].note(pullRequests: urls, opened: false)
     }
 
     /// The branches the current session has worked on, and what its pull
@@ -1005,10 +1024,11 @@ public struct AgentRoster: Equatable, Sendable {
             if event.name == "PostToolUseFailure" {
                 agent.fail(tool: event.toolName, isSubagent: event.subagentID != nil)
             }
+            // One a subagent opened is the session's as well.
+            agent.note(pullRequests: event.pullRequestURLs, opened: true)
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil
-                agent.note(pullRequests: event.pullRequestURLs)
                 // A subagent's own background work is its own to wait on.
                 if let task = event.startedTask, !agent.tasks.contains(where: { $0.id == task.id }) {
                     agent.tasks.append(task)

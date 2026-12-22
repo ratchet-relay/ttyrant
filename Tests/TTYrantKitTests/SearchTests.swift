@@ -38,7 +38,7 @@ import Testing
         #expect(said.matchNames(query) == nil)
         #expect(first.score > second.score)
         #expect(second.score > third.score)
-        #expect(first.detail == "PR 166 · Search it all")
+        #expect(first.detail == "PR 166 in r · Search it all")
     }
 
     @Test func aPullRequestIsNotFoundByAnotherThatBeginsTheSame() {
@@ -55,7 +55,7 @@ import Testing
         #expect(record.matchNames(SearchQuery("SPOT"))?.detail == nil)
         #expect(record.matchNames(SearchQuery("spot panel"))?.detail == "feature/panel")
         #expect(record.matchNames(SearchQuery("tty-1"))?.detail == "tty-1")
-        #expect(record.matchNames(SearchQuery("search it"))?.detail == "PR 166 · Search it all")
+        #expect(record.matchNames(SearchQuery("search it"))?.detail == "PR 166 in r · Search it all")
         #expect(record.matchNames(SearchQuery("spot missing")) == nil)
         #expect(SearchQuery("spotlight").score(names: ["Spotlight"])! > SearchQuery("spot").score(names: ["Spotlight"])!)
         #expect(SearchQuery("spot").score(names: ["Spotlight"])! > SearchQuery("light").score(names: ["Spotlight"])!)
@@ -100,7 +100,7 @@ import Testing
         holding.turns = [turn("zero")]
         holding.turns[0].sessionID = "s0"
         #expect(holding.heldSessions == ["s0", "s1"])
-        #expect(SessionRecord(holding).matchNames(SearchQuery("166"))?.detail == "PR 166 · Search it all")
+        #expect(SessionRecord(holding).matchNames(SearchQuery("166"))?.detail == "Worked on PR 166 in r · Search it all")
 
         var other = AgentRoster()
         other.apply(try event(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"s0"}"#))
@@ -110,8 +110,54 @@ import Testing
         #expect(other["p"]?.sessionDetails["s0"] == agent.sessionDetails["s0"].map {
             var details = $0
             details.pullRequestTitles = ["u": "t"]
+            details.openedPullRequests = [:]
             return details
         })
+    }
+
+    @Test func theSessionThatOpenedThePullRequestComesFirst() throws {
+        func match(_ opened: Bool?) throws -> SessionRecord.Match {
+            let pull = SessionRecord.Pull(url: pull.url, title: "Search it all", opened: opened)
+            return try #require(SessionRecord(title: "a", pulls: [pull]).matchNames(SearchQuery("166")))
+        }
+        #expect(try match(true).score > match(nil).score)
+        #expect(try match(nil).score > match(false).score)
+        #expect(try match(true).detail == "Opened PR 166 in r · Search it all")
+        #expect(try match(false).detail == "Worked on PR 166 in r · Search it all")
+        // The app's own words are not searched.
+        let opened = SessionRecord(title: "a", pulls: [SessionRecord.Pull(url: pull.url, title: nil, opened: true)])
+        #expect(opened.matchNames(SearchQuery("opened")) == nil)
+        // The same number elsewhere: the one it opened is the one shown.
+        let two = SessionRecord(title: "a", pulls: opened.pulls + [.init(url: "https://github.com/o/x/pull/166", title: nil, opened: false)])
+        #expect(two.matchNames(SearchQuery("166"))?.detail == "Opened PR 166 in r")
+    }
+
+    @Test func aSessionKnowsWhichPullRequestsItOpened() throws {
+        func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
+        let start = try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)
+        func created(_ url: String, by agent: String = "") throws -> AgentEvent {
+            try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s"\#(agent),"tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"\#(url)"}}"#)
+        }
+        let (mine, branch, sub, old) = (pull.url, pull.url + "1", pull.url + "2", pull.url + "3")
+        var roster = AgentRoster()
+        roster.apply(start)
+        // The branch lookup may find it before the command has ended, and does after.
+        roster.note(pullRequests: [mine, branch], paneID: "p")
+        roster.apply(try created(mine))
+        roster.apply(try created(sub, by: #","agent_id":"a1""#))
+        roster.note(pullRequests: [mine, branch, sub, old], paneID: "p")
+        #expect(roster["p"]?.sessionDetails["s"]?.openedPullRequests == [mine: true, branch: false, sub: true, old: false])
+
+        // Saved before this was kept, then found again on its branch: not known.
+        let saved = TurnArchive(sessionID: "s", transcriptPath: nil, turns: [], pullRequests: [old, mine])
+        roster.restore(saved, paneID: "p")
+        let expected = [mine: true, branch: false, sub: true]
+        #expect(roster["p"]?.sessionDetails["s"]?.openedPullRequests == expected)
+        var merged = saved
+        merged.merge(
+            details: .init(openedPullRequests: [mine: true, branch: false, sub: true, old: false]),
+            pullRequests: [mine, branch, sub, old], transcriptPath: nil)
+        #expect(merged.openedPullRequests == expected)
     }
 
     @Test func aTranscriptSaysWhereItsSessionStarted() throws {

@@ -196,6 +196,7 @@ import TTYrantKit
         let found = await past.slowResults(for: SearchQuery("166"))
         #expect(found.map(\.id) == ["session:" + session])
         #expect(found.first?.title == "Build the panel")
+        #expect(found.first?.detail.hasSuffix("Opened PR 166 in r") == true)
         // What was asked is gone with the turn.
         #expect(await past.slowResults(for: SearchQuery("popover")).isEmpty)
     }
