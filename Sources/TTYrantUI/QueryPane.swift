@@ -1762,16 +1762,53 @@ final class QueryTextView: NSTextView {
         }
         guard hint.open != dismissedHint else { return parameterHint.close() }
         dismissedHint = nil
-        // By the parenthesis, or the cursor's own line when that has scrolled away.
-        func rect(_ location: Int) -> NSRect {
-            firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+        let editor = window.convertToScreen(convert(visibleRect, to: nil))
+        func isInView(_ rect: NSRect) -> Bool { rect.midY > editor.minY && rect.midY < editor.maxY }
+        let caret = caretRect(cursor.location)
+        let place: ParameterHintPopup.Place
+        let line = lineOfText(at: cursor.location)
+        if hint.open >= line.location {
+            // By the parenthesis, or the cursor when that has scrolled away.
+            guard let anchor = [caretRect(hint.open), caret].first(where: isInView) else { return parameterHint.close() }
+            place = .above(anchor)
+        } else {
+            guard isInView(caret) else { return parameterHint.close() }
+            place = .beside(.init(start: line.location, cursor: caret, end: endOfText(around: line), editor: editor))
         }
-        let visible = window.convertToScreen(convert(visibleRect, to: nil))
-        guard let anchor = [rect(hint.open), rect(cursor.location)].first(where: { $0.midY > visible.minY && $0.midY < visible.maxY })
-        else { return parameterHint.close() }
         parameterHint.show(
-            hint, at: anchor, avoiding: completions.frame, of: window,
+            hint, at: place, avoiding: completions.frame, of: window,
             font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), background: backgroundColor, colors: colors)
+    }
+
+    /// Where the cursor would be, on the screen.
+    private func caretRect(_ location: Int) -> NSRect {
+        firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+    }
+
+    /// The line that `location` is in, without its line break.
+    private func lineOfText(at location: Int) -> NSRange {
+        var start = 0
+        var end = 0
+        (string as NSString).getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: location, length: 0))
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// How far right the text goes in a line and the ones directly above and
+    /// below, on the screen. A line that wraps fills the editor in all of its
+    /// rows but the last, and only the line above has its last one here.
+    private func endOfText(around line: NSRange) -> CGFloat {
+        func end(_ line: NSRange) -> CGFloat {
+            let end = caretRect(NSMaxRange(line))
+            return abs(end.midY - caretRect(line.location).midY) < end.height / 2 ? end.maxX : .infinity
+        }
+        var farthest = end(line)
+        if line.location > 0 {
+            farthest = max(farthest, caretRect(NSMaxRange(lineOfText(at: line.location - 1))).maxX)
+        }
+        var next = 0
+        (string as NSString).getLineStart(nil, end: &next, contentsEnd: nil, for: line)
+        if next > NSMaxRange(line) { farthest = max(farthest, end(lineOfText(at: next))) }
+        return farthest
     }
 
     /// Shows what fits at the cursor now, or nothing.
