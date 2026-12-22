@@ -2238,6 +2238,17 @@ enum Confirm {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// Puts ssh's question about a host key it does not know to the user.
+    static func trustSSHServer(_ question: String) -> Bool {
+        // Its last line says to type yes or no.
+        let facts = question.split(whereSeparator: \.isNewline).dropLast().joined(separator: "\n")
+        return ask(
+            "Trust this SSH server?",
+            detail: (facts.isEmpty ? question : facts)
+                + "\n\nCheck the fingerprint with whoever runs the server. If you trust it, ssh remembers the key.",
+            button: "Trust")
+    }
+
     /// Says something that has one answer.
     static func tell(_ message: String, detail: String) {
         let alert = NSAlert.ttyrant()
