@@ -263,6 +263,10 @@ extern const char *SQLSTATE_UNKNOWN;
     MARIADB_OPT_BULK_UNIT_RESULTS,
     MARIADB_OPT_TLS_VERIFICATION_CALLBACK,
     MARIADB_OPT_MAX_COLUMNS,
+    /* Added for TTYrant, 2026-12-22: the name the server's certificate has to
+       be for, when it is not the host connected to (char *). See
+       tls_peer_name in ma_common.h. */
+    MARIADB_OPT_TLS_PEER_NAME,
   };
 
   enum mariadb_value {

@@ -220,13 +220,6 @@ struct Endpoint: Sendable {
         clientCertificate = values["ssl-cert"]
         clientKey = values["ssl-key"]
         cipher = values["ssl-cipher"]
-        if tunnel != nil, tls == .verifyCA || tls == .verifyIdentity {
-            // The library checks the name it connects to, which is this Mac's.
-            throw DatabaseError(
-                kind: .connection,
-                message: "A MySQL server's certificate cannot be checked through an SSH tunnel yet.",
-                hint: "Choose Require on the SSL page to use SSL without the check.")
-        }
     }
 
     /// `mysql://user:password@host:port/database?ssl-mode=required&ssl-ca=/path`.
@@ -306,10 +299,13 @@ struct Endpoint: Sendable {
         var host = host
         var port = port
         if let tunnel {
-            // 127.0.0.1, written so that the library does not know it: it
-            // checks no name for that one, and `~/.my.cnf` can ask it to
-            // check. That then fails, rather than seem to have been done.
-            host = "127.1"
+            // The library checks a certificate against the host it connects
+            // to, and not at all for 127.0.0.1. So it is told the database's
+            // own name, which it then checks whenever a check is asked for,
+            // here or in `~/.my.cnf`. The option is the one call Oracle's
+            // library does not have: see the patch in Vendor/mariadb.
+            mysql_options(mysql, MARIADB_OPT_TLS_PEER_NAME, host ?? "localhost")
+            host = "127.0.0.1"
             port = UInt32(tunnel.port)
         } else if usesTCPToLocalhost {
             var tcp = MYSQL_PROTOCOL_TCP.rawValue

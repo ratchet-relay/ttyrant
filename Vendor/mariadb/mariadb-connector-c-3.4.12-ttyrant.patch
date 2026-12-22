@@ -1,3 +1,142 @@
+--- a/include/ma_common.h
++++ b/include/ma_common.h
+@@ -91,6 +91,12 @@
+   int (*tls_verification_callback)(MARIADB_TLS *ctls, unsigned int flags);
+   unsigned char zstd_compression_level;
+   unsigned int max_columns;
++  /* Added for TTYrant, 2026-12-22: the name the server's certificate has to
++     be for, when the connection goes to another address than the server's
++     own, as through an SSH tunnel to 127.0.0.1. With it the certificate's
++     authority and name are checked whatever the address is, and it is the
++     name sent to the server (SNI). What libpq does with host and hostaddr. */
++  char *tls_peer_name;
+ };
+ 
+ typedef struct st_connection_handler
+--- a/include/mysql.h
++++ b/include/mysql.h
+@@ -263,6 +263,10 @@
+     MARIADB_OPT_BULK_UNIT_RESULTS,
+     MARIADB_OPT_TLS_VERIFICATION_CALLBACK,
+     MARIADB_OPT_MAX_COLUMNS,
++    /* Added for TTYrant, 2026-12-22: the name the server's certificate has to
++       be for, when it is not the host connected to (char *). See
++       tls_peer_name in ma_common.h. */
++    MARIADB_OPT_TLS_PEER_NAME,
+   };
+ 
+   enum mariadb_value {
+--- a/libmariadb/mariadb_lib.c
++++ b/libmariadb/mariadb_lib.c
+@@ -2581,6 +2581,7 @@
+     free(mysql->options.extension->ssl_crlpath);
+     free(mysql->options.extension->tls_fp);
+     free(mysql->options.extension->tls_fp_list);
++    free(mysql->options.extension->tls_peer_name);
+     free(mysql->options.extension->tls_pw);
+     free(mysql->options.extension->tls_version);
+     free(mysql->options.extension->url);
+@@ -4178,6 +4179,10 @@
+     break;
+   case MARIADB_OPT_MAX_COLUMNS:
+     mysql->options.extension->max_columns= *(unsigned int *)arg1;
++    break;
++  case MARIADB_OPT_TLS_PEER_NAME:
++    if (opt_set_value_str((void **)&mysql->options.extension->tls_peer_name, (char *)arg1))
++      goto mem_error;
+     break;
+   case MARIADB_OPT_TLS_VERIFICATION_CALLBACK:
+     if (!arg1)
+@@ -4425,6 +4430,9 @@
+   case MARIADB_OPT_MAX_COLUMNS:
+     *((unsigned int *)arg)= mysql->options.extension->max_columns;
+     break;
++  case MARIADB_OPT_TLS_PEER_NAME:
++    *((char **)arg)= mysql->options.extension ? mysql->options.extension->tls_peer_name : NULL;
++    break;
+   default:
+     va_end(ap);
+     SET_CLIENT_ERROR(mysql, CR_NOT_IMPLEMENTED, SQLSTATE_UNKNOWN, 0);
+--- a/libmariadb/secure/openssl.c
++++ b/libmariadb/secure/openssl.c
+@@ -529,6 +529,16 @@
+ error:
+   ma_tls_set_error(mysql);
+   return 1;
++}
++
++/* Added for TTYrant, 2026-12-22: the name the server's certificate has to be
++   for: the one given with MARIADB_OPT_TLS_PEER_NAME, or else the host
++   connected to. */
++static const char *ma_tls_peer_name(MYSQL *mysql)
++{
++  if (mysql->options.extension && mysql->options.extension->tls_peer_name)
++    return mysql->options.extension->tls_peer_name;
++  return mysql->host;
+ }
+ 
+ void *ma_tls_init(MYSQL *mysql)
+@@ -561,9 +571,12 @@
+     goto error;
+ 
+ #if !defined(OPENSSL_NO_TLSEXT)
+-  if (mysql->host && !ma_is_ip_address(mysql->host))
+-    if (!SSL_set_tlsext_host_name(ssl, mysql->host))
+-      goto error;
++  {
++    const char *host= ma_tls_peer_name(mysql);
++    if (host && !ma_is_ip_address(host))
++      if (!SSL_set_tlsext_host_name(ssl, host))
++        goto error;
++  }
+ #endif
+ 
+   if (!SSL_set_app_data(ssl, mysql))
+@@ -844,6 +857,7 @@
+   MYSQL *mysql;
+   SSL *ssl;
+   MARIADB_PVIO *pvio;
++  const char *host;
+ #if !defined(HAVE_OPENSSL_CHECK_HOST)
+   X509_NAME *x509sn;
+   int cn_pos;
+@@ -857,6 +871,7 @@
+ 
+   mysql= (MYSQL *)SSL_get_app_data(ssl);
+   pvio= mysql->net.pvio;
++  host= ma_tls_peer_name(mysql);
+ 
+   if ((mysql->net.tls_verify_status > MARIADB_TLS_VERIFY_FINGERPRINT) ||
+       (mysql->net.tls_verify_status & verify_flags))
+@@ -866,7 +881,7 @@
+ 
+   if (verify_flags & MARIADB_TLS_VERIFY_HOST)
+   {
+-    if (!mysql->host)
++    if (!host)
+     {
+       pvio->set_error(mysql, CR_SSL_CONNECTION_ERROR, SQLSTATE_UNKNOWN,
+                       ER(CR_SSL_CONNECTION_ERROR), "Invalid (empty) hostname");
+@@ -883,8 +898,8 @@
+     }
+ 
+   #ifdef HAVE_OPENSSL_CHECK_HOST
+-    if (X509_check_host(cert, mysql->host, strlen(mysql->host), 0, 0) != 1
+-       && X509_check_ip_asc(cert, mysql->host, 0) != 1)
++    if (X509_check_host(cert, host, strlen(host), 0, 0) != 1
++       && X509_check_ip_asc(cert, host, 0) != 1)
+     {
+       mysql->net.tls_verify_status|= MARIADB_TLS_VERIFY_HOST;
+       goto error;
+@@ -919,7 +934,7 @@
+       goto error;
+     }
+ 
+-    if (strcmp(cn_str, mysql->host))
++    if (strcmp(cn_str, host))
+     {
+       mysql->net.tls_verify_status|= MARIADB_TLS_VERIFY_HOST;
+       goto error;
 --- a/plugins/auth/caching_sha2_pw.c
 +++ b/plugins/auth/caching_sha2_pw.c
 @@ -66,10 +66,14 @@
@@ -18,7 +157,21 @@
    return 0;
 --- a/plugins/auth/my_auth.c
 +++ b/plugins/auth/my_auth.c
-@@ -285,6 +285,7 @@
+@@ -87,6 +87,13 @@
+   "127.0.0.1", "::1", NULL};
+   int i;
+ 
++  /* Added for TTYrant, 2026-12-22: with a name to check the certificate
++     against, the address connected to says nothing about the server. */
++  if (pvio->mysql->options.extension &&
++      pvio->mysql->options.extension->tls_peer_name)
++  {
++    return FALSE;
++  }
+   if (pvio->type != PVIO_TYPE_SOCKET)
+   {
+     return TRUE;
+@@ -285,6 +292,7 @@
  static int send_client_reply_packet(MCPVIO_EXT *mpvio,
                                      const uchar *data, int data_len)
  {
@@ -26,7 +179,7 @@
    MYSQL *mysql= mpvio->mysql;
    NET *net= &mysql->net;
    char *buff, *end;
-@@ -305,6 +306,9 @@
+@@ -305,6 +313,9 @@
    end= buff; // @infer-ignore DEAD_STORE
  
    mysql->client_flag|= mysql->options.client_flag;
@@ -36,7 +189,7 @@
    mysql->client_flag|= CLIENT_CAPABILITIES;
  
    if (mysql->client_flag & CLIENT_MULTI_STATEMENTS)
-@@ -342,7 +346,8 @@
+@@ -342,7 +353,8 @@
       was set to mandatory, we need to return an error */
    if (mysql->options.use_ssl && !(mysql->server_capabilities & CLIENT_SSL))
    {
