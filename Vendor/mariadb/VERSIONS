@@ -1,4 +1,4 @@
 Built by Tools/build-mariadb.sh. Do not edit by hand.
-MariaDB Connector/C 3.4.12
+MariaDB Connector/C 3.4.12, changed by mariadb-connector-c-3.4.12-ttyrant.patch
 linked with OpenSSL 3.6.2 from Vendor/openssl and the system zlib
 macOS 14.0 and later, arm64 and x86_64

@@ -19,7 +19,7 @@ name: Release
 #    the branch, and tag again.
 # 3. `draft` makes a draft release for the tag, with notes generated from the merged pull
 #    requests, and attaches the exact source of MariaDB Connector/C the app is linked with
-#    (Vendor/mariadb), which its license, the LGPL, asks to be offered with the binaries.
+#    and our patch to it (Vendor/mariadb), which its license, the LGPL, asks to be offered with the binaries.
 #    Edit the notes on GitHub before the builds finish if you like: the update feeds carry
 #    the notes as they are when each build ends.
 # 4. `app`, for Apple silicon and for Intel, builds the app signed with the Developer ID, in a
@@ -151,7 +151,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release upload "$TAG" Vendor/mariadb/mariadb-connector-c-*-src.tar.gz --clobber \
+          gh release upload "$TAG" Vendor/mariadb/mariadb-connector-c-*-src.tar.gz \
+            Vendor/mariadb/mariadb-connector-c-*-ttyrant.patch --clobber \
             --repo "$GITHUB_REPOSITORY"
 
   app:

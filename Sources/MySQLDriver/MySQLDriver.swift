@@ -177,8 +177,8 @@ struct Endpoint: Sendable {
             // With no check asked for and none insisted on, TLS is not used.
             mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &no)
         case .preferred, .required:
-            // Insisted on, but a server without TLS is still let through
-            // when no check is asked for; `required` refuses it below.
+            // Despite its name it lets a server without TLS through when no
+            // check is asked for; CLIENT_SSL below is what refuses one.
             mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &no)
             mysql_options(mysql, MYSQL_OPT_SSL_ENFORCE, &yes)
         case .verifyCA, .verifyIdentity:
@@ -195,7 +195,9 @@ struct Endpoint: Sendable {
         }
 
         // Several statements in one run, each with its own result.
-        let flags = UInt(1 << 16) /* CLIENT_MULTI_STATEMENTS */ | UInt(1 << 17) /* CLIENT_MULTI_RESULTS */
+        var flags = UInt(1 << 16) /* CLIENT_MULTI_STATEMENTS */ | UInt(1 << 17) /* CLIENT_MULTI_RESULTS */
+        // Refuses a server without TLS before signing in: see the patch in Vendor/mariadb.
+        if tls == .required { flags |= UInt(1 << 11) /* CLIENT_SSL */ }
         guard mysql_real_connect(mysql, host, user, password, database, port, socket, flags) != nil else {
             let error = MySQLConnection.error(mysql, kind: .connection)
             mysql_close(mysql)
