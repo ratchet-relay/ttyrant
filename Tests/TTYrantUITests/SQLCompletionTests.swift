@@ -283,6 +283,27 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         }
     }
 
+    @Test func besideALineOnlyTheCurrentParameterAndItsPlaceAreGiven() {
+        func current(_ marked: String) -> [String?] {
+            let current = hint(marked)?.current
+            return [current?.parameter, current?.place]
+        }
+        #expect(current("select get_users(x, 1,\n|") == ["_offset integer", "3 of 3"])
+        // Two overloads fit, and give its place differently.
+        #expect(current("select get_users(\n|") == ["_customer uuid", "1 of 1, +1 more"])
+        #expect(current("select identity.join_all('a', 'b',\n|") == ["parts text[]…", "2 of 2"])
+        #expect(current("select get_users(x, 1, 2,\n|") == [nil, "1 parameter"])
+        #expect(current("select get_users(nothing =>\n|") == [nil, "1 parameter"])
+        // Those that say the same are one.
+        let node = CatalogNode(name: "f", kind: "function", signature: "x", parameters: [.init(name: "a", type: "text")])
+        let twice = SQLParameterHint(open: 0, overloads: [
+            .init(routine: node, current: 0, fits: true), .init(routine: node, current: 0, fits: true),
+        ])
+        #expect(twice.current.place == "1 of 1")
+        let none = CatalogNode(name: "f", kind: "function", signature: "x", parameters: [])
+        #expect(SQLParameterHint(open: 0, overloads: [.init(routine: none, current: nil, fits: true)]).current.place == "no parameters")
+    }
+
     @Test func aParameterThatMayBeLeftOutIsInBracketsWithItsDefault() {
         func text(_ parameter: RoutineParameter) -> String { SQLParameterHint.text(parameter) }
         #expect(text(.init(name: "a", type: "uuid")) == "a uuid")
@@ -416,6 +437,135 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(editor.parameterHint.isOpen)
         window.makeFirstResponder(nil)
         #expect(!editor.parameterHint.isOpen)
+    }
+
+    private func caret(_ location: Int) -> NSRect {
+        editor.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+    }
+    private var caret: NSRect { caret(editor.selectedRange().location) }
+    private var hintText: String { editor.parameterHint.text.string.replacingOccurrences(of: "\u{a0}", with: " ") }
+    private func startHints() {
+        editor.names = { routines }
+        editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    }
+
+    @Test func theCurrentParameterHasAColorAndTheRestIsFainter() throws {
+        startHints()
+        type("select get_users(x, ")
+        let colors = try #require(editor.colors)
+        let text = editor.parameterHint.text
+        // The return type is not there.
+        #expect(hintText == """
+            get_users(_customer uuid, [_limit integer = 50], [_offset integer = 0])
+            get_users(_customer uuid)
+            """)
+        func color(_ words: String) -> NSColor? {
+            let at = (hintText as NSString).range(of: words).location
+            return text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        #expect(color("[_limit") == colors.parameter)
+        #expect(bold == ["[_limit integer = 50]"])
+        // One that may be left out is no fainter than one that may not.
+        let fill = try #require(editor.backgroundColor.blended(withFraction: 0.07, of: colors.text))
+        let faint = fill.blended(withFraction: 0.6, of: colors.text)
+        #expect(faint != nil && color("_customer") == faint)
+        #expect(color("[_offset") == faint)
+    }
+
+    @Test func onTheOpeningLineTheHintStaysAboveAndDoesNotMove() throws {
+        startHints()
+        type("\n\nselect get_users(")
+        let open = editor.selectedRange().location - 1
+        let start = try #require(editor.parameterHint.frame?.origin)
+        #expect(start.y >= caret(open).maxY)
+        for character in "x, 1, 2" {
+            type(String(character))
+            #expect(editor.parameterHint.frame?.minX == start.x)
+            #expect((editor.parameterHint.frame?.minY ?? 0) >= caret(open).maxY)
+        }
+    }
+
+    @Test func onALaterLineTheHintIsToItsRightAndMovesOnlyWhenTheTypingGetsClose() throws {
+        startHints()
+        type("select get_users(\n")
+        let line = editor.selectedRange().location
+        #expect(hintText == "_customer uuid  1 of 1, +1 more")
+        #expect(bold == ["_customer uuid  "])
+        type("x,\n1,\n")
+        #expect(hintText == "_offset integer  3 of 3")
+        var frame = try #require(editor.parameterHint.frame)
+        #expect(abs(frame.midY - caret.midY) <= 1)
+        #expect(frame.minX > caret(line + 2).maxX)
+
+        var moves = 0
+        for _ in 0..<20 {
+            type("7")
+            let next = try #require(editor.parameterHint.frame)
+            #expect(next.minX > caret.maxX)
+            if next.minX != frame.minX { moves += 1 }
+            frame = next
+        }
+        #expect((1...4).contains(moves))
+        // Deleting leaves it where it is.
+        editor.deleteBackward(nil)
+        #expect(editor.parameterHint.frame == frame)
+        // Back on the opening line, all of it is above again.
+        editor.setSelectedRange(NSRange(location: line - 1, length: 0))
+        #expect(hintText.hasPrefix("get_users("))
+        #expect((editor.parameterHint.frame?.minY ?? 0) >= caret.maxY)
+    }
+
+    @Test func theHintClearsTheLinesAboveAndBelow() throws {
+        startHints()
+        let above = "select get_users(aaaaaa,"
+        let below = "3) from longer_ones l"
+        func place(_ sql: String) throws -> NSRect {
+            editor.string = sql.replacingOccurrences(of: "|", with: "")
+            editor.setSelectedRange(NSRange(location: (sql as NSString).range(of: "|").location, length: 0))
+            return try #require(editor.parameterHint.frame)
+        }
+        let first = try place("\(above)\n1|")
+        #expect(first.minX > caret((above as NSString).length).maxX)
+        #expect(abs(first.midY - caret.midY) <= 1)
+        let second = try place("select get_users(\nx, 1|,\n\(below)")
+        #expect(second.minX > caret((editor.string as NSString).length).maxX)
+        #expect(abs(second.midY - caret.midY) <= 1)
+        // Those farther away do not count.
+        let third = try place("select get_users(\nx, 1|,\n2,\n\(below)")
+        #expect(third.minX < second.minX)
+    }
+
+    @Test func theHintGoesAboveTheLineWhenItDoesNotFitBesideIt() throws {
+        startHints()
+        let filler = String(repeating: "7", count: 40)
+        func place(_ sql: String) throws -> NSRect {
+            editor.string = sql
+            editor.setSelectedRange(NSRange(location: (sql as NSString).range(of: "@").location, length: 0))
+            return try #require(editor.parameterHint.frame)
+        }
+        for sql in [
+            "\n\nselect get_users(\nx, 1, \(filler)@", "\n\nselect get_users(\n\(filler), 1,\n@",
+            // Lines that wrap: the one below, and its own.
+            "\n\nselect get_users(\nx, 1, @\n\(filler) \(filler)", "\n\nselect get_users(\nx, 1, @\(filler) \(filler)",
+        ] {
+            let frame = try place(sql)
+            #expect(frame.minY >= caret.maxY, "\(sql)")
+            #expect(hintText == "_offset integer  3 of 3", "\(sql)")
+        }
+    }
+
+    @Test func theCurrentParameterStandsOutInEveryTheme() throws {
+        func luminance(_ color: NSColor) throws -> Double {
+            let rgb = try #require(color.usingColorSpace(.sRGB))
+            func linear(_ value: CGFloat) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        for theme in Theme.all {
+            let background = try luminance(try #require(NSColor(hex: theme.background)))
+            let color = try luminance(try #require(NSColor(hex: theme.palette[13])))
+            let contrast = (max(background, color) + 0.05) / (min(background, color) + 0.05)
+            #expect(contrast >= 3, "\(theme.name)")
+        }
     }
 
     @Test func whatIsTurnedOffStaysAway() {

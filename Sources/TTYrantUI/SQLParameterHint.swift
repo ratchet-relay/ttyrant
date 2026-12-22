@@ -127,10 +127,31 @@ struct SQLParameterHint: Equatable {
     /// A default longer than this is cut.
     private static let longestDefault = 24
 
+    /// The argument being written as `offset integer`, and its place as `3 of
+    /// 3`: those of the first overload that fits. When others that fit say
+    /// something else, the place ends in how many, as in `1 of 3, +1 more`.
+    var current: (parameter: String?, place: String) {
+        var written: [(parameter: String, place: String)] = []
+        for overload in overloads where overload.fits {
+            guard let index = overload.current, let parameters = overload.routine.parameters else { continue }
+            let one = (Self.nameAndType(parameters[index]), "\(index + 1) of \(parameters.count)")
+            if !written.contains(where: { $0 == one }) { written.append(one) }
+        }
+        if let first = written.first {
+            return (first.parameter, first.place + (written.count > 1 ? ", +\(written.count - 1) more" : ""))
+        }
+        // More than it takes, or a name it does not have.
+        let count = overloads.first?.routine.parameters?.count ?? 0
+        return (nil, count == 0 ? "no parameters" : count == 1 ? "1 parameter" : "\(count) parameters")
+    }
+
+    private static func nameAndType(_ parameter: RoutineParameter) -> String {
+        [parameter.mode, parameter.name, parameter.type].compactMap { $0 }.joined(separator: " ") + (parameter.isVariadic ? "…" : "")
+    }
+
     /// `customer uuid`, and `[limit integer = 50]` for one that may be left out.
     static func text(_ parameter: RoutineParameter) -> String {
-        var text = [parameter.mode, parameter.name, parameter.type].compactMap { $0 }.joined(separator: " ")
-        if parameter.isVariadic { text += "…" }
+        let text = nameAndType(parameter)
         guard let value = parameter.defaultValue else { return text }
         let line = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return "[\(text) = \(line.count > longestDefault ? line.prefix(longestDefault - 1) + "…" : line)]"
