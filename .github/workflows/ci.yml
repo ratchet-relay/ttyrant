@@ -12,6 +12,9 @@ name: CI
 # job counts as passed, while a workflow that never starts leaves its checks waiting for good.
 # If `changes` fails, both run.
 #
+# `report` comments on a pull request whose run in the merge queue failed, with what failed
+# (Tools/ci-report.sh): the queue takes it out with no word of why.
+#
 # A new push to a pull request cancels its run still in progress. Manual runs work on any
 # branch and run everything.
 #
@@ -132,3 +135,34 @@ jobs:
           lipo "$binary" -verify_arch arm64
           lipo "$binary" -verify_arch x86_64
           codesign -dv "$binary" 2>&1 | grep 'flags=.*runtime'
+
+  report:
+    name: report
+    needs: [changes, test, app]
+    # A job that ran out of time or never got a machine counts as canceled. When the whole run
+    # is canceled, as when the queue starts over, there is nothing to report.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'merge_group'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # refs/heads/gh-readonly-queue/main/pr-<number>-<commit>
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          [[ $QUEUE_REF =~ /pr-([0-9]+)-[0-9a-f]+$ ]]
+          number=${BASH_REMATCH[1]}
+          Tools/ci-report.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/report.md"
+          gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/report.md"
