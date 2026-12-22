@@ -262,6 +262,96 @@ import TerminalEngine
         #expect(window.firstResponder === engine.view)
     }
 
+    private func engine(width: CGFloat = 600, scrollback: Int = 1_000) -> SwiftTermEngine {
+        let engine = SwiftTermEngine()
+        engine.setScrollback(scrollback)
+        engine.view.setFrameSize(NSSize(width: width, height: 200))
+        return engine
+    }
+
+    private func feed(_ engine: SwiftTermEngine, _ lines: some Sequence<String>) {
+        engine.feed(Array(lines.map { $0 + "\r\n" }.joined().utf8)[...])
+    }
+
+    /// Lines are read whole, the newest first, however the reads are cut.
+    @Test func linesAreReadWholeAndLeaveTheSelectionAlone() throws {
+        let engine = engine()
+        let long = String(repeating: "abcdefg ", count: 2_000) + "end"
+        feed(engine, (0..<250).map { "line \($0)" } + [long, "界 wide"])
+        let terminal = try #require(engine.view as? TerminalView)
+        terminal.selectAll()
+        let selected = terminal.getSelection()
+        let texts = engine.lineReader()().map(\.text).filter { !$0.isEmpty }
+        #expect(texts == ["界 wide", long] + (0..<250).reversed().map { "line \($0)" })
+        #expect(terminal.getSelection() == selected)
+    }
+
+    @Test func aLineReadIsSelectedAndScrolledToAfterMoreOutput() throws {
+        let engine = engine()
+        feed(engine, (0..<900).map { "line \($0) 界 needle" })
+        let terminal = try #require(engine.view as? TerminalView)
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix("line 500 ") })
+        // Enough to push the first lines out: the row now holds another.
+        feed(engine, (900..<1_300).map { "line \($0) 界 needle" })
+        #expect(engine.reveal(11..<17, of: line))
+        #expect(terminal.getSelection() == "needle")
+        let row = try #require(engine.lineReader()().first { $0.text == line.text }).row
+        #expect(row == line.row)
+        #expect(terminal.visibleRowsText(0..<100).contains { $0.hasPrefix("line 500 ") })
+        #expect(engine.reveal(5..<8, of: line))
+        #expect(terminal.getSelection() == "500")
+        // Pushed out altogether: said so, and the selection stays.
+        let gone = TerminalLine(text: "line 3 界 needle", row: 3)
+        #expect(!engine.reveal(0..<4, of: gone))
+        #expect(terminal.getSelection() == "500")
+    }
+
+    /// A pane that comes into view takes another width: its lines wrap anew
+    /// and are on other rows.
+    @Test func aLineReadIsFoundAgainAfterAResize() throws {
+        let engine = engine(width: 900)
+        let filler = String(repeating: "filler ", count: 14)
+        feed(engine, (0..<100).map { "\(filler)\($0) needle" })
+        let line = try #require(engine.lineReader()().first { $0.text.hasSuffix(" 40 needle") })
+        engine.view.setFrameSize(NSSize(width: 300, height: 200))
+        let moved = try #require(engine.lineReader()().first { $0.text == line.text })
+        #expect(moved.row != line.row)
+        let start = line.text.count - 9
+        #expect(engine.reveal(start..<line.text.count, of: line))
+        #expect((engine.view as? TerminalView)?.getSelection() == "40 needle")
+    }
+
+    @Test func theScrollbackShrinksInPlace() throws {
+        let engine = engine()
+        feed(engine, (0..<800).map { "line \($0)" })
+        let before = engine.lineReader()()
+        let line = try #require(before.first { $0.text == "line 750" })
+        // A full-screen program is on: what it covers must come back right.
+        engine.feed(ArraySlice("$ vim\u{1b}[?1049h\u{1b}[Hfull screen".utf8))
+        #expect(engine.lineReader()().filter { !$0.text.isEmpty }.map(\.text) == ["full screen"])
+        engine.setScrollback(100)
+        engine.feed(ArraySlice("\u{1b}[?1049l done".utf8))
+        let after = engine.lineReader()()
+        #expect(after.first { !$0.text.isEmpty }?.text == "$ vim done")
+        #expect(after.count < 200 && !after.contains { $0.text == "line 600" })
+        #expect(after.first { $0.text == "line 750" } == line)
+        engine.setScrollback(5_000)
+        feed(engine, (0..<1_000).map { "more \($0)" })
+        #expect(engine.lineReader()().contains { $0.text == "line 750" })
+    }
+
+    /// Reading while output floods in on another thread.
+    @Test func outputGoesOnWhileLinesAreRead() async throws {
+        let engine = engine()
+        let output = Array((0..<100).map { "line \($0) of the flood\r\n" }.joined().utf8)
+        async let fed: Void = Task.detached { for _ in 0..<60 { engine.feed(output[...]) } }.value
+        let read = engine.lineReader()
+        let counts = await Task.detached { (0..<10).map { _ in read().count } }.value
+        await fed
+        #expect(counts.count == 10)
+        #expect(engine.lineReader()().first { !$0.text.isEmpty }?.text == "line 99 of the flood")
+    }
+
     /// A click on the terminal takes the keyboard back from another view. The
     /// click lands on the drawing layer, which cannot hold the keyboard.
     @Test func aClickTakesTheKeyboardBack() throws {

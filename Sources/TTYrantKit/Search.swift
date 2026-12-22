@@ -45,6 +45,50 @@ public struct SearchQuery: Equatable, Sendable {
         return SearchScore(.name, closeness: closeness)
     }
 
+    /// Where a line of a terminal answers the query, in characters: nil
+    /// unless it holds every word. The words as they were typed if they are
+    /// there, else the first of them.
+    public func match(line: String) -> Range<Int>? {
+        guard !isEmpty else { return nil }
+        var first: Range<String.Index>?
+        for word in words {
+            guard let found = range(of: word, in: line) else { return nil }
+            first = first ?? found
+        }
+        let whole = words.count > 1 ? range(of: text, in: line) : nil
+        guard let found = whole ?? first else { return nil }
+        let start = line.distance(from: line.startIndex, to: found.lowerBound)
+        return start..<start + line.distance(from: found.lowerBound, to: found.upperBound)
+    }
+
+    /// Every place a text holds one of the words, to mark them.
+    public func ranges(in text: String) -> [Range<String.Index>] {
+        words.flatMap { word in
+            var found: [Range<String.Index>] = []
+            var start = text.startIndex
+            while let next = text.range(of: word, options: .caseInsensitive, range: start..<text.endIndex) {
+                found.append(next)
+                start = next.upperBound
+            }
+            return found
+        }
+    }
+
+    /// Which of some texts to go to: the first with every word, else the
+    /// first with one of them.
+    public func best(of texts: [String]) -> Int? {
+        guard !isEmpty else { return nil }
+        return texts.firstIndex { text in words.allSatisfy { range(of: $0, in: text) != nil } }
+            ?? texts.firstIndex { text in words.contains { range(of: $0, in: text) != nil } }
+    }
+
+    /// What to show of a line for a match in it, begun shortly before it.
+    public static func excerpt(of line: String, around match: Range<Int>) -> String {
+        let from = match.lowerBound > 60 ? match.lowerBound - 30 : 0
+        let text = line.dropFirst(from).prefix(200).trimmingCharacters(in: .whitespaces)
+        return from == 0 ? text : "…" + text
+    }
+
     /// How well something in a database answers the query: nil unless its own
     /// name holds a word, as `places`, what it is in from the inside out,
     /// would find all there is in them. A query with a dot is matched
@@ -59,6 +103,8 @@ public struct SearchQuery: Equatable, Sendable {
 /// How well a result answers a query. The kind of match counts first.
 public struct SearchScore: Comparable, Sendable {
     public enum Rank: Int, Comparable, Sendable {
+        /// Found in a terminal's output.
+        case output
         /// Found in prompts, messages or changed files.
         case text
         /// Found in a name or a title.
@@ -136,10 +182,13 @@ public struct SessionRecord: Equatable, Sendable {
         public var score: SearchScore
         /// What matched, when it is not the title.
         public var detail: String?
+        /// The turn it was asked, said or changed in (`Agent.Turn.id`).
+        public var turn: Int?
 
-        public init(score: SearchScore, detail: String? = nil) {
+        public init(score: SearchScore, detail: String? = nil, turn: Int? = nil) {
             self.score = score
             self.detail = detail
+            self.turn = turn
         }
     }
 
@@ -149,7 +198,9 @@ public struct SessionRecord: Equatable, Sendable {
     public var directory: String?
     public var pulls: [Pull]
     /// The newest first.
-    public var texts: [Text]
+    public private(set) var texts: [Text]
+    /// The turn each of `texts` is from.
+    private var textTurns: [Int]
 
     public init(title: String, branches: [String] = [], directory: String? = nil, pulls: [Pull] = [], turns: [Agent.Turn] = []) {
         self.title = title
@@ -157,6 +208,7 @@ public struct SessionRecord: Equatable, Sendable {
         self.directory = directory
         self.pulls = pulls
         var texts: [Text] = []
+        var textTurns: [Int] = []
         var files = Set<String>()
         for turn in turns.reversed() {
             if !turn.prompt.isEmpty { texts.append(.prompt(turn.prompt)) }
@@ -164,8 +216,10 @@ public struct SessionRecord: Equatable, Sendable {
             for file in turn.parts.flatMap({ $0.files ?? [] }) where files.insert(file.path).inserted {
                 texts.append(.file(file.path))
             }
+            textTurns += Array(repeating: turn.id, count: texts.count - textTurns.count)
         }
         self.texts = texts
+        self.textTurns = textTurns
     }
 
     /// The names besides the title: what is searched, and what is shown for it.
@@ -201,17 +255,18 @@ public struct SessionRecord: Equatable, Sendable {
         // Each word is in a name already: `matchNames` finds it.
         guard !missing.isEmpty else { return nil }
         let wanted = missing
-        var first: String?
-        for text in texts {
+        var first: (detail: String, turn: Int)?
+        for (text, turn) in zip(texts, textTurns) {
             if Task.isCancelled { return nil }
             let found = wanted.filter { query.range(of: $0, in: text.value) != nil }
             guard !found.isEmpty else { continue }
-            let detail = first ?? Self.detail(text, query, found)
-            if found == wanted { return Match(score: SearchScore(.text, closeness: 1), detail: Self.detail(text, query, found)) }
-            first = detail
+            if found == wanted {
+                return Match(score: SearchScore(.text, closeness: 1), detail: Self.detail(text, query, found), turn: turn)
+            }
+            first = first ?? (Self.detail(text, query, found), turn)
             missing.subtract(found)
         }
-        return missing.isEmpty ? Match(score: SearchScore(.text), detail: first) : nil
+        return missing.isEmpty ? Match(score: SearchScore(.text), detail: first?.detail, turn: first?.turn) : nil
     }
 
     private static func detail(_ text: Text, _ query: SearchQuery, _ words: Set<String>) -> String {

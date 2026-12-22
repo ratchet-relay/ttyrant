@@ -119,6 +119,11 @@ public struct Appearance: Equatable, Sendable {
     /// Whether text selected in the terminal goes to the clipboard as soon
     /// as the selection is made.
     public var copyOnSelect = false
+    /// Lines a terminal keeps above its screen, to scroll back to and to
+    /// search. 5,000 take 6 MB in a pane 100 columns wide, 10 in one of 200.
+    public var scrollbackLines = Appearance.defaultScrollbackLines
+    public static let defaultScrollbackLines = 5_000
+    public static let scrollbackLinesRange = 100...100_000
     /// Whether the cursor blinks or stays solid. A program can still ask
     /// for its own cursor; this is what it gets otherwise.
     public var cursorBlinks = true
@@ -289,6 +294,11 @@ public struct Appearance: Equatable, Sendable {
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
             copyOnSelect = copy
         }
+        if let scrollback = object["scrollback"] as? [String: Any],
+            let lines = number("lines", in: scrollback, within: Self.scrollbackLinesRange, at: "scrollback.lines")
+        {
+            scrollbackLines = lines
+        }
         if let app = object["app"] as? [String: Any], let font = app["font"] as? [String: Any] {
             if let family = font["family"] as? String, !family.isEmpty { appFontFamily = family }
             if let size = font["size"] as? Double {
@@ -439,6 +449,7 @@ public struct Appearance: Equatable, Sendable {
         copy.cursorShape = defaults.cursorShape
         copy.cursorBlinks = defaults.cursorBlinks
         copy.copyOnSelect = defaults.copyOnSelect
+        copy.scrollbackLines = defaults.scrollbackLines
         return copy
     }
 
@@ -560,6 +571,7 @@ public struct Appearance: Equatable, Sendable {
         if databaseMaxRows != Self.defaultDatabaseMaxRows { database["maxRows"] = databaseMaxRows }
         if !database.isEmpty { object["database"] = database }
         if copyOnSelect { object["selection"] = ["copy": true] }
+        if scrollbackLines != Self.defaultScrollbackLines { object["scrollback"] = ["lines": scrollbackLines] }
         var cursor: [String: Any] = [:]
         if !cursorBlinks { cursor["blink"] = false }
         if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }

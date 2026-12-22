@@ -16,6 +16,10 @@ struct TurnCard: View {
     var markReviewed: (Bool) -> Void = { _ in }
     /// Removes the turn from the panel and from where it is saved.
     var remove: () -> Void = {}
+    /// What the search found here: the turn is shown whole, the words marked.
+    var found: SearchQuery?
+    /// Folds a found turn back to a card like the others.
+    var fold: () -> Void = {}
 
     /// How many files a card lists before it folds the rest away.
     static let shownFiles = 8
@@ -25,8 +29,9 @@ struct TurnCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(turn.prompt.isEmpty ? "(no text)" : turn.prompt)
-                .lineLimit(3)
+            Text(FoundWords.mark(turn.prompt.isEmpty ? "(no text)" : turn.prompt, found))
+                .lineLimit(found == nil ? 3 : nil)
+                .id(foundPlace == .prompt ? FoundWords.id : "prompt")
                 .foregroundStyle(Color.ink(turn.prompt.isEmpty ? 0.5 : 0.92))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Clear of the review mark in the corner.
@@ -45,10 +50,18 @@ struct TurnCard: View {
             files
             failures
             if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                MarkdownView.preview(message, font: font, codeFont: .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular))
-                    .lineLimit(3)
-                    .foregroundStyle(Color.ink(0.6))
-                    .help(message)
+                let codeFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
+                if found != nil {
+                    MarkdownView(text: message, font: font, codeFont: codeFont, found: found, isTarget: foundPlace == .message)
+                } else {
+                    MarkdownView.preview(message, font: font, codeFont: codeFont)
+                        .lineLimit(3)
+                        .foregroundStyle(Color.ink(0.6))
+                        .help(message)
+                }
+            }
+            if found != nil {
+                Button("Show less", action: fold).buttonStyle(.plain).foregroundStyle(Color.ink(0.55))
             }
         }
         .padding(10)
@@ -57,7 +70,9 @@ struct TurnCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(
-                    turn.isRunning
+                    found != nil
+                        ? Color.accentColor
+                        : turn.isRunning
                         ? Agent.State.working.color.opacity(0.5)
                         : turn.needsReview ? Self.reviewColor.opacity(0.45) : Color.ink(1, opacity: 0.08)))
         .overlay(alignment: .topTrailing) {
@@ -73,6 +88,22 @@ struct TurnCard: View {
         .onTapGesture { review(nil) }
         .onHover { isHovered = $0 }
         .help("Review this turn")
+    }
+
+    private enum Place { case prompt, message, files }
+
+    /// Where in the card to scroll to.
+    private var foundPlace: Place? {
+        guard let found else { return nil }
+        let files = turn.parts.flatMap { $0.files ?? [] }.map(\.path).joined(separator: "\n")
+        let places: [Place] = [.prompt, .message, .files]
+        return found.best(of: [turn.prompt, turn.message ?? "", files]).map { places[$0] } ?? .prompt
+    }
+
+    /// The changed file the words are in.
+    private var foundFile: String? {
+        let files = turn.parts.flatMap { $0.files ?? [] }.map(\.path)
+        return found?.best(of: files).map { files[$0] }
     }
 
     private static let markSpacing: CGFloat = 3
@@ -153,11 +184,12 @@ struct TurnCard: View {
             if files.isEmpty {
                 Text("No files changed").foregroundStyle(Color.ink(0.45))
             } else {
-                let shown = showsAllFiles ? files : Array(files.prefix(Self.shownFiles))
+                let shown = showsAllFiles || found != nil ? files : Array(files.prefix(Self.shownFiles))
                 ForEach(shown) { file in
-                    TurnFileRow(file: file) { review(file.path) }
+                    TurnFileRow(file: file, found: found) { review(file.path) }
+                        .id(foundPlace == .files && file.path == foundFile ? FoundWords.id : "file:\(part.root)/\(file.path)")
                 }
-                if files.count > Self.shownFiles {
+                if files.count > Self.shownFiles, found == nil {
                     Button(showsAllFiles ? "Show fewer" : "\(files.count - Self.shownFiles) more files") {
                         showsAllFiles.toggle()
                     }
@@ -255,6 +287,7 @@ private struct RemoveMark: View {
 /// A file a turn changed: its name, its folder, and its line counts.
 private struct TurnFileRow: View {
     let file: GitSnapshot.File
+    var found: SearchQuery?
     let action: () -> Void
     @State private var isHovered = false
 
@@ -263,14 +296,14 @@ private struct TurnFileRow: View {
         // selectable, and selectable text takes the click for itself.
         Button(action: action) {
             HStack(spacing: 6) {
-                Text((file.path as NSString).lastPathComponent)
+                Text(FoundWords.mark((file.path as NSString).lastPathComponent, found))
                     .foregroundStyle(Color.ink(0.88))
                     .underline(isHovered)
                     .lineLimit(1)
                     .layoutPriority(1)
                 let folder = (file.path as NSString).deletingLastPathComponent
                 if !folder.isEmpty {
-                    Text(folder)
+                    Text(FoundWords.mark(folder, found))
                         .foregroundStyle(Color.ink(0.4))
                         .lineLimit(1)
                         .truncationMode(.head)

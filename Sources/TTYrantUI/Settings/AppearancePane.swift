@@ -333,6 +333,17 @@ struct TerminalSettingsPane: View {
                 Text("Selecting text in the terminal replaces what is on the clipboard.")
             }
 
+            Section {
+                CountField(
+                    title: "Lines to keep", unit: "lines", value: appearance.scrollbackLines,
+                    range: Appearance.scrollbackLinesRange
+                ) { value in store.edit { $0.scrollbackLines = value } }
+            } header: {
+                Text("Scrollback")
+            } footer: {
+                Text("What each terminal keeps to scroll back to and to search, in memory only: 1 to 2 MB for every 1,000 lines. Fewer lines drop the oldest at once.")
+            }
+
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultTerminal)
         }
     }

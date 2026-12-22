@@ -15,6 +15,9 @@ struct SearchResult: Identifiable {
     var dot: NSColor?
     /// The pane it leads to, to mark on arrival; nil when `open` makes one.
     var pane: String? = nil
+    /// For a row that stands for more of them: what to list in its place,
+    /// with the panel left open.
+    var rest: (@MainActor () -> [SearchResult])? = nil
     /// What Return and a click do, once the panel has closed.
     var open: @MainActor () -> Void
 }
@@ -28,9 +31,13 @@ protocol SearchSource: AnyObject {
     func results(for query: SearchQuery) -> [SearchResult]
     /// What takes longer to find. Canceled when the query changes.
     func slowResults(for query: SearchQuery) async -> [SearchResult]
+    /// Whether its slow results wait for those of the other sources, so that
+    /// none has to go below them.
+    var comesLast: Bool { get }
 }
 
 extension SearchSource {
+    var comesLast: Bool { false }
     func slowResults(for query: SearchQuery) async -> [SearchResult] { [] }
 }
 
@@ -54,7 +61,7 @@ final class SearchModel {
     @ObservationIgnored private var pending = 0
     @ObservationIgnored private var pointer = NSEvent.mouseLocation
 
-    static let limit = 100
+    static let limit = 200
 
     /// `highlighting` is the row to start on, when it is listed.
     init(prompt: String, sources: [any SearchSource], highlighting: String? = nil) {
@@ -72,15 +79,19 @@ final class SearchModel {
         pending = asked.isEmpty ? 0 : sources.count
         isSearching = pending > 0
         if isSearching {
-            tasks = sources.map { source in
-                Task { [weak self] in
-                    let found = await source.slowResults(for: asked)
-                    guard !Task.isCancelled else { return }
-                    self?.add(found)
-                }
-            }
+            let first = sources.filter { !$0.comesLast }.map { look(in: $0, for: asked, after: []) }
+            tasks = first + sources.filter(\.comesLast).map { look(in: $0, for: asked, after: first) }
         }
         onChange()
+    }
+
+    private func look(in source: any SearchSource, for asked: SearchQuery, after others: [Task<Void, Never>]) -> Task<Void, Never> {
+        Task { [weak self] in
+            let found = await source.slowResults(for: asked)
+            for other in others { await other.value }
+            guard !Task.isCancelled else { return }
+            self?.add(found)
+        }
     }
 
     /// Stops the slower sources.
@@ -130,6 +141,16 @@ final class SearchModel {
     }
 
     func openHighlighted() {
-        if let result = results.first(where: { $0.id == highlighted }) { onOpen(result) }
+        if let result = results.first(where: { $0.id == highlighted }) { open(result) }
+    }
+
+    /// Goes where a row leads, or lists the rows it stands for in its place.
+    func open(_ result: SearchResult) {
+        guard let rest = result.rest else { return onOpen(result) }
+        guard let index = results.firstIndex(where: { $0.id == result.id }) else { return }
+        let more = rest()
+        results.replaceSubrange(index...index, with: more)
+        highlighted = more.first?.id ?? results.first?.id
+        onChange()
     }
 }

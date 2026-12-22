@@ -1,5 +1,6 @@
 import AppKit
 import DatabaseDriver
+import TerminalEngine
 import TTYrantKit
 
 /// One window: a tab bar over the selected workspace's selected tab, the left
@@ -1886,6 +1887,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
+    /// Shows what the search found of an agent's session in the detail
+    /// panel. Claude scrolls its own history, which the terminal never has,
+    /// so the pane cannot be taken there.
+    func show(_ found: FoundTurn) {
+        layout.showPanel(Self.agentDetailPanel)
+        showDocks()
+        agentsModel.show(found)
+    }
+
+    /// Shows a pane with a part of its output selected. False when the pane
+    /// is not in this window.
+    func reveal(_ range: Range<Int>, of line: TerminalLine, in name: String) -> Bool {
+        guard reveal(pane: name) else { return false }
+        // A pane that was out of sight takes its size now, which can wrap
+        // its lines anew: before the line is looked for, not after.
+        window?.layoutIfNeeded()
+        // The line may be gone since it was found: the pane is shown anyway.
+        _ = terminalPane(named: name)?.engine.reveal(range, of: line)
+        return true
+    }
+
     /// Marks a pane the search led to. False when it is not in this window.
     func markFound(pane name: String, title: String, detail: String) -> Bool {
         guard let pane = panes.first(where: { $0.key.rawValue.uuidString == name })?.value else { return false }
@@ -1903,11 +1925,29 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
     }
 
+    /// The shown one first.
+    private var workspacesToSearch: [Workspace] {
+        layout.workspaces.filter { $0.id == layout.selectedWorkspace }
+            + layout.workspaces.filter { $0.id != layout.selectedWorkspace }
+    }
+
+    /// Every terminal pane of the window for the search, the active one first.
+    func searchableTerminals() -> [SearchableTerminal] {
+        let active = layout.selected?.activePane
+        let all = workspacesToSearch.flatMap { workspace in
+            workspace.tabs.flatMap { tab in tab.panes.map { (pane: $0, workspace: workspace.title) } }
+        }
+        return (all.filter { $0.pane == active } + all.filter { $0.pane != active }).compactMap { id, workspace in
+            guard let pane = panes[id] as? TerminalPane else { return nil }
+            return SearchableTerminal(
+                pane: id.rawValue.uuidString, title: pane.title, workspace: workspace, read: pane.engine.lineReader())
+        }
+    }
+
     /// Every tab of the window for the search, the shown workspace's first.
     func searchableTabs() -> [SearchableTab] {
         let attention = app?.agents.roster.attention ?? [:]
-        let shown = layout.workspaces.filter { $0.id == layout.selectedWorkspace }
-        return (shown + layout.workspaces.filter { $0.id != layout.selectedWorkspace }).flatMap { workspace in
+        return workspacesToSearch.flatMap { workspace in
             workspace.tabs.map { tab in
                 let panes = [tab.activePane] + tab.panes.filter { $0 != tab.activePane }
                 var directories: [String] = []

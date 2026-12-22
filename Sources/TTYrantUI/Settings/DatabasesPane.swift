@@ -54,11 +54,11 @@ struct DatabasesPane: View {
             }
 
             Section {
-                RowCountField(
-                    title: "Rows when the query has no LIMIT", value: store.appearance.databaseRowLimit, range: Appearance.databaseRowLimitRange
+                CountField(
+                    title: "Rows when the query has no LIMIT", unit: "rows", value: store.appearance.databaseRowLimit, range: Appearance.databaseRowLimitRange
                 ) { value in store.edit { $0.databaseRowLimit = value } }
-                RowCountField(
-                    title: "Most rows, whatever the LIMIT", value: store.appearance.databaseMaxRows, range: Appearance.databaseMaxRowsRange
+                CountField(
+                    title: "Most rows, whatever the LIMIT", unit: "rows", value: store.appearance.databaseMaxRows, range: Appearance.databaseMaxRowsRange
                 ) { value in store.edit { $0.databaseMaxRows = value } }
             } header: {
                 Text("Results")
@@ -83,67 +83,5 @@ struct DatabasesPane: View {
         } footer: {
             Text("Turning a connection on lists its server's databases. System schemas are the server's own, such as pg_catalog.")
         }
-    }
-}
-
-/// A row count typed in, taken on Return, on leaving the field or on
-/// closing the window, and held to `range`: a number past either end
-/// becomes that end. Escape puts back what is set.
-private struct RowCountField: View {
-    let title: String
-    let value: Int
-    let range: ClosedRange<Int>
-    let onChange: (Int) -> Void
-
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        LabeledContent(title) {
-            HStack(spacing: 6) {
-                TextField(title, text: $draft)
-                    .labelsHidden()
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focused)
-                    .onSubmit {
-                        commit()
-                        focused = false
-                    }
-                    .onExitCommand {
-                        draft = value.formatted()
-                        focused = false
-                    }
-                    .onChange(of: focused) { if !focused { commit() } }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .frame(width: 100)
-                    // A box only while editing, so it reads as a field being typed in.
-                    .background {
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(focused ? Color(nsColor: .textBackgroundColor) : .clear)
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 2)
-                    }
-                Text("rows").foregroundStyle(.secondary)
-            }
-            .help("\(range.lowerBound.formatted()) to \(range.upperBound.formatted()) rows")
-        }
-        .onAppear { draft = value.formatted() }
-        // Leaving the page or closing the window takes what was typed.
-        .onDisappear(perform: commit)
-        .onChange(of: value) { draft = value.formatted() }
-    }
-
-    private func commit() {
-        let digits = draft.filter(\.isNumber)
-        // Blank or not a number: put back what is set.
-        guard !digits.isEmpty else { return draft = value.formatted() }
-        let typed = Int(digits) ?? range.upperBound
-        let held = min(max(typed, range.lowerBound), range.upperBound)
-        draft = held.formatted()
-        if held != value { onChange(held) }
     }
 }
