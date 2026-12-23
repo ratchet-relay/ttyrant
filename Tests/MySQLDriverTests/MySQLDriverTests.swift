@@ -10,13 +10,33 @@ import Testing
 /// user who has a password, so MySQL's default sign-in
 /// (`caching_sha2_password`) is the one tested. Started for the first test
 /// that needs it and stopped when the tests exit. Nil where no MySQL is
-/// installed; the tests are then skipped. `TTYRANT_TEST_MYSQL_BIN` names the
+/// installed; the tests are then skipped. One that is installed and does not
+/// start fails the run (see `aMySQLServerStarts`). `TTYRANT_TEST_MYSQL_BIN` names the
 /// directory holding `mysqld` and `mysql` when it is not one of the usual ones.
 private final class TestServer: Sendable {
-    static let shared = TestServer()
+    /// The directory its programs are in; nil where it is not installed.
+    static let bin: String? = {
+        let named = ProcessInfo.processInfo.environment["TTYRANT_TEST_MYSQL_BIN"]
+        let usual = ["8.4", "9"].flatMap { ["/opt/homebrew/opt/mysql@\($0)/bin", "/usr/local/opt/mysql@\($0)/bin"] }
+        let candidates = [named].compactMap { $0 } + usual + ["/opt/homebrew/opt/mysql/bin", "/usr/local/opt/mysql/bin"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0 + "/mysqld") }
+    }()
+    static let started = Result { try bin.map(TestServer.init) }
+    static var shared: TestServer? { (try? started.get()) ?? nil }
+
+    /// Why a server that is installed did not start.
+    struct StartFailure: Error, CustomStringConvertible {
+        var description: String
+
+        /// With the end of a log, where there is one.
+        init(_ what: String, log: String? = nil) {
+            let lines = log.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?.split(separator: "\n").suffix(6) ?? []
+            description = ([what] + lines.map(String.init)).joined(separator: "\n")
+        }
+    }
 
     let directory: String
-    let port = "53307"
+    let port: String
     let password = "s3cret pass"
     let database = "ttyrant_test"
     var socket: String { directory + "/sock" }
@@ -27,51 +47,60 @@ private final class TestServer: Sendable {
         ])
     }
 
-    private init?() {
-        let named = ProcessInfo.processInfo.environment["TTYRANT_TEST_MYSQL_BIN"]
-        let usual = ["8.4", "9"].flatMap { ["/opt/homebrew/opt/mysql@\($0)/bin", "/usr/local/opt/mysql@\($0)/bin"] }
-        let candidates = [named].compactMap { $0 } + usual + ["/opt/homebrew/opt/mysql/bin", "/usr/local/opt/mysql/bin"]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0 + "/mysqld") })
-        else { return nil }
-
+    private init(bin: String) throws {
         // Short: a socket's path may not be much over a hundred characters.
-        directory = NSTemporaryDirectory() + "ttyrant-my-\(getpid())"
+        let directory = NSTemporaryDirectory() + "ttyrant-my-\(getpid())"
+        self.directory = directory
+        var isStarted = false
+        defer { if !isStarted { try? FileManager.default.removeItem(atPath: directory) } }
         try? FileManager.default.removeItem(atPath: directory)
         guard (try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)) != nil,
             Self.run(
                 bin + "/mysqld",
                 ["--no-defaults", "--initialize-insecure", "--datadir=\(directory)/data", "--log-error=\(directory)/init.log"])
-        else { return nil }
-
-        let server = Process()
-        server.executableURL = URL(fileURLWithPath: bin + "/mysqld")
-        server.arguments = [
-            "--no-defaults", "--datadir=\(directory)/data", "--socket=\(directory)/sock", "--port=\(port)",
-            "--bind-address=127.0.0.1", "--mysqlx=OFF", "--log-error=\(directory)/log", "--pid-file=\(directory)/pid",
-            "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin",
-        ]
-        server.standardOutput = FileHandle.nullDevice
-        server.standardError = FileHandle.nullDevice
-        guard (try? server.run()) != nil else { return nil }
-        serverProcess = server
-        cleanupDirectory = directory
-        atexit {
-            serverProcess?.terminate()
-            serverProcess?.waitUntilExit()
-            if let directory = cleanupDirectory { try? FileManager.default.removeItem(atPath: directory) }
-        }
+        else { throw StartFailure("\(bin)/mysqld could not make its data directory.", log: directory + "/init.log") }
 
         let setup = """
             CREATE USER 'tester'@'%' IDENTIFIED BY '\(password)';
             GRANT ALL ON *.* TO 'tester'@'%';
             CREATE DATABASE \(database);
             """
-        var ready = false
-        for _ in 0..<120 where !ready {
-            ready = Self.run(bin + "/mysql", ["--no-defaults", "--socket=\(directory)/sock", "-uroot", "-e", setup])
-            if !ready { usleep(250_000) }
+        // Another process can take the port before the server does.
+        var port = ""
+        for _ in 0..<3 where !isStarted {
+            port = String(try SSHTunnel.freePort())
+            let server = Process()
+            server.executableURL = URL(fileURLWithPath: bin + "/mysqld")
+            server.arguments = [
+                "--no-defaults", "--datadir=\(directory)/data", "--socket=\(directory)/sock", "--port=\(port)",
+                "--bind-address=127.0.0.1", "--mysqlx=OFF", "--log-error=\(directory)/log", "--pid-file=\(directory)/pid",
+                "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin",
+            ]
+            server.standardOutput = FileHandle.nullDevice
+            server.standardError = FileHandle.nullDevice
+            try server.run()
+            for _ in 0..<120 where !isStarted && server.isRunning {
+                isStarted = Self.run(bin + "/mysql", ["--no-defaults", "--socket=\(directory)/sock", "-uroot", "-e", setup])
+                if !isStarted { usleep(250_000) }
+            }
+            if isStarted {
+                serverProcess = server
+            } else if server.isRunning {
+                // Up, and yet of no use: another port would not help.
+                server.terminate()
+                server.waitUntilExit()
+                break
+            }
         }
-        guard ready else { return nil }
+        self.port = port
+        guard isStarted else { throw StartFailure("\(bin)/mysqld did not start.", log: directory + "/log") }
+
+        cleanupDirectory = directory
+        atexit {
+            serverProcess?.terminate()
+            serverProcess?.waitUntilExit()
+            if let directory = cleanupDirectory { try? FileManager.default.removeItem(atPath: directory) }
+        }
     }
 
     @discardableResult
@@ -115,14 +144,17 @@ private func exported(
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
 }
 
-/// CI sets `TTYRANT_TEST_MYSQL_REQUIRED`, so a server that fails to start
-/// there fails the run instead of quietly skipping every test below.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["TTYRANT_TEST_MYSQL_REQUIRED"] != nil))
-func aMySQLServerStartsWhereOneIsRequired() {
-    #expect(TestServer.shared != nil, "TTYRANT_TEST_MYSQL_REQUIRED is set, but no MySQL server started")
+/// A server that is installed and does not start fails the run, instead of
+/// quietly skipping every test below. CI sets `TTYRANT_TEST_MYSQL_REQUIRED`,
+/// so there one that is not installed does too.
+@Test(.enabled(
+    if: TestServer.bin != nil || ProcessInfo.processInfo.environment["TTYRANT_TEST_MYSQL_REQUIRED"] != nil,
+    "needs a MySQL installation"))
+func aMySQLServerStarts() throws {
+    #expect(try TestServer.started.get() != nil, "TTYRANT_TEST_MYSQL_REQUIRED is set, but MySQL is not installed")
 }
 
-@Suite(.enabled(if: TestServer.shared != nil, "needs a MySQL installation to start a server from"))
+@Suite(.enabled(if: TestServer.shared != nil, "no MySQL server: it is not installed, or aMySQLServerStarts says why"))
 struct MySQLDriverTests {
     private let driver = MySQLDriver()
 
@@ -148,8 +180,9 @@ struct MySQLDriverTests {
     }
 
     @Test func connectsWithAPasswordAndSaysWhereItIs() async throws {
+        let port = try #require(TestServer.shared).port
         let connection = try await connect()
-        #expect(connection.summary.hasPrefix("tester@127.0.0.1:53307/ttyrant_test, MySQL 8."))
+        #expect(connection.summary.hasPrefix("tester@127.0.0.1:\(port)/ttyrant_test, MySQL 8."))
         #expect(connection.database == "ttyrant_test")
         #expect(try await value("select current_user()", on: connection) == "tester@%")
         await connection.close()
@@ -390,9 +423,10 @@ struct MySQLDriverTests {
 
     /// The library alone would take the socket and ignore the port.
     @Test func aPortWithNoHostOrLocalhostIsTCP() async throws {
+        let port = try #require(TestServer.shared).port
         for host in [nil, "localhost"] {
             let connection = try await connect { $0["host"] = host }
-            #expect(connection.summary.hasPrefix("tester@localhost:53307/ttyrant_test, MySQL "))
+            #expect(connection.summary.hasPrefix("tester@localhost:\(port)/ttyrant_test, MySQL "))
             #expect(try await value("select 5", on: connection) == "5")
             await connection.close()
         }

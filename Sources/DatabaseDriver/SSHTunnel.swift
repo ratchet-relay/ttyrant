@@ -483,7 +483,7 @@ final class SSHTunnel: Sendable {
     }
 
     /// A port nothing on 127.0.0.1 listens on now.
-    private static func freePort() throws -> UInt16 {
+    static func freePort() throws -> UInt16 {
         let probe = socket(AF_INET, SOCK_STREAM, 0)
         guard probe >= 0 else { throw failure("open a socket") }
         defer { Darwin.close(probe) }

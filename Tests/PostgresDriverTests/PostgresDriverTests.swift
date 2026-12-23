@@ -8,29 +8,46 @@ import Testing
 /// temporary folder, reached over a socket there, and over TLS on
 /// 127.0.0.1 with a certificate made for the run. Started for the first test that needs it and stopped when
 /// the tests exit. Nil where no PostgreSQL is installed; the tests are then
-/// skipped. `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
+/// skipped. One that is installed and does not start fails the run (see
+/// `aPostgresServerStarts`). `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
 /// `initdb` and `pg_ctl` when it is not one of the usual ones.
 private final class TestServer: Sendable {
-    static let shared = TestServer()
-
-    let directory: String
-    let port = "54329"
-
-    var settings: ConnectionSettings {
-        ConnectionSettings(["host": directory, "port": port, "user": "tester", "dbname": "postgres"])
-    }
-
-    private init?() {
+    /// The directory its programs are in; nil where it is not installed.
+    static let bin: String? = {
         let named = ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_BIN"]
         let usual = ["18", "17", "16"].flatMap {
             ["/opt/homebrew/opt/postgresql@\($0)/bin", "/usr/local/opt/postgresql@\($0)/bin"]
         }
         let candidates = [named].compactMap { $0 } + usual + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0 + "/initdb") })
-        else { return nil }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0 + "/initdb") }
+    }()
+    static let started = Result { try bin.map(TestServer.init) }
+    static var shared: TestServer? { (try? started.get()) ?? nil }
 
+    /// Why a server that is installed did not start.
+    struct StartFailure: Error, CustomStringConvertible {
+        var description: String
+
+        /// With the end of a log, where there is one.
+        init(_ what: String, log: String? = nil) {
+            let lines = log.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?.split(separator: "\n").suffix(6) ?? []
+            description = ([what] + lines.map(String.init)).joined(separator: "\n")
+        }
+    }
+
+    let directory: String
+    let port: String
+
+    var settings: ConnectionSettings {
+        ConnectionSettings(["host": directory, "port": port, "user": "tester", "dbname": "postgres"])
+    }
+
+    private init(bin: String) throws {
         // Short: a socket's path may not be much over a hundred characters.
-        directory = NSTemporaryDirectory() + "ttyrant-pg-\(getpid())"
+        let directory = NSTemporaryDirectory() + "ttyrant-pg-\(getpid())"
+        self.directory = directory
+        var isStarted = false
+        defer { if !isStarted { try? FileManager.default.removeItem(atPath: directory) } }
         try? FileManager.default.removeItem(atPath: directory)
         guard (try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)) != nil,
             Self.run(bin + "/initdb", ["-D", directory + "/data", "-U", "tester", "--auth=trust", "-E", "UTF8", "--no-sync"]),
@@ -42,14 +59,22 @@ private final class TestServer: Sendable {
                     "-keyout", directory + "/data/server.key", "-out", directory + "/data/server.crt",
                 ]),
             (try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil,
-            Self.run(
+                [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil
+        else { throw StartFailure("Its data directory could not be made with \(bin)/initdb.") }
+
+        // Another process can take the port before the server does.
+        var port = ""
+        for _ in 0..<3 where !isStarted {
+            port = String(try SSHTunnel.freePort())
+            isStarted = Self.run(
                 bin + "/pg_ctl",
                 [
                     "-D", directory + "/data", "-l", directory + "/log", "-w",
                     "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)", "start",
                 ])
-        else { return nil }
+        }
+        self.port = port
+        guard isStarted else { throw StartFailure("\(bin)/pg_ctl did not start it.", log: directory + "/log") }
 
         stopCommand = [bin + "/pg_ctl", "-D", directory + "/data", "-m", "immediate", "stop"]
         cleanupDirectory = directory
@@ -100,14 +125,17 @@ private func exported(
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
 }
 
-/// CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`, so a server that fails to start
-/// there fails the run instead of quietly skipping every test below.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_REQUIRED"] != nil))
-func aServerStartsWhereOneIsRequired() {
-    #expect(TestServer.shared != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but no PostgreSQL server started")
+/// A server that is installed and does not start fails the run, instead of
+/// quietly skipping every test below. CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`,
+/// so there one that is not installed does too.
+@Test(.enabled(
+    if: TestServer.bin != nil || ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_REQUIRED"] != nil,
+    "needs a PostgreSQL installation"))
+func aPostgresServerStarts() throws {
+    #expect(try TestServer.started.get() != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but PostgreSQL is not installed")
 }
 
-@Suite(.enabled(if: TestServer.shared != nil, "needs a PostgreSQL installation to start a server from"))
+@Suite(.enabled(if: TestServer.shared != nil, "no PostgreSQL server: it is not installed, or aPostgresServerStarts says why"))
 struct PostgresDriverTests {
     private let driver = PostgresDriver()
 
@@ -116,8 +144,9 @@ struct PostgresDriverTests {
     }
 
     @Test func connectsAndSaysWhereItIs() async throws {
+        let port = try #require(TestServer.shared).port
         let connection = try await connect()
-        #expect(connection.summary.hasPrefix("tester@local:54329/postgres, PostgreSQL "))
+        #expect(connection.summary.hasPrefix("tester@local:\(port)/postgres, PostgreSQL "))
         await connection.close()
     }
 
