@@ -85,6 +85,9 @@ public struct PullRequest: Equatable, Sendable {
         return found
     }
 
+    /// Its number, from its URL.
+    public static func number(of url: String) -> Int? { url.split(separator: "/").last.flatMap { Int($0) } }
+
     /// Puts pull requests' new URLs, by their old ones, in place of the old
     /// in a session's list and in what is kept by URL. One listed under both
     /// is listed once, where the first of the two was.
@@ -150,5 +153,15 @@ public struct BranchProgress: Equatable, Sendable {
             progress.deleted += Int(fields[1]) ?? 0
         }
         return progress
+    }
+}
+
+extension Agent.Turn {
+    /// Puts pull requests' new URLs, by their old ones, in place of the old.
+    mutating func follow(movedPullRequests moves: [String: String]) {
+        guard let opened = openedPullRequests else { return }
+        var now: [String] = []
+        for url in opened.map({ moves[$0] ?? $0 }) where !now.contains(url) { now.append(url) }
+        openedPullRequests = now
     }
 }

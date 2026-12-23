@@ -209,6 +209,9 @@ struct DiffLineRow: View {
     let colors: CodeColors
     let numberWidth: CGFloat
     let wraps: Bool
+    /// What Find looks for, and whether it is at this line.
+    var found: SearchQuery?
+    var isCurrent = false
 
     private var sign: String {
         switch line.kind {
@@ -282,7 +285,7 @@ struct DiffLineRow: View {
                     .frame(width: 16)
                 // By default a long line wraps: the dock is narrow, and
                 // scrolling sideways to read one line hides the rest.
-                Text(code)
+                Text(FoundWords.mark(code, found, current: isCurrent))
                     .foregroundStyle(Color.ink(line.kind == .context ? 0.7 : 0.9))
                     .lineLimit(wraps ? nil : 1)
                     .fixedSize(horizontal: !wraps, vertical: true)

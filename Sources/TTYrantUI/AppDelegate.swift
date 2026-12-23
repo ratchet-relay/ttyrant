@@ -79,7 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
         }
         agents.onChange = { [weak self] in
-            for controller in self?.controllers ?? [] { controller.showAgentStatus() }
+            for controller in self?.controllers ?? [] {
+                controller.showAgentStatus()
+                controller.showAwaitedTurn()
+            }
         }
         agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
         agents.start(socket: ShellIntegration.standard.agentSocket)
@@ -327,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 tabSource(first: activeController),
-                PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
+                PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0, at: $1) },
                 // Last: a server can hold many things of one name.
                 DatabaseSearchSource(store: connections, showsSystemSchemas: appearance.connectionsShowSystemSchemas) {
                     [weak self] path, parents in
@@ -373,28 +376,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Resumes a past session in a new tab, in the folder it was started in:
     /// Claude finds a session only from there. One that a pane has taken up
-    /// since the search began is shown instead.
-    private func resume(_ session: AgentStore.PastSession) {
+    /// since the search began is shown instead. Either way the detail panel
+    /// goes to the turn the words were found in, if they were in one.
+    private func resume(_ session: AgentStore.PastSession, at turn: PastTurn?) {
         if let agent = agents.roster.agents.first(where: { $0.sessionID == session.id }) {
-            return reveal(pane: agent.paneID)
-        }
-        let transcript = session.transcript
-        Task {
-            let found = await Task.detached { TranscriptStart.directory(transcript: transcript) }.value
-            var isFolder: ObjCBool = false
-            guard let found, FileManager.default.fileExists(atPath: found, isDirectory: &isFolder), isFolder.boolValue else {
-                let place = found.map { "It was started in \(TerminalWindowController.fromHome($0)), which is gone." }
-                Confirm.tell(
-                    "“\(session.record.title)” can't be resumed.",
-                    detail: place ?? "The folder it was started in is not known.")
+            for controller in controllers where controller.reveal(pane: agent.paneID) {
+                if let turn { controller.show(turn, in: agent.paneID) }
                 return
             }
-            let controller = activeController ?? makeWindow(topLeft: nil)
-            controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
-            if let pane = controller.activePaneName {
-                _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
-            }
+            return
         }
+        Task { await start(session, at: turn) }
+    }
+
+    /// Resumes the session of a turn under review. False when it can't be,
+    /// which the user is told.
+    func resume(session id: String) async -> Bool {
+        guard let session = await agents.pastSession(id: id) else {
+            Confirm.tell("This session can't be resumed.", detail: "Claude no longer has its transcript.")
+            return false
+        }
+        return await start(session, at: nil)
+    }
+
+    @discardableResult
+    private func start(_ session: AgentStore.PastSession, at turn: PastTurn?) async -> Bool {
+        let transcript = session.transcript
+        let found = await Task.detached { TranscriptStart.directory(transcript: transcript) }.value
+        var isFolder: ObjCBool = false
+        guard let found, FileManager.default.fileExists(atPath: found, isDirectory: &isFolder), isFolder.boolValue else {
+            let place = found.map { "It was started in \(TerminalWindowController.fromHome($0)), which is gone." }
+            Confirm.tell(
+                "“\(session.record.title)” can't be resumed.",
+                detail: place ?? "The folder it was started in is not known.")
+            return false
+        }
+        let controller = activeController ?? makeWindow(topLeft: nil)
+        controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+        if let pane = controller.activePaneName {
+            _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
+            if let turn { controller.show(turn, in: pane) }
+        }
+        return true
     }
 
     /// Brings the tab a table is designed in to the front, in whatever
@@ -660,14 +683,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.engine.performFind(action)
             return
         }
-        // A subagent's tab finds for itself. Its field, once it has the
-        // keyboard, would take the action and do nothing with it.
+        // A review and a subagent's tab find for themselves. Their fields, once
+        // one has the keyboard, would take the action and do nothing with it.
         if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }),
-            let pane = controller.activePane as? SubagentPane,
             controller.paneWithKeyboard != nil || controller.window?.firstResponder === controller.window
         {
-            pane.model.find(action)
-            return
+            if let pane = controller.activePane as? SubagentPane {
+                pane.model.find(action)
+                return
+            }
+            if let review = controller.activePane as? ReviewPane, review.performFind(action) { return }
         }
         let item = NSMenuItem()
         item.tag = action.rawValue

@@ -833,6 +833,8 @@ final class AgentStore {
         var name: String
         var ended: Date?
         var record: SessionRecord
+        /// When each of its turns began, by the turn's number.
+        var turnStarts: [Int: Date]
     }
 
     /// The names read from the transcripts of sessions saved without one;
@@ -861,6 +863,18 @@ final class AgentStore {
         return sessions
     }
 
+    /// A saved session by its id; nil when Claude can't resume it.
+    func pastSession(id: String) async -> PastSession? {
+        guard let archive else { return nil }
+        let name = transcriptNames[id]
+        return await withCheckedContinuation { done in
+            Self.archiveQueue.async {
+                let saved = TurnArchive.load(sessionID: id, from: archive)
+                done.resume(returning: saved.flatMap { Self.pastSession($0, name: name) })
+            }
+        }
+    }
+
     /// A saved session as the search lists it; nil when Claude can't resume it.
     private nonisolated static func pastSession(_ saved: TurnArchive, name: String?) -> PastSession? {
         guard UUID(uuidString: saved.sessionID) != nil, let transcript = saved.transcriptPath,
@@ -874,7 +888,8 @@ final class AgentStore {
         let written = last == nil ? try? FileManager.default.attributesOfItem(atPath: transcript)[.modificationDate] as? Date : nil
         return PastSession(
             id: saved.sessionID, transcript: transcript, name: name, ended: last?.ended ?? last?.started ?? written,
-            record: SessionRecord(saved))
+            record: SessionRecord(saved),
+            turnStarts: Dictionary(saved.turns.map { ($0.id, $0.started) }) { _, last in last })
     }
 
     /// Deletes saved turns whose transcript Claude has deleted and old
