@@ -56,6 +56,9 @@ final class RoutineModel {
     var background = NSColor.black
     var sqlColors = SQLColors(Appearance())
 
+    /// How much of the height the text has; what changed has the rest.
+    @ObservationIgnored var textShare: CGFloat = 0.62
+
     @ObservationIgnored private weak var store: ConnectionStore?
     /// The title may have changed.
     @ObservationIgnored var onChange: () -> Void = {}
@@ -77,6 +80,9 @@ final class RoutineModel {
     /// `function` or `procedure`.
     var kind: String { place.routine.kind.rawValue }
     var isEdited: Bool { phase == .ready && (isHalfApplied || text != original.sql) }
+
+    /// The text against what the database has.
+    var changes: GitDiff { GitDiff(from: original.sql, to: text) }
 
     func isOn(_ connection: String, database: String?) -> Bool {
         place.connection == connection
@@ -335,10 +341,9 @@ struct RoutineView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
-                SQLEditor(
-                    text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
-                    colors: model.sqlColors, font: model.codeFont, textColor: model.textColor,
-                    background: model.background, view: editor)
+                HalvesView(
+                    share: Binding(get: { model.textShare }, set: { model.textShare = $0 }),
+                    top: RoutineText(model: model, editor: editor), bottom: RoutineChanges(model: model))
             }
         }
         .font(Font(model.font as CTFont))
@@ -374,5 +379,113 @@ struct RoutineView: View {
                 notice.text, notice.isWarning ? .warning : .checkmarkCircle, notice.isWarning ? .orange : .green,
                 font: model.font)
         }
+    }
+}
+
+private struct RoutineText: View {
+    @Bindable var model: RoutineModel
+    let editor: QueryTextView
+
+    var body: some View {
+        SQLEditor(
+            text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
+            colors: model.sqlColors, font: model.codeFont, textColor: model.textColor, background: model.background,
+            view: editor)
+    }
+}
+
+/// What saving would change, as it is typed.
+struct RoutineChanges: View {
+    let model: RoutineModel
+
+    var body: some View {
+        let diff = model.changes
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Changes").fontWeight(.semibold)
+                if diff.added > 0 { Text("+\(diff.added)").foregroundStyle(DiffColors.added) }
+                if diff.deleted > 0 { Text("−\(diff.deleted)").foregroundStyle(DiffColors.deleted) }
+                Spacer()
+            }
+            .monospacedDigit()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            if diff.lines.isEmpty {
+                Text("Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                rows(diff)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .font(Font(model.font as CTFont))
+        .foregroundStyle(Color(nsColor: model.textColor))
+        .background(Color(nsColor: model.background))
+    }
+
+    private func rows(_ diff: GitDiff) -> some View {
+        let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
+        let digit = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
+        let old = Self.tokens(model.original.sql, model.driver?.dialect)
+        let new = Self.tokens(model.text, model.driver?.dialect)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(diff.lines) { line in
+                    DiffLineRow(
+                        line: line, tokens: line.new.map { new[$0] ?? [] } ?? line.old.map { old[$0] ?? [] },
+                        colors: colors, numberWidth: CGFloat(max(2, String(largest).count)) * digit + 4, wraps: true)
+                }
+            }
+            .font(Font(model.codeFont as CTFont))
+            .padding(.bottom, 10)
+        }
+    }
+
+    /// The editor's own, so that a line looks the same in both halves.
+    private var colors: CodeColors {
+        var colors = CodeColors(Appearance())
+        colors.keyword = Color(nsColor: model.sqlColors.keyword)
+        colors.typeName = Color(nsColor: model.sqlColors.typeName)
+        colors.string = Color(nsColor: model.sqlColors.string)
+        colors.number = Color(nsColor: model.sqlColors.number)
+        colors.comment = Color(nsColor: model.sqlColors.comment)
+        return colors
+    }
+
+    /// By line, counted from 1. The whole text is read at once: a line alone
+    /// does not say whether it is in a string or a comment.
+    static func tokens(_ sql: String, _ dialect: SQLDialect?) -> [Int: [CodeToken]] {
+        guard let dialect else { return [:] }
+        let text = sql as NSString
+        var found: [Int: [CodeToken]] = [:]
+        var (line, start, end) = (1, 0, 0)
+        func measure() { text.getLineStart(nil, end: &end, contentsEnd: nil, for: NSRange(location: start, length: 0)) }
+        measure()
+        for token in SQLTokenizer.tokens(in: sql, dialect: dialect, opensBodies: true) {
+            let kind: CodeToken.Kind
+            switch token.kind {
+            case .keyword: kind = .keyword
+            case .typeName: kind = .typeName
+            case .string: kind = .string
+            case .number: kind = .number
+            case .comment: kind = .comment
+            case .quotedIdentifier, .parameter: continue
+            }
+            while token.range.location >= end, end < text.length {
+                (line, start) = (line + 1, end)
+                measure()
+            }
+            // One may go on over several lines.
+            while true {
+                let part = NSIntersectionRange(token.range, NSRange(location: start, length: end - start))
+                if part.length > 0 {
+                    found[line, default: []].append(
+                        CodeToken(kind: kind, range: NSRange(location: part.location - start, length: part.length)))
+                }
+                guard NSMaxRange(token.range) > end, end < text.length else { break }
+                (line, start) = (line + 1, end)
+                measure()
+            }
+        }
+        return found
     }
 }

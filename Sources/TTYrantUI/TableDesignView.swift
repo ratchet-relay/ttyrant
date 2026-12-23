@@ -22,7 +22,10 @@ struct TableDesignView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
-                DesignSplit(model: model)
+                HalvesView(
+                    share: Binding(get: { model.gridShare }, set: { model.gridShare = $0 }),
+                    top: DesignHalf(model: model) { DesignFields(model: model) },
+                    bottom: DesignHalf(model: model) { DesignPreview(model: model) })
             }
         }
         .font(Font(model.font as CTFont))
@@ -175,27 +178,30 @@ struct NoticeLine: View {
     }
 }
 
-/// The grid over the SQL. Not SwiftUI's `VSplitView`, which moves the divider
-/// when what is in a half changes.
-private struct DesignSplit: NSViewRepresentable {
-    let model: TableDesignModel
+/// One view over another, such as a grid over its SQL. Not SwiftUI's
+/// `VSplitView`, which moves the divider when what is in a half changes. The
+/// halves are made once, and follow their own models from then on.
+struct HalvesView<Top: View, Bottom: View>: NSViewRepresentable {
+    /// How much of the height the top half has.
+    let share: Binding<CGFloat>
+    let top: Top
+    let bottom: Bottom
 
-    func makeNSView(context: Context) -> DesignSplitView { DesignSplitView(model) }
-    func updateNSView(_ split: DesignSplitView, context: Context) {}
+    func makeNSView(context: Context) -> HalvesSplitView { HalvesSplitView(share, AnyView(top), AnyView(bottom)) }
+    func updateNSView(_ split: HalvesSplitView, context: Context) {}
 }
 
-private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
-    private let model: TableDesignModel
+final class HalvesSplitView: NSSplitView, NSSplitViewDelegate {
+    private let share: Binding<CGFloat>
     private var placedHeight: CGFloat = 0
 
-    init(_ model: TableDesignModel) {
-        self.model = model
+    init(_ share: Binding<CGFloat>, _ top: AnyView, _ bottom: AnyView) {
+        self.share = share
         super.init(frame: .zero)
         isVertical = false
         dividerStyle = .thin
         delegate = self
-        for half in [AnyView(DesignHalf(model: model) { DesignFields(model: model) }),
-                     AnyView(DesignHalf(model: model) { DesignPreview(model: model) })] {
+        for half in [top, bottom] {
             let view = NSHostingView(rootView: half)
             // The divider says how large a half is, not what is in it.
             view.sizingOptions = []
@@ -209,10 +215,10 @@ private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
     override func layout() {
         if bounds.height > 0, bounds.height != placedHeight {
             placedHeight = bounds.height
-            let share = model.gridShare
-            setPosition(bounds.height * share, ofDividerAt: 0)
+            let chosen = share.wrappedValue
+            setPosition(bounds.height * chosen, ofDividerAt: 0)
             // Kept as the user chose it, whatever a small window made of it.
-            model.gridShare = share
+            share.wrappedValue = chosen
         }
         super.layout()
     }
@@ -221,7 +227,7 @@ private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
         // Only a divider that moved, not the whole view.
         guard notification.userInfo?["NSSplitViewDividerIndex"] != nil, bounds.height == placedHeight, placedHeight > 0
         else { return }
-        model.gridShare = arrangedSubviews[0].frame.height / bounds.height
+        share.wrappedValue = arrangedSubviews[0].frame.height / bounds.height
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {

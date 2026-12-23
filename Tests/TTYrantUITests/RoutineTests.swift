@@ -134,6 +134,16 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.notice == nil)
     }
 
+    /// A comment or a string that began lines before still colors a line.
+    @Test func theChangesAreColoredByLine() {
+        let tokens = RoutineChanges.tokens("select 1\n/* a\nb */ select", SQLDialect(keywords: ["select"]))
+        #expect(tokens[1] == [
+            .init(kind: .keyword, range: NSRange(location: 0, length: 6)), .init(kind: .number, range: NSRange(location: 7, length: 1)),
+        ])
+        #expect(tokens[2]?.map(\.kind) == [.comment] && tokens[3]?.map(\.kind) == [.comment, .keyword])
+        #expect(tokens[3]?.last?.range == NSRange(location: 5, length: 6))
+    }
+
     @Test func anotherNameOrKindIsRefused() async {
         let model = await loaded(ServerDriver())
         model.onReview = { _ in Issue.record("shown") }
@@ -256,5 +266,6 @@ private struct ServerDriver: DatabaseDriver {
         #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
         editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
         #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
+        #expect(pane.model.changes.added == 1 && pane.model.changes.deleted == 1)
     }
 }
