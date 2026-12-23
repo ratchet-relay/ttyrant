@@ -60,6 +60,63 @@ extension PostgresConnection {
         }
     }
 
+    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
+        try await reading {
+            try self.withFullNames(find: { try self.relation(table) }) { relation in
+                // Parents before their partitions, whatever the oids.
+                let tables = try self.rows(
+                    """
+                    with recursive tree(oid, depth) as (
+                      select \(relation)::oid, 0
+                      union all
+                      select i.inhrelid, t.depth + 1 from tree t join pg_inherits i on i.inhparent = t.oid
+                      join pg_class c on c.oid = i.inhrelid where c.relispartition
+                    ) select oid from tree order by depth, oid
+                    """
+                ).compactMap { $0[0] }.map(self.parts)
+                if let foreign = tables.first(where: { $0.kind == "f" }) {
+                    throw DatabaseError(
+                        kind: .query,
+                        message: "\(foreign.name) is a foreign table: its rows are on another server, and would be added there again.")
+                }
+                var before: [String] = []
+                var after: [String] = []
+                for (index, table) in tables.enumerated() {
+                    var statements = self.tableStatements(table, aroundRows: true)
+                    // A partition has to be there for the rows; the table
+                    // itself goes into a parent of its own at the very end.
+                    if index > 0 {
+                        statements.table += statements.attaching
+                        statements.attaching = []
+                    }
+                    before += statements.table
+                    // Partitions first: what the parent then makes finds theirs, and takes it.
+                    after = statements.rest + statements.attaching + after
+                }
+                return TableScriptAroundRows(before: Self.script(before), after: Self.script(after))
+            }
+        }
+    }
+
+    func counters(of table: CatalogObject) async throws -> String {
+        try await reading {
+            try self.withFullNames(find: { try self.relation(table) }) { relation in
+                var parts = Parts(oid: relation, kind: "r", name: "", persistence: "p", isPopulated: true)
+                try self.readSequences(&parts)
+                let name = try self.rows("select \(relation)::regclass::text").first?[0] ?? ""
+                return Self.script(
+                    try parts.sequences.compactMap { sequence in
+                        guard let row = try self.rows("select last_value, is_called from \(sequence.name)").first,
+                            row[1] == "t", let value = row[0]
+                        else { return nil }
+                        // The copy's sequence may have another name; an identity column's is the server's to give.
+                        let found = "pg_catalog.pg_get_serial_sequence(\(Self.commentLiteral(name)), \(Self.commentLiteral(sequence.plainColumn)))"
+                        return "SELECT pg_catalog.setval(\(found), \(value), true)"
+                    })
+            }
+        }
+    }
+
     /// The functions and procedures of each schema, by its name. Aggregates
     /// are left out: the server has no definition to give for one. So are
     /// the server's own, over three thousand of them.
@@ -185,7 +242,7 @@ extension PostgresConnection {
 
     static func literal(_ text: String) -> String {
         // The E form reads the same whatever standard_conforming_strings says.
-        "E'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+        "E'" + text.escaping(["\\": "\\\\", "'": "''"]) + "'"
     }
 
     private static func names(_ json: String?) -> [String] {
@@ -205,6 +262,7 @@ extension PostgresConnection {
         struct Constraint {
             var name: String
             var definition: String
+            var isForeignKey: Bool
             var isLocal: Bool
             var isValid: Bool
             var comment: String?
@@ -231,6 +289,8 @@ extension PostgresConnection {
         struct Sequence {
             var name: String
             var column: String
+            /// The column's name without quotes.
+            var plainColumn: String
             var isIdentity: Bool
             var type: String
             var options: String
@@ -405,7 +465,8 @@ extension PostgresConnection {
             }
             parts.constraints.append(
                 .init(
-                    name: row[2] ?? "", definition: definition, isLocal: row[5] == "t" || parts.partitionOf != nil,
+                    name: row[2] ?? "", definition: definition, isForeignKey: row[0] == "f",
+                    isLocal: row[5] == "t" || parts.partitionOf != nil,
                     isValid: row[4] == "t", comment: row[14]))
         }
     }
@@ -516,7 +577,7 @@ extension PostgresConnection {
         let rows = try rows(
             """
             select s.seqrelid::regclass::text, quote_ident(a.attname), d.deptype::text, format_type(s.seqtypid, null),
-                   s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle
+                   s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle, a.attname
             from pg_depend d join pg_sequence s on s.seqrelid = d.objid
             join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
             where d.classid = 'pg_class'::regclass and d.refclassid = 'pg_class'::regclass
@@ -527,7 +588,7 @@ extension PostgresConnection {
             let numbers = row[4...8].map { $0.flatMap(Int64.init) ?? 0 }
             parts.sequences.append(
                 .init(
-                    name: row[0] ?? "", column: row[1] ?? "", isIdentity: row[2] == "i", type: type,
+                    name: row[0] ?? "", column: row[1] ?? "", plainColumn: row[10] ?? "", isIdentity: row[2] == "i", type: type,
                     options: Self.sequenceOptions(
                         type: type, start: numbers[0], increment: numbers[1], minimum: numbers[2], maximum: numbers[3],
                         cache: numbers[4], cycles: row[9] == "t")))
@@ -557,6 +618,16 @@ extension PostgresConnection {
     // MARK: Writing it
 
     private func tableDDL(_ table: Parts) throws -> String {
+        let statements = tableStatements(table, aroundRows: false)
+        return Self.script(statements.table + statements.rest + statements.attaching)
+    }
+
+    /// The table itself, what is made on it, and its going into its parent.
+    /// With rows to come in between, its foreign keys are of the second: a
+    /// row may point to one that comes later.
+    private func tableStatements(
+        _ table: Parts, aroundRows: Bool
+    ) -> (table: [String], rest: [String], attaching: [String]) {
         var statements: [String] = []
         let owned = table.sequences.filter { !$0.isIdentity }
         for sequence in owned {
@@ -571,7 +642,8 @@ extension PostgresConnection {
         }
         // One that was never checked against the rows is added after, where it can say so.
         let constraints = table.constraints.filter(\.isLocal)
-        lines += constraints.filter(\.isValid).map { "CONSTRAINT \($0.name) \($0.definition)" }
+        let isLater: (Parts.Constraint) -> Bool = { !$0.isValid || (aroundRows && $0.isForeignKey) }
+        lines += constraints.filter { !isLater($0) }.map { "CONSTRAINT \($0.name) \($0.definition)" }
 
         let kind =
             switch (table.kind, table.persistence) {
@@ -596,17 +668,20 @@ extension PostgresConnection {
             }
             if !described.isNullable { statements.append("\(alter) ALTER COLUMN \(column.name) SET NOT NULL") }
         }
-        statements += owned.map { "ALTER SEQUENCE \($0.name) OWNED BY \(table.name).\($0.column)" }
-        statements += constraints.filter { !$0.isValid }.map { "\(alter) ADD CONSTRAINT \($0.name) \($0.definition)" }
+        let made = statements
+        statements = owned.map { "ALTER SEQUENCE \($0.name) OWNED BY \(table.name).\($0.column)" }
+        statements += constraints.filter(isLater).map { constraint in
+            // A partitioned table's key is its partitions' too, and refuses ONLY.
+            let alter = constraint.isForeignKey && table.kind == "p" ? "ALTER TABLE \(table.name)" : alter
+            return "\(alter) ADD CONSTRAINT \(constraint.name) \(constraint.definition)"
+        }
         statements += table.indexes.filter { !$0.isForConstraint }.map(\.definition)
         statements += triggerDDL(table)
         statements += table.policies.map { "CREATE POLICY \($0.name) ON \(table.name) \($0.rules)" }
         statements += table.rowSecurity.map { "\(alter) \($0) ROW LEVEL SECURITY" }
         statements += commentDDL(table)
-        if let (parent, bounds) = table.partitionOf {
-            statements.append("ALTER TABLE ONLY \(parent) ATTACH PARTITION \(table.name) \(bounds)")
-        }
-        return Self.script(statements)
+        let attaching = table.partitionOf.map { "ALTER TABLE ONLY \($0.parent) ATTACH PARTITION \(table.name) \($0.bounds)" }
+        return (made, statements, attaching.map { [$0] } ?? [])
     }
 
     private func columnDDL(
@@ -706,7 +781,7 @@ extension PostgresConnection {
     }
 
     static func commentLiteral(_ text: String) -> String {
-        text.contains("\\") ? literal(text) : "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        text.utf8.contains(UInt8(ascii: "\\")) ? literal(text) : "'" + text.escaping(["'": "''"]) + "'"
     }
 
     private static func script(_ statements: [String]) -> String {

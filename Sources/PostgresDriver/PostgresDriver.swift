@@ -114,6 +114,19 @@ public struct PostgresDriver: DatabaseDriver {
         }
     }
 
+    public func insertSession(copyingTable: Bool) -> InsertSession {
+        // Dates and intervals the server reads whatever its own style is, and every digit of a float.
+        InsertSession(reading: ["set datestyle = 'ISO'", "set intervalstyle = 'postgres'", "set extra_float_digits = 3"])
+    }
+
+    public func literal(_ value: String?, type: String) -> String {
+        guard let value else { return "NULL" }
+        let numbers: Set = ["smallint", "integer", "bigint", "numeric", "real", "double precision"]
+        if numbers.contains(type), isPlainNumber(value) { return value }
+        if type == "boolean" { return value == "t" ? "true" : "false" }
+        return PostgresConnection.commentLiteral(value)
+    }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = withoutSecrets(settings)
         if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }

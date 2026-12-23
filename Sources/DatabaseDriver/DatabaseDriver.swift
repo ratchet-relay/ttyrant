@@ -56,6 +56,18 @@ public protocol DatabaseDriver: Sendable {
     /// something: what the database itself refuses is for it to say.
     func script(for draft: TableDraft) throws -> TableScript
 
+    /// What goes around exported INSERT statements. `copyingTable` is for a
+    /// whole table's rows, which may refer to each other in any order.
+    func insertSession(copyingTable: Bool) -> InsertSession
+
+    /// A value of a result as SQL, its type named as `QueryResult.Column`
+    /// does; nil is NULL.
+    func literal(_ value: String?, type: String) -> String
+
+    /// What to select for a column, written as SQL, to lose nothing of it:
+    /// the column itself, unless the server would round what it prints.
+    func wholeValue(of column: String, type: String) -> String
+
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection
 
     /// The settings as they may be written to disk: no password, including
@@ -124,6 +136,15 @@ public protocol DatabaseConnection: Sendable {
     /// semicolon: for a table, its indexes, constraints, triggers and
     /// comments as well.
     func ddl(for object: CatalogObject) async throws -> String
+
+    /// A table's DDL in two, for its rows to go between. A partitioned table
+    /// comes with its partitions, which its rows need somewhere to go.
+    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows
+
+    /// The statements that have the counters behind a table's columns go on
+    /// from where they are; empty when its rows see to that by themselves.
+    /// Read after the rows, so none of them is past its counter.
+    func counters(of table: CatalogObject) async throws -> String
 
     /// Why closing the connection now would lose something, in a few words
     /// (`in a transaction`, `holds temporary tables`), or nil when a new
