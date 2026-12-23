@@ -75,7 +75,6 @@ import Testing
         #expect(model.current == .prompt)
         model.find(.nextMatch)
         #expect(model.current == .call("t1"))
-        #expect(model.currentNumber == 2)
         model.find(.nextMatch)
         #expect(model.current == .prompt)
         model.find(.previousMatch)
@@ -83,6 +82,11 @@ import Testing
         model.findText = "a.swift"
         #expect(model.places == [.block(0)])
         #expect(model.current == .block(0))
+        model.findOptions.isWholeWord = true
+        model.findText = "pars"
+        #expect(model.places.isEmpty)
+        model.findText = "parse"
+        #expect(model.places == [.call("t1")])
         model.endFind()
         #expect(model.query == nil)
         #expect(model.current == nil)

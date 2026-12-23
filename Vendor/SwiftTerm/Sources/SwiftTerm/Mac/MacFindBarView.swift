@@ -25,11 +25,19 @@ final class TerminalFindBarView: NSVisualEffectView, NSSearchFieldDelegate, Term
     }
 
     var options: SearchOptions {
-        SearchOptions(
-            caseSensitive: caseSensitiveButton.state == .on,
-            regex: regexButton.state == .on,
-            wholeWord: wholeWordButton.state == .on
-        )
+        get {
+            SearchOptions(
+                caseSensitive: caseSensitiveButton.state == .on,
+                regex: regexButton.state == .on,
+                wholeWord: wholeWordButton.state == .on
+            )
+        }
+        // TTYrant: a bar can be made with options chosen before.
+        set {
+            caseSensitiveButton.state = newValue.caseSensitive ? .on : .off
+            regexButton.state = newValue.regex ? .on : .off
+            wholeWordButton.state = newValue.wholeWord ? .on : .off
+        }
     }
 
     override init(frame frameRect: NSRect) {
@@ -135,6 +143,18 @@ final class TerminalFindBarView: NSVisualEffectView, NSSearchFieldDelegate, Term
         findBarDelegate?.findBar(self, findNext: !backward)
     }
 
+    // TTYrant: the field sends its action by itself a moment after typing
+    // stops, even once the bar is closed. Here that is no step to the next
+    // match, as Return is, but only word of the text, which its clear button
+    // changes too.
+    fileprivate func ttyrantOnlyReportsText() {
+        searchField.action = #selector(ttyrantFieldAction)
+    }
+
+    @objc private func ttyrantFieldAction() {
+        findBarDelegate?.findBarSearchTextChanged(self)
+    }
+
     @objc private func previousTapped() {
         findBarDelegate?.findBar(self, findNext: false)
     }
@@ -165,6 +185,16 @@ final class TerminalFindBarView: NSVisualEffectView, NSSearchFieldDelegate, Term
             return true
         }
         return false
+    }
+}
+
+// TTYrant: the built-in bar for views that are not terminals.
+extension TerminalView {
+    public static func ttyrantFindBar(options: SearchOptions) -> any TerminalFindBar {
+        let bar = TerminalFindBarView()
+        bar.options = options
+        bar.ttyrantOnlyReportsText()
+        return bar
     }
 }
 #endif

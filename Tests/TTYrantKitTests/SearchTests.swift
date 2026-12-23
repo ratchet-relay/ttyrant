@@ -3,6 +3,32 @@ import Testing
 @testable import TTYrantKit
 
 @Suite struct SearchTests {
+    @Test func aPhraseIsFoundByTheOptionsOfAFindBar() {
+        func found(_ phrase: String, _ text: String, _ options: SearchQuery.Options) -> [String] {
+            let query = SearchQuery(phrase: phrase, options: options)
+            let ranges = query.ranges(in: text)
+            #expect(query.isIn(text) == !ranges.isEmpty)
+            return ranges.map { String(text[$0]) }
+        }
+        #expect(found("a.b", "A.b axb", .init()) == ["A.b"])
+        #expect(found("a.b", "A.b a.b axb", .init(isCaseSensitive: true)) == ["a.b"])
+        #expect(found("a.b", "A.b axb", .init(isRegex: true)) == ["A.b", "axb"])
+        #expect(found("^b+$", "a\nbb\nbc", .init(isRegex: true)) == ["bb"])
+        #expect(found("cat", "cat cats (cat) my_cat\ncat\n", .init(isWholeWord: true)).count == 3)
+        // Not a pattern yet, or one that matches nothing at all.
+        #expect(found("a(", "a(", .init(isRegex: true)).isEmpty)
+        #expect(found("x*", "abc", .init(isRegex: true)).isEmpty)
+        #expect(SearchQuery(phrase: "b", options: .init(isCaseSensitive: true)).best(of: ["B", "b"]) == 1)
+    }
+
+    /// One that would take ages stops.
+    @Test func aSlowPatternIsGivenUp() {
+        let started = Date()
+        let query = SearchQuery(phrase: "(a|aa)+$", options: .init(isRegex: true))
+        #expect(!query.isIn(String(repeating: "a", count: 60) + "b"))
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+
     private func turn(_ prompt: String, message: String? = nil, files: [String] = []) -> Agent.Turn {
         var turn = Agent.Turn(id: 1, prompt: prompt, sessionID: "s", started: Date(timeIntervalSince1970: 1))
         turn.message = message

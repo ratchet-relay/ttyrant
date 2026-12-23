@@ -139,9 +139,12 @@ final class SubagentModel {
     /// What is typed in the Find bar. A change goes to the first place that has it.
     var findText = "" {
         didSet {
-            guard findText != oldValue else { return }
-            current = places.first
-            scrolls += 1
+            if findText != oldValue { findAnew() }
+        }
+    }
+    var findOptions = SearchQuery.Options() {
+        didSet {
+            if findOptions != oldValue { findAnew() }
         }
     }
     /// The place Find went to last.
@@ -153,7 +156,7 @@ final class SubagentModel {
 
     /// What to mark in the tab's text, nil when Find looks for nothing.
     var query: SearchQuery? {
-        isFinding && !findText.isEmpty ? SearchQuery(phrase: findText) : nil
+        isFinding && !findText.isEmpty ? SearchQuery(phrase: findText, options: findOptions) : nil
     }
 
     /// The tool calls as the tab lists them: the transcript's when it could
@@ -168,16 +171,18 @@ final class SubagentModel {
     /// Every place that has what Find looks for, from the top of the tab down.
     var places: [Place] {
         guard let query else { return [] }
-        func has(_ text: String?) -> Bool { text.map { !query.ranges(in: $0).isEmpty } ?? false }
+        // For the whole tab, as a terminal's Find has.
+        let end = Date(timeIntervalSinceNow: 1)
+        func has(_ text: String?) -> Bool { text.map { query.isIn($0, until: end) } ?? false }
         var places: [Place] = has(activity?.prompt) ? [.prompt] : []
         places += calls.filter { has($0.line) }.map { .call($0.id) }
         places += report.indices.filter { has(report[$0].words) }.map { .block($0) }
         return places
     }
 
-    /// Where Find stands among the places, counted from one.
-    var currentNumber: Int? {
-        current.flatMap { places.firstIndex(of: $0) }.map { $0 + 1 }
+    private func findAnew() {
+        current = places.first
+        scrolls += 1
     }
 
     /// What the Edit menu's Find commands do here.
@@ -204,6 +209,8 @@ final class SubagentModel {
     func endFind() {
         isFinding = false
         current = nil
+        // Has SwiftUI look again, as in ReviewModel.stopFinding.
+        focuses += 1
     }
 
     // MARK: Saving
@@ -310,7 +317,6 @@ final class SubagentPane: NSObject, Pane {
 struct SubagentView: View {
     let model: SubagentModel
     @State private var showsWholePrompt = false
-    @FocusState private var findHasKeyboard: Bool
 
     /// How much of a prompt shows before the rest is folded away.
     private static let promptLines = 12
@@ -323,7 +329,12 @@ struct SubagentView: View {
         let activity = model.activity
         let query = model.query
         VStack(spacing: 0) {
-            if model.isFinding { findBar }
+            if model.isFinding {
+                @Bindable var model = model
+                FindBar(
+                    text: $model.findText, options: $model.findOptions, focuses: model.focuses,
+                    step: model.step, close: model.endFind)
+            }
             ScrollViewReader { reader in
                 ScrollView {
                     // One flat list, each tool call and each block of the
@@ -380,36 +391,6 @@ struct SubagentView: View {
             .fill(model.current == place ? Color.accentColor.opacity(0.16) : Color.clear)
             .padding(.horizontal, -4)
             .padding(.vertical, -2)
-    }
-
-    /// The field Find types in, how many places have the words, and the
-    /// buttons that go between them.
-    private var findBar: some View {
-        @Bindable var model = model
-        let count = model.places.count
-        return HStack(spacing: 6) {
-            IconView(.search, size: 14).foregroundStyle(Color.ink(0.5))
-            TextField("Find in this subagent", text: $model.findText)
-                .textFieldStyle(.plain)
-                .focused($findHasKeyboard)
-                .onSubmit { model.step(1) }
-                .onExitCommand { model.endFind() }
-            if !model.findText.isEmpty {
-                Text(count == 0 ? "Not found" : "\(model.currentNumber ?? 0) of \(count)")
-                    .monospacedDigit()
-                    .foregroundStyle(count == 0 ? Agent.warningColor : Color.ink(0.5))
-                    .fixedSize()
-            }
-            PanelHeaderButton(icon: .arrowUp, help: "Previous") { model.step(-1) }.disabled(count == 0)
-            PanelHeaderButton(icon: .arrowDown, help: "Next") { model.step(1) }.disabled(count == 0)
-            PanelHeaderButton(icon: .dismiss, help: "Done") { model.endFind() }
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        .frame(height: 34)
-        .background(Color.ink(1, opacity: 0.06))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.ink(1, opacity: 0.1)).frame(height: 1) }
-        .onChange(of: model.focuses, initial: true) { findHasKeyboard = true }
     }
 
     private func caption(_ text: String) -> some View {

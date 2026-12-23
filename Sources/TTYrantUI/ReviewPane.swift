@@ -190,14 +190,17 @@ final class ReviewModel {
     }
 
     private(set) var isFinding = false
-    /// Goes up each time Find is asked for, to give its field the keyboard.
+    /// Goes up each time Find is asked for, to give its field the keyboard,
+    /// and as it closes.
     private(set) var findCount = 0
     var findText = "" {
         didSet {
-            guard findText != oldValue else { return }
-            match = nil
-            refreshMatches()
-            if !matches.isEmpty { go(to: 0) }
+            if findText != oldValue { findAnew() }
+        }
+    }
+    var findOptions = SearchQuery.Options() {
+        didSet {
+            if findOptions != oldValue { findAnew() }
         }
     }
     /// Where the text is, in the order shown.
@@ -210,7 +213,13 @@ final class ReviewModel {
     @ObservationIgnored var madeFiles: Set<String> = []
 
     /// What is marked: nil while nothing is looked for.
-    var found: SearchQuery? { isFinding && !findText.isEmpty ? SearchQuery(phrase: findText) : nil }
+    var found: SearchQuery? { isFinding && !findText.isEmpty ? SearchQuery(phrase: findText, options: findOptions) : nil }
+
+    private func findAnew() {
+        match = nil
+        refreshMatches()
+        if !matches.isEmpty { go(to: 0) }
+    }
 
     func startFinding() {
         isFinding = true
@@ -222,6 +231,9 @@ final class ReviewModel {
         isFinding = false
         match = nil
         matches = []
+        // SwiftUI can draw while the first line is about to take effect, and
+        // then misses that it did: the bar stays. This has it look again.
+        findCount += 1
     }
 
     /// Goes to the next match or the one before, round from end to end.
@@ -244,22 +256,24 @@ final class ReviewModel {
     /// come into view, so the views cannot be asked.
     private func refreshMatches() {
         guard let found else { return matches = [] }
+        // For the whole turn, as a terminal's Find has.
+        let end = Date(timeIntervalSinceNow: 1)
         var places: [Place] = []
-        if found.isIn(turn.prompt) { places.append(.prompt) }
+        if found.isIn(turn.prompt, until: end) { places.append(.prompt) }
         for (part, file) in files {
             let key = Self.key(root: part.root, path: file.path)
-            if found.isIn(file.path) { places.append(.path(key)) }
+            if found.isIn(file.path, until: end) { places.append(.path(key)) }
             var left = comments(root: part.root, path: file.path)
             for line in diffs[key]?.lines ?? [] where line.kind != .hunk {
-                if line.kind != .note, found.isIn(line.text) { places.append(.line(key, line.id)) }
+                if line.kind != .note, found.isIn(line.text, until: end) { places.append(.line(key, line.id)) }
                 guard !left.isEmpty else { continue }
                 let on = left.filter { $0.isOn(line: line.new, old: line.old) }
-                places += on.filter { found.isIn($0.text) }.map { .comment(key, $0.id) }
+                places += on.filter { found.isIn($0.text, until: end) }.map { .comment(key, $0.id) }
                 left.removeAll { comment in on.contains { $0.id == comment.id } }
             }
-            places += left.filter { found.isIn($0.text) }.map { .comment(key, $0.id) }
+            places += left.filter { found.isIn($0.text, until: end) }.map { .comment(key, $0.id) }
         }
-        if let message = turn.message, found.isIn(message) { places.append(.message) }
+        if let message = turn.message, found.isIn(message, until: end) { places.append(.message) }
         matches = places
         if let match, !places.contains(match) { self.match = nil }
     }
@@ -859,7 +873,6 @@ final class ReviewPane: NSObject, Pane {
 struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
-    @FocusState private var isFindFocused: Bool
     @State private var spot = MatchSpot()
 
     private var font: Font { Font(model.font as CTFont) }
@@ -868,94 +881,101 @@ struct ReviewView: View {
     var body: some View {
         let turn = model.turn
         VStack(spacing: 0) {
-            if model.isFinding { findBar }
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
-                        header(turn)
-                        let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
-                        ForEach(turn.parts) { part in
-                            if let files = part.files, !files.isEmpty {
-                                if names {
-                                    Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
-                                        .foregroundStyle(Color.ink(0.6))
-                                        .padding(.top, 6)
-                                }
-                                ForEach(files) { file in
-                                    fileSection(part, file)
+            if model.isFinding {
+                @Bindable var model = model
+                FindBar(
+                    text: $model.findText, options: $model.findOptions, focuses: model.findCount,
+                    step: model.stepMatch, close: stopFinding)
+            }
+            // Its keys are its own: typed in the Find bar, they are text.
+            VStack(spacing: 0) {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
+                            header(turn)
+                            let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
+                            ForEach(turn.parts) { part in
+                                if let files = part.files, !files.isEmpty {
+                                    if names {
+                                        Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
+                                            .foregroundStyle(Color.ink(0.6))
+                                            .padding(.top, 6)
+                                    }
+                                    ForEach(files) { file in
+                                        fileSection(part, file)
+                                    }
                                 }
                             }
-                        }
-                        if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
-                            Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
-                                .foregroundStyle(Color.ink(0.5))
-                        }
-                        if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                caption("Claude said")
-                                MarkdownView(
-                                    text: message, font: model.font, codeFont: model.codeFont, found: model.found,
-                                    isTarget: model.match == .message)
-                                    .textSelection(.enabled)
+                            if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
+                                Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
+                                    .foregroundStyle(Color.ink(0.5))
                             }
-                            .padding(.top, 8)
-                            .background { spot.mark(.message, of: model) }
-                            .id(ReviewModel.Place.message)
+                            if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    caption("Claude said")
+                                    MarkdownView(
+                                        text: message, font: model.font, codeFont: model.codeFont, found: model.found,
+                                        isTarget: model.match == .message)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.top, 8)
+                                .background { spot.mark(.message, of: model) }
+                                .id(ReviewModel.Place.message)
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: 1100, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .coordinateSpace(name: MatchSpot.space)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
                         }
                     }
-                    .padding(20)
-                    .frame(maxWidth: 1100, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .coordinateSpace(name: MatchSpot.space)
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
-                    }
-                }
-                .onChange(of: model.scrollTarget) { _, target in
-                    guard let target else { return }
-                    withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(target, anchor: .top) }
-                    model.scrollTarget = nil
-                }
-                .task(id: model.matchCount) {
-                    guard let match = model.match else { return }
-                    await scroll(reader, to: match)
-                }
-                .onAppear {
-                    if let target = model.scrollTarget {
-                        DispatchQueue.main.async { reader.scrollTo(target, anchor: .top) }
+                    .onChange(of: model.scrollTarget) { _, target in
+                        guard let target else { return }
+                        withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(target, anchor: .top) }
                         model.scrollTarget = nil
                     }
+                    .task(id: model.matchCount) {
+                        guard let match = model.match else { return }
+                        await scroll(reader, to: match)
+                    }
+                    .onAppear {
+                        if let target = model.scrollTarget {
+                            DispatchQueue.main.async { reader.scrollTo(target, anchor: .top) }
+                            model.scrollTarget = nil
+                        }
+                    }
                 }
+                footer(turn)
             }
-            footer(turn)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onAppear {
+                focused = true
+                model.refreshReverts()
+            }
+            .onKeyPress(.escape) {
+                guard model.isFinding, model.draft == nil else { return .ignored }
+                stopFinding()
+                return .handled
+            }
+            .onKeyPress("]") {
+                guard model.draft == nil else { return .ignored }
+                model.step(1)
+                return .handled
+            }
+            .onKeyPress("[") {
+                guard model.draft == nil else { return .ignored }
+                model.step(-1)
+                return .handled
+            }
         }
         .font(font)
         .background(model.background)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onAppear {
-            focused = true
-            model.refreshReverts()
-        }
-        .onChange(of: model.findCount) { isFindFocused = true }
-        .onKeyPress(.escape) {
-            guard model.isFinding, model.draft == nil else { return .ignored }
-            stopFinding()
-            return .handled
-        }
-        .onKeyPress("]") {
-            guard model.draft == nil, !isFindFocused else { return .ignored }
-            model.step(1)
-            return .handled
-        }
-        .onKeyPress("[") {
-            guard model.draft == nil, !isFindFocused else { return .ignored }
-            model.step(-1)
-            return .handled
-        }
     }
 
     /// Brings a match into view. A file out of sight has no rows to go to
@@ -979,42 +999,6 @@ struct ReviewView: View {
     private func stopFinding() {
         model.stopFinding()
         focused = true
-    }
-
-    private var findBar: some View {
-        @Bindable var model = model
-        return HStack(spacing: 8) {
-            IconView(.search, size: 14).foregroundStyle(Color.ink(0.5))
-            TextField("Find in this review", text: $model.findText)
-                .textFieldStyle(.plain)
-                .focused($isFindFocused)
-                .onAppear { isFindFocused = true }
-                .onSubmit {
-                    model.stepMatch(NSEvent.modifierFlags.contains(.shift) ? -1 : 1)
-                    isFindFocused = true
-                }
-            if !model.findText.isEmpty {
-                let count = model.matches.count
-                let at = model.match.flatMap(model.matches.firstIndex)
-                Text(count == 0 ? "Not found" : at.map { "\($0 + 1) of \(count)" } ?? "\(count)")
-                    .monospacedDigit()
-                    .foregroundStyle(Color.ink(0.5))
-            }
-            Button { model.stepMatch(-1) } label: { IconView(.arrowUp, size: 14) }
-                .disabled(model.matches.isEmpty)
-                .help("Previous Match (Shift-Return)")
-            Button { model.stepMatch(1) } label: { IconView(.arrowDown, size: 14) }
-                .disabled(model.matches.isEmpty)
-                .help("Next Match (Return)")
-            Button(action: stopFinding) { IconView(.dismiss, size: 14) }
-                .help("Close (Escape)")
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.ink(0.75))
-        .padding(.horizontal, 16)
-        .frame(height: 36)
-        .background(Color.ink(1, opacity: 0.04))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
     }
 
     private func caption(_ text: String) -> some View {

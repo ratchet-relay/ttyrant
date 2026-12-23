@@ -37,6 +37,9 @@ upstream has no public API for.
   `SearchEngine.findAll` is internal and holds the lock for the whole buffer.
 - A subclass can see each key: `TerminalView.keyDown(with:)` is open. Upstream
   only has it public.
+- The built-in find bar can be used by views that are not terminals:
+  `TerminalView.ttyrantFindBar(options:)`, in `Mac/MacFindBarView.swift`.
+  Upstream keeps the bar internal.
 - Making the scrollback smaller leaves the saved cursor's row alone and counts
   the dropped lines as trimmed (`Buffer.changeHistorySize`). Upstream moves
   the saved cursor up, so leaving a full-screen program put it on the wrong row.
