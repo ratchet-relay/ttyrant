@@ -78,10 +78,15 @@ final class ConnectionsPanelModel {
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
-    /// Whether a function or a procedure can be opened in an editor.
+    /// Whether a view, a function or a procedure can be opened in an editor.
     func canEdit(_ object: CatalogObject, database: String?, on id: String) -> Bool {
-        object.kind.isRoutine && driver(of: id)?.capabilities.canEditRoutines == true
+        guard let capabilities = driver(of: id)?.capabilities else { return false }
+        return (object.kind.isRoutine ? capabilities.canEditRoutines : capabilities.replaceableKinds.contains(object.kind))
             && canChangeTables(database: database, schema: object.schema, on: id)
+    }
+
+    func edit(_ object: CatalogObject, database: String?, on id: String) {
+        object.kind.isRoutine ? onEditRoutine(id, database, object) : onEditView(id, database, object)
     }
 
     /// A call of a function or a procedure to fill in; nil where it has none.
@@ -96,7 +101,7 @@ final class ConnectionsPanelModel {
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
-    /// Whether Truncate and Drop are offered, on functions too: not in a schema or a database
+    /// Whether Truncate, Drop and Refresh Data are offered, on functions too: not in a schema or a database
     /// that is the server's own.
     func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
         guard let driver = driver(of: id) else { return false }
@@ -160,7 +165,7 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onCopyDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table or view, and what of it to export.
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
-    /// A connection's id, its database, the table or function, and what to do to it once the user has confirmed.
+    /// A connection's id, its database, the table, view or function, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table and the new name for it.
     /// False when it kept the old one, once the user has been told why.
@@ -169,6 +174,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject, Bool) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// The same, of the view to edit.
+    @ObservationIgnored var onEditView: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// The same, of the function or procedure to edit.
     @ObservationIgnored var onEditRoutine: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and the

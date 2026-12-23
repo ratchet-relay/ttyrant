@@ -427,6 +427,27 @@ private struct ServerDriver: DatabaseDriver {
         #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true)
     }
 
+    /// On a slow machine the template is there before the fields are.
+    @Test func itStartsAtItsNameWhenTheFieldsComeLate() async throws {
+        let store = ConnectionStore(registry: DriverRegistry([PostgresDriver()]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "Local", driver: "postgres", values: [:]))
+        let pane = RoutinePane(
+            place: RoutinePlace(
+                connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: "")),
+            connections: store, appearance: Appearance())
+        pane.viewDidAttach()
+        try await Task.sleep(for: .milliseconds(30))
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = pane.view
+        window.makeFirstResponder(pane.keyView)
+        window.orderFrontRegardless()
+        await waitFor { (window.firstResponder as? NSTextView)?.string == "new_function" }
+    }
+
     /// Or Save would run what is no longer shown.
     @Test func undoingIsAnEditToo() {
         let (scroll, editor) = (NSScrollView(), QueryTextView())

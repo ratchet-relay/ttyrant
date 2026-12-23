@@ -163,6 +163,10 @@ public protocol DatabaseConnection: Sendable {
     /// comments as well.
     func ddl(for object: CatalogObject) async throws -> String
 
+    /// A view as it is now, to be changed and put in its own place. For the
+    /// driver's `replaceableKinds`.
+    func viewDefinition(of view: CatalogObject) async throws -> ViewDefinition
+
     /// A function or a procedure, to be edited.
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition
 
@@ -231,6 +235,9 @@ extension DatabaseConnection {
     public func currentSchema() async -> String? { nil }
     public func schemas() async throws -> [String] { [] }
     public func columnChoices() async throws -> ColumnChoices { ColumnChoices() }
+    public func viewDefinition(of view: CatalogObject) async throws -> ViewDefinition {
+        throw DatabaseError(kind: .query, message: "A \(view.kind.rawValue) cannot be edited here.")
+    }
     public func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
         RoutineDefinition(sql: try await ddl(for: object))
     }

@@ -496,11 +496,21 @@ final class RoutinePane: NSObject, ReviewedPane {
     private func changed() {
         onTitleChange?()
         guard model.phase == .ready else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window = editor.window, window.firstResponder === hosting else { return }
-            window.makeFirstResponder(keyView)
+        givingKeyboard?.cancel()
+        givingKeyboard = Task { [weak self] in
+            // SwiftUI may not have made the fields yet, so it is tried for a while.
+            for _ in 0..<200 {
+                guard let self, !Task.isCancelled else { return }
+                if let window = hosting.window {
+                    guard window.firstResponder === hosting else { return }
+                    let target = keyView
+                    if target !== hosting, window.makeFirstResponder(target) { return }
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
         }
     }
+    private var givingKeyboard: Task<Void, Never>?
 
     var view: NSView { padded }
     private var hasFields: Bool { model.isNew && model.syntax != nil }
@@ -552,7 +562,7 @@ final class RoutinePane: NSObject, ReviewedPane {
     }
 
     func viewDidAttach() { model.loadIfNeeded() }
-    func terminate() {}
+    func terminate() { givingKeyboard?.cancel() }
     func releaseOwner() {
         onTitleChange = nil
         onDirectoryChange = nil

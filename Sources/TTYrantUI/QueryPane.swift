@@ -1,5 +1,6 @@
 import AppKit
 import DatabaseDriver
+import SwiftUI
 import MySQLDriver
 import PostgresDriver
 import TTYrantKit
@@ -86,6 +87,11 @@ final class QueryPane: NSObject, Pane {
 
     /// The saved query it is, or nil for a tab never saved.
     private(set) var file: SavedQuery?
+    /// The view whose query it holds, made or still to be made, or nil for
+    /// a tab of any other query.
+    private(set) var viewTab: ViewTab?
+    private var viewSheet: NSWindow?
+
     /// The text there is nothing to save of: what the file has, or what the
     /// app put in a new tab. Nil when the file is gone or the text is all the
     /// user's.
@@ -103,7 +109,7 @@ final class QueryPane: NSObject, Pane {
     /// What the tab runs on, its title until it has a file.
     private var source = "Query"
     /// The file's name, with a dot before it while there are changes to save.
-    var title: String { file.map { (isEdited ? "• " : "") + $0.name } ?? source }
+    var title: String { (viewTab?.title ?? file?.name).map { (isEdited ? "• " : "") + $0 } ?? source }
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
     var onClose: (() -> Void)?
@@ -127,6 +133,14 @@ final class QueryPane: NSObject, Pane {
     let schemaPicker = TargetPicker(label: "Schema", icon: .cube, color: CatalogIcon.schemaColor)
     private let connectionField = NSTextField()
     private let runButton = NSButton()
+    /// Only in a view's tab: Save and what it is of, and reading it again.
+    private let viewHead = NSHostingView(rootView: ViewToolbarHead())
+    private let viewReload = NSHostingView(rootView: ViewToolbarReload())
+    private var readingView: Task<Void, Never>?
+    /// Asks before edits to a view are thrown away: the question.
+    var confirmReload: @MainActor (String) -> Bool = {
+        Confirm.ask($0, detail: "The changes you made here are lost. The database stays as it is.", button: "Discard")
+    }
     private let editor = QueryTextView()
     private let editorScroll = NSScrollView()
     private let grid = ResultGrid()
@@ -179,6 +193,7 @@ final class QueryPane: NSObject, Pane {
         settings["text"] = editor.string
         if let file { settings.merge(Self.settings(for: file)) { $1 } }
         if unedited != nil, !isEdited { settings[Self.uneditedKey] = "true" }
+        if let viewTab { settings.merge(viewTab.settings(unedited: unedited)) { $1 } }
         return settings
     }
 
@@ -250,7 +265,9 @@ final class QueryPane: NSObject, Pane {
         } else if isUnedited {
             unedited = editor.string
         }
+        if let (tab, text) = ViewTab.read(settings) { (viewTab, unedited) = (tab, text) }
         wasEdited = isEdited
+        showViewBar()
         editor.onEdit = { [weak self] in
             self?.editedStateMayHaveChanged()
             self?.readNamesToType()
@@ -270,6 +287,9 @@ final class QueryPane: NSObject, Pane {
     /// What to do first in a tab that has run nothing.
     private func sayHint(_ driver: any DatabaseDriver) {
         guard hasPlace else { return say(Self.choosing) }
+        if viewTab != nil {
+            return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
+        }
         say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
     }
 
@@ -310,6 +330,7 @@ final class QueryPane: NSObject, Pane {
 
     func terminate() {
         running?.cancel()
+        readingView?.cancel()
         readingNames?.task.cancel()
         connection?.cancel()
         dropConnection()
@@ -753,6 +774,7 @@ final class QueryPane: NSObject, Pane {
         runButton.keyEquivalent = ""
         connectionField.isEnabled = !isRunning
         for picker in pickers { picker.isEnabled = !isRunning }
+        showViewBar()
         ticker?.cancel()
         ticker = nil
         if isRunning {
@@ -845,8 +867,10 @@ final class QueryPane: NSObject, Pane {
 
         // A URL's are not known until it has connected.
         let isKnown = savedConnectionID != nil || database != nil || schema != nil || sessionDatabase != nil
-        databasePicker.isHidden = !isKnown || driver?.databaseField == nil
-        schemaPicker.isHidden = !isKnown || driver?.hasSchemas != true
+        let isFixed = viewTab?.name != nil
+        connectionPicker.isHidden = isFixed
+        databasePicker.isHidden = isFixed || !isKnown || driver?.databaseField == nil
+        schemaPicker.isHidden = isFixed || !isKnown || driver?.hasSchemas != true
         connectionField.isHidden = !usesURL
 
         var databases = databaseNames
@@ -1071,9 +1095,10 @@ final class QueryPane: NSObject, Pane {
     // MARK: Saving
 
     private func editedStateMayHaveChanged() {
+        showViewBar()
         guard isEdited != wasEdited else { return }
         wasEdited = isEdited
-        if file != nil { onTitleChange?() }
+        if file != nil || viewTab != nil { onTitleChange?() }
     }
 
     /// Saves to the tab's file, or asks for one when it has none. False when
@@ -1108,12 +1133,117 @@ final class QueryPane: NSObject, Pane {
     /// when it should stay open, a save called off or failed among them.
     func offerToSave(_ prompts: QueryPrompts) -> Bool {
         guard isEdited else { return true }
+        if let viewTab { return prompts.discardDesign(viewTab.title) }
         return switch prompts.closing(file?.name ?? title, file != nil) {
         case .save: save(prompts)
         case .saveAs: saveAs(prompts)
         case .dontSave: true
         case .cancel: false
         }
+    }
+
+    var isSavingView: Bool { viewSheet != nil }
+
+    /// Asks for a new view's name, or shows what changed in one there is, and
+    /// saves it once the user says so.
+    func saveView() {
+        guard let viewTab, let savedConnectionID, let connections, let driver, let window = view.window,
+            window.attachedSheet == nil, isEdited, readingView == nil
+        else { return NSSound.beep() }
+        let query: String
+        do {
+            query = try QueryText.viewQuery(editor.string, dialect: driver.dialect)
+        } catch {
+            say(ConnectionStore.describe(error))
+            return NSSound.beep()
+        }
+        // A new one goes where the tab runs; one there is stays where it is.
+        let isNew = viewTab.name == nil
+        let model = ViewSaveModel(
+            tab: viewTab, connection: savedConnectionID,
+            database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
+            schema: isNew ? schema ?? sessionSchema : viewTab.schema, query: query, text: editor.string,
+            savedText: unedited ?? "", driver: driver, store: connections)
+        let sheet = ViewSaveSheet.window(model)
+        viewSheet = sheet
+        model.onClose = { [weak self, weak window] in
+            guard let self, let sheet = viewSheet else { return }
+            viewSheet = nil
+            window?.endSheet(sheet)
+            if sheet.isVisible { sheet.orderOut(nil) }
+        }
+        model.onSaved = { [weak self] in self?.viewWasSaved($0) }
+        window.beginSheet(sheet)
+        model.readIfNeeded()
+    }
+
+    private func viewWasSaved(_ tab: ViewTab) {
+        let (name, isNew) = (tab.name ?? "", viewTab?.name == nil)
+        unedited = editor.string
+        wasEdited = false
+        if tab.isMaterialized {
+            // It cannot be replaced, so there is nothing more to save here.
+            viewTab = nil
+            say("The materialized view “\(name)” was created. It cannot be edited, so this is an ordinary query tab now.")
+        } else {
+            viewTab = tab
+            say(isNew ? "The view “\(name)” was created. ⌘S now saves changes to it." : "The view “\(name)” was saved.")
+        }
+        showViewBar()
+        showTarget()
+        onTitleChange?()
+    }
+
+    /// Reads the view again, or empties the tab of a new one.
+    func reloadView() {
+        guard let viewTab, readingView == nil, running == nil, viewSheet == nil else { return NSSound.beep() }
+        if isEdited, !confirmReload("Discard the changes to “\(viewTab.title)”?") { return }
+        guard let name = viewTab.name else { return editor.rewrite(as: "") }
+        guard let savedConnectionID, let connections, let driver else { return NSSound.beep() }
+        let view = CatalogObject(kind: .view, schema: viewTab.schema, name: name)
+        let before = editor.string
+        say("Reading the view…")
+        readingView = Task { [weak self] in
+            let read = await Result { try await connections.withConnection(savedConnectionID, database: viewTab.database) {
+                try await $0.viewDefinition(of: view)
+            } }
+            guard let self, !Task.isCancelled else { return }
+            readingView = nil
+            defer { showViewBar() }
+            switch read {
+            case .failure(let error): say(ConnectionStore.describe(error))
+            // Typed in meanwhile: that is not to be lost unasked.
+            case .success where editor.string != before: say("You changed the query meanwhile, so it was left as it is.")
+            case .success(let definition):
+                let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
+                self.viewTab?.definition = definition
+                unedited = text
+                editor.rewrite(as: text)
+                editedStateMayHaveChanged()
+                say("This is the view as it is now.")
+            }
+        }
+        showViewBar()
+    }
+
+    /// The bar as the other editors have it. A view there is stays where it
+    /// is, so its place is said and not chosen.
+    private func showViewBar() {
+        viewHead.isHidden = viewTab == nil
+        viewReload.isHidden = viewTab == nil
+        if let viewTab {
+            let place = connections.map {
+                ViewTab.sentence(database: viewTab.database, schema: viewTab.schema, connection: savedConnectionID, in: $0)
+            }
+            viewHead.rootView = ViewToolbarHead(
+                name: viewTab.name, place: place ?? "", canSave: isEdited && readingView == nil,
+                save: { [weak self] in self?.saveView() })
+            viewReload.rootView = ViewToolbarReload(
+                isNew: viewTab.name == nil,
+                canReload: readingView == nil && running == nil && (viewTab.name != nil || isEdited),
+                reload: { [weak self] in self?.reloadView() })
+        }
+        bar?.needsLayout = true
     }
 
     /// Where Save As starts: beside the tab's file, else with the database it
@@ -1172,7 +1302,7 @@ final class QueryPane: NSObject, Pane {
         runButton.action = #selector(runOrCancel)
         runButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        let bar = RowView(leading: pickers, flexible: connectionField, trailing: [runButton], spacing: 8)
+        let bar = RowView(leading: [viewHead] + pickers, flexible: connectionField, trailing: [runButton, viewReload], spacing: 8)
         self.bar = bar
 
         editor.onRun = { [weak self] in self?.run() }
@@ -1222,8 +1352,10 @@ final class QueryPane: NSObject, Pane {
         split.addSubview(editorScroll)
         split.addSubview(results)
         split.autosaveName = nil
+        // As the designer's and the function editor's: 26 is their icon buttons' height.
+        let barStrip = ToolbarStrip(bar, padding: NSSize(width: 8, height: 6), rowHeight: 26, hasLine: true)
         let content = StackedView(
-            top: ToolbarStrip(bar, padding: NSSize(width: PaddedView.padding, height: PaddedView.padding)), bottom: nil, gap: 0,
+            top: barStrip, bottom: nil, gap: 0,
             rest: split)
         padded.contentInset = 0
         padded.content = content
@@ -2367,11 +2499,20 @@ final class ToolbarButton: NSButton {
 final class ToolbarStrip: NSView {
     private let row: RowView
     private let padding: NSSize
+    /// The least height of its row, to match a bar with taller buttons.
+    private let rowHeight: CGFloat
     var fill = NSColor.clear { didSet { needsDisplay = true } }
+    /// A line under it, as `Divider` draws one, to set it apart from what is below.
+    private let hasLine: Bool
+    private var lineHeight: CGFloat { hasLine ? 1 : 0 }
 
-    init(_ row: RowView, padding: NSSize = NSSize(width: 8, height: 5)) {
+    init(
+        _ row: RowView, padding: NSSize = NSSize(width: 8, height: 5), rowHeight: CGFloat = 0, hasLine: Bool = false
+    ) {
         self.row = row
         self.padding = padding
+        self.rowHeight = rowHeight
+        self.hasLine = hasLine
         super.init(frame: .zero)
         addSubview(row)
     }
@@ -2383,17 +2524,24 @@ final class ToolbarStrip: NSView {
 
     override var fittingSize: NSSize {
         let inner = row.height(forWidth: max(bounds.width - padding.width * 2, 0))
-        return NSSize(width: bounds.width, height: inner + padding.height * 2)
+        return NSSize(width: bounds.width, height: max(inner, rowHeight) + padding.height * 2 + lineHeight)
     }
 
     override func layout() {
         super.layout()
         row.frame = bounds.insetBy(dx: padding.width, dy: padding.height)
+        row.frame.size.height -= lineHeight
+        // A shorter row goes in the middle.
+        let inner = row.height(forWidth: row.frame.width)
+        if inner < rowHeight { row.frame = row.frame.insetBy(dx: 0, dy: ((row.frame.height - inner) / 2).rounded(.down)) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         fill.setFill()
         bounds.fill()
+        guard hasLine else { return }
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill(using: .sourceOver)
     }
 }
 

@@ -53,8 +53,8 @@ struct CatalogChanges: Equatable {
 extension QueryText {
     /// The statements in some SQL, split at the semicolons that are not in a
     /// string, a comment or a quoted name, each with its bare words in lower
-    /// case. The code of a routine written without quotes is split as well.
-    static func statements(in sql: String, dialect: SQLDialect) -> [(sql: String, words: [String])] {
+    /// case, and as it was written, comments and all. The code of a routine written without quotes is split as well.
+    static func statements(in sql: String, dialect: SQLDialect) -> [(sql: String, words: [String], source: String)] {
         let units = Array(sql.utf16)
         var bare = units
         var plain = units
@@ -65,14 +65,16 @@ extension QueryText {
                 if token.kind == .comment { plain[index] = 0x20 }
             }
         }
-        var found: [(sql: String, words: [String])] = []
+        var found: [(sql: String, words: [String], source: String)] = []
         var start = 0
         for end in bare.indices.filter({ bare[$0] == 0x3B }) + [bare.count] {
             let words = String(decoding: bare[start..<end], as: UTF16.self).lowercased()
                 .split { !($0 == "_" || $0.isLetter || $0.isNumber) }.map(String.init)
             if !words.isEmpty {
                 let text = String(decoding: plain[start..<end], as: UTF16.self)
-                found.append((text.trimmingCharacters(in: .whitespacesAndNewlines), words))
+                let source = String(decoding: units[start..<end], as: UTF16.self)
+                found.append(
+                    (text.trimmingCharacters(in: .whitespacesAndNewlines), words, source.trimmingCharacters(in: .whitespacesAndNewlines)))
             }
             start = end + 1
         }
