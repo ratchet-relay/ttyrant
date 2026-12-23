@@ -1,0 +1,300 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import os
+import SwiftUI
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+/// A server with one view, `late`, whose query is what was last saved, in
+/// capitals, as a real one writes it its own way.
+private struct ViewServer: DatabaseDriver {
+    struct State {
+        var query = "SELECT 1"
+        var ran: [String] = []
+        var schemas: [String] = []
+        var open = 0
+        var failure: DatabaseError?
+        var waits = false
+    }
+    let id = "views"
+    let name = "Views"
+    let dialect = SQLDialect(keywords: ["create", "select"])
+    let connectionFields = [ConnectionField(id: "db", label: "Database")]
+    let databaseField: String? = "db"
+    let capabilities = DriverCapabilities(replaceableKinds: [.view])
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
+        kind == .view || kind == .materializedView ? "create \(name)" : nil
+    }
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        state.withLock { $0.open += 1 }
+        return Connection(database: settings["db"] ?? "app", server: self)
+    }
+
+    struct Connection: DatabaseConnection {
+        let summary = "Views"
+        let database: String?
+        let server: ViewServer
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            while server.state.withLock({ $0.waits }) { try? await Task.sleep(for: .milliseconds(5)) }
+            try server.state.withLock {
+                if let failure = $0.failure { throw failure }
+                $0.ran.append(sql)
+                if sql.hasPrefix("REPLACE\n") { $0.query = sql.split(separator: "\n")[1].uppercased() }
+            }
+            return []
+        }
+        func cancel() {
+            server.state.withLock { ($0.waits, $0.failure) = (false, DatabaseError(kind: .canceled, message: "stopped")) }
+        }
+        func databases() async throws -> [String] { ["app", "other"] }
+        func setSchema(_ name: String) async throws { server.state.withLock { $0.schemas.append(name) } }
+        func catalog() async throws -> [CatalogNode] { [] }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func viewDefinition(of view: CatalogObject) async throws -> ViewDefinition {
+            ViewDefinition(head: "REPLACE", query: server.state.withLock { $0.query }, tail: "CHECKED")
+        }
+        func close() async { server.state.withLock { $0.open -= 1 } }
+    }
+}
+
+@MainActor
+@Suite final class ViewTabTests {
+    private let server = ViewServer()
+    private let store: ConnectionStore
+    private let app: AppDelegate
+    private let controller: TerminalWindowController
+    private let late = CatalogObject(kind: .view, schema: "shop", name: "late")
+
+    init() {
+        store = ConnectionStore(registry: DriverRegistry([server]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "views", values: ["db": "app"]))
+        app = AppDelegate(connections: store)
+        controller = TerminalWindowController(app: app)
+    }
+
+    private func waitFor(_ location: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition(), sourceLocation: location)
+    }
+
+    private var ran: [String] { server.state.withLock(\.ran) }
+
+    private func type(_ text: String, in pane: QueryPane) {
+        let editor = pane.keyView as! NSTextView
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+    }
+
+    private func model(
+        _ tab: ViewTab, text: String, saved: String = "SELECT 1"
+    ) throws -> ViewSaveModel {
+        ViewSaveModel(
+            tab: tab, connection: "s", database: "app", schema: "shop",
+            query: try QueryText.viewQuery(text, dialect: server.dialect), text: text, savedText: saved, driver: server, store: store)
+    }
+
+    private func editing(_ query: String = "SELECT 1") -> ViewTab {
+        ViewTab(
+            name: "late", database: "app", schema: "shop",
+            definition: ViewDefinition(head: "REPLACE", query: query, tail: "CHECKED"))
+    }
+
+    // MARK: What a view is made of
+
+    @Test func aViewIsOneQuery() throws {
+        func query(_ text: String) throws -> String { try QueryText.viewQuery(text, dialect: server.dialect) }
+        #expect(try query(" -- why\nselect ';' ;\n-- done") == "-- why\nselect ';'")
+        #expect(try query("(select 1) union (select 2)") == "(select 1) union (select 2)")
+        for bad in ["", "-- nothing", ";", "select 1; drop table orders", "create view x as select 1"] {
+            #expect(throws: DatabaseError.self) { try query(bad) }
+        }
+    }
+
+    // MARK: Saving
+
+    @Test func aNewViewNeedsOnlyAName() async throws {
+        let model = try model(ViewTab(database: "app", schema: "shop"), text: "select 1; -- mine")
+        #expect(model.phase == .asking && !model.canSave && model.canMaterialize && model.place == "In app.shop on S")
+        model.name = "  "
+        #expect(!model.canSave)
+        model.name = " late "
+        var saved: [ViewTab] = []
+        var closed = 0
+        model.onSaved = { saved.append($0) }
+        model.onClose = { closed += 1 }
+        model.save()
+        model.save()
+        await waitFor { closed == 1 && saved.count == 1 }
+        #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"])
+        // Unqualified names mean what they did in the tab.
+        #expect(server.state.withLock(\.schemas) == ["shop"])
+        #expect(saved.first == editing())
+        await waitFor { server.state.withLock(\.open) == 0 }
+    }
+
+    @Test func aRefusalStaysOnTheSheet() async throws {
+        let model = try model(ViewTab(database: "app", schema: "shop"), text: "select 1")
+        server.state.withLock { $0.failure = DatabaseError(kind: .query, message: "“late” already exists") }
+        model.name = "late"
+        model.onClose = { Issue.record("closed") }
+        model.save()
+        await waitFor { model.failure == "“late” already exists" }
+        #expect(model.canSave && model.name == "late")
+    }
+
+    @Test func anEditShowsWhatChangedAndKeepsTheRest() async throws {
+        let model = try model(editing(), text: "SELECT 2")
+        model.readIfNeeded()
+        await waitFor { model.phase == .asking }
+        #expect(!model.isOutdated && model.changes.lines.map(\.text) == ["Line 1", "SELECT 1", "SELECT 2"])
+        #expect(!model.canMaterialize && ran.isEmpty)
+        var saved: ViewTab?
+        model.onSaved = { saved = $0 }
+        model.save()
+        await waitFor { saved != nil }
+        #expect(ran == ["REPLACE\nSELECT 2\nCHECKED\n;\n"])
+        #expect(saved == editing("SELECT 2"))
+    }
+
+    /// The one who saves sees what is there now, not what the tab had.
+    @Test func aViewSomebodyElseChangedIsShownAsItIs() async throws {
+        server.state.withLock { $0.query = "THEIRS" }
+        let model = try model(editing(), text: "SELECT 2")
+        model.readIfNeeded()
+        await waitFor { model.phase == .asking }
+        #expect(model.isOutdated && model.changes.lines.map(\.text) == ["Line 1", "THEIRS", "SELECT 2"])
+        // And again while the sheet is open.
+        server.state.withLock { $0.query = "THEIRS TOO" }
+        model.save()
+        await waitFor { model.changes.lines.map(\.text) == ["Line 1", "THEIRS TOO", "SELECT 2"] && model.phase == .asking }
+        #expect(ran.isEmpty)
+        model.save()
+        await waitFor { ran.count == 1 }
+    }
+
+    @Test func aSaveCanBeStopped() async throws {
+        server.state.withLock { $0.waits = true }
+        let model = try model(ViewTab(database: "app", schema: "shop"), text: "select 1")
+        model.name = "late"
+        var closed = 0
+        model.onClose = { closed += 1 }
+        model.onSaved = { _ in Issue.record("saved") }
+        model.save()
+        await waitFor { model.phase == .running }
+        model.cancel()
+        #expect(model.phase == .stopping && closed == 0)
+        await waitFor { closed == 1 }
+        #expect(ran.isEmpty)
+    }
+
+    // MARK: The tab
+
+    @Test func aNewViewIsAQueryTabThatIsSavedAsAView() async throws {
+        defer { controller.window?.close() }
+        var asked: [String] = []
+        controller.queryPrompts.discardDesign = { asked.append($0); return false }
+        controller.newTab(directory: nil)
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        #expect(pane.title == "New view" && !pane.isEdited && pane.offerToSave(controller.queryPrompts))
+        type("select 1", in: pane)
+        #expect(pane.title == "• New view" && !pane.offerToSave(controller.queryPrompts) && asked == ["New view"])
+
+        controller.saveActiveQuery()
+        let sheet = try #require(controller.window?.attachedSheet)
+        #expect(pane.isSavingView)
+        let model = try #require((sheet.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        model.name = "late"
+        model.save()
+        await waitFor { pane.title == "late" }
+        #expect(!pane.isEdited && !pane.isSavingView && pane.connectionPicker.isHidden)
+        #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"])
+        // It is the view's tab now, not opened again by Edit View.
+        #expect(controller.reveal(view: late, database: "app", on: "s"))
+
+        // Emptied it has nothing to save, and typed in it does.
+        type("select 2", in: pane)
+        #expect(pane.title == "• late" && pane.isEdited)
+    }
+
+    @Test func aMaterializedViewLeavesAnOrdinaryTab() async throws {
+        defer { controller.window?.close() }
+        controller.newView("s", database: "app", schema: "shop", isMaterialized: true)
+        let pane = try #require(controller.activePane as? QueryPane)
+        type("select 1", in: pane)
+        controller.saveActiveQuery()
+        let sheet = try #require(controller.window?.attachedSheet)
+        let model = try #require((sheet.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        #expect(model.isMaterialized)
+        model.name = "sums"
+        model.save()
+        await waitFor { pane.viewTab == nil }
+        #expect(ran == ["CREATE MATERIALIZED VIEW shop.sums AS\nselect 1\n;\n"] && !pane.isEdited)
+    }
+
+    @Test func editingAViewOpensItsQueryOnce() async throws {
+        defer { controller.window?.close() }
+        controller.editView("s", database: "app", late)
+        controller.editView("s", database: "app", late)
+        await waitFor { controller.activePane is QueryPane }
+        try? await Task.sleep(for: .milliseconds(50))
+        controller.editView("s", database: "app", late)
+        let panes = controller.layout.panes.compactMap { controller.pane($0) as? QueryPane }
+        #expect(panes.count == 1)
+        let pane = try #require(panes.first)
+        #expect((pane.keyView as? NSTextView)?.string == "SELECT 1" && pane.title == "late" && !pane.isEdited)
+        #expect(pane.viewTab == editing() && pane.connectionPicker.isHidden && pane.databasePicker.isHidden)
+    }
+
+    @Test func readingAViewAgainDropsTheEdits() async throws {
+        let settings = ["connection": "s", "database": "app", "text": "SELECT 1"].merging(editing().settings(unedited: "SELECT 1")) { $1 }
+        let pane = QueryPane(settings: settings, appearance: Appearance(), connections: store)
+        let editor = pane.keyView as! NSTextView
+        type("SELECT 2", in: pane)
+        server.state.withLock { $0.query = "THEIRS" }
+        var asked: [String] = []
+        pane.confirmReload = { asked.append($0); return false }
+        pane.reloadView()
+        #expect(asked == ["Discard the changes to “late”?"] && editor.string == "SELECT 2")
+        pane.confirmReload = { _ in true }
+        pane.reloadView()
+        await waitFor { editor.string == "THEIRS" }
+        #expect(!pane.isEdited && pane.viewTab == editing("THEIRS"))
+        // What is typed while it reads is kept.
+        pane.reloadView()
+        type("SELECT 3", in: pane)
+        await waitFor { server.state.withLock(\.open) == 0 }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(editor.string == "SELECT 3" && pane.isEdited)
+    }
+
+    @Test func startingANewViewOverEmptiesIt() {
+        let settings = ["connection": "s", "text": ""].merging(ViewTab(database: "app").settings(unedited: nil)) { $1 }
+        let pane = QueryPane(settings: settings, appearance: Appearance(), connections: store)
+        type("select 1", in: pane)
+        pane.confirmReload = { _ in true }
+        pane.reloadView()
+        #expect((pane.keyView as? NSTextView)?.string == "" && !pane.isEdited && !pane.connectionPicker.isHidden)
+    }
+
+    /// With its edits, and what it needs to save them.
+    @Test func aTabComesBackAsItWas() throws {
+        let tab = editing()
+        let settings = ["connection": "s", "database": "app", "text": "SELECT 1"].merging(tab.settings(unedited: "SELECT 1")) { $1 }
+        let pane = QueryPane(settings: settings, appearance: Appearance(), connections: store)
+        type("SELECT 2", in: pane)
+        let again = QueryPane(settings: try #require(pane.savedSettings), appearance: Appearance(), connections: store)
+        #expect(again.viewTab == tab && again.isEdited && again.title == "• late")
+        type("SELECT 1", in: again)
+        #expect(!again.isEdited)
+    }
+}

@@ -67,6 +67,20 @@ extension PostgresConnection {
         }
     }
 
+    /// Without its triggers and comments: they stay when it is replaced.
+    func viewDefinition(of object: CatalogObject) async throws -> ViewDefinition {
+        try await reading {
+            try self.withFullNames(find: { try self.relation(object) }) { relation in
+                let parts = try self.parts(of: relation)
+                guard parts.kind == "v" else {
+                    throw DatabaseError(kind: .query, message: "\(object.name) is not a view that can be replaced.")
+                }
+                return ViewDefinition(
+                    head: self.viewHead(parts), query: try self.viewQuery(parts, isPretty: true).trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+    }
+
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
         try await reading {
             try self.withFullNames(find: { try self.relation(table) }) { relation in
@@ -775,16 +789,28 @@ extension PostgresConnection {
     }
 
     private func viewDDL(_ view: Parts) throws -> String {
-        var query = try rows("select pg_get_viewdef(\(view.oid)::oid)").first?[0] ?? ""
-        if query.hasSuffix(";") { query.removeLast() }
-        let isMaterialized = view.kind == "m"
+        Self.script(
+            [try createView(view)] + view.indexes.filter { !$0.isForConstraint }.map(\.definition) + triggerDDL(view)
+                + commentDDL(view))
+    }
+
+    private func createView(_ view: Parts) throws -> String {
+        var create = "\(viewHead(view))\n\(try viewQuery(view))"
+        if view.kind == "m", !view.isPopulated { create += "\nWITH NO DATA" }
+        return create
+    }
+
+    /// `isPretty` leaves out the parentheses it can do without.
+    private func viewQuery(_ view: Parts, isPretty: Bool = false) throws -> String {
+        let query = try rows("select pg_get_viewdef(\(view.oid)::oid, \(isPretty))").first?[0] ?? ""
+        return query.hasSuffix(";") ? String(query.dropLast()) : query
+    }
+
+    private func viewHead(_ view: Parts) -> String {
         let kind =
-            isMaterialized
+            view.kind == "m"
             ? "CREATE MATERIALIZED VIEW" : "CREATE OR REPLACE \(view.persistence == "t" ? "TEMPORARY " : "")VIEW"
-        var create = "\(kind) \(view.name)\(storageDDL(view)) AS\n\(query)"
-        if isMaterialized, !view.isPopulated { create += "\nWITH NO DATA" }
-        return Self.script(
-            [create] + view.indexes.filter { !$0.isForConstraint }.map(\.definition) + triggerDDL(view) + commentDDL(view))
+        return "\(kind) \(view.name)\(storageDDL(view)) AS"
     }
 
     private func routineDDL(_ routine: CatalogObject) throws -> String {

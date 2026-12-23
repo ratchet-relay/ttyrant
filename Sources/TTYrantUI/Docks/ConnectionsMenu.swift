@@ -154,9 +154,8 @@ extension ConnectionsPanelModel {
         if canDesign(object, database: database, on: id) {
             first.append(.init("Design Table…", .edit) { self.onDesignTable(id, database, object) })
         }
-        let noun = object.kind.rawValue.capitalized
         if canEdit(object, database: database, on: id) {
-            first.append(.init("Edit \(noun)…", .edit) { self.onEditRoutine(id, database, object) })
+            first.append(.init("Edit \(object.kind.rawValue.capitalized)…", .edit) { self.edit(object, database: database, on: id) })
         }
         let creatable = CatalogFolder.allCases.flatMap {
             self.creatable(in: $0, database: database, schema: row.schema, on: id)
@@ -168,13 +167,11 @@ extension ConnectionsPanelModel {
         first.append(newQuery(row))
 
         let canChange = canChangeTables(database: database, schema: row.schema, on: id)
-        let changes: [TableChange] = !canChange ? [] : isTable ? TableChange.allCases : object.kind.isRoutine ? [.drop] : []
+        let changes = canChange ? TableChange.choices(for: object.kind) : []
         return [
             first,
             isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
-            changes.map { change in
-                .init("\(change.rawValue) \(isTable ? "Table" : noun)…") { self.onChangeTable(id, database, object, change) }
-            },
+            changes.map { change in .init(change.title(for: object.kind)) { self.onChangeTable(id, database, object, change) } },
             duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)])
                 + (isTable && canChange ? maintain(row, object) : []),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],

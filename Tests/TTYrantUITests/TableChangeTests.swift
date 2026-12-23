@@ -96,6 +96,20 @@ private struct ServerDriver: DatabaseDriver {
         #expect(TableChange.drop.sql(foreign, options: [], driver: driver) == "DROP FOREIGN TABLE shop.far")
     }
 
+    @Test func viewsAreDroppedAndRefreshedByTheirKind() {
+        let driver = PostgresDriver()
+        let view = CatalogObject(kind: .view, schema: "shop", name: "late")
+        let kept = CatalogObject(kind: .materializedView, schema: "shop", name: "Sums")
+        #expect(TableChange.drop.sql(view, options: [.cascade], driver: driver) == "DROP VIEW shop.late CASCADE")
+        #expect(TableChange.drop.sql(kept, options: [], driver: driver) == #"DROP MATERIALIZED VIEW shop."Sums""#)
+        #expect(TableChange.refresh.sql(kept, options: [], driver: driver) == #"REFRESH MATERIALIZED VIEW shop."Sums""#)
+        #expect(
+            TableChange.refresh.sql(kept, options: [.concurrently, .cascade], driver: driver)
+                == #"REFRESH MATERIALIZED VIEW CONCURRENTLY shop."Sums""#)
+        #expect(TableChange.drop.sql(CatalogObject(kind: .view, name: "v"), options: [.cascade], driver: MySQLDriver()) == "DROP VIEW v")
+        #expect(TableChange.choices(for: .view) == [.drop] && TableChange.choices(for: .function) == [.drop])
+    }
+
     /// An option the driver does not have is not offered, and not written.
     @Test func mySQLHasNoOptions() {
         let driver = MySQLDriver()
@@ -163,6 +177,22 @@ private struct ServerDriver: DatabaseDriver {
         #expect(ran == ["app: DROP TABLE shop.orders"])
         // The tree follows, and nothing is left connected.
         await waitFor { tables(store) == [] }
+        await waitFor { open == 0 }
+    }
+
+    /// Nothing is lost by it, so no name is asked for.
+    @Test func refreshingAViewNeedsNoName() async {
+        let driver = ServerDriver(server: server)
+        let store = await store(driver)
+        let view = CatalogObject(kind: .materializedView, schema: "shop", name: "sums")
+        let model = TableChangeModel(change: .refresh, table: view, place: "", driver: driver)
+        model.perform = { try await store.change("s", database: "app", sql: $0, willSend: $1) }
+        var closed = 0
+        model.onClose = { closed += 1 }
+        #expect(model.canRun)
+        model.run()
+        await waitFor { closed == 1 }
+        #expect(ran == ["app: REFRESH MATERIALIZED VIEW shop.sums"])
         await waitFor { open == 0 }
     }
 

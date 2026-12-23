@@ -420,6 +420,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Brings the tab a view is edited in to the front, in whatever window.
+    /// False when none has it open.
+    func reveal(view: CatalogObject, database: String?, on connection: String) -> Bool {
+        controllers.contains { $0.reveal(view: view, database: database, on: connection) }
+    }
+
     /// Brings the tab a table is designed in to the front, in whatever
     /// window. False when none has it open.
     func reveal(design place: TablePlace) -> Bool {
@@ -846,8 +852,10 @@ extension AppDelegate: NSMenuItemValidation {
             item.state = activeController?.isBroadcastBarOpen == true ? .on : .off
         case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
             let pane = activeController?.activePane
-            return pane is QueryPane
-                || (pane is any ReviewedPane && item.representedObject as? String == ActionID.saveQuery.rawValue)
+            // A view is saved as itself, not as a query.
+            let isSave = item.representedObject as? String == ActionID.saveQuery.rawValue
+            if let query = pane as? QueryPane { return query.viewTab == nil || isSave }
+            return pane is any ReviewedPane && isSave
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:
