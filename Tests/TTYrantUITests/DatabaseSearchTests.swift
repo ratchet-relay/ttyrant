@@ -44,6 +44,7 @@ private struct ShopDriver: DatabaseDriver {
                 CatalogNode(name: "total", kind: "function", signature: "a integer"),
                 CatalogNode(name: "total", kind: "function", signature: "a text"),
                 CatalogNode(name: "purge", kind: "procedure", signature: ""),
+                CatalogNode(name: "crypt", kind: "function", signature: "text, text", isFromExtension: true),
             ] + (0..<driver.extra).map { CatalogNode(name: "extra_\($0)", kind: "table") }
             guard driver.hasSchemas else { return nodes }
             return [
@@ -104,6 +105,8 @@ private struct ShopDriver: DatabaseDriver {
         // A connection's name lists the connection, not all it holds.
         #expect(found("staging") == ["Connection: Staging (Shop)"])
         #expect(found("placed_at").isEmpty)
+        // An extension's has no row in the panel to go to.
+        #expect(found("crypt").isEmpty)
     }
 
     @Test func systemSchemasAreFoundWhenThePanelListsThem() async {

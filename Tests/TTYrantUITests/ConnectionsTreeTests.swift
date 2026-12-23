@@ -69,6 +69,7 @@ private struct TreeDriver: DatabaseDriver {
                     CatalogNode(name: "late", kind: "view"),
                     CatalogNode(name: "sum", kind: "function", signature: "a integer"),
                     CatalogNode(name: "sum", kind: "function", signature: "a text"),
+                    CatalogNode(name: "crypt", kind: "function", signature: "text, text", isFromExtension: true),
                 ] + now.extra.map { CatalogNode(name: $0, kind: "table") }
             return driver.hasSchemas ? [CatalogNode(name: "shop", kind: "schema", children: nodes)] : nodes
         }
@@ -119,6 +120,15 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(model.rows.map(\.depth) == [0, 1, 2, 3, 4, 5, 5, 4, 3, 3, 2, 1, 0])
         model.expanded.insert("a/app/shop/Functions")
         #expect(Set(model.rows.map(\.id)).count == model.rows.count)
+    }
+
+    @Test func anExtensionsFunctionsAreNotListed() async {
+        let model = await openModel()
+        let folder = "a/app/shop/Functions"
+        model.expanded.insert(folder)
+        #expect(model.rows.filter { $0.parent == folder }.map(\.id) == [
+            "\(folder)/function sum(a integer)", "\(folder)/function sum(a text)",
+        ])
     }
 
     @Test func aDriverWithoutSchemasHasItsFoldersUnderTheDatabase() async {
