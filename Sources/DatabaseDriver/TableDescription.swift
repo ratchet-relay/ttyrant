@@ -336,6 +336,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Whether a trigger runs a function made apart from it, and has no body
     /// of its own.
     public var triggersRunFunctions: Bool
+    /// What a copy of a table can be asked to have; nil where none can be made.
+    public var duplicateParts: [TableDuplicate.Part]?
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -345,7 +347,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
-        triggersRunFunctions: Bool = false
+        triggersRunFunctions: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -368,6 +370,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.canDisableTriggers = canDisableTriggers
         self.hasTriggerComments = hasTriggerComments
         self.triggersRunFunctions = triggersRunFunctions
+        self.duplicateParts = duplicateParts
     }
 }
 
