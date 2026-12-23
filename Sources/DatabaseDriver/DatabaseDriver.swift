@@ -180,6 +180,10 @@ public protocol DatabaseConnection: Sendable {
     /// Read after the rows, so none of them is past its counter.
     func counters(of table: CatalogObject) async throws -> String
 
+    /// What makes a copy of a table in its own schema and database. The
+    /// server copies the rows; the original is only read.
+    func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript
+
     /// Why closing the connection now would lose something, in a few words
     /// (`in a transaction`, `holds temporary tables`), or nil when a new
     /// connection would serve as well.

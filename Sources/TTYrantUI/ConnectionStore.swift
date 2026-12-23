@@ -397,6 +397,81 @@ final class ConnectionStore {
         catalogs[id]?[database ?? Self.onlyDatabase] = .loaded(nodes)
     }
 
+    /// Makes a copy of a table beside it. The tree has it at once, before the
+    /// catalog is read again. All or nothing: a copy that could not be
+    /// finished, or was stopped, is taken away again. `willSend` is as for
+    /// `change`.
+    func duplicate(
+        _ id: String, database: String?, table: CatalogObject, as copy: TableDuplicate,
+        willSend: @MainActor () -> Void = {}
+    ) async throws {
+        let opened = try await open(id, database: database)
+        do {
+            let script = try await opened.script(duplicating: table, as: copy)
+            if !script.setup.isEmpty { _ = try await opened.run(script.setup, rowLimit: 1) }
+            try Task.checkCancellation()
+            willSend()
+            // Never another table of that name: with one there, `create` fails.
+            var isMade = false
+            do {
+                try await Self.runStoppably(script.create, on: opened)
+                isMade = true
+                if !script.finish.isEmpty {
+                    try Task.checkCancellation()
+                    try await Self.runStoppably(script.finish, on: opened)
+                }
+            } catch {
+                // Stopped just as it was done, a statement gives its result with the error.
+                if !isMade { isMade = (error as? DatabaseError)?.resultsBefore.isEmpty == false }
+                if isMade, !script.undo.isEmpty { try await undo(script.undo, id, database: database, on: opened, after: error) }
+                throw error
+            }
+        } catch {
+            await opened.close()
+            throw error
+        }
+        show(copy.name, of: table, id, database: database)
+        reread(id, database: database) { opened }
+    }
+
+    /// Takes a copy away again, on a new connection if its own is gone. Not
+    /// to be canceled, so on a task of its own. A cancel meant for what came
+    /// before may still arrive, so it is tried more than once.
+    private func undo(
+        _ sql: String, _ id: String, database: String?, on opened: any DatabaseConnection, after error: any Error
+    ) async throws {
+        let isUndone = await Task {
+            for _ in 0..<3 where (try? await opened.run(sql, rowLimit: 1)) != nil { return true }
+            guard let other = try? await open(id, database: database) else { return false }
+            let isUndone = (try? await other.run(sql, rowLimit: 1)) != nil
+            await other.close()
+            return isUndone
+        }.value
+        guard !isUndone else { return }
+        throw DatabaseError(
+            kind: .query, message: Self.describe(error),
+            detail: "The unfinished copy could not be removed, and may still be there.")
+    }
+
+    /// Puts a table's copy in the tree after it, as far as the tree is there.
+    private func show(_ copy: String, of table: CatalogObject, _ id: String, database: String?) {
+        guard case .loaded(var nodes)? = catalog(id, database: database) else { return }
+        func add(to nodes: inout [CatalogNode]) {
+            guard !nodes.contains(where: { $0.name == copy && $0.kind == table.kind.rawValue }),
+                let place = nodes.firstIndex(where: { $0.kind == table.kind.rawValue && $0.name == table.name })
+            else { return }
+            var node = nodes[place]
+            node.name = copy
+            nodes.insert(node, at: place + 1)
+        }
+        if let schema = table.schema {
+            for place in nodes.indices where nodes[place].name == schema { add(to: &nodes[place].children) }
+        } else {
+            add(to: &nodes)
+        }
+        catalogs[id]?[database ?? Self.onlyDatabase] = .loaded(nodes)
+    }
+
     /// Reads a database's catalog again, on a connection of its own. The tree
     /// keeps what it shows until the new one is there.
     func reread(_ id: String, database: String?) {

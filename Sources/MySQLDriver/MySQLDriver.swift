@@ -91,7 +91,7 @@ public struct MySQLDriver: DatabaseDriver {
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"],
             // InnoDB makes a hash index a btree one, and says nothing.
             indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true,
-            canEditRoutines: true, routineSyntax: Self.routineSyntax)
+            canEditRoutines: true, routineSyntax: Self.routineSyntax, duplicateParts: [.foreignKeys, .triggers])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

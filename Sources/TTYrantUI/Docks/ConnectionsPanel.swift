@@ -90,6 +90,12 @@ final class ConnectionsPanelModel {
         return driver.call(node, named: QueryText.qualified(node.name, schema: schema, in: driver.dialect))
     }
 
+    /// Not a foreign table: a copy would be a table here, not one there.
+    func canDuplicate(_ table: CatalogObject, database: String?, on id: String) -> Bool {
+        table.kind == .table && driver(of: id)?.capabilities.duplicateParts != nil
+            && canChangeTables(database: database, schema: table.schema, on: id)
+    }
+
     /// Whether Truncate and Drop are offered, on functions too: not in a schema or a database
     /// that is the server's own.
     func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
@@ -159,6 +165,8 @@ final class ConnectionsPanelModel {
     /// A connection's id, its database, the table and the new name for it.
     /// False when it kept the old one, once the user has been told why.
     @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
+    /// A connection's id, its database, the table to copy, and whether with its rows.
+    @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject, Bool) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// The same, of the function or procedure to edit.
@@ -244,6 +252,15 @@ final class ConnectionsPanelModel {
         expanded.formUnion(parents)
         selected = path
         keyMoves += 1
+    }
+
+    /// Selects a table's row, if the tree has its database open.
+    func showTable(_ name: String, _ id: String, database: String?, schema: String?) {
+        guard case .loaded? = store.catalog(id, database: database) else { return }
+        let root = "\(id)/\(database ?? "")"
+        let parent = schema.map { "\(root)/\($0)" } ?? root
+        let folder = CatalogFolder.tables.path(under: parent)
+        show("\(folder)/\(name)", under: [id, root, parent, folder])
     }
 
     /// Runs `then` with a database's catalog once it is read, reading it

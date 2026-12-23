@@ -221,6 +221,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             await self?.renameTable($0, database: $1, table: $2, to: $3) ?? false
         }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
+        connectionsModel.onDuplicateTable = { [weak self] in
+            self?.showTableDuplicateSheet($0, database: $1, table: $2, includesRows: $3)
+        }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
         connectionsModel.onEditRoutine = { [weak self] in self?.openRoutine($0, database: $1, $2) }
@@ -2198,6 +2201,38 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tableChangeSheet = nil
         window?.endSheet(sheet)
         if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    private var tableDuplicateSheet: NSWindow?
+
+    /// Duplicate Table in the Connections panel.
+    func showTableDuplicateSheet(_ id: String, database: String?, table: CatalogObject, includesRows: Bool) {
+        guard let window, window.attachedSheet == nil, let store = app?.connections,
+            let connection = store.saved.connection(id), let driver = store.driver(of: connection)
+        else { return NSSound.beep() }
+        let container = [database, table.schema].compactMap { $0 }.joined(separator: ".")
+        var taken: Set<String> = []
+        if case .loaded(let nodes)? = store.catalog(id, database: database) {
+            let beside = table.schema.map { schema in nodes.first { $0.name == schema }?.children ?? [] } ?? nodes
+            taken = Set(beside.map { $0.name.lowercased() })
+        }
+        let model = TableDuplicateModel(
+            table: table, includesRows: includesRows,
+            place: container.isEmpty ? "On \(connection.name)" : "In \(container) on \(connection.name)",
+            parts: driver.capabilities.duplicateParts ?? [], taken: taken)
+        model.perform = { [weak self] copy, willSend in
+            try await store.duplicate(id, database: database, table: table, as: copy, willSend: willSend)
+            self?.connectionsModel.showTable(copy.name, id, database: database, schema: table.schema)
+        }
+        let sheet = TableDuplicateSheet.window(model)
+        tableDuplicateSheet = sheet
+        model.onClose = { [weak self] in
+            guard let self, let sheet = tableDuplicateSheet else { return }
+            tableDuplicateSheet = nil
+            self.window?.endSheet(sheet)
+            if sheet.isVisible { sheet.orderOut(nil) }
+        }
+        window.beginSheet(sheet)
     }
 
     private var exportSheet: NSWindow?

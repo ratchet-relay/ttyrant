@@ -818,3 +818,154 @@ extension PostgresConnection {
         statements.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) + ";\n" }.joined(separator: "\n")
     }
 }
+
+// MARK: - Duplicating a table
+
+extension PostgresConnection {
+    /// All in one transaction. `LIKE` copies most of a table; what it leaves
+    /// out is written here, but for owners, privileges, rules and replica
+    /// identity. A partitioned table, a partition and one that inherits
+    /// become a plain table, with the rows a query of the original gives.
+    func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
+        guard copy.name.utf8.count <= 63 else {
+            // The server cuts a longer one short, and only gives a notice of it.
+            throw DatabaseError(kind: .query, message: "A PostgreSQL name can be at most 63 bytes long.")
+        }
+        return try await reading {
+            try self.withFullNames(find: { try self.relation(table) }) { relation in
+                let statements = try self.duplicate(self.parts(of: relation), as: copy)
+                return TableDuplicateScript(create: Self.script(["BEGIN"] + statements + ["COMMIT"]))
+            }
+        }
+    }
+
+    private static func quoted(_ name: String) -> String { "\"" + name.escaping(["\"": "\"\""]) + "\"" }
+
+    private func duplicate(_ table: Parts, as copy: TableDuplicate) throws -> [String] {
+        // Everything that shares its names with tables: indexes and sequences too.
+        let names = try rows(
+            """
+            select n.nspname, c.relname, case when c.oid = \(table.oid) then quote_ident(c.relname) end
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.oid = (select relnamespace from pg_class where oid = \(table.oid))
+            """)
+        let schema = names.first?[0] ?? ""
+        let oldName = names.lazy.compactMap { $0[2] }.first ?? ""
+        var taken = Set(names.compactMap { $0[1] })
+        func full(_ name: String) -> String { "\(Self.quoted(schema)).\(Self.quoted(name))" }
+        let name = full(copy.name)
+        let columns = Array(zip(table.columns, table.description.columns))
+        let persistence = table.persistence == "u" ? "UNLOGGED " : ""
+
+        // The rows as they are, or an error: without this, row security would
+        // leave out those this user may not see, and not say so.
+        var statements = copy.includesRows ? ["SET LOCAL row_security = off"] : []
+        // A serial column of the copy would draw from the original's sequence.
+        var sequences: [(from: Parts.Sequence, name: String)] = []
+        for sequence in table.sequences where !sequence.isIdentity {
+            let own = TableDuplicate.freeName(
+                for: "\(copy.name)_\(sequence.plainColumn)", suffix: "_seq", isTaken: taken.contains)
+            taken.insert(own)
+            sequences.append((sequence, full(own)))
+            statements.append(
+                "CREATE SEQUENCE \(full(own)) AS \(sequence.type)" + (sequence.options.isEmpty ? "" : " " + sequence.options))
+        }
+        statements.append("CREATE \(persistence)TABLE \(name) (LIKE \(table.name) INCLUDING ALL)" + storageDDL(table))
+        for (column, described) in columns {
+            guard let value = described.defaultValue else { continue }
+            let own = sequences.reduce(value) { value, sequence in
+                value.replacingOccurrences(
+                    of: Self.commentLiteral(sequence.from.name) + "::regclass",
+                    with: Self.commentLiteral(sequence.name) + "::regclass")
+            }
+            if own != value { statements.append("ALTER TABLE \(name) ALTER COLUMN \(column.name) SET DEFAULT \(own)") }
+        }
+        statements += sequences.map { "ALTER SEQUENCE \($0.name) OWNED BY \(name).\($0.from.column)" }
+        // `LIKE` makes a check the rows were never held to into one they are.
+        let unchecked = table.constraints.filter { !$0.isValid && $0.definition.hasPrefix("CHECK") }
+        statements += unchecked.map { "ALTER TABLE \(name) DROP CONSTRAINT \($0.name)" }
+
+        if copy.includesRows {
+            // A computed column computes its own.
+            let filled = columns.filter { if case .expression? = $0.1.generation { false } else { true } }.map(\.0.name)
+                .joined(separator: ", ")
+            let identities = columns.filter { if case .identity? = $0.1.generation { true } else { false } }
+            statements.append(
+                "INSERT INTO \(name)" + (filled.isEmpty ? "" : " (\(filled))")
+                    + (identities.isEmpty ? "" : " OVERRIDING SYSTEM VALUE") + " SELECT \(filled) FROM \(table.name)")
+            // After the rows, so that none of them is past its counter.
+            func own(_ column: String) -> String {
+                "pg_catalog.pg_get_serial_sequence(\(Self.commentLiteral(name)), \(Self.commentLiteral(column)))"
+            }
+            for sequence in table.sequences {
+                let to = sequences.first { $0.from.name == sequence.name }.map { Self.commentLiteral($0.name) } ?? own(sequence.plainColumn)
+                statements.append("SELECT pg_catalog.setval(\(to), last_value, is_called) FROM \(sequence.name)")
+            }
+            // A partition's identity column draws from its parent's sequence.
+            for (column, described) in identities where !table.sequences.contains(where: { $0.isIdentity && $0.column == column.name }) {
+                statements.append(
+                    "SELECT pg_catalog.setval(\(own(described.name)), coalesce(max(\(column.name)), 1), max(\(column.name)) IS NOT NULL) FROM \(name)")
+            }
+        }
+
+        // From here on after the rows, which these could change or refuse.
+        var constraints = unchecked
+        if copy.parts.contains(.foreignKeys) { constraints += table.constraints.filter(\.isForeignKey) }
+        for constraint in constraints {
+            var definition = constraint.definition
+            // A key into the table itself is one into the copy itself.
+            if constraint.isForeignKey, let itself = definition.range(of: " REFERENCES \(table.name)(") {
+                definition.replaceSubrange(itself, with: " REFERENCES \(name)(")
+            }
+            statements.append("ALTER TABLE \(name) ADD CONSTRAINT \(constraint.name) \(definition)")
+            if let comment = constraint.comment {
+                statements.append("COMMENT ON CONSTRAINT \(constraint.name) ON \(name) IS \(Self.commentLiteral(comment))")
+            }
+        }
+        if copy.parts.contains(.triggers) {
+            var own = table
+            own.name = name
+            for (place, trigger) in table.triggers.enumerated() {
+                // Its function is there already, and is the original's too.
+                own.triggers[place].function = nil
+                if let on = trigger.definition.range(of: " ON \(table.name) ") {
+                    own.triggers[place].definition.replaceSubrange(on, with: " ON \(name) ")
+                }
+            }
+            statements += triggerDDL(own)
+            for case let (name, comment?) in own.triggers.map({ ($0.name, $0.comment) }) {
+                statements.append("COMMENT ON TRIGGER \(name) ON \(own.name) IS \(Self.commentLiteral(comment))")
+            }
+        }
+        if copy.parts.contains(.rowSecurity) {
+            for policy in table.policies {
+                let rules = Self.rules(policy.rules, columns: table.columns.map(\.name), of: oldName, for: Self.quoted(copy.name))
+                statements.append("CREATE POLICY \(policy.name) ON \(name) \(rules)")
+                if let comment = policy.comment {
+                    statements.append("COMMENT ON POLICY \(policy.name) ON \(name) IS \(Self.commentLiteral(comment))")
+                }
+            }
+            statements += table.rowSecurity.map { "ALTER TABLE \(name) \($0) ROW LEVEL SECURITY" }
+        }
+        if let comment = table.description.comment {
+            statements.append("COMMENT ON TABLE \(name) IS \(Self.commentLiteral(comment))")
+        }
+        return statements
+    }
+
+    /// A policy's rules for a copy. Beside a subquery the server writes the
+    /// table's columns with its name (`orders.owner`), which there is another.
+    /// Strings and quoted names are stepped over whole.
+    private static func rules(_ rules: String, columns: [String], of table: String, for copy: String) -> String {
+        let columns = (columns + ["*"]).map(NSRegularExpression.escapedPattern).joined(separator: "|")
+        let table = NSRegularExpression.escapedPattern(for: table)
+        let pattern = #"(?<![\w$".])("# + table + #")(?=\.(?:"# + columns + #")(?![\w$]))|'(?:[^']|'')*'|"(?:[^"]|"")*""#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return rules }
+        let own = NSMutableString(string: rules)
+        for match in regex.matches(in: rules, range: NSRange(location: 0, length: own.length)).reversed()
+        where match.range(at: 1).location != NSNotFound {
+            own.replaceCharacters(in: match.range(at: 1), with: copy)
+        }
+        return own as String
+    }
+}

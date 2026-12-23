@@ -8,29 +8,46 @@ import Testing
 /// temporary folder, reached over a socket there, and over TLS on
 /// 127.0.0.1 with a certificate made for the run. Started for the first test that needs it and stopped when
 /// the tests exit. Nil where no PostgreSQL is installed; the tests are then
-/// skipped. `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
+/// skipped. One that is installed and does not start fails the run (see
+/// `aPostgresServerStarts`). `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
 /// `initdb` and `pg_ctl` when it is not one of the usual ones.
 private final class TestServer: Sendable {
-    static let shared = TestServer()
-
-    let directory: String
-    let port = "54329"
-
-    var settings: ConnectionSettings {
-        ConnectionSettings(["host": directory, "port": port, "user": "tester", "dbname": "postgres"])
-    }
-
-    private init?() {
+    /// The directory its programs are in; nil where it is not installed.
+    static let bin: String? = {
         let named = ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_BIN"]
         let usual = ["18", "17", "16"].flatMap {
             ["/opt/homebrew/opt/postgresql@\($0)/bin", "/usr/local/opt/postgresql@\($0)/bin"]
         }
         let candidates = [named].compactMap { $0 } + usual + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0 + "/initdb") })
-        else { return nil }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0 + "/initdb") }
+    }()
+    static let started = Result { try bin.map(TestServer.init) }
+    static var shared: TestServer? { (try? started.get()) ?? nil }
 
+    /// Why a server that is installed did not start.
+    struct StartFailure: Error, CustomStringConvertible {
+        var description: String
+
+        /// With the end of a log, where there is one.
+        init(_ what: String, log: String? = nil) {
+            let lines = log.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?.split(separator: "\n").suffix(6) ?? []
+            description = ([what] + lines.map(String.init)).joined(separator: "\n")
+        }
+    }
+
+    let directory: String
+    let port: String
+
+    var settings: ConnectionSettings {
+        ConnectionSettings(["host": directory, "port": port, "user": "tester", "dbname": "postgres"])
+    }
+
+    private init(bin: String) throws {
         // Short: a socket's path may not be much over a hundred characters.
-        directory = NSTemporaryDirectory() + "ttyrant-pg-\(getpid())"
+        let directory = NSTemporaryDirectory() + "ttyrant-pg-\(getpid())"
+        self.directory = directory
+        var isStarted = false
+        defer { if !isStarted { try? FileManager.default.removeItem(atPath: directory) } }
         try? FileManager.default.removeItem(atPath: directory)
         guard (try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)) != nil,
             Self.run(bin + "/initdb", ["-D", directory + "/data", "-U", "tester", "--auth=trust", "-E", "UTF8", "--no-sync"]),
@@ -42,14 +59,22 @@ private final class TestServer: Sendable {
                     "-keyout", directory + "/data/server.key", "-out", directory + "/data/server.crt",
                 ]),
             (try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil,
-            Self.run(
+                [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil
+        else { throw StartFailure("Its data directory could not be made with \(bin)/initdb.") }
+
+        // Another process can take the port before the server does.
+        var port = ""
+        for _ in 0..<3 where !isStarted {
+            port = String(try SSHTunnel.freePort())
+            isStarted = Self.run(
                 bin + "/pg_ctl",
                 [
                     "-D", directory + "/data", "-l", directory + "/log", "-w",
                     "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)", "start",
                 ])
-        else { return nil }
+        }
+        self.port = port
+        guard isStarted else { throw StartFailure("\(bin)/pg_ctl did not start it.", log: directory + "/log") }
 
         stopCommand = [bin + "/pg_ctl", "-D", directory + "/data", "-m", "immediate", "stop"]
         cleanupDirectory = directory
@@ -100,14 +125,17 @@ private func exported(
     return String(decoding: try Data(contentsOf: url), as: UTF8.self)
 }
 
-/// CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`, so a server that fails to start
-/// there fails the run instead of quietly skipping every test below.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_REQUIRED"] != nil))
-func aServerStartsWhereOneIsRequired() {
-    #expect(TestServer.shared != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but no PostgreSQL server started")
+/// A server that is installed and does not start fails the run, instead of
+/// quietly skipping every test below. CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`,
+/// so there one that is not installed does too.
+@Test(.enabled(
+    if: TestServer.bin != nil || ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_REQUIRED"] != nil,
+    "needs a PostgreSQL installation"))
+func aPostgresServerStarts() throws {
+    #expect(try TestServer.started.get() != nil, "TTYRANT_TEST_POSTGRES_REQUIRED is set, but PostgreSQL is not installed")
 }
 
-@Suite(.enabled(if: TestServer.shared != nil, "needs a PostgreSQL installation to start a server from"))
+@Suite(.enabled(if: TestServer.shared != nil, "no PostgreSQL server: it is not installed, or aPostgresServerStarts says why"))
 struct PostgresDriverTests {
     private let driver = PostgresDriver()
 
@@ -116,8 +144,9 @@ struct PostgresDriverTests {
     }
 
     @Test func connectsAndSaysWhereItIs() async throws {
+        let port = try #require(TestServer.shared).port
         let connection = try await connect()
-        #expect(connection.summary.hasPrefix("tester@local:54329/postgres, PostgreSQL "))
+        #expect(connection.summary.hasPrefix("tester@local:\(port)/postgres, PostgreSQL "))
         await connection.close()
     }
 
@@ -862,6 +891,151 @@ struct PostgresDriverTests {
         }
         await copy.close()
         await original.close()
+    }
+
+    // MARK: Duplicates
+
+    private func duplicate(
+        _ name: String, as copy: TableDuplicate, on connection: any DatabaseConnection
+    ) async throws {
+        let table = CatalogObject(kind: .table, schema: "Shop", name: name)
+        let script = try await connection.script(duplicating: table, as: copy)
+        #expect(script.setup.isEmpty && script.finish.isEmpty && script.undo.isEmpty)
+        do { _ = try await connection.run(script.create, rowLimit: 1) } catch {
+            _ = try? await connection.run("rollback", rowLimit: 1)
+            Issue.record("\(error)\n\(script.create)")
+        }
+    }
+
+    private static let toDuplicate = #"""
+        create schema "Shop"; set search_path = "Shop";
+        create table makers (id int primary key);
+        insert into makers values (1);
+        create function touch() returns trigger language plpgsql as 'begin new.touched := new.touched + 1; return new; end';
+        create sequence shared;
+        create table "Order" (
+          gone int, id serial primary key, "It's" smallserial, always int generated always as identity (start 5 increment 5),
+          shared int default nextval('shared'), parent int constraint up references "Order", maker int constraint made references makers on delete cascade,
+          price int constraint positive check (price > 0), twice int generated always as (price * 2) stored,
+          touched int not null default 0, owner text default current_user, unique (price, id)
+        ) with (fillfactor = 70);
+        alter table "Order" drop column gone;
+        create index cheap on "Order" (price) where price < 10;
+        comment on table "Order" is 'it''s'; comment on column "Order".price is 'p'; comment on index cheap is 'c';
+        insert into "Order" (parent, maker, price) values (null, 1, 3), (1, 1, 4), (1, 1, 5), (1, 1, 6);
+        delete from "Order" where id = 4;
+        alter table "Order" add constraint late check (price > 3) not valid;
+        comment on constraint made on "Order" is 'm';
+        create trigger touching before insert or update of price on "Order" for each row when (new.price > 0) execute function touch();
+        create trigger off before insert on "Order" for each row execute function touch();
+        alter table "Order" disable trigger off; comment on trigger off on "Order" is 'o';
+        create policy mine on "Order" using (owner = current_user and '"Order".id' <> '' and exists (
+          select 1 from makers m where m.id = "Order".maker));
+        comment on policy mine on "Order" is 'y';
+        alter table "Order" enable row level security;
+        """#
+
+    @Test func aTableIsDuplicatedWithItsRows() async throws {
+        let connection = try await freshDatabase("duplicate_rows")
+        _ = try await connection.run(Self.toDuplicate, rowLimit: 1)
+        let original = CatalogObject(kind: .table, schema: "Shop", name: "Order")
+        let copy = CatalogObject(kind: .table, schema: "Shop", name: "Copy of \"it\"")
+        let ddl = try await connection.ddl(for: original)
+        let rows = "select * from \"Order\" order by id"
+        let wanted = try await connection.run(rows, rowLimit: 100).last?.rows
+        #expect(wanted?.count == 3)
+
+        try await duplicate(
+            "Order", as: .init(name: copy.name, includesRows: true, parts: Set(TableDuplicate.Part.allCases)), on: connection)
+        let copied = #"select * from "Copy of ""it""" order by id"#
+        #expect(try await connection.run(copied, rowLimit: 100).last?.rows == wanted)
+        // The original is as it was, its counters too.
+        #expect(try await connection.ddl(for: original) == ddl)
+        #expect(try await connection.run(rows, rowLimit: 100).last?.rows == wanted)
+
+        let (old, new) = (try await connection.describe(original), try await connection.describe(copy))
+        #expect(new.columns.map(\.name) == old.columns.map(\.name) && new.columns.map(\.type) == old.columns.map(\.type))
+        #expect(new.comment == "it's" && new.columns.map(\.comment) == old.columns.map(\.comment))
+        #expect(new.primaryKey?.columns == ["id"] && new.uniqueConstraints.map(\.columns) == [["price", "id"]])
+        #expect(Set(new.checks.map(\.definition)) == Set(old.checks.map(\.definition)) && new.checks.count == 2)
+        #expect(new.indexes.count == old.indexes.count && new.indexes.contains { $0.predicate != nil && $0.comment == "c" })
+        // A key into itself is into the copy; the other goes where it went.
+        #expect(new.foreignKeys.map(\.name) == ["made", "up"] && new.foreignKeys.map(\.referencedTable) == ["makers", copy.name])
+        #expect(new.foreignKeys[0].onDelete == "CASCADE" && new.foreignKeys[0].comment == "m")
+        #expect(new.triggers.map(\.name) == ["off", "touching"] && new.triggers.map(\.isEnabled) == [false, true])
+        #expect(new.triggers[0].comment == "o")
+        let made = try await connection.ddl(for: copy)
+        #expect(made.contains("fillfactor='70'") && made.contains("ENABLE ROW LEVEL SECURITY"))
+        #expect(made.contains(#"(m.id = "Copy of ""it""".maker)"#) && made.contains(#"'"Order".id'"#), "\(made)")
+
+        // It counts on by itself, past the row that was deleted; the shared sequence is still shared.
+        let insert = #"insert into "Copy of ""it""" (price) values (9) returning id, "It's", always, shared, touched"#
+        #expect(try await connection.run(insert, rowLimit: 1).last?.rows == [["5", "5", "25", "5", "1"]])
+        #expect(
+            try await connection.run(#"insert into "Order" (price) values (9) returning id, "It's", always, shared"#, rowLimit: 1).last?.rows
+                == [["5", "5", "25", "6"]])
+        // Nothing of the copy hangs on the original.
+        _ = try await connection.run(#"drop table "Order""#, rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aTableIsDuplicatedWithoutItsRowsOrWhatWasNotAskedFor() async throws {
+        let connection = try await freshDatabase("duplicate_bare")
+        _ = try await connection.run(Self.toDuplicate, rowLimit: 1)
+        try await duplicate("Order", as: .init(name: "bare", includesRows: false), on: connection)
+        let copy = CatalogObject(kind: .table, schema: "Shop", name: "bare")
+        let new = try await connection.describe(copy)
+        #expect(new.foreignKeys.isEmpty && new.triggers.isEmpty && new.checks.count == 2)
+        #expect(try await !connection.ddl(for: copy).contains("POLICY"))
+        #expect(
+            try await connection.run(#"insert into bare (price) values (9) returning id, "It's", always"#, rowLimit: 1).last?.rows
+                == [["1", "1", "5"]])
+        #expect(try await connection.run("select count(*) from bare", rowLimit: 1).last?.rows == [["1"]])
+        // A name that is there is refused, and one the server would cut short too.
+        let table = CatalogObject(kind: .table, schema: "Shop", name: "Order")
+        let again = try await connection.script(duplicating: table, as: .init(name: "bare", includesRows: true))
+        await #expect(throws: DatabaseError.self) { try await connection.run(again.create, rowLimit: 1) }
+        _ = try await connection.run("rollback", rowLimit: 1)
+        await #expect(throws: DatabaseError.self) {
+            try await connection.script(duplicating: table, as: .init(name: String(repeating: "é", count: 32), includesRows: true))
+        }
+        await connection.close()
+    }
+
+    /// Row security that hides rows from this user is an error, not a copy with rows missing.
+    @Test func rowsThatCannotBeSeenAreNotLeftOutSilently() async throws {
+        let connection = try await freshDatabase("duplicate_hidden")
+        _ = try await connection.run(
+            Self.toDuplicate + """
+                ;create role duplicator; grant all on schema "Shop" to duplicator; grant all on all tables in schema "Shop" to duplicator;
+                grant all on all sequences in schema "Shop" to duplicator; set role duplicator
+                """, rowLimit: 1)
+        let table = CatalogObject(kind: .table, schema: "Shop", name: "Order")
+        let script = try await connection.script(duplicating: table, as: .init(name: "seen", includesRows: true))
+        await #expect(throws: DatabaseError.self) { try await connection.run(script.create, rowLimit: 1) }
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await connection.run("select to_regclass('seen')", rowLimit: 1).last?.rows == [[nil]])
+        _ = try await connection.run("reset role; drop owned by duplicator; drop role duplicator", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aPartitionedTableAndAPartitionBecomePlainTables() async throws {
+        let connection = try await freshDatabase("duplicate_parts")
+        _ = try await connection.run(
+            """
+            create schema "Shop"; set search_path = "Shop";
+            create table events (id int generated by default as identity, day int, primary key (id, day)) partition by range (day);
+            create table early partition of events for values from (0) to (10);
+            create table later partition of events for values from (10) to (20);
+            insert into events (day) values (1), (2), (11)
+            """, rowLimit: 1)
+        try await duplicate("events", as: .init(name: "all_events", includesRows: true), on: connection)
+        #expect(
+            try await connection.run("insert into all_events (day) values (99) returning id", rowLimit: 1).last?.rows == [["4"]])
+        #expect(try await connection.run("select count(*) from all_events", rowLimit: 1).last?.rows == [["4"]])
+        try await duplicate("early", as: .init(name: "early_copy", includesRows: true), on: connection)
+        #expect(try await connection.run("select id, day from early_copy order by id", rowLimit: 9).last?.rows == [["1", "1"], ["2", "2"]])
+        await connection.close()
     }
 
     @Test func aViewIsExportedAsRowsAndAForeignTableNeverWithItsStructure() async throws {

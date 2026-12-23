@@ -175,7 +175,7 @@ extension ConnectionsPanelModel {
             changes.map { change in
                 .init("\(change.rawValue) \(isTable ? "Table" : noun)…") { self.onChangeTable(id, database, object, change) }
             },
-            object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)],
+            duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)]),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],
             [refresh(row)],
         ]
@@ -205,6 +205,18 @@ extension ConnectionsPanelModel {
             submenu: TableExport.choices(for: object.kind).map { export in
                 .init("\(export.rawValue)…") { self.onExport(row.connection, row.database, object, export) }
             })
+    }
+
+    private func duplicate(_ row: ConnectionsRow, _ object: CatalogObject) -> [ConnectionsMenuItem] {
+        guard canDuplicate(object, database: row.database, on: row.connection) else { return [] }
+        return [
+            .init(
+                "Duplicate Table",
+                submenu: [
+                    .init("Structure Only…") { self.onDuplicateTable(row.connection, row.database, object, false) },
+                    .init("Structure and Data…") { self.onDuplicateTable(row.connection, row.database, object, true) },
+                ])
+        ]
     }
 
     private func copyName(_ row: ConnectionsRow) -> ConnectionsMenuItem {

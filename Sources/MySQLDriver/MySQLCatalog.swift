@@ -437,3 +437,86 @@ extension MySQLConnection {
         }
     }
 }
+
+// MARK: - Duplicating a table
+
+extension MySQLConnection {
+    /// `LIKE` leaves out foreign keys, triggers and where the counter is. A
+    /// `CREATE` cannot be rolled back here, so the copy is dropped when what
+    /// comes after it fails.
+    func script(duplicating table: CatalogObject, as copy: TableDuplicate) async throws -> TableDuplicateScript {
+        try await reading {
+            let original = Self.qualified(table.schema, table.name)
+            let name = Self.qualified(table.schema, copy.name)
+            let description = try self.description(of: table)
+            // As mysqldump does: a zero in an `AUTO_INCREMENT` column kept,
+            // dates of zeros let in, and keys to rows that are not there.
+            let mode = "SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO'"
+            var setup = [mode, "SET foreign_key_checks = 0"]
+            // Otherwise nobody could write to the original until its rows are
+            // copied. The server refuses it with the old statement-based log.
+            let log = try self.records("SHOW VARIABLES LIKE 'binlog_format'").first?["VALUE"]
+            if log?.uppercased() != "STATEMENT" { setup.append("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED") }
+
+            var finish: [String] = []
+            if copy.includesRows {
+                // By name, as `*` leaves out invisible ones. A computed column computes its own.
+                let columns = description.columns.filter { if case .expression? = $0.generation { false } else { true } }
+                    .map { Self.quoted($0.name) }.joined(separator: ", ")
+                finish.append("INSERT INTO \(name) (\(columns)) SELECT \(columns) FROM \(original)")
+                // A number the new rows are past already is ignored.
+                let made = try self.created("TABLE", original)
+                if let counter = made.firstMatch(of: /\n\) [^'\n]*?\bAUTO_INCREMENT=(\d+)/) {
+                    finish.append("ALTER TABLE \(name) AUTO_INCREMENT = \(counter.1)")
+                }
+            }
+            if copy.parts.contains(.foreignKeys), !description.foreignKeys.isEmpty {
+                let here = try self.records("SELECT DATABASE() AS NAME, @@lower_case_table_names AS FOLDS").first ?? [:]
+                let schema = table.schema ?? here["NAME"]
+                func isSame(_ one: String?, _ other: String?) -> Bool {
+                    here["FOLDS"] == "0" ? one == other : one?.lowercased() == other?.lowercased()
+                }
+                func list(_ names: [String]) -> String { names.map(Self.quoted).joined(separator: ", ") }
+                // Unnamed: a key's name is the database's only one, and the server gives the copy's its own.
+                let keys = description.foreignKeys.map { key in
+                    // A key into the table itself is one into the copy itself.
+                    let isOwn = isSame(key.referencedTable, table.name) && isSame(key.referencedSchema, schema)
+                    let target = isOwn ? name : Self.qualified(key.referencedSchema, key.referencedTable)
+                    return "ADD FOREIGN KEY (\(list(key.columns))) REFERENCES \(target) (\(list(key.referencedColumns)))"
+                        + " ON DELETE \(key.onDelete) ON UPDATE \(key.onUpdate)"
+                }
+                finish.append("ALTER TABLE \(name) \(keys.joined(separator: ", "))")
+            }
+            if copy.parts.contains(.triggers) {
+                let schema = table.schema.map(Self.literal) ?? "DATABASE()"
+                let triggers = try self.records(
+                    "SELECT * FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = \(schema) ORDER BY EVENT_MANIPULATION, ACTION_TIMING, ACTION_ORDER")
+                // A trigger's name, too, is the database's only one.
+                var taken = Set(triggers.compactMap { $0["TRIGGER_NAME"]?.lowercased() })
+                let own = Set(description.triggers.map(\.name))
+                for trigger in triggers {
+                    guard let old = trigger["TRIGGER_NAME"], own.contains(old), let body = trigger["ACTION_STATEMENT"],
+                        let timing = trigger["ACTION_TIMING"], let event = trigger["EVENT_MANIPULATION"]
+                    else { continue }
+                    let new = TableDuplicate.freeName(for: old) { taken.contains($0.lowercased()) }
+                    taken.insert(new.lowercased())
+                    var definer = ""
+                    if let user = trigger["DEFINER"], let at = user.lastIndex(of: "@") {
+                        definer = "DEFINER = \(Self.quoted(String(user[..<at])))@\(Self.quoted(String(user[user.index(after: at)...]))) "
+                    }
+                    // It runs in the mode it was made in.
+                    finish.append("SET sql_mode = \(Self.string(trigger["SQL_MODE"] ?? ""))")
+                    finish.append(
+                        "CREATE \(definer)TRIGGER \(Self.qualified(table.schema, new)) \(timing) \(event) ON \(name) FOR EACH ROW \(body)")
+                    finish.append(mode)
+                }
+            }
+            func script(_ statements: [String]) -> String {
+                statements.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ";").union(.whitespacesAndNewlines)) + ";\n" }.joined()
+            }
+            return TableDuplicateScript(
+                setup: script(setup), create: "CREATE TABLE \(name) LIKE \(original)", finish: script(finish),
+                undo: "DROP TABLE IF EXISTS \(name)")
+        }
+    }
+}

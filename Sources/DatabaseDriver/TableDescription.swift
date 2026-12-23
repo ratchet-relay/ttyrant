@@ -343,6 +343,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var routineSyntax: RoutineSyntax?
     /// Whether functions can share a name, told apart by their arguments.
     public var hasOverloads: Bool
+    /// What a copy of a table can be asked to have; nil where none can be made.
+    public var duplicateParts: [TableDuplicate.Part]?
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -352,7 +354,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
-        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil, hasOverloads: Bool = false
+        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
+        hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -378,6 +381,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.canEditRoutines = canEditRoutines
         self.routineSyntax = routineSyntax
         self.hasOverloads = hasOverloads
+        self.duplicateParts = duplicateParts
     }
 }
 

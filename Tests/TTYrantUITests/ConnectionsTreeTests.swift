@@ -326,7 +326,7 @@ private func waitFor(_ condition: () -> Bool) async {
         return model.menu(for: row).map { $0.map(text).joined(separator: ", ") }
     }
 
-    private static let designing = DriverCapabilities(canDesignTables: true, canEditRoutines: true)
+    private static let designing = DriverCapabilities(canDesignTables: true, canEditRoutines: true, duplicateParts: [])
 
     @Test func everyKindOfRowHasItsMenu() async throws {
         let model = await openModel(TreeDriver(capabilities: Self.designing))
@@ -345,7 +345,8 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
         #expect(try menu(place + "/Tables/order", in: model) == [
             "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table…",
-            "Export Table [Structure Only…, Structure and Data…, Data Only…]",
+            "Duplicate Table [Structure Only…, Structure and Data…], "
+                + "Export Table [Structure Only…, Structure and Data…, Data Only…]",
             "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
@@ -387,8 +388,14 @@ private func waitFor(_ condition: () -> Bool) async {
         model.onChangeTable = { done.append("\($3.rawValue) \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onCopyDDL = { done.append("ddl \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onExport = { done.append("export \($1 ?? "") \($2.schema ?? "") \($2.name) \($3.rawValue)") }
+        model.onDuplicateTable = { done.append("duplicate \($1 ?? "") \($2.schema ?? "") \($2.name) \($3)") }
         model.selected = "b"
         let row = try #require(model.rows.first { $0.id == "a/app/shop/Tables/orders" })
+        guard case .submenu(let duplicates)? = model.menu(for: row).joined().first(where: { $0.title == "Duplicate Table" })?.action
+        else { throw CancellationError() }
+        for case .perform(let perform) in duplicates.map(\.action) { perform() }
+        #expect(done == ["duplicate app shop orders false", "duplicate app shop orders true"])
+        done = []
         let acting = ["New Table…", "Drop Table…", "Data Only…", "DDL"]
         func run(_ items: [ConnectionsMenuItem]) {
             for item in items {
