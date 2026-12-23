@@ -1101,6 +1101,67 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func aRoutineIsChangedInOneTransaction() async throws {
+        let connection = try await freshDatabase("routine_edit")
+        _ = try await connection.run(
+            """
+            create function add(a int, b int) returns int language sql as 'select a + b';
+            create function add(a text) returns text language sql as 'select a';
+            comment on function add(int, int) is 'adds'
+            """, rowLimit: 1)
+        let add = CatalogObject(kind: .function, schema: "public", name: "add", signature: "a integer, b integer")
+        let before = try await connection.routine(add)
+        #expect(before.warnings.isEmpty && before.sql.contains("'adds'"))
+        #expect(driver.dialect.routineCreated(by: before.sql) == CatalogObject(kind: .function, schema: "public", name: "add"))
+        let text = before.sql.replacingOccurrences(of: "a + b", with: "a - b").replacingOccurrences(of: "'adds'", with: "'takes'")
+        _ = try await connection.run(driver.script(changing: add, to: text).sql, rowLimit: 1)
+        #expect(try await connection.routine(add).sql == text)
+
+        // The comment fails, and takes the change back with it.
+        let bad = text.replacingOccurrences(of: "a - b", with: "a * b").replacingOccurrences(of: "COMMENT ON FUNCTION public.", with: "COMMENT ON FUNCTION gone.")
+        await #expect(throws: DatabaseError.self) {
+            try await connection.run(driver.script(changing: add, to: bad).sql, rowLimit: 1)
+        }
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await connection.routine(add).sql == text)
+        await connection.close()
+    }
+
+    @Test func aCallRunsAsItIs() async throws {
+        let connection = try await freshDatabase("routine_calls")
+        _ = try await connection.run(
+            """
+            create function pick(a int, "B c" timestamp default now()) returns int language sql as 'select a';
+            create function pick(a text) returns text language sql as 'select a';
+            create function sums(a int default 1 + 2, b text default 'it''s')
+              returns int language sql as 'select a';
+            create function many(int, variadic rest text[]) returns int language sql as 'select $1';
+            create function touch() returns trigger language plpgsql as $$ begin return new; end $$;
+            create procedure back(a int, inout b int) language plpgsql as $$ begin b := 7; end $$
+            """, rowLimit: 1)
+        let nodes = try #require(try await connection.catalog().first { $0.name == "public" }).children
+        #expect(nodes.count == 6)
+        for node in nodes {
+            let sql = driver.call(node, named: "public.\(node.name)")
+            guard node.name != "touch" else {
+                #expect(sql == nil)
+                continue
+            }
+            let results = try await connection.run(try #require(sql), rowLimit: 10)
+            if node.name == "back" {
+                #expect(sql == "CALL public.back(\n    NULL::integer, -- a\n    NULL::integer -- b INOUT\n);\n")
+                #expect(results.last?.rows == [["7"]])
+            }
+            if node.name == "sums" {
+                #expect(results.last?.rows == [["3"]] && sql?.contains("(1 + 2)::integer, -- a (optional)") == true, "\(sql ?? "")")
+            }
+            if node.name == "many" {
+                #expect(sql == "SELECT public.many(\n    NULL::integer,\n    VARIADIC NULL::text[] -- rest\n);\n")
+            }
+        }
+        await connection.close()
+    }
+
     @Test func aTemplateRunsAsItIs() async throws {
         let connection = try await freshDatabase("templates")
         _ = try await connection.run(#"create schema "My Shop""#, rowLimit: 1)
@@ -1113,6 +1174,24 @@ struct PostgresDriverTests {
         #expect(made.map(\.name) == ["t0", "t1", "t2", "t3"])
         #expect(made.map(\.kind) == kinds.map(\.rawValue))
         #expect(driver.hasSchemas && driver.template(creating: .table, named: "t") == nil)
+
+        // Every body one can start with is one the server takes and runs.
+        let returns = [("integer", false), ("date", true), ("void", false)]
+        for (index, (type, isSet)) in returns.enumerated() {
+            for language in ["plpgsql", "sql"] {
+                let header = RoutineHeader(
+                    kind: .function, name: "\(language)\(index)", returns: type, returnsSet: isSet, language: language)
+                _ = try await connection.run(
+                    "create function \(header.name)() returns \(isSet ? "setof " : "")\(type) language \(language) "
+                        + "as $$\n\(driver.startingBody(for: header))\n$$; select * from \(header.name)()", rowLimit: 5)
+            }
+        }
+        let header = RoutineHeader(
+            kind: .function, name: "f", arguments: [.init(mode: "OUT", name: "a", type: "int")], returns: "integer",
+            language: "plpgsql")
+        _ = try await connection.run(
+            "create function f(out a int) returns integer language plpgsql as $$\(driver.startingBody(for: header))$$; select f()",
+            rowLimit: 5)
         await connection.close()
     }
 

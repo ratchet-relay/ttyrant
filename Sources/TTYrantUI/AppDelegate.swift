@@ -426,6 +426,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controllers.contains { $0.reveal(design: place) }
     }
 
+    /// The same, of a function or a procedure.
+    func reveal(routine place: RoutinePlace) -> Bool {
+        controllers.contains { $0.reveal(routine: place) }
+    }
+
     /// Pastes text into a pane, in whatever window, and brings it forward;
     /// with `submitting`, presses Return after it. False when the pane is gone.
     func paste(_ text: String, intoPane id: String, submitting: Bool) -> Bool {
@@ -842,7 +847,7 @@ extension AppDelegate: NSMenuItemValidation {
         case ActionID.saveQuery.rawValue, ActionID.saveQueryAs.rawValue:
             let pane = activeController?.activePane
             return pane is QueryPane
-                || (pane is TableDesignPane && item.representedObject as? String == ActionID.saveQuery.rawValue)
+                || (pane is any ReviewedPane && item.representedObject as? String == ActionID.saveQuery.rawValue)
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:

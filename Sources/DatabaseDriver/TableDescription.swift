@@ -336,6 +336,13 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Whether a trigger runs a function made apart from it, and has no body
     /// of its own.
     public var triggersRunFunctions: Bool
+    /// Whether a function or a procedure can be edited, with
+    /// `DatabaseDriver.script(changing:to:)`.
+    public var canEditRoutines: Bool
+    /// How a function or a procedure is written; nil shows no fields for one.
+    public var routineSyntax: RoutineSyntax?
+    /// Whether functions can share a name, told apart by their arguments.
+    public var hasOverloads: Bool
     /// What a copy of a table can be asked to have; nil where none can be made.
     public var duplicateParts: [TableDuplicate.Part]?
 
@@ -347,7 +354,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
-        triggersRunFunctions: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil
+        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
+        hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -370,6 +378,9 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.canDisableTriggers = canDisableTriggers
         self.hasTriggerComments = hasTriggerComments
         self.triggersRunFunctions = triggersRunFunctions
+        self.canEditRoutines = canEditRoutines
+        self.routineSyntax = routineSyntax
+        self.hasOverloads = hasOverloads
         self.duplicateParts = duplicateParts
     }
 }

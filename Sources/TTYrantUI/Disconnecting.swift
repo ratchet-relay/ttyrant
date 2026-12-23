@@ -58,10 +58,10 @@ struct Disconnecting {
                     "“\(query.title)” is exporting its results.", "Finish or close the export, then try again.")
                 return true
             }
-            if let design = pane as? TableDesignPane, window.reviewedDesign == id {
+            if let edited = pane as? any ReviewedPane, window.reviewedDesign == id {
                 window.show(id)
                 window.queryPrompts.failed(
-                    "The changes to “\(design.model.name)” are being reviewed.", "Run or cancel them, then try again.")
+                    "The changes to “\(edited.editedName)” are being reviewed.", "Run or cancel them, then try again.")
                 return true
             }
         }

@@ -41,6 +41,10 @@ private struct TreeDriver: DatabaseDriver {
         [.table, .view, .function].contains(kind) ? "create \(kind.rawValue) \(name)" : nil
     }
 
+    func call(_ routine: CatalogNode, named name: String) -> String? {
+        routine.signature == "a text" ? nil : "call \(name)"
+    }
+
     struct Connection: DatabaseConnection {
         let driver: TreeDriver
         let summary = "Tree"
@@ -322,7 +326,7 @@ private func waitFor(_ condition: () -> Bool) async {
         return model.menu(for: row).map { $0.map(text).joined(separator: ", ") }
     }
 
-    private static let designing = DriverCapabilities(canDesignTables: true, duplicateParts: [])
+    private static let designing = DriverCapabilities(canDesignTables: true, canEditRoutines: true, duplicateParts: [])
 
     @Test func everyKindOfRowHasItsMenu() async throws {
         let model = await openModel(TreeDriver(capabilities: Self.designing))
@@ -350,8 +354,11 @@ private func waitFor(_ condition: () -> Bool) async {
             "Open View, New View…, New Query", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Functions/function sum(a text)", in: model) == [
-            "New Function…, New Query", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+            "Edit Function… ⌘E, New Function…, New Query", "Drop Function…", "Copy [Name, Qualified Name, DDL], View DDL",
+            "Refresh ⌘R",
         ])
+        #expect(try menu(place + "/Functions/function sum(a integer)", in: model)[0]
+            == "Edit Function… ⌘E, New Function…, Execute…, New Query")
         #expect(try menu("a/app//Queries", in: model) == ["New Query", "Refresh ⌘R"])
     }
 
@@ -400,6 +407,32 @@ private func waitFor(_ condition: () -> Bool) async {
         }
         run(Array(model.menu(for: row).joined()))
         #expect(done == ["create app shop table", "Drop app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
+    }
+
+    @Test func aFunctionIsEditedExecutedAndDropped() async throws {
+        let model = await openModel(TreeDriver(capabilities: Self.designing))
+        model.expanded.insert("a/app/shop/Functions")
+        var done: [String] = []
+        model.onEditRoutine = { done.append("edit \($1 ?? "") \($2.schema ?? "") \($2.name)(\($2.signature ?? ""))") }
+        model.onExecute = { done.append("execute \($1 ?? "") \($2 ?? "") \($3)") }
+        model.onChangeTable = { done.append("\($3.rawValue) \($2.kind.rawValue) \($2.name)(\($2.signature ?? ""))") }
+        let row = try #require(model.rows.first { $0.id == "a/app/shop/Functions/function sum(a integer)" })
+        model.selected = row.id
+        #expect(model.press(.enter) && model.press(.edit))
+        for item in model.menu(for: row).joined() where ["Execute…", "Drop Function…"].contains(item.title) {
+            if case .perform(let perform) = item.action { perform() }
+        }
+        #expect(done == [
+            "edit app shop sum(a integer)", "edit app shop sum(a integer)", "execute app shop call shop.sum",
+            "Drop function sum(a integer)",
+        ])
+
+        // A driver that cannot edit them: Return does nothing.
+        let plain = await openModel(TreeDriver())
+        plain.expanded.insert("a/app/shop/Functions")
+        plain.onEditRoutine = { _, _, _ in done.append("no") }
+        plain.selected = row.id
+        #expect(plain.press(.enter) && !plain.press(.edit) && done.count == 4)
     }
 
     // MARK: Key events
@@ -638,5 +671,13 @@ private func waitFor(_ condition: () -> Bool) async {
         // So a row selected since does not count: the tab's own place does.
         controller.connectionsModel.selected = "c"
         #expect(controller.newQueryTabHere().savedConnectionID == "b")
+    }
+
+    @Test func whatAFunctionReturnsIsSaidOnlyWhereItIsCalledThat() {
+        let audit = CatalogNode(name: "audit", kind: "function", detail: "trigger", signature: "")
+        #expect(audit.note == nil && audit.help == "audit()\nReturns trigger")
+        let email = CatalogNode(name: "email", kind: "column", detail: "text")
+        #expect(email.note == "text" && email.help == "email: text")
+        #expect(CatalogNode(name: "tidy", kind: "procedure", signature: "").help == "procedure tidy()")
     }
 }

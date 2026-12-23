@@ -72,6 +72,55 @@ extension MySQLConnection {
         }
     }
 
+    /// A routine runs with the SQL mode it was made in, so the one it had is
+    /// kept. Dropping it takes the rights given on it alone.
+    func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
+        let sql = try await ddl(for: object)
+        return try await reading {
+            let kind = object.kind.rawValue
+            let record = try self.records("SHOW CREATE \(kind.uppercased()) \(Self.qualified(object.schema, object.name))").first
+            let warning: String?
+            do {
+                let me = try self.records("SELECT CURRENT_USER() AS ME").first?["ME"]
+                let users = try self.records(
+                    """
+                    SELECT * FROM mysql.procs_priv WHERE Db = \(object.schema.map(Self.literal) ?? "DATABASE()")
+                      AND Routine_name = \(Self.literal(object.name)) AND Routine_type = '\(kind.uppercased())'
+                    """
+                ).map { "\($0["USER"] ?? "")@\($0["HOST"] ?? "")" }.filter { $0 != me }.sorted()
+                // Whoever makes a routine is given the rights on it.
+                warning = users.isEmpty ? nil : "Rights given on this \(kind) alone are lost: \(users.joined(separator: ", "))."
+            } catch let error as DatabaseError where error.kind == .query {
+                warning = "Rights given on this \(kind) alone are lost. This user may not see whether there are any."
+            }
+            return RoutineDefinition(
+                sql: sql, settings: record?["SQL_MODE"].map { ["SET sql_mode = \(Self.string($0))"] } ?? [],
+                warnings: [warning].compactMap { $0 })
+        }
+    }
+
+    /// Makes it under another name first: once the old one is dropped, an
+    /// error in the new one would leave neither.
+    func prepare(
+        changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
+    ) async throws {
+        let trial = "ttyrant_check"
+        guard let sql = SQLDialect.mysql.routineStatement(definition, named: trial) else {
+            throw DatabaseError(kind: .query, message: "The statement does not say which \(routine.kind.rawValue) it makes.")
+        }
+        let drop = "DROP \(routine.kind.rawValue.uppercased()) IF EXISTS \(Self.quoted(trial))"
+        for setting in original.settings { _ = try await run(setting, rowLimit: 1) }
+        // One may be left from a connection that was lost.
+        _ = try await run(drop, rowLimit: 1)
+        do {
+            _ = try await run(sql, rowLimit: 1)
+        } catch {
+            _ = try? await run(drop, rowLimit: 1)
+            throw error
+        }
+        _ = try await run(drop, rowLimit: 1)
+    }
+
     /// The triggers after the rows, which they would change.
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
         try await reading {

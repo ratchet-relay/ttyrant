@@ -78,13 +78,25 @@ final class ConnectionsPanelModel {
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
+    /// Whether a function or a procedure can be opened in an editor.
+    func canEdit(_ object: CatalogObject, database: String?, on id: String) -> Bool {
+        object.kind.isRoutine && driver(of: id)?.capabilities.canEditRoutines == true
+            && canChangeTables(database: database, schema: object.schema, on: id)
+    }
+
+    /// A call of a function or a procedure to fill in; nil where it has none.
+    func call(_ node: CatalogNode, schema: String?, on id: String) -> String? {
+        guard let driver = driver(of: id), CatalogObject(node)?.kind.isRoutine == true else { return nil }
+        return driver.call(node, named: QueryText.qualified(node.name, schema: schema, in: driver.dialect))
+    }
+
     /// Not a foreign table: a copy would be a table here, not one there.
     func canDuplicate(_ table: CatalogObject, database: String?, on id: String) -> Bool {
         table.kind == .table && driver(of: id)?.capabilities.duplicateParts != nil
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
-    /// Whether Truncate and Drop are offered: not in a schema or a database
+    /// Whether Truncate and Drop are offered, on functions too: not in a schema or a database
     /// that is the server's own.
     func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
         guard let driver = driver(of: id) else { return false }
@@ -148,7 +160,7 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onCopyDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table or view, and what of it to export.
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
-    /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
+    /// A connection's id, its database, the table or function, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table and the new name for it.
     /// False when it kept the old one, once the user has been told why.
@@ -157,6 +169,11 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject, Bool) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// The same, of the function or procedure to edit.
+    @ObservationIgnored var onEditRoutine: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// A connection's id, its database, the schema if it has them, and the
+    /// call to put in a query tab.
+    @ObservationIgnored var onExecute: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and what to create.
     @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}
@@ -312,6 +329,16 @@ extension CatalogNode {
 
     /// Its name as it reads: a function's or procedure's with its arguments.
     var title: String { name + (signature.map { "(\($0))" } ?? "") }
+
+    /// What is beside the title. Not what a function returns: on its own,
+    /// `trigger` reads as what the function is.
+    var note: String? { kind == "function" ? nil : detail }
+
+    /// What the pointer resting on it says.
+    var help: String {
+        guard let detail else { return "\(kind) \(title)" }
+        return kind == "function" ? "\(title)\nReturns \(detail)" : "\(title): \(detail)"
+    }
 }
 
 /// The arrow that folds a row, and the only thing a click folds it by. A row
@@ -898,8 +925,8 @@ private struct CatalogRow: View {
                 HStack(spacing: 4) {
                     icon
                     RowTitle(text: node.title, isSelected: model.selected == row.id)
-                    if let detail = node.detail {
-                        Text(detail)
+                    if let note = node.note {
+                        Text(note)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundStyle(Color.ink(0.5))
@@ -912,7 +939,7 @@ private struct CatalogRow: View {
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
-        .help(node.detail.map { "\(node.title): \($0)" } ?? "\(node.kind) \(node.title)")
+        .help(node.help)
     }
 
     private var icon: some View {
