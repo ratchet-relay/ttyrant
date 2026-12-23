@@ -36,6 +36,9 @@ public struct ShellIntegration: Sendable {
     public var fishDataDirectory: URL { root.appendingPathComponent("fish-data") }
     /// The settings the stand-in adds to every `claude` it starts.
     public var claudeSettings: URL { root.appendingPathComponent("claude-settings.json") }
+    /// The same without `Interrupt`, for a Claude older than 2.1.335: those
+    /// do not know that hook, and open a dialog about it at every start.
+    var claudeSettingsWithoutInterrupt: URL { root.appendingPathComponent("claude-settings-without-interrupt.json") }
     /// One file per pane with a Claude session running in it, named after
     /// the pane, holding what Claude's `SessionStart` hook was given.
     public var sessionsDirectory: URL { root.appendingPathComponent("sessions") }
@@ -124,13 +127,13 @@ public struct ShellIntegration: Sendable {
 
     /// The settings every `claude` in a pane gets: hooks that keep the
     /// pane's session file, and hooks that report to the app.
-    var claudeSettingsContents: String {
+    func claudeSettingsContents(events: [String] = agentEvents) -> String {
         func hook(_ script: URL, _ argument: String = "") -> [String: Any] {
             let command = "'\(script.path.replacingOccurrences(of: "'", with: "'\\''"))' \(argument)"
             return ["type": "command", "command": command.trimmingCharacters(in: .whitespaces), "timeout": 10]
         }
         var hooks: [String: [[String: Any]]] = [:]
-        for event in Self.agentEvents {
+        for event in events {
             hooks[event] = [["hooks": [hook(agentHook)]]]
         }
         // This one waits for the user's answer, for as long as Claude's own
@@ -161,7 +164,9 @@ public struct ShellIntegration: Sendable {
             (shimDirectory.appendingPathComponent("claude"), Self.claudeShim, true),
             (sessionHook, Self.sessionHookScript, true),
             (agentHook, Self.agentHookScript, true),
-            (claudeSettings, claudeSettingsContents, false),
+            (claudeSettings, claudeSettingsContents(), false),
+            (claudeSettingsWithoutInterrupt,
+             claudeSettingsContents(events: Self.agentEvents.filter { $0 != "Interrupt" }), false),
             (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
             (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
             (bashStartupFile, Self.bashStartup, false),
@@ -300,7 +305,25 @@ public struct ShellIntegration: Sendable {
             exec "$real" "$@"
         fi
 
+        # Whether a version such as "2.1.334 (Claude Code)" is older than 2.1.335.
+        # One that does not read as a version is taken for a new one.
+        lacks_interrupt() {
+            old_ifs=$IFS
+            IFS=.
+            set -- ${1%%[!0-9.]*}
+            IFS=$old_ifs
+            [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 1
+            [ "$1" -eq 2 ] || { [ "$1" -lt 2 ]; return; }
+            [ "$2" -eq 1 ] || { [ "$2" -lt 1 ]; return; }
+            [ "$3" -lt 335 ]
+        }
+
+        # A Claude without the Interrupt hook opens a dialog at start when the
+        # settings name it.
         ours=$self_dir/../claude-settings.json
+        if lacks_interrupt "$("$real" --version </dev/null 2>/dev/null)"; then
+            ours=$self_dir/../claude-settings-without-interrupt.json
+        fi
         [ -r "$ours" ] || exec "$real" "$@"
 
         # Take the user's --settings out of the arguments.

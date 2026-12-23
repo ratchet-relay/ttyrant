@@ -173,6 +173,7 @@ import Testing
     /// and returns those lines.
     private func claude(
         _ arguments: [String], ours: String = #"{"hooks":{"Stop":[{"id":"ours"}]},"model":"ours"}"#,
+        version: String = "2.1.335 (Claude Code)",
         behindAnotherStandIn: Bool = false, inHomeOnly: Bool = false, environment: [String: String] = [:]
     ) throws -> [String] {
         let (integration, scratch) = try installed()
@@ -183,7 +184,7 @@ import Testing
             ? home.appendingPathComponent(".local/bin") : scratch.appendingPathComponent("real bin")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         let fake = real.appendingPathComponent("claude")
-        try "#!/bin/sh\n[ -z \"$TTYRANT_PANE_ID\" ] || echo \"pane=$TTYRANT_PANE_ID\"\nprintf '%s\\n' \"$@\"\n"
+        try "#!/bin/sh\n[ \"$*\" != --version ] || { echo '\(version)'; exit; }\n[ -z \"$TTYRANT_PANE_ID\" ] || echo \"pane=$TTYRANT_PANE_ID\"\nprintf '%s\\n' \"$@\"\n"
             .write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
         try #"{"hooks":{"Stop":[{"id":"theirs"}]},"model":"theirs"}"#
@@ -216,6 +217,33 @@ import Testing
         #expect(arguments.first == "--settings")
         #expect(arguments[1].hasSuffix("/bin/../claude-settings.json"))
         #expect(Array(arguments[2...]) == ["--resume", "abc"])
+    }
+
+    /// Claude before 2.1.335 opened a dialog at every start, about the
+    /// Interrupt hook in our settings.
+    @Test(arguments: [
+        ("2.1.334 (Claude Code)", true), ("2.0.400 (Claude Code)", true), ("1.9.999", true),
+        ("2.1.335 (Claude Code)", false), ("2.1.1000", false), ("2.2.0", false), ("3.0.0", false),
+        ("", false), ("no version", false),
+    ])
+    func shimLeavesOutTheInterruptHookForAnOlderClaude(version: String, isLeftOut: Bool) throws {
+        let arguments = try claude(["hi"], version: version)
+        #expect(arguments.count == 3)
+        #expect(arguments[1].hasSuffix(
+            isLeftOut ? "/bin/../claude-settings-without-interrupt.json" : "/bin/../claude-settings.json"))
+        #expect(arguments.last == "hi")
+    }
+
+    @Test func theSettingsForAnOlderClaudeLackOnlyTheInterruptHook() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        func hooks(_ file: URL) throws -> [String: Any] {
+            let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+            return try #require(settings?["hooks"] as? [String: Any])
+        }
+        var all = try hooks(integration.claudeSettings)
+        #expect(all.removeValue(forKey: "Interrupt") != nil)
+        #expect(try NSDictionary(dictionary: hooks(integration.claudeSettingsWithoutInterrupt)).isEqual(to: all))
     }
 
     @Test func shimPassesThePaneIdToTheAgentStartedInThePane() throws {
