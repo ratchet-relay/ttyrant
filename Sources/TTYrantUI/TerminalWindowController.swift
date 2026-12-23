@@ -212,6 +212,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenSavedQuery = { [weak self] in self?.openSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
+        connectionsModel.onCopyDDL = { [weak self] in self?.copyDDL($0, database: $1, of: $2) }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
@@ -548,7 +549,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
     }
 
-    /// Create in the Connections panel: a designer for a table, a statement
+    /// New in the Connections panel: a designer for a table, a statement
     /// to fill in for anything else.
     private func create(_ connection: String, database: String?, schema: String?, kind: CatalogObject.Kind) {
         let store = app?.connections
@@ -606,11 +607,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The statements that make a table, a view or a function, in a new query
     /// tab. They do not run by themselves.
     func openDDL(_ connection: String, database: String?, of object: CatalogObject) {
-        guard let store = app?.connections, let driver = store.saved.connection(connection)?.driver else { return }
-        Task { [weak self] in
+        guard let driver = app?.connections.saved.connection(connection)?.driver else { return }
+        readDDL(connection, database: database, of: object) { [weak self] in self?.show(ddl: $0, of: object, driver: driver) }
+    }
+
+    /// Puts the same statements on the clipboard.
+    func copyDDL(_ connection: String, database: String?, of object: CatalogObject) {
+        readDDL(connection, database: database, of: object) { ConnectionsPanelModel.copy($0) }
+    }
+
+    private func readDDL(
+        _ connection: String, database: String?, of object: CatalogObject, then use: @escaping @MainActor (String) -> Void
+    ) {
+        guard let store = app?.connections else { return }
+        Task {
             do {
-                let ddl = try await store.ddl(connection, database: database, for: object)
-                self?.show(ddl: ddl, of: object, driver: driver)
+                use(try await store.ddl(connection, database: database, for: object))
             } catch {
                 Confirm.tell("Could not read the DDL of “\(object.name)”.", detail: ConnectionStore.describe(error))
             }
@@ -637,7 +649,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             text: QueryText.preview(schema: schema, table: table, in: dialect), runs: true)
     }
 
-    /// Create in one of the Connections panel's folders: a statement to fill
+    /// New in one of the Connections panel's folders: a statement to fill
     /// in, in a new query tab. It does not run by itself.
     func openTemplate(_ connection: String, database: String?, schema: String?, creating kind: CatalogObject.Kind) {
         guard let saved = app?.connections.saved.connection(connection),

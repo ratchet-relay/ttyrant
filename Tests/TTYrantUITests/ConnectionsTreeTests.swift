@@ -24,6 +24,7 @@ private struct TreeDriver: DatabaseDriver {
         let state = OSAllocatedUnfairLock(initialState: State())
     }
     var hasSchemas = true
+    var capabilities = DriverCapabilities()
     let server = Server()
     var id: String { hasSchemas ? "tree" : "flat" }
     let name = "Tree"
@@ -308,7 +309,134 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(!model.rows.contains { $0.id == "a/app/shop/Tables/old" })
     }
 
+    // MARK: Context menus
+
+    /// A menu as text: a line for each group, a submenu's items in brackets.
+    private func menu(_ id: String, in model: ConnectionsPanelModel) throws -> [String] {
+        func text(_ item: ConnectionsMenuItem) -> String {
+            let key = item.shortcut.map { " ⌘\($0.rawValue.uppercased())" } ?? ""
+            guard case .submenu(let items) = item.action else { return item.title + key + (item.isEnabled ? "" : " (off)") }
+            return "\(item.title) [\(items.map(text).joined(separator: ", "))]"
+        }
+        let row = try #require(model.rows.first { $0.id == id })
+        return model.menu(for: row).map { $0.map(text).joined(separator: ", ") }
+    }
+
+    private static let designing = DriverCapabilities(canDesignTables: true)
+
+    @Test func everyKindOfRowHasItsMenu() async throws {
+        let model = await openModel(TreeDriver(capabilities: Self.designing))
+        let place = "a/app/shop"
+        model.expanded.formUnion([place + "/Views", place + "/Functions"])
+        #expect(try menu("a", in: model) == [
+            "New Query", "Edit Connection… ⌘E, Duplicate Connection", "Copy Name", "Disconnect, Refresh ⌘R",
+            "Remove Connection…",
+        ])
+        #expect(try menu("b", in: model)[3] == "Connect, Refresh ⌘R (off)")
+        #expect(try menu("a/app", in: model) == ["New Query", "Copy Name", "Disconnect, Refresh ⌘R"])
+        #expect(try menu("a/other", in: model) == ["New Query", "Copy Name", "Connect, Refresh ⌘R (off)"])
+        #expect(try menu(place, in: model) == [
+            "New Query", "New Table…, New View…, New Function…", "Copy Name", "Refresh ⌘R",
+        ])
+        #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
+        #expect(try menu(place + "/Tables/order", in: model) == [
+            "Open Table, Design Table… ⌘E, New Table…, New Query", "Truncate Table…, Drop Table…",
+            "Export Table [Structure Only…, Structure and Data…, Data Only…]",
+            "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+        ])
+        #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
+        #expect(try menu(place + "/Views/late", in: model) == [
+            "Open View, New View…, New Query", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+        ])
+        #expect(try menu(place + "/Functions/function sum(a text)", in: model) == [
+            "New Function…, New Query", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+        ])
+        #expect(try menu("a/app//Queries", in: model) == ["New Query", "Refresh ⌘R"])
+    }
+
+    @Test func aDatabaseWithoutSchemasMakesTablesItself() async throws {
+        let model = await openModel(TreeDriver(hasSchemas: false, capabilities: Self.designing))
+        #expect(try menu("a/app", in: model)[0] == "New Query, New Table…")
+    }
+
+    /// What it did before, under other names.
+    @Test func aMenuActsOnItsOwnRowNotTheSelectedOne() async throws {
+        let model = await openModel(TreeDriver(capabilities: Self.designing))
+        var done: [String] = []
+        model.onCreate = { done.append("create \($1 ?? "") \($2 ?? "") \($3.rawValue)") }
+        model.onChangeTable = { done.append("\($3.rawValue) \($1 ?? "") \($2.schema ?? "") \($2.name)") }
+        model.onCopyDDL = { done.append("ddl \($1 ?? "") \($2.schema ?? "") \($2.name)") }
+        model.onExport = { done.append("export \($1 ?? "") \($2.schema ?? "") \($2.name) \($3.rawValue)") }
+        model.selected = "b"
+        let row = try #require(model.rows.first { $0.id == "a/app/shop/Tables/orders" })
+        let acting = ["New Table…", "Drop Table…", "Data Only…", "DDL"]
+        func run(_ items: [ConnectionsMenuItem]) {
+            for item in items {
+                switch item.action {
+                case .submenu(let items): run(items)
+                case .perform(let perform): if acting.contains(item.title) { perform() }
+                }
+            }
+        }
+        run(Array(model.menu(for: row).joined()))
+        #expect(done == ["create app shop table", "Drop app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
+    }
+
     // MARK: Key events
+
+    /// Command-E and Command-R are the tree's only while it has the keyboard,
+    /// and only on a row whose menu has them.
+    @Test func shortcutsWorkOnlyWhileTheTreeHasTheKeyboard() async throws {
+        let driver = TreeDriver(capabilities: Self.designing)
+        let model = await openModel(driver)
+        let view = ConnectionsPanelView.hosted(model)
+        view.frame = NSRect(x: 0, y: 0, width: 300, height: 500)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        // Drawn, so that a shortcut SwiftUI had registered would be there.
+        try? await Task.sleep(for: .milliseconds(200))
+
+        var done: [String] = []
+        model.onEdit = { done.append("edit \($0)") }
+        model.onDesignTable = { done.append("design \($2.name)") }
+        func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = .command) throws -> Bool {
+            window.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)))
+        }
+        func connects() -> Int { driver.server.state.withLock(\.connects) }
+        let before = connects()
+
+        model.selected = "a"
+        window.makeFirstResponder(nil)
+        #expect(try !press("e", 14))
+        #expect(try !press("r", 15))
+        #expect(done.isEmpty)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(connects() == before)
+
+        model.onTakeKeyboard()
+        #expect(try press("e", 14))
+        model.selected = "a/app/shop/Tables/orders"
+        #expect(try press("e", 14))
+        #expect(done == ["edit a", "design orders"])
+        // No Edit there, and not the same key.
+        model.selected = "a/app/shop"
+        #expect(try !press("e", 14))
+        #expect(try !press("e", 14, [.command, .shift]))
+        #expect(try !press("d", 2))
+        #expect(done.count == 2)
+
+        driver.server.state.withLock { $0.extra = ["new"] }
+        #expect(try press("r", 15))
+        await waitFor { model.rows.contains { $0.id == "a/app/shop/Tables/new" } }
+        model.selected = nil
+        #expect(try !press("r", 15))
+    }
 
     @Test func theViewTakesKeysAndScrollsToTheRow() async throws {
         let driver = TreeDriver()
