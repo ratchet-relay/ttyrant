@@ -5,6 +5,10 @@ name: Claude Code
 # each hook the app relies on to report. It fails when Claude opens a dialog about our
 # settings, or when a hook stops coming or changes shape.
 #
+# It checks `main` and the newest release/X.Y branch, which is what people have installed.
+# GitHub runs a schedule from the default branch only, so the copy of this file on `main` does
+# both; one on a release branch is never run by the schedule.
+#
 # It runs the newest version and the oldest one we support. The oldest is pinned in OLDEST:
 # raise it when we stop supporting it, and say so in the README.
 #
@@ -32,22 +36,63 @@ env:
   OLDEST: 2.1.334
 
 jobs:
+  branches:
+    name: branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.branches.outputs.list }}
+    steps:
+      - name: Find the newest release branch
+        id: branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/release/" --jq '.[].ref' \
+            | sed -nE 's#^refs/heads/(release/[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -1)
+          jq -cn --arg release "$release" '["main", $release] | map(select(. != ""))' \
+            | sed 's/^/list=/' | tee -a "$GITHUB_OUTPUT"
+
   hooks:
-    name: hooks
+    name: hooks (${{ matrix.branch }})
+    needs: branches
     runs-on: xcode-27
     timeout-minutes: 20
+    strategy:
+      # One branch's failure does not keep the other from being checked.
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.branches.outputs.list) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ matrix.branch }}
           persist-credentials: false
 
+      # A branch cut or last patched before the check was written.
+      - name: See whether the branch has the check
+        id: check
+        env:
+          BRANCH: ${{ matrix.branch }}
+        run: |
+          if [ -x Tools/check-claude.sh ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$BRANCH has no Tools/check-claude.sh, so it was not checked"
+            echo "- $BRANCH: not checked, it has no Tools/check-claude.sh" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build the package and its tests
+        if: steps.check.outputs.present
         run: swift build --build-tests
 
       # One version's failure does not keep the others from being checked.
       - name: Check each Claude Code version
+        if: steps.check.outputs.present
         env:
+          BRANCH: ${{ matrix.branch }}
           ASKED: ${{ inputs.version }}
         run: |
           newest=$(npm view @anthropic-ai/claude-code version)
@@ -61,7 +106,7 @@ jobs:
               failed=1
             fi
             echo "::endgroup::"
-            echo "- Claude Code $version: $result" | tee -a "$GITHUB_STEP_SUMMARY"
-            [ "$result" = passed ] || echo "::error::TTYrant's hooks do not work with Claude Code $version"
+            echo "- $BRANCH, Claude Code $version: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$result" = passed ] || echo "::error::The hooks of $BRANCH do not work with Claude Code $version"
           done
           [ -z "$failed" ]
