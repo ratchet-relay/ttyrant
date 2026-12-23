@@ -1,6 +1,6 @@
 @testable import DatabaseDriver
 import Foundation
-import PostgresDriver
+@testable import PostgresDriver
 import Testing
 
 /// A PostgreSQL server of the tests' own: a new data directory in the
@@ -437,6 +437,25 @@ struct PostgresDriverTests {
             .init(name: "days", type: "integer"), .init(name: "kept", type: "integer", mode: "INOUT"),
             .init(name: "gone", type: "integer", mode: "OUT"),
         ])
+    }
+
+    /// An enum's value taken from under a function's default leaves what a
+    /// drop during the read does, for good: said, not tried forever.
+    @Test func aCatalogErrorThatStaysIsReported() async throws {
+        let connection = try await freshDatabase("catalog_broken")
+        _ = try await connection.run(
+            """
+            create type mood as enum ('ok');
+            create function f(a mood default 'ok') returns int language sql as 'select 1';
+            set allow_system_table_mods = on;
+            delete from pg_catalog.pg_enum where enumtypid = 'mood'::regtype
+            """, rowLimit: 1)
+        let error = await #expect(throws: DatabaseError.self) { try await connection.catalog() }
+        #expect(error?.code == "22P03")
+        // The connection is none the worse for it.
+        #expect(try await connection.run("drop function f; select 1", rowLimit: 1).last?.rows == [["1"]])
+        #expect(try await connection.catalog().contains { $0.name == "public" })
+        await connection.close()
     }
 
     @Test func theServerHasEveryFunctionOffered() async throws {
@@ -1625,5 +1644,35 @@ private struct Shape: Equatable {
                 uniqueConstraints: draft.uniqueConstraints.map(\.value), checks: draft.checks.map(\.value),
                 foreignKeys: draft.foreignKeys.map(\.value), indexes: draft.indexes.map(\.value),
                 triggers: draft.triggers.map(\.value), comment: draft.comment, options: draft.options))
+    }
+}
+
+/// When a catalog read is tried again.
+@Suite struct ReadingAgainTests {
+    private func read(failing times: Int, code: String?, canRead: Bool = true) -> (result: Result<Int, any Error>, reads: Int) {
+        var reads = 0
+        let result = Result {
+            try PostgresConnection.readingAgain(tries: 5, if: { canRead }) {
+                reads += 1
+                if reads <= times { throw DatabaseError(kind: .query, message: "no", code: code) }
+                return reads
+            }
+        }
+        return (result, reads)
+    }
+
+    @Test(arguments: ["XX000", "22P03"]) func whatWasDroppedMeanwhileIsReadAgain(code: String) throws {
+        #expect(try read(failing: 2, code: code).result.get() == 3)
+        let stays = read(failing: .max, code: code)
+        #expect(stays.reads == 5)
+        #expect(throws: DatabaseError.self) { try stays.result.get() }
+    }
+
+    @Test(arguments: ["57014", "42501", nil]) func otherErrorsAreThrownAtOnce(code: String?) {
+        #expect(read(failing: 1, code: code).reads == 1)
+    }
+
+    @Test func aFailedTransactionIsNotReadInAgain() {
+        #expect(read(failing: 1, code: "XX000", canRead: false).reads == 1)
     }
 }
