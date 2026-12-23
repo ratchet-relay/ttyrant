@@ -29,7 +29,9 @@ concurrency:
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-  OLDEST: 2.1.334
+  # The README says 2.1.89, but Tools/check-claude.sh needs a program to download, and npm has
+  # one only from 2.1.110 on. This is the oldest of those that was tried.
+  OLDEST: 2.1.113
 
 jobs:
   hooks:
