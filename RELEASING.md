@@ -29,6 +29,29 @@ patch is needed:
 git push origin 'v0.4.0^{commit}:refs/heads/release/0.4'
 ```
 
+Then delete the previous minor version's branch, which gets no more patches. First
+check that every fix on it is also in the new version, and that no pull request
+into it is open:
+
+```sh
+git log --oneline v0.3.0..origin/release/0.3
+gh pr list --base release/0.3
+```
+
+The ruleset "release branches: no deletion" blocks the deletion, and nobody can
+bypass it. Disable it, delete the branch, and enable it again at once, even if the
+deletion fails: until then, any release branch can be deleted.
+
+```sh
+ruleset=$(gh api 'repos/{owner}/{repo}/rulesets' \
+  --jq '.[] | select(.name == "release branches: no deletion") | .id')
+gh api -X PUT "repos/{owner}/{repo}/rulesets/$ruleset" -f enforcement=disabled --jq .enforcement
+git push origin --delete release/0.3
+gh api -X PUT "repos/{owner}/{repo}/rulesets/$ruleset" -f enforcement=active --jq .enforcement
+```
+
+The last command must print `active`.
+
 ## Release a patch
 
 1. Merge the fix into `main` with a pull request, as usual.
