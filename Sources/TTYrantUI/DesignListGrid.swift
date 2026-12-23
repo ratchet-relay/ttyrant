@@ -22,6 +22,8 @@ struct DesignListRow {
 protocol DesignList {
     associatedtype Field: DesignListField
 
+    /// The columns to show: all of them, unless the database has no use for some.
+    var fields: [Field] { get }
     var rows: [DesignListRow] { get }
     var isLocked: Bool { get }
     var picked: Set<Int> { get nonmutating set }
@@ -33,6 +35,10 @@ protocol DesignList {
     func type(_ text: String, in field: Field, of id: Int)
     func menu(for field: Field, of id: Int) -> NSMenu
     func drop()
+}
+
+extension DesignList {
+    var fields: [Field] { Array(Field.allCases) }
 }
 
 /// Something to pick in a cell. Picking a column that is in takes it out.
@@ -76,7 +82,7 @@ final class DesignListGrid<List: DesignList>: NSObject, NSTableViewDataSource, N
     let scrollView = NSScrollView()
     let table = TableDesignTableView()
     private let list: List
-    private let fields = Array(Field.allCases)
+    private let fields: [Field]
     private var shownIDs: [Int] = []
     private var isSyncing = false
     private var editing: (id: Int, field: Field, text: String)?
@@ -86,6 +92,7 @@ final class DesignListGrid<List: DesignList>: NSObject, NSTableViewDataSource, N
 
     init(_ list: List) {
         self.list = list
+        fields = list.fields
         super.init()
         for field in fields {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(field.rawValue))

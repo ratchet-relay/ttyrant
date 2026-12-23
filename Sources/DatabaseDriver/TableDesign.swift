@@ -1,5 +1,5 @@
-/// A table's columns, keys, constraints and indexes as they are being edited,
-/// one row for each column. `draft()` says what they come to. Unlike `TableDraft` it can
+/// A table's columns, keys, constraints, indexes, triggers, comment and
+/// options as they are being edited, one row for each column. `draft()` says what they come to. Unlike `TableDraft` it can
 /// be halfway: a name half typed, two columns of one name.
 public struct TableDesign: Equatable, Sendable {
     public struct Row: Equatable, Sendable, Identifiable {
@@ -165,6 +165,43 @@ public struct TableDesign: Equatable, Sendable {
         }
     }
 
+    /// A trigger as it is being edited. It is its statement and little else:
+    /// nothing in it follows a column to a new name.
+    public struct Trigger: Equatable, Sendable, Identifiable {
+        public struct Value: Equatable, Sendable {
+            public var name: String
+            /// Its `CREATE TRIGGER` statement.
+            public var definition: String
+            /// The statement that makes the function it runs, where a trigger
+            /// runs one; blank to leave whatever function it names alone.
+            public var function: String
+            public var isEnabled: Bool
+            /// Blank for none.
+            public var comment: String
+
+            public init(
+                name: String = "", definition: String = "", function: String = "", isEnabled: Bool = true, comment: String = ""
+            ) {
+                self.name = name
+                self.definition = definition
+                self.function = function
+                self.isEnabled = isEnabled
+                self.comment = comment
+            }
+        }
+
+        public let id: Int
+        /// The trigger in the database; nil for a new one.
+        public let original: TableDescription.Trigger?
+        /// What `value` was before any edit.
+        fileprivate let start: Value?
+        public fileprivate(set) var value: Value
+        public fileprivate(set) var isDropped = false
+
+        fileprivate var isChanged: Bool { value != start }
+        fileprivate var label: String { value.name.isBlank ? "The new trigger" : "The trigger \(value.name)" }
+    }
+
     /// Its name can be changed only while the table is not made.
     public var table: CatalogObject
     /// Nil for a table that is to be made.
@@ -184,6 +221,14 @@ public struct TableDesign: Equatable, Sendable {
     private var nextConstraintID = 0
     public private(set) var indexes: [Index] = []
     private var nextIndexID = 0
+    /// In the order the database gave them, then the new ones.
+    public private(set) var triggers: [Trigger] = []
+    private var nextTriggerID = 0
+    /// What is said of the table; blank for nothing.
+    public var comment = ""
+    /// Those that are set: for a table still to be made, one that is not
+    /// here is left to the server.
+    public private(set) var options: [TableDescription.Option] = []
 
     /// A new table.
     public init(creating table: CatalogObject) {
@@ -237,17 +282,29 @@ public struct TableDesign: Equatable, Sendable {
                 id: place, original: index, start: value, value: value, included: index.includedColumns.compactMap { ids[$0] })
         }
         nextIndexID = indexes.count
+        triggers = description.triggers.enumerated().map { place, trigger in
+            let value = Trigger.Value(
+                name: trigger.name, definition: trigger.definition, function: trigger.functionDefinition ?? "",
+                isEnabled: trigger.isEnabled, comment: trigger.comment ?? "")
+            return Trigger(id: place, original: trigger, start: value, value: value)
+        }
+        nextTriggerID = triggers.count
+        comment = description.comment ?? ""
+        options = description.options
     }
 
     /// Whether there is anything to lose.
     public var isEdited: Bool {
-        guard original != nil else {
+        guard let original else {
             return !rows.isEmpty || !foreignKeys.isEmpty || !constraints.isEmpty || !indexes.isEmpty || !table.name.isEmpty
+                || !triggers.isEmpty || !comment.isEmpty || !options.isEmpty
         }
         return key != originalKey || rows.contains { $0.isDropped || $0.original != $0.column }
             || foreignKeys.contains { $0.isDropped || $0.isChanged }
             || constraints.contains { $0.isDropped || $0.isChanged }
             || indexes.contains { $0.isDropped || $0.isChanged }
+            || triggers.contains { $0.isDropped || $0.isChanged }
+            || comment != original.comment ?? "" || options != original.options
     }
 
     // MARK: Editing
@@ -583,6 +640,84 @@ public struct TableDesign: Equatable, Sendable {
         return made
     }
 
+    // MARK: Triggers
+
+    public subscript(trigger id: Trigger.ID) -> Trigger.Value? {
+        get { triggers.first { $0.id == id }?.value }
+        set {
+            guard let newValue, let place = triggers.firstIndex(where: { $0.id == id }) else { return }
+            triggers[place].value = newValue
+        }
+    }
+
+    @discardableResult
+    public mutating func addTrigger(_ value: Trigger.Value = .init()) -> Trigger.ID {
+        defer { nextTriggerID += 1 }
+        triggers.append(Trigger(id: nextTriggerID, original: nil, start: nil, value: value))
+        return nextTriggerID
+    }
+
+    /// Takes a new one out, and marks one the database has to be dropped.
+    public mutating func dropTrigger(_ id: Trigger.ID) {
+        guard let place = triggers.firstIndex(where: { $0.id == id }) else { return }
+        if triggers[place].original == nil {
+            triggers.remove(at: place)
+        } else {
+            triggers[place].isDropped = true
+        }
+    }
+
+    public mutating func keepTrigger(_ id: Trigger.ID) {
+        guard let place = triggers.firstIndex(where: { $0.id == id }) else { return }
+        triggers[place].isDropped = false
+    }
+
+    private var triggerProblem: String? {
+        let kept = triggers.filter { !$0.isDropped }
+        for trigger in kept where trigger.isChanged {
+            if trigger.value.name.isBlank {
+                return trigger.value.definition.isBlank ? "A trigger has no name." : "A trigger's statement does not say its name."
+            }
+            if trigger.value.definition.isBlank { return "\(trigger.label) needs its CREATE TRIGGER statement." }
+        }
+        var names: Set<String> = []
+        if let twice = kept.map(\.value.name).first(where: { !$0.isBlank && !names.insert($0).inserted }) {
+            return "Two triggers are called \(twice)."
+        }
+        return nil
+    }
+
+    private func description(of trigger: Trigger) -> TableDescription.Trigger {
+        let value = trigger.value
+        var made = trigger.original ?? .init(name: "", definition: "")
+        made.name = value.name
+        made.definition = value.definition
+        made.functionDefinition = value.function.isBlank ? nil : value.function
+        made.isEnabled = value.isEnabled
+        made.comment = value.comment.isBlank ? nil : value.comment
+        return made
+    }
+
+    // MARK: Options
+
+    /// Sets an option. A blank value is none: the option goes back to what
+    /// the table has, or is left to the server for a table that has none.
+    public mutating func setOption(_ option: TableDescription.Option) {
+        var option = option
+        if option.value.isBlank {
+            guard let had = original?.options.first(where: { $0.id == option.id }) else {
+                options.removeAll { $0.id == option.id }
+                return
+            }
+            option = had
+        }
+        if let place = options.firstIndex(where: { $0.id == option.id }) {
+            options[place] = option
+        } else {
+            options.append(option)
+        }
+    }
+
     // MARK: What it comes to
 
     /// What is still missing, in the user's words; nil when it can be written.
@@ -601,7 +736,7 @@ public struct TableDesign: Equatable, Sendable {
         if let twice = kept.first(where: { !names.insert($0.name).inserted }) {
             return "Two columns are called \(twice.name)."
         }
-        return constraintProblem ?? foreignKeyProblem ?? indexProblem
+        return constraintProblem ?? foreignKeyProblem ?? indexProblem ?? triggerProblem
     }
 
     /// The draft of it. What uses a dropped column is dropped as well.
@@ -615,6 +750,9 @@ public struct TableDesign: Equatable, Sendable {
             draft.uniqueConstraints = constraints.filter { $0.value.kind == .unique }.map { .init(key(of: $0)) }
             draft.checks = constraints.filter { $0.value.kind == .check }.map { .init(check(of: $0)) }
             draft.indexes = indexes.map { .init(description(of: $0)) }
+            draft.triggers = triggers.map { .init(description(of: $0)) }
+            draft.comment = comment.isBlank ? nil : comment
+            draft.options = options
             return draft
         }
 
@@ -692,14 +830,28 @@ public struct TableDesign: Equatable, Sendable {
         } else {
             draft.primaryKey = .init(.init(name: "", columns: keyColumns))
         }
+
+        let goneTriggers = Set(triggers.filter(\.isDropped).compactMap { $0.original?.name })
+        draft.triggers.removeAll { goneTriggers.contains($0.value.name) }
+        for trigger in triggers where trigger.isChanged && !trigger.isDropped {
+            if let old = trigger.original {
+                guard let place = draft.triggers.firstIndex(where: { $0.original?.name == old.name }) else { continue }
+                draft.triggers[place].value = description(of: trigger)
+            } else {
+                draft.triggers.append(.init(description(of: trigger)))
+            }
+        }
+        draft.comment = comment.isBlank ? nil : comment
+        draft.options = options
         return draft
     }
 
     /// What goes along with the dropped columns, and what might: a sentence
     /// for each, to read before the statements are run.
     public var warnings: [String] {
-        guard original != nil, !droppedColumns.isEmpty else { return [] }
-        var warnings: [String] = []
+        guard original != nil else { return [] }
+        var warnings = sharedFunctionWarnings
+        guard !droppedColumns.isEmpty else { return warnings }
         if key.isEmpty, !originalKey.isEmpty { warnings.append("The primary key is dropped, and the table is left without one.") }
         warnings += droppedUniqueConstraints.map { "The unique constraint \($0.name) is dropped with its column." }
         warnings += droppedForeignKeys.map { "The foreign key \($0.name) is dropped with its column." }
@@ -718,6 +870,25 @@ public struct TableDesign: Equatable, Sendable {
             }
         }
         return warnings
+    }
+
+    /// A trigger's function is not the table's own: one that is edited here
+    /// is edited for every trigger that runs it, which the user cannot see
+    /// from this table.
+    private var sharedFunctionWarnings: [String] {
+        var said: Set<String> = []
+        return triggers.compactMap { trigger in
+            guard !trigger.isDropped, let original = trigger.original, !original.functionUsers.isEmpty,
+                !trigger.value.function.isBlank, trigger.value.function != trigger.start?.function
+            else { return nil }
+            let function = original.function.map { ($0.schema.map { $0 + "." } ?? "") + $0.name + "()" } ?? "of \(trigger.value.name)"
+            guard said.insert(function).inserted else { return nil }
+            let users = original.functionUsers
+            let more = users.count - 3
+            let names = users.prefix(3).joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
+            return "The function \(function) also runs \(users.count == 1 ? "another trigger" : "\(users.count) other triggers"), "
+                + "which \(users.count == 1 ? "changes" : "change") with it: \(names)."
+        }
     }
 
     private var keyColumns: [String] { key.compactMap { self[$0]?.name } }

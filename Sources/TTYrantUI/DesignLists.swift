@@ -184,3 +184,76 @@ struct ConstraintList: DesignList {
         return menu
     }
 }
+
+/// The columns of the designer's grid of triggers. What a trigger does is
+/// its statement, edited under the grid.
+enum TriggerField: String, DesignListField {
+    case name = "Name"
+    case enabled = "Enabled"
+    case comment = "Comment"
+
+    var isTyped: Bool { self != .enabled }
+    var width: CGFloat {
+        switch self {
+        case .name: 240
+        case .enabled: 90
+        case .comment: 400
+        }
+    }
+}
+
+/// The triggers of the table being designed.
+struct TriggerList: DesignList {
+    let model: TableDesignModel
+
+    var fields: [TriggerField] {
+        let capabilities = model.capabilities
+        return TriggerField.allCases.filter { field in
+            switch field {
+            case .name: true
+            case .enabled: capabilities.canDisableTriggers
+            case .comment: capabilities.hasTriggerComments
+            }
+        }
+    }
+    var rows: [DesignListRow] {
+        model.design.triggers.map { .init(id: $0.id, isDropped: $0.isDropped, isGone: $0.isDropped) }
+    }
+    var isLocked: Bool { model.isHalfApplied }
+    var picked: Set<Int> {
+        get { model.pickedTriggers }
+        nonmutating set { model.pickedTriggers = newValue }
+    }
+    var rowToEdit: Int? {
+        get { model.triggerToEdit }
+        nonmutating set { model.triggerToEdit = newValue }
+    }
+
+    func text(in field: TriggerField, of id: Int) -> String {
+        guard let value = model.design[trigger: id] else { return "" }
+        return switch field {
+        case .name: value.name
+        case .enabled: value.isEnabled ? "Yes" : "No"
+        case .comment: value.comment
+        }
+    }
+    func has(_ field: TriggerField, _ id: Int) -> Bool { true }
+    func type(_ text: String, in field: TriggerField, of id: Int) {
+        switch field {
+        case .name: model.rename(trigger: id, to: text)
+        case .comment: model.edit { $0[trigger: id]?.comment = text }
+        case .enabled: break
+        }
+    }
+    func drop() { model.dropTriggers() }
+
+    func menu(for field: TriggerField, of id: Int) -> NSMenu {
+        guard field == .enabled, let value = model.design[trigger: id] else { return NSMenu() }
+        return NSMenu(
+            [true, false].map { isEnabled in
+                DesignChoice(title: isEnabled ? "Yes" : "No", isPicked: isEnabled == value.isEnabled) {
+                    model.edit { $0[trigger: id]?.isEnabled = isEnabled }
+                }
+            })
+    }
+}

@@ -26,12 +26,14 @@ private struct ServerDriver: DatabaseDriver {
         var others: [String: TableDescription] = [:]
         var open = 0
         var failure: DatabaseError?
+        /// What the table is once statements ran, when not the usual.
+        var next: TableDescription?
         /// Statements wait until they are canceled.
         var waits = false
     }
     var id = "server"
     let name = "Server"
-    let dialect = SQLDialect(keywords: [])
+    var dialect = SQLDialect(keywords: [])
     let connectionFields: [ConnectionField] = []
     let databaseField: String? = "db"
     var hasSchemas = true
@@ -55,7 +57,7 @@ private struct ServerDriver: DatabaseDriver {
             return try state.withLock {
                 if let failure = $0.failure { throw failure }
                 $0.ran.append(sql)
-                $0.table = TableDescription(columns: [.init(name: "made", type: "int")])
+                $0.table = $0.next ?? TableDescription(columns: [.init(name: "made", type: "int")])
                 return []
             }
         }
@@ -78,7 +80,11 @@ private struct ServerDriver: DatabaseDriver {
         func columnChoices() async throws -> ColumnChoices {
             ColumnChoices(
                 collations: [.init(name: "C", sql: "pg_catalog.\"C\""), .init(name: "de_DE", sql: "pg_catalog.\"de_DE\"")],
-                computesOnRead: false)
+                computesOnRead: false,
+                tableOptions: [
+                    .init(id: "charset", label: "Character Set", values: [.init("latin1", sets: ["collation": "latin1_swedish_ci"])]),
+                    .init(id: "collation", label: "Collation", values: [.init("utf8mb4_bin", sets: ["charset": "utf8mb4"])]),
+                ])
         }
         func close() async { state.withLock { $0.open -= 1 } }
     }
@@ -883,5 +889,122 @@ private struct ServerDriver: DatabaseDriver {
         pane.model.load()
         await waitFor { pane.model.phase == .ready }
         #expect(abs(try await share() - 0.35) < 0.02)
+    }
+
+    /// A design tab on `orders`, read, of a driver that works as PostgreSQL does.
+    private func designing(_ change: @Sendable (inout ServerDriver.State) -> Void = { _ in }) async -> TableDesignModel {
+        let driver = ServerDriver(dialect: .postgres, capabilities: PostgresDriver().capabilities)
+        driver.state.withLock { change(&$0) }
+        kept.append(store(driver))
+        let model = TableDesignModel(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), store: kept.last)
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        return model
+    }
+
+    @Test func aTriggersNameAndItsStatementAgree() async throws {
+        let model = await designing {
+            $0.table?.triggers = [
+                .init(
+                    name: "touch", definition: "CREATE TRIGGER touch BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.touch()",
+                    functionDefinition: "CREATE OR REPLACE FUNCTION shop.touch() ...", comment: "said")
+            ]
+        }
+        model.page = .triggers
+        let list = TriggerList(model: model)
+        #expect(list.fields == [.name, .enabled, .comment])
+        #expect(TriggerField.allCases.map { list.text(in: $0, of: 0) } == ["touch", "Yes", "said"])
+        #expect(!model.isEdited && model.pickedTrigger == nil)
+
+        // Typed in the grid, the name is written into the statement as a name is.
+        list.type("Touch It", in: .name, of: 0)
+        #expect(model.design[trigger: 0]?.definition.hasPrefix("CREATE TRIGGER \"Touch It\" BEFORE INSERT") == true)
+        // Typed in the statement, it is read as the database will have it.
+        let definition = model.definition(ofTrigger: 0)
+        definition.wrappedValue = "CREATE TRIGGER Later BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.touch()"
+        #expect(list.text(in: .name, of: 0) == "later")
+        definition.wrappedValue = "CREATE TRIGGER "
+        #expect(model.design.problem == "A trigger's statement does not say its name.")
+        definition.wrappedValue = "CREATE TRIGGER touch BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.touch()"
+        #expect(!model.isEdited)
+
+        try #require(list.menu(for: .enabled, of: 0).item(withTitle: "No") as? DesignMenuItem).pick()
+        #expect(model.design[trigger: 0]?.isEnabled == false)
+        model.function(ofTrigger: 0).wrappedValue = "CREATE OR REPLACE FUNCTION shop.touch() -- edited"
+        #expect(try model.design.draft().triggers[0].value.functionDefinition == "CREATE OR REPLACE FUNCTION shop.touch() -- edited")
+    }
+
+    @Test func aNewTriggerStartsFromOneThatRuns() async throws {
+        let model = await designing()
+        model.page = .triggers
+        model.addTrigger()
+        model.addTrigger()
+        #expect(model.design.triggers.map(\.value.name) == ["new_trigger", "new_trigger_2"])
+        #expect(model.pickedTrigger?.id == 1 && model.triggerToEdit == 1 && model.design.problem == nil)
+        let new = try #require(model.design[trigger: 0])
+        #expect(new.definition == "CREATE TRIGGER new_trigger BEFORE INSERT ON shop.orders\nFOR EACH ROW EXECUTE FUNCTION shop.new_trigger()")
+        #expect(new.function.hasPrefix("CREATE OR REPLACE FUNCTION shop.new_trigger() RETURNS trigger"))
+
+        model.dropTriggers()
+        #expect(model.design.triggers.count == 1 && model.pickedTriggers.isEmpty && !model.canEditTriggers)
+    }
+
+    @Test func anOptionBringsWhatGoesWithIt() async throws {
+        let model = await designing {
+            $0.table?.comment = "orders"
+            $0.table?.options = [
+                .init(id: "engine", label: "Engine", value: "InnoDB"), .init(id: "charset", label: "Character Set", value: "utf8mb4"),
+                .init(id: "collation", label: "Collation", value: "utf8mb4_bin"),
+            ]
+        }
+        // What the server lists, then what the table has besides.
+        let options = model.tableOptions
+        #expect(options.map(\.id) == ["charset", "collation", "engine"])
+        #expect(options[0].names == ["latin1"] && options[2].names.isEmpty)
+        #expect(model.comment.wrappedValue == "orders" && model.option(options[2]).wrappedValue == "InnoDB")
+
+        model.option(options[0]).wrappedValue = "latin1"
+        #expect(model.design.options.map(\.value) == ["InnoDB", "latin1", "latin1_swedish_ci"])
+        model.option(options[1]).wrappedValue = "utf8mb4_bin"
+        model.comment.wrappedValue = "other"
+        #expect(model.isEdited)
+        model.comment.wrappedValue = "orders"
+        #expect(model.design.options.map(\.value) == ["InnoDB", "utf8mb4", "utf8mb4_bin"] && !model.isEdited)
+    }
+
+    /// The sheet is gone once the statements ran: the tab says they did, and
+    /// the trigger being written is still the one in view.
+    @Test func whatWasSavedStaysInViewAndSaysSo() async throws {
+        let model = await designing {
+            $0.table?.triggers = [
+                .init(name: "first", definition: "CREATE TRIGGER first BEFORE INSERT ON shop.orders"),
+                .init(name: "touch", definition: "CREATE TRIGGER touch BEFORE INSERT ON shop.orders"),
+            ]
+        }
+        model.page = .triggers
+        model.pickedTriggers = [1]
+        model.definition(ofTrigger: 1).wrappedValue = "CREATE TRIGGER touch AFTER INSERT ON shop.orders"
+        #expect(model.applied == nil)
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        // What the server has after: the same triggers, in another order.
+        let state = try #require(kept.last?.registry.driver("server") as? ServerDriver).state
+        state.withLock {
+            var next = $0.table
+            next?.triggers = [
+                .init(name: "touch", definition: "CREATE TRIGGER touch AFTER INSERT ON shop.orders"),
+                .init(name: "first", definition: "CREATE TRIGGER first BEFORE INSERT ON shop.orders"),
+            ]
+            $0.next = next
+        }
+        try #require(shown).run()
+        await waitFor { model.applied != nil && model.phase == .ready }
+        #expect(model.applied == "The changes were saved to the database." && !model.isEdited)
+        #expect(model.page == .triggers && model.pickedTrigger?.value.name == "touch" && model.pickedTriggers == [0])
+
+        model.edit { $0.comment = "x" }
+        #expect(model.applied == nil)
     }
 }

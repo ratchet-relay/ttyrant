@@ -421,4 +421,120 @@ import Testing
         design.drop(b)
         #expect(try design.draft().indexes.map(\.value) == [.init(name: "i", parts: [.init(.column("a"))], method: "btree")])
     }
+
+    // MARK: Triggers, comment and options
+
+    private var triggered: TableDesign {
+        var description = description
+        description.triggers = [
+            .init(name: "first", definition: "CREATE TRIGGER first BEFORE INSERT ON orders", functionDefinition: "CREATE FUNCTION f()"),
+            .init(name: "second", definition: "CREATE TRIGGER second BEFORE DELETE ON orders", isEnabled: false, comment: "said"),
+        ]
+        description.comment = "orders"
+        description.options = [.init(id: "engine", label: "Engine", value: "InnoDB")]
+        return TableDesign(editing: table, description)
+    }
+
+    @Test func triggersAreChangedAddedDroppedAndKept() throws {
+        var design = triggered
+        #expect(!design.isEdited && design[trigger: 1] == .init(
+            name: "second", definition: "CREATE TRIGGER second BEFORE DELETE ON orders", isEnabled: false, comment: "said"))
+        #expect(try design.draft() == TableDraft(editing: table, try #require(design.original)))
+
+        design[trigger: 0]?.function = "CREATE FUNCTION f() -- edited"
+        design[trigger: 1]?.comment = " "
+        design[trigger: 1]?.isEnabled = true
+        let new = design.addTrigger(.init(name: "third", definition: "CREATE TRIGGER third AFTER INSERT ON orders"))
+        var draft = try design.draft()
+        #expect(draft.triggers.map(\.value.name) == ["first", "second", "third"])
+        #expect(draft.triggers[0].value.functionDefinition == "CREATE FUNCTION f() -- edited")
+        #expect(draft.triggers[1].value.comment == nil && draft.triggers[1].value.isEnabled)
+        #expect(draft.triggers[1].original?.name == "second" && draft.triggers[2].original == nil)
+        #expect(draft.triggers[2].value.functionDefinition == nil)
+
+        design.dropTrigger(0)
+        design.dropTrigger(new)
+        #expect(design.triggers.map(\.id) == [0, 1] && design.triggers[0].isDropped)
+        draft = try design.draft()
+        #expect(draft.triggers.map(\.value.name) == ["second"])
+        design.keepTrigger(0)
+        #expect(try design.draft().triggers.map(\.value.name) == ["first", "second"])
+    }
+
+    @Test func aFunctionOtherTriggersRunIsWarnedOf() {
+        var description = description
+        let function = CatalogObject(kind: .function, schema: "shop", name: "f", signature: "")
+        let users = ["a on shop.x", "b on shop.y", "c on shop.z", "d on shop.z"]
+        description.triggers = [
+            .init(name: "first", definition: "CREATE TRIGGER first", function: function, functionDefinition: "CREATE FUNCTION f()", functionUsers: users),
+            .init(name: "second", definition: "CREATE TRIGGER second", function: function, functionDefinition: "CREATE FUNCTION f()", functionUsers: users),
+            .init(name: "alone", definition: "CREATE TRIGGER alone", functionDefinition: "CREATE FUNCTION g()"),
+        ]
+        var design = TableDesign(editing: table, description)
+        // Not for what leaves the function as it is, nor for one nobody else runs.
+        design[trigger: 0]?.definition += " -- edited"
+        design[trigger: 2]?.function += " -- edited"
+        #expect(design.warnings.isEmpty)
+        // Once for a function, however many of its triggers here were edited.
+        design[trigger: 0]?.function += " -- edited"
+        design[trigger: 1]?.function += " -- edited"
+        #expect(
+            design.warnings == [
+                "The function shop.f() also runs 4 other triggers, which change with it: a on shop.x, b on shop.y, c on shop.z and 1 more."
+            ])
+        design.dropTrigger(0)
+        design.dropTrigger(1)
+        #expect(design.warnings.isEmpty)
+    }
+
+    @Test func aHalfMadeTriggerSaysWhatIsMissing() {
+        var design = triggered
+        let new = design.addTrigger()
+        #expect(design.problem == "A trigger has no name.")
+        design[trigger: new]?.definition = "CREATE TRIGGER "
+        #expect(design.problem == "A trigger's statement does not say its name.")
+        design[trigger: new] = .init(name: "third")
+        #expect(design.problem == "The trigger third needs its CREATE TRIGGER statement.")
+        design[trigger: new]?.definition = "CREATE TRIGGER third AFTER INSERT ON orders"
+        #expect(design.problem == nil)
+        design[trigger: new]?.name = "first"
+        #expect(design.problem == "Two triggers are called first.")
+        // One that is to go is in nobody's way.
+        design.dropTrigger(0)
+        #expect(design.problem == nil)
+    }
+
+    @Test func theCommentAndTheOptionsAreSet() throws {
+        var design = triggered
+        design.comment = ""
+        design.setOption(.init(id: "engine", label: "Engine", value: "MyISAM"))
+        design.setOption(.init(id: "charset", label: "Character Set", value: "latin1"))
+        #expect(design.isEdited)
+        let draft = try design.draft()
+        #expect(draft.comment == nil)
+        #expect(draft.options.map(\.value) == ["MyISAM", "latin1"])
+
+        // Nothing is no value: what the table has stays, and what it has not goes.
+        design.setOption(.init(id: "engine", label: "Engine", value: ""))
+        design.setOption(.init(id: "charset", label: "Character Set", value: " "))
+        design.comment = "orders"
+        #expect(design.options == design.original?.options && !design.isEdited)
+    }
+
+    @Test func aNewTableHasItsTriggersCommentAndOptions() throws {
+        var design = TableDesign(creating: CatalogObject(kind: .table, schema: nil, name: ""))
+        #expect(!design.isEdited)
+        design.comment = "said"
+        #expect(design.isEdited)
+        design.table.name = "t"
+        design.addColumn(.init(name: "a", type: "int"))
+        design.setOption(.init(id: "engine", label: "Engine", value: "MyISAM"))
+        design.addTrigger(.init(name: "x", definition: "CREATE TRIGGER x BEFORE INSERT ON t", function: "CREATE FUNCTION x()"))
+        let draft = try design.draft()
+        #expect(draft.comment == "said" && draft.options == [.init(id: "engine", label: "Engine", value: "MyISAM")])
+        #expect(
+            draft.triggers.map(\.value) == [
+                .init(name: "x", definition: "CREATE TRIGGER x BEFORE INSERT ON t", functionDefinition: "CREATE FUNCTION x()")
+            ])
+    }
 }

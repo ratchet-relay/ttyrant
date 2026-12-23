@@ -240,7 +240,9 @@ private struct MySQLTableWriter {
     private func options() throws -> [String] {
         let words = ["engine": "ENGINE", "charset": "DEFAULT CHARACTER SET", "collation": "COLLATE"]
         // The character set before the collation, which must be one of its own.
-        var options = try changes.options.map { option in
+        let order = ["engine", "charset", "collation"]
+        func place(_ option: TableDescription.Option) -> Int { order.firstIndex(of: option.id) ?? order.count }
+        var options = try changes.options.sorted { place($0) < place($1) }.map { option in
             guard let word = words[option.id] else {
                 throw Self.refusal("MySQL tables have no \(option.label.lowercased()).")
             }

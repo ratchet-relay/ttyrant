@@ -172,6 +172,7 @@ extension TableDescription.Trigger: TablePart {
     public var compared: Self {
         var part = self
         part.function = nil
+        part.functionUsers = []
         return part
     }
 }

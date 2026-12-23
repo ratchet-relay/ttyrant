@@ -374,6 +374,9 @@ public struct SQLDialect: Equatable, Sendable {
     public var blockCommentsNest: Bool
     /// What starts a comment that runs to the end of the line.
     public var lineCommentStarts: [String]
+    /// True when a name written without quotes is taken in lower case, as
+    /// in PostgreSQL.
+    public var foldsBareNames: Bool
 
     public struct BodyLanguage: Equatable, Sendable {
         public var name: String
@@ -402,7 +405,7 @@ public struct SQLDialect: Equatable, Sendable {
         tableFunctions: Set<String> = [], identifierQuotes: [QuotePair] = [QuotePair("\"", "\"")], stringQuotes: Set<Character> = ["'"],
         stringsUseBackslashEscapes: Bool = false, escapeStringPrefixes: Set<Character> = [],
         hasDollarQuotedStrings: Bool = false, bodyLanguages: [BodyLanguage] = [], blockCommentsNest: Bool = false,
-        lineCommentStarts: [String] = ["--"]
+        lineCommentStarts: [String] = ["--"], foldsBareNames: Bool = false
     ) {
         self.keywords = keywords
         self.unreservedKeywords = unreservedKeywords
@@ -419,6 +422,7 @@ public struct SQLDialect: Equatable, Sendable {
         self.bodyLanguages = bodyLanguages
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
+        self.foldsBareNames = foldsBareNames
     }
 
     /// An identifier as it is written: bare when it is a plain lower-case

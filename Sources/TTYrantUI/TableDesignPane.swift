@@ -34,6 +34,8 @@ final class TableDesignModel {
         case indexes = "Indexes"
         case foreignKeys = "Foreign Keys"
         case constraints = "Constraints"
+        case triggers = "Triggers"
+        case options = "Options"
     }
 
     private(set) var place: TablePlace
@@ -61,6 +63,13 @@ final class TableDesignModel {
     /// And of the indexes.
     var pickedIndexes: Set<TableDesign.Index.ID> = []
     var indexToEdit: TableDesign.Index.ID?
+    /// And of the triggers.
+    var pickedTriggers: Set<TableDesign.Trigger.ID> = []
+    var triggerToEdit: TableDesign.Trigger.ID?
+    /// The one trigger picked, whose statement shows under the grid.
+    var pickedTrigger: TableDesign.Trigger? {
+        pickedTriggers.count == 1 ? design.triggers.first { pickedTriggers.contains($0.id) } : nil
+    }
     /// The rows picked in the grid, for the toolbar to act on.
     var selection: Set<TableDesign.Row.ID> = []
     /// The one row picked, whose details show under the grid.
@@ -77,6 +86,9 @@ final class TableDesignModel {
     @ObservationIgnored private var hasAskedForChoices = false
     /// Why the review could not be shown, until something is edited.
     private(set) var problem: String?
+    /// That the statements ran, until something is edited: the sheet that
+    /// ran them is gone by then, and the table reads as it did before.
+    private(set) var applied: String?
 
     var font = NSFont.systemFont(ofSize: 13)
     var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -139,11 +151,13 @@ final class TableDesignModel {
         }
     }
 
-    /// Reads the table as it is now; what was edited is forgotten.
-    func load() {
+    /// Reads the table as it is now; what was edited is forgotten. After the
+    /// statements ran, what was picked stays picked, and the tab says so.
+    func load(afterApplying applied: String? = nil) {
         guard place.table != nil, phase != .loading else { return }
         phase = .loading
         problem = nil
+        self.applied = nil
         let (place, store) = (place, store)
         Task { [weak self] in
             do {
@@ -151,7 +165,8 @@ final class TableDesignModel {
                 let read = try await store.readForDesign(place.connection, database: place.database, table: place.object)
                 guard let self, let description = read.description else { return }
                 choices = read.choices ?? choices
-                show(description)
+                show(description, keepingPicks: applied != nil)
+                self.applied = applied
             } catch {
                 self?.phase = .failed(ConnectionStore.describe(error))
                 self?.onChange()
@@ -159,13 +174,17 @@ final class TableDesignModel {
         }
     }
 
-    private func show(_ description: TableDescription) {
+    /// A trigger that was picked is picked again by its name, so its
+    /// statement stays in view: the table just read numbers them anew.
+    private func show(_ description: TableDescription, keepingPicks: Bool = false) {
+        let triggers = keepingPicks ? Set(pickedTriggerRows.map(\.value.name)) : []
         design = TableDesign(editing: place.object, description)
         isHalfApplied = false
         selection = []
         pickedForeignKeys = []
         pickedConstraints = []
         pickedIndexes = []
+        pickedTriggers = Set(design.triggers.filter { triggers.contains($0.value.name) }.map(\.id))
         readCatalog = nil
         loadTablesIfNeeded()
         phase = .ready
@@ -182,7 +201,9 @@ final class TableDesignModel {
             pickedForeignKeys = []
             pickedConstraints = []
             pickedIndexes = []
+            pickedTriggers = []
             problem = nil
+            applied = nil
         } else {
             load()
         }
@@ -192,6 +213,7 @@ final class TableDesignModel {
 
     func edit(_ change: (inout TableDesign) -> Void) {
         problem = nil
+        applied = nil
         change(&design)
     }
 
@@ -569,6 +591,132 @@ final class TableDesignModel {
         }
     }
 
+    // MARK: Triggers
+
+    /// A trigger that does nothing yet, for the user to write over: its
+    /// statement, and that of its function where it runs one.
+    private func newTrigger() -> TableDesign.Trigger.Value {
+        let taken = Set(design.triggers.map(\.value.name))
+        var name = "new_trigger"
+        var count = 1
+        while taken.contains(name) {
+            count += 1
+            name = "new_trigger_\(count)"
+        }
+        let quote = driver?.dialect.identifier ?? { $0 }
+        let schema = driver?.hasSchemas == true ? place.schema.map { quote($0) + "." } ?? "" : ""
+        let table = schema + quote(design.table.name.isEmpty ? "table_name" : design.table.name)
+        guard capabilities.triggersRunFunctions else {
+            return .init(
+                name: name, definition: "CREATE TRIGGER \(quote(name)) BEFORE INSERT ON \(table) FOR EACH ROW\nBEGIN\nEND")
+        }
+        let function = schema + quote(name)
+        return .init(
+            name: name,
+            definition: "CREATE TRIGGER \(quote(name)) BEFORE INSERT ON \(table)\nFOR EACH ROW EXECUTE FUNCTION \(function)()",
+            function: """
+                CREATE OR REPLACE FUNCTION \(function)() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RETURN NEW;
+                END;
+                $$
+                """)
+    }
+
+    func addTrigger() {
+        guard phase == .ready, !isHalfApplied else { return }
+        let trigger = newTrigger()
+        edit { pickedTriggers = [$0.addTrigger(trigger)] }
+        triggerToEdit = pickedTriggers.first
+    }
+
+    private var pickedTriggerRows: [TableDesign.Trigger] { design.triggers.filter { pickedTriggers.contains($0.id) } }
+    /// As `keepsSelection`.
+    var keepsTriggers: Bool { !pickedTriggerRows.isEmpty && pickedTriggerRows.allSatisfy(\.isDropped) }
+    var canEditTriggers: Bool { phase == .ready && !isHalfApplied && !pickedTriggerRows.isEmpty }
+
+    func dropTriggers() {
+        guard canEditTriggers else { return }
+        let (ids, keeps) = (pickedTriggerRows.map(\.id), keepsTriggers)
+        edit { design in ids.forEach { keeps ? design.keepTrigger($0) : design.dropTrigger($0) } }
+        pickedTriggers.formIntersection(design.triggers.map(\.id))
+    }
+
+    /// A trigger's name is in its statement too, which is what the database
+    /// goes by: the two are kept the same, whichever is typed in.
+    func rename(trigger id: TableDesign.Trigger.ID, to name: String) {
+        guard var value = design[trigger: id], value.name != name else { return }
+        value.name = name
+        if !name.isEmpty, let dialect = driver?.dialect {
+            value.definition = dialect.triggerStatement(value.definition, named: name)
+        }
+        edit { $0[trigger: id] = value }
+    }
+
+    func definition(ofTrigger id: TableDesign.Trigger.ID) -> Binding<String> {
+        Binding(
+            get: { self.design[trigger: id]?.definition ?? "" },
+            set: { text in
+                guard var value = self.design[trigger: id], value.definition != text else { return }
+                value.definition = text
+                value.name = self.driver?.dialect.triggerName(in: text) ?? ""
+                self.edit { $0[trigger: id] = value }
+            })
+    }
+
+    func function(ofTrigger id: TableDesign.Trigger.ID) -> Binding<String> {
+        Binding(
+            get: { self.design[trigger: id]?.function ?? "" },
+            set: { text in
+                guard self.design[trigger: id]?.function != text else { return }
+                self.edit { $0[trigger: id]?.function = text }
+            })
+    }
+
+    // MARK: Comment and options
+
+    var comment: Binding<String> {
+        Binding(
+            get: { self.design.comment },
+            set: { text in
+                guard self.design.comment != text else { return }
+                self.edit { $0.comment = text }
+            })
+    }
+
+    /// An option of the table as its page shows it.
+    struct TableOption: Identifiable, Equatable {
+        var id: String
+        var label: String
+        /// What the server has for it; another may be typed.
+        var names: [String]
+    }
+
+    /// What the server says a table can have, then what else this one has.
+    var tableOptions: [TableOption] {
+        let known = choices.tableOptions.map { TableOption(id: $0.id, label: $0.label, names: $0.values.map(\.name)) }
+        let others = design.options.filter { option in !known.contains { $0.id == option.id } }
+        return known + others.map { TableOption(id: $0.id, label: $0.label, names: []) }
+    }
+
+    /// Picking one may set another along with it, as a collation does its character set.
+    func option(_ option: TableOption) -> Binding<String> {
+        Binding(
+            get: { self.design.options.first { $0.id == option.id }?.value ?? "" },
+            set: { value in
+                guard self.design.options.first(where: { $0.id == option.id })?.value ?? "" != value else { return }
+                let all = self.choices.tableOptions
+                let sets = all.first { $0.id == option.id }?.values.first { $0.name == value }?.sets ?? [:]
+                self.edit { design in
+                    design.setOption(.init(id: option.id, label: option.label, value: value))
+                    for other in all {
+                        guard let value = sets[other.id] else { continue }
+                        design.setOption(.init(id: other.id, label: other.label, value: value))
+                    }
+                }
+            })
+    }
+
     // MARK: The grid's cells
 
     /// Whether NOT NULL goes without saying.
@@ -794,9 +942,10 @@ final class TableDesignModel {
                     guard try await connection.describe(place.object) == original else { throw TableDesignReview.Outdated() }
                 })
         }
+        let done = isNew ? "The table was created." : "The changes were saved to the database."
         review.onApplied = { [weak self] in
             self?.place.table = made.name
-            self?.load()
+            self?.load(afterApplying: done)
         }
         review.onHalfApplied = { [weak self] in self?.isHalfApplied = true }
         onReview(review)
@@ -848,7 +997,8 @@ extension TableDescription.Column.Generation {
     var isCounter: Bool { expression == nil }
 }
 
-/// A tab that designs one table: its columns, indexes, keys and constraints.
+/// A tab that designs one table: its columns, indexes, keys, constraints,
+/// triggers, comment and options.
 @MainActor
 final class TableDesignPane: NSObject, Pane {
     static let kind = "design"

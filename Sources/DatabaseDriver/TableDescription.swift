@@ -215,13 +215,21 @@ public struct TableDescription: Equatable, Sendable {
         public var isEnabled: Bool
         /// The function it runs, for a database whose triggers have no body.
         public var function: CatalogObject?
+        /// The statement that makes that function, or makes it anew; nil
+        /// where there is none to write, as for one an extension brought.
+        public var functionDefinition: String?
+        /// The other triggers that run that function, on this table or any
+        /// other, each as `name on table`: they change when it does.
+        public var functionUsers: [String]
         public var comment: String?
 
         public init(
             name: String, definition: String, isEnabled: Bool = true, function: CatalogObject? = nil,
-            comment: String? = nil
+            functionDefinition: String? = nil, functionUsers: [String] = [], comment: String? = nil
         ) {
             self.comment = comment
+            self.functionDefinition = functionDefinition
+            self.functionUsers = functionUsers
             self.name = name
             self.definition = definition
             self.isEnabled = isEnabled
@@ -321,6 +329,13 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Whether a unique index of whole columns is a unique constraint, and
     /// is described as one.
     public var uniqueIndexesAreConstraints: Bool
+    /// Whether a trigger can be switched off and left in place.
+    public var canDisableTriggers: Bool
+    /// Whether a trigger can have a comment.
+    public var hasTriggerComments: Bool
+    /// Whether a trigger runs a function made apart from it, and has no body
+    /// of its own.
+    public var triggersRunFunctions: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -329,7 +344,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
-        uniqueIndexesAreConstraints: Bool = false
+        uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
+        triggersRunFunctions: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -349,6 +365,9 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.foreignKeyActions = foreignKeyActions
         self.indexMethods = indexMethods
         self.uniqueIndexesAreConstraints = uniqueIndexesAreConstraints
+        self.canDisableTriggers = canDisableTriggers
+        self.hasTriggerComments = hasTriggerComments
+        self.triggersRunFunctions = triggersRunFunctions
     }
 }
 
@@ -367,12 +386,41 @@ public struct ColumnChoices: Equatable, Sendable {
         }
     }
 
+    /// What one of a table's options can be set to.
+    public struct TableOption: Equatable, Sendable {
+        public struct Value: Equatable, Sendable {
+            public var name: String
+            /// What picking it makes of other options, by their ids: a
+            /// collation brings its character set.
+            public var sets: [String: String]
+
+            public init(_ name: String, sets: [String: String] = [:]) {
+                self.name = name
+                self.sets = sets
+            }
+        }
+
+        /// As `TableDescription.Option` has them.
+        public var id: String
+        public var label: String
+        public var values: [Value]
+
+        public init(id: String, label: String, values: [Value]) {
+            self.id = id
+            self.label = label
+            self.values = values
+        }
+    }
+
     public var collations: [Collation]
     /// Whether a computed column need not be stored.
     public var computesOnRead: Bool
+    /// The options a table can be made with, in the order to show them.
+    public var tableOptions: [TableOption]
 
-    public init(collations: [Collation] = [], computesOnRead: Bool = true) {
+    public init(collations: [Collation] = [], computesOnRead: Bool = true, tableOptions: [TableOption] = []) {
         self.collations = collations
         self.computesOnRead = computesOnRead
+        self.tableOptions = tableOptions
     }
 }
