@@ -146,6 +146,26 @@ final class AgentStore {
     /// Called with an agent that has just come to need the user, unwatched.
     @ObservationIgnored var onNeedsUser: (Agent) -> Void = { _ in }
 
+    // MARK: Claude without its hooks
+
+    @ObservationIgnored private var silence = SilentClaudes()
+    /// The panes where Claude runs and its hooks have reported nothing.
+    private(set) var silentPanes: [String] = []
+    /// Whether the user has put the note about them away, for this run of the app.
+    private(set) var isSilenceDismissed = false
+
+    /// Takes the panes that run Claude now, looked at every few seconds.
+    func look(atPanesRunningClaude panes: [String], at date: Date = Date()) {
+        silence.look(running: panes, reporting: Set(roster.agents.map(\.paneID)), at: date)
+        guard silence.panes != silentPanes else { return }
+        for pane in silence.panes where !silentPanes.contains(pane) {
+            ShellIntegration.standard.log("agent silent pane=\(pane)")
+        }
+        silentPanes = silence.panes
+    }
+
+    func dismissSilence() { isSilenceDismissed = true }
+
     /// Starts taking the hooks' reports. Without the socket the panes still
     /// work; the agent list only stays empty.
     func start(socket: URL) {
@@ -178,6 +198,7 @@ final class AgentStore {
                 "agent start pane=\(event.paneID) source=\(event.reason ?? "none") model=\(event.model ?? "none") "
                     + "tokens=\(event.contextTokens.map(String.init) ?? "none")")
         }
+        if silentPanes.contains(event.paneID) { silentPanes.removeAll { $0 == event.paneID } }
         change { roster in
             let called = roster[event.paneID]?.needsAttention ?? false
             roster.apply(event, at: date)

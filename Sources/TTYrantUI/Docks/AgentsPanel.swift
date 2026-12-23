@@ -305,8 +305,17 @@ struct AgentsPanelView: View {
             .padding(.trailing, 8)
             .frame(height: 40)
 
+            let silent = model.store.silentPanes
+            if let pane = silent.first, !model.store.isSilenceDismissed {
+                SilentClaudeNote(
+                    count: silent.count, show: { model.onSelect(pane) }, dismiss: { model.store.dismissSilence() })
+                    .font(font)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+            }
+
             if agents.isEmpty {
-                Text("No agents.\nRun claude in a pane.")
+                Text(silent.isEmpty ? "No agents.\nRun claude in a pane." : "No agents.")
                     .font(font)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.ink(0.5))
