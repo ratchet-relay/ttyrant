@@ -833,6 +833,8 @@ final class AgentStore {
         var name: String
         var ended: Date?
         var record: SessionRecord
+        /// When each of its turns began, by the turn's number.
+        var turnStarts: [Int: Date]
     }
 
     /// The names read from the transcripts of sessions saved without one;
@@ -874,7 +876,8 @@ final class AgentStore {
         let written = last == nil ? try? FileManager.default.attributesOfItem(atPath: transcript)[.modificationDate] as? Date : nil
         return PastSession(
             id: saved.sessionID, transcript: transcript, name: name, ended: last?.ended ?? last?.started ?? written,
-            record: SessionRecord(saved))
+            record: SessionRecord(saved),
+            turnStarts: Dictionary(saved.turns.map { ($0.id, $0.started) }) { _, last in last })
     }
 
     /// Deletes saved turns whose transcript Claude has deleted and old

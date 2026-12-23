@@ -20,8 +20,25 @@ final class AgentsPanelModel {
     private(set) var foundCount = 0
 
     func show(_ turn: FoundTurn) {
+        awaited = nil
         found = turn
         foundCount += 1
+    }
+
+    /// The turn the search found in a past session, and the pane that is to
+    /// have it once Claude has started there and its saved turns are read.
+    @ObservationIgnored private var awaited: (turn: PastTurn, pane: String)?
+
+    func wait(for turn: PastTurn, in pane: String) { awaited = (turn, pane) }
+
+    /// The awaited turn, once, when its pane has it. Nil too when the user
+    /// has gone to another pane by then: they are left there.
+    func takeAwaited() -> FoundTurn? {
+        guard let (past, pane) = awaited,
+            let turn = store.roster[pane]?.turns.first(where: { $0.sessionID == past.session && $0.started == past.started })
+        else { return nil }
+        awaited = nil
+        return activePane == pane ? FoundTurn(pane: pane, turn: turn.id, query: past.query) : nil
     }
 
     func foldFound() { found = nil }

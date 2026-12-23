@@ -2133,6 +2133,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.show(found)
     }
 
+    /// Shows what the search found in a past session, now or as soon as the
+    /// pane that takes the session up has its turns.
+    func show(_ turn: PastTurn, in pane: String) {
+        agentsModel.wait(for: turn, in: pane)
+        showAwaitedTurn()
+    }
+
+    /// Called whenever an agent changes, as one does when its turns are back.
+    func showAwaitedTurn() {
+        if let found = agentsModel.takeAwaited() { show(found) }
+    }
+
     /// Shows a pane with a part of its output selected. False when the pane
     /// is not in this window.
     func reveal(_ range: Range<Int>, of line: TerminalLine, in name: String) -> Bool {

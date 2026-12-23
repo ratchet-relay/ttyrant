@@ -13,6 +13,14 @@ struct FoundTurn: Equatable {
     var query: SearchQuery
 }
 
+/// Where in a past session its words were found. By the turn's start, not
+/// its number: a pane that takes the session up can number its turns anew.
+struct PastTurn: Equatable {
+    var session: String
+    var started: Date
+    var query: SearchQuery
+}
+
 /// The agents running in panes.
 @MainActor
 final class AgentSearchSource: SearchSource {
@@ -79,11 +87,13 @@ extension Agent.State {
 @MainActor
 final class PastSessionSearchSource: SearchSource {
     private let store: AgentStore
-    private let resume: @MainActor (AgentStore.PastSession) -> Void
+    /// Takes the session, and the turn that answers the query when the
+    /// session's names do not.
+    private let resume: @MainActor (AgentStore.PastSession, PastTurn?) -> Void
     private var loaded: [AgentStore.PastSession]?
     private let loading: Task<[AgentStore.PastSession], Never>
 
-    init(store: AgentStore, resume: @escaping @MainActor (AgentStore.PastSession) -> Void) {
+    init(store: AgentStore, resume: @escaping @MainActor (AgentStore.PastSession, PastTurn?) -> Void) {
         self.store = store
         self.resume = resume
         // Read as the panel opens, to be in memory by the time a query is typed.
@@ -101,7 +111,7 @@ final class PastSessionSearchSource: SearchSource {
         let sessions = await loading.value
         loaded = sessions
         let named = wasLoaded ? [] : byName(query, in: sessions)
-        return named + (await matchTexts(past(sessions), query, \.record)).map(result)
+        return named + (await matchTexts(past(sessions), query, \.record)).map { result($0, $1, query) }
     }
 
     private func past(_ sessions: [AgentStore.PastSession]) -> [AgentStore.PastSession] {
@@ -110,17 +120,19 @@ final class PastSessionSearchSource: SearchSource {
     }
 
     private func byName(_ query: SearchQuery, in sessions: [AgentStore.PastSession]) -> [SearchResult] {
-        past(sessions).compactMap { session in session.record.matchNames(query).map { result(session, $0) } }
+        past(sessions).compactMap { session in session.record.matchNames(query).map { result(session, $0, query) } }
     }
 
-    private func result(_ session: AgentStore.PastSession, _ match: SessionRecord.Match) -> SearchResult {
+    private func result(_ session: AgentStore.PastSession, _ match: SessionRecord.Match, _ query: SearchQuery) -> SearchResult {
+        let turn = match.turn.flatMap { session.turnStarts[$0] }
+            .map { PastTurn(session: session.id, started: $0, query: query) }
         let age = session.ended.map { $0.formatted(.relative(presentation: .named)) }
         let detail = match.detail ?? session.record.pulls.last?.line ?? session.record.branches.last
         return SearchResult(
             id: "session:" + session.id, title: session.record.title,
             detail: [age, detail].compactMap { $0 }.joined(separator: " · "), score: match.score, icon: .clock,
             kind: "Resume"
-        ) { [resume] in resume(session) }
+        ) { [resume] in resume(session, turn) }
     }
 }
 

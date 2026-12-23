@@ -79,7 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)"
         }
         agents.onChange = { [weak self] in
-            for controller in self?.controllers ?? [] { controller.showAgentStatus() }
+            for controller in self?.controllers ?? [] {
+                controller.showAgentStatus()
+                controller.showAwaitedTurn()
+            }
         }
         agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
         agents.start(socket: ShellIntegration.standard.agentSocket)
@@ -327,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 tabSource(first: activeController),
-                PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0) },
+                PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0, at: $1) },
                 // Last: a server can hold many things of one name.
                 DatabaseSearchSource(store: connections, showsSystemSchemas: appearance.connectionsShowSystemSchemas) {
                     [weak self] path, parents in
@@ -373,10 +376,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Resumes a past session in a new tab, in the folder it was started in:
     /// Claude finds a session only from there. One that a pane has taken up
-    /// since the search began is shown instead.
-    private func resume(_ session: AgentStore.PastSession) {
+    /// since the search began is shown instead. Either way the detail panel
+    /// goes to the turn the words were found in, if they were in one.
+    private func resume(_ session: AgentStore.PastSession, at turn: PastTurn?) {
         if let agent = agents.roster.agents.first(where: { $0.sessionID == session.id }) {
-            return reveal(pane: agent.paneID)
+            for controller in controllers where controller.reveal(pane: agent.paneID) {
+                if let turn { controller.show(turn, in: agent.paneID) }
+                return
+            }
+            return
         }
         let transcript = session.transcript
         Task {
@@ -393,6 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
             if let pane = controller.activePaneName {
                 _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
+                if let turn { controller.show(turn, in: pane) }
             }
         }
     }
