@@ -5,6 +5,7 @@ import SwiftUI
 import TTYrantKit
 
 /// What the Connections panel can do to a whole table or view once asked.
+/// A function or a procedure can only be dropped.
 enum TableChange: String, CaseIterable {
     case truncate = "Truncate"
     case drop = "Drop"
@@ -16,16 +17,21 @@ enum TableChange: String, CaseIterable {
         case .table, .foreignTable: [.truncate, .drop]
         case .view: [.drop]
         case .materializedView: [.refresh, .drop]
-        case .function, .procedure: []
+        case .function, .procedure: [.drop]
         }
     }
 
     /// Whether something is lost by it, so that the name must be typed.
     var isDestructive: Bool { self != .refresh }
 
+    /// What it is called: a materialized view is a view, and a foreign table a table.
+    static func noun(_ kind: CatalogObject.Kind) -> String {
+        kind.isRoutine ? kind.rawValue : kind.isView ? "view" : "table"
+    }
+
     /// Its item in the context menu.
     func title(for kind: CatalogObject.Kind) -> String {
-        self == .refresh ? "\(rawValue)…" : "\(rawValue) \(kind.isView ? "View" : "Table")…"
+        self == .refresh ? "\(rawValue)…" : "\(rawValue) \(Self.noun(kind).capitalized)…"
     }
 
     /// The words its statement may end with, in the order it takes them.
@@ -42,7 +48,9 @@ enum TableChange: String, CaseIterable {
     func sql(
         _ table: CatalogObject, options chosen: Set<DriverCapabilities.Option>, driver: any DatabaseDriver
     ) -> String {
-        let name = QueryText.qualified(table.name, schema: table.schema, in: driver.dialect)
+        var name = QueryText.qualified(table.name, schema: table.schema, in: driver.dialect)
+        // Which of those that share the name.
+        if driver.capabilities.hasOverloads, let signature = table.signature { name += "(\(signature))" }
         let verb =
             switch self {
             case .truncate: "TRUNCATE TABLE"
@@ -58,6 +66,7 @@ enum TableChange: String, CaseIterable {
         switch (option, self) {
         case (.restartIdentity, _): "Restart the counters of its identity columns"
         case (.cascade, .truncate): "Truncate the tables whose foreign keys point to it too"
+        case (.cascade, .drop) where kind.isRoutine: "Drop what depends on it too, such as triggers and views"
         case (.cascade, _):
             kind.isView ? "Drop what depends on it too, such as other views" : "Drop what depends on it too, such as views and foreign keys"
         case (.concurrently, _): "Let it be read meanwhile; needs a unique index"
@@ -67,6 +76,7 @@ enum TableChange: String, CaseIterable {
     func warning(for kind: CatalogObject.Kind) -> String {
         switch self {
         case .truncate: "Every row in it is deleted. This cannot be undone."
+        case .drop where kind.isRoutine: "The \(kind.rawValue) is deleted. This cannot be undone."
         case .drop where kind == .view: "The view is deleted. The tables it reads stay as they are. This cannot be undone."
         case .drop where kind == .materializedView:
             "The view, the rows it holds and its indexes are deleted. The tables it reads stay as they are. This cannot be undone."
@@ -80,9 +90,9 @@ extension CatalogObject.Kind {
     var isView: Bool { self == .view || self == .materializedView }
 }
 
-/// The question asked before a table is truncated, or a table or view
-/// dropped or refreshed. Nothing that loses something runs until the name is
-/// typed.
+/// The question asked before a table is truncated, a table, view, function
+/// or procedure dropped, or a view refreshed. Nothing that loses something
+/// runs until the name is typed.
 @MainActor
 @Observable
 final class TableChangeModel {
@@ -117,11 +127,18 @@ final class TableChangeModel {
         self.driver = driver
     }
 
+    /// What it is called in the sheet.
+    var noun: String { TableChange.noun(table.kind) }
+    /// The name, with the arguments where others may share it.
+    var title: String {
+        guard driver.capabilities.hasOverloads, let signature = table.signature else { return table.name }
+        return "\(table.name)(\(signature))"
+    }
     var options: [DriverCapabilities.Option] { change.options(of: driver) }
     var sql: String { change.sql(table, options: chosen, driver: driver) }
     var canRun: Bool { phase == .asking && (!change.isDestructive || typedName == table.name) }
     var question: String {
-        change == .refresh ? "Refresh the data of “\(table.name)”?" : "\(change.rawValue) “\(table.name)”?"
+        change == .refresh ? "Refresh the data of “\(table.name)”?" : "\(change.rawValue) “\(title)”?"
     }
 
     func binding(_ option: DriverCapabilities.Option) -> Binding<Bool> {
@@ -196,14 +213,13 @@ struct TableChangeSheet: View {
                 }
 
                 if model.change.isDestructive {
-                    let what = model.table.kind.isView ? "view" : "table"
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Type the \(what)'s name to confirm:")
+                        Text("Type the \(model.noun)'s name to confirm:")
                         TextField("", text: $model.typedName, prompt: Text(verbatim: model.table.name))
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()
                             .focused($nameHasFocus)
-                            .accessibilityLabel("\(what.capitalized) name")
+                            .accessibilityLabel("\(model.noun.capitalized) name")
                     }
                 }
             }

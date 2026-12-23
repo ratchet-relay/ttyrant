@@ -91,7 +91,7 @@ public struct MySQLDriver: DatabaseDriver {
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"],
             // InnoDB makes a hash index a btree one, and says nothing.
             indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true,
-            duplicateParts: [.foreignKeys, .triggers])
+            canEditRoutines: true, routineSyntax: Self.routineSyntax, duplicateParts: [.foreignKeys, .triggers])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -100,23 +100,70 @@ public struct MySQLDriver: DatabaseDriver {
         case .view: "CREATE VIEW \(name) AS\nSELECT 1 AS id;\n"
         case .function:
             """
-            CREATE FUNCTION \(name)(a INT, b INT)
+            CREATE FUNCTION \(name)()
             RETURNS INT
             DETERMINISTIC
-            BEGIN
-                RETURN a + b;
-            END;
+            \(startingBody(for: RoutineHeader(kind: kind, name: "", returns: "INT")));
 
             """
         case .procedure:
             """
-            CREATE PROCEDURE \(name)(IN a INT)
-            BEGIN
-                SELECT a;
-            END;
+            CREATE PROCEDURE \(name)()
+            \(startingBody(for: RoutineHeader(kind: kind, name: "")));
 
             """
         }
+    }
+
+    public func startingBody(for header: RoutineHeader) -> String {
+        "BEGIN\n    \(header.kind == .function ? "RETURN NULL;" : "-- Your code goes here.")\nEND"
+    }
+
+    private static let routineSyntax = RoutineSyntax(
+        functionModes: [], procedureModes: ["IN", "OUT", "INOUT"], argumentNamesAreOptional: false, hasDefaults: false,
+        returnsSets: false, languages: [], returnTypes: [], usualType: "INT",
+        options: [
+            .init("Result for the same arguments", [
+                .init("Can differ", "NOT DETERMINISTIC"), .init("Always the same", "DETERMINISTIC"),
+            ]),
+            .init("Data", [
+                .init("Not said", "CONTAINS SQL"), .init("Uses none", "NO SQL"), .init("Reads it", "READS SQL DATA"),
+                .init("Changes it", "MODIFIES SQL DATA"),
+            ]),
+            .init("Runs as", [
+                .init("Its definer", "SQL SECURITY DEFINER"), .init("The user who calls it", "SQL SECURITY INVOKER"),
+            ]),
+        ],
+        clauseStarts: ["COMMENT", "LANGUAGE", "NOT", "DETERMINISTIC", "CONTAINS", "NO", "READS", "MODIFIES", "SQL"],
+        bodyStarts: [
+            "BEGIN", "RETURN", "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "SET", "CALL", "IF", "CASE", "LOOP", "REPEAT",
+            "WHILE", "WITH", "TRUNCATE", "CREATE", "ALTER", "DROP", "SIGNAL", "PREPARE", "EXECUTE", "START", "COMMIT", "ROLLBACK",
+            "DO", "LOAD", "LOCK", "ANALYZE", "OPTIMIZE", "SHOW", "TABLE", "VALUES",
+        ])
+
+    /// MySQL can only drop a routine and make it again. `prepare` has seen by
+    /// then that the server takes the new one.
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+        let name = MySQLConnection.qualified(routine.schema, routine.name)
+        return TableScript(
+            statements: ["DROP \(routine.kind.rawValue.uppercased()) IF EXISTS \(name)", definition.withoutLastSemicolon],
+            isAtomic: false)
+    }
+
+    /// What a procedure gives back goes in variables, which are shown after it.
+    public func call(_ routine: CatalogNode, named name: String) -> String? {
+        let parameters = routine.parameters ?? []
+        func variable(_ parameter: RoutineParameter) -> String { "@" + dialect.identifier(parameter.name ?? "value") }
+        let arguments = parameters.map { parameter in
+            CallArgument(
+                parameter.mode == nil ? "NULL" : variable(parameter),
+                note: [parameter.mode, parameter.name, parameter.type].compactMap { $0 }.joined(separator: " "))
+        }
+        guard routine.kind == "procedure" else { return CallArgument.call("SELECT \(name)", arguments) }
+        let given = parameters.filter { $0.mode == "INOUT" }.map { "SET \(variable($0)) = NULL;\n" }.joined()
+        let back = parameters.filter { $0.mode != nil }.map(variable)
+        return given + CallArgument.call("CALL \(name)", arguments)
+            + (back.isEmpty ? "" : "SELECT \(back.joined(separator: ", "));\n")
     }
 
     /// As mysqldump does: times in UTC, a zero in an `AUTO_INCREMENT` column

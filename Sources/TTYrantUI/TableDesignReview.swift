@@ -20,7 +20,7 @@ final class TableDesignReview {
         case halfApplied
     }
 
-    /// The table changed after the tab read it.
+    /// What is edited changed after the tab read it.
     struct Outdated: Error {}
 
     let name: String
@@ -28,6 +28,8 @@ final class TableDesignReview {
     let isNew: Bool
     let script: TableScript
     let warnings: [String]
+    /// What is changed, in a word.
+    let noun: String
     private(set) var phase = Phase.asking
     private(set) var failure: String?
 
@@ -38,12 +40,13 @@ final class TableDesignReview {
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(name: String, place: String, isNew: Bool, script: TableScript, warnings: [String]) {
+    init(name: String, place: String, isNew: Bool, script: TableScript, warnings: [String], noun: String = "table") {
         self.name = name
         self.place = place
         self.isNew = isNew
         self.script = script
         self.warnings = warnings
+        self.noun = noun
     }
 
     func run() {
@@ -65,7 +68,7 @@ final class TableDesignReview {
         // Canceled before anything was sent: the sheet is gone already.
         if phase == .checking, Task.isCancelled { return }
         if error is Outdated {
-            failure = "The table was changed after this tab read it, so nothing was run. Cancel, then reload the tab to see it as it is now."
+            failure = "The \(noun) was changed after this tab read it, so nothing was run. Cancel, then reload the tab to see it as it is now."
             phase = .asking
             return
         }
@@ -165,7 +168,7 @@ struct TableDesignReviewSheet: View {
     private var progress: String? {
         switch model.phase {
         case .asking, .halfApplied: nil
-        case .checking: "Checking the table…"
+        case .checking: "Checking the \(model.noun)…"
         case .running: "Running…"
         case .stopping: "Stopping…"
         }

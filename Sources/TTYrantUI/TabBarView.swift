@@ -12,6 +12,7 @@ struct TabBarItem: Equatable {
         case view
         case ddl
         case subagent
+        case routine
     }
 
     let id: TabID
@@ -38,6 +39,7 @@ extension TabBarItem.Kind {
         case .view: "View"
         case .ddl: "DDL"
         case .subagent: "Subagent"
+        case .routine: "Function"
         }
     }
 
@@ -51,6 +53,7 @@ extension TabBarItem.Kind {
         case .view: .pictureInPicture
         case .ddl: .document
         case .subagent: .stack
+        case .routine: .function
         }
     }
 

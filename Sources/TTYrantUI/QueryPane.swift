@@ -1198,7 +1198,7 @@ final class QueryPane: NSObject, Pane {
     func reloadView() {
         guard let viewTab, readingView == nil, running == nil, viewSheet == nil else { return NSSound.beep() }
         if isEdited, !confirmReload("Discard the changes to “\(viewTab.title)”?") { return }
-        guard let name = viewTab.name else { return replaceText(with: "") }
+        guard let name = viewTab.name else { return editor.rewrite(as: "") }
         guard let savedConnectionID, let connections, let driver else { return NSSound.beep() }
         let view = CatalogObject(kind: .view, schema: viewTab.schema, name: name)
         let before = editor.string
@@ -1218,20 +1218,12 @@ final class QueryPane: NSObject, Pane {
                 let text = SQLFormatter.format(definition.query, dialect: driver.dialect)
                 self.viewTab?.definition = definition
                 unedited = text
-                replaceText(with: text)
+                editor.rewrite(as: text)
+                editedStateMayHaveChanged()
                 say("This is the view as it is now.")
             }
         }
         showViewBar()
-    }
-
-    /// As an edit, which can be undone.
-    private func replaceText(with text: String) {
-        let all = NSRange(location: 0, length: (editor.string as NSString).length)
-        guard editor.shouldChangeText(in: all, replacementString: text) else { return }
-        editor.textStorage?.replaceCharacters(in: all, with: text)
-        editor.didChangeText()
-        editedStateMayHaveChanged()
     }
 
     /// The bar as the other editors have it. A view there is stays where it
@@ -1724,6 +1716,31 @@ final class QueryTextView: NSTextView {
     /// The list was asked for, and shows with nothing typed.
     private var isAsked = false
 
+    /// For an editor beside fields that write into it: undoing here is not to
+    /// undo what was typed in a field, whose own text would not follow.
+    var ownUndoManager: UndoManager?
+    override var undoManager: UndoManager? { ownUndoManager ?? super.undoManager }
+
+    /// Makes the text another, as one edit to undo, of no more than differs.
+    func rewrite(as new: String) {
+        let (old, new) = (Array(string.unicodeScalars), Array(new.unicodeScalars))
+        guard old != new else { return }
+        let most = min(old.count, new.count)
+        var (start, end) = (0, 0)
+        while start < most, old[start] == new[start] { start += 1 }
+        while end < most - start, old[old.count - 1 - end] == new[new.count - 1 - end] { end += 1 }
+        func text(_ scalars: ArraySlice<UnicodeScalar>) -> String {
+            var text = String.UnicodeScalarView()
+            text.append(contentsOf: scalars)
+            return String(text)
+        }
+        let range = NSRange(location: text(old[..<start]).utf16.count, length: text(old[start..<(old.count - end)]).utf16.count)
+        let replacement = text(new[start..<(new.count - end)])
+        guard shouldChangeText(in: range, replacementString: replacement) else { return }
+        textStorage?.replaceCharacters(in: range, with: replacement)
+        didChangeText()
+    }
+
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         isEditing = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if isEditing, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
@@ -1739,12 +1756,23 @@ final class QueryTextView: NSTextView {
         updateHint()
     }
 
+    /// Undo and redo change the text without saying so.
+    @objc private func undidOrRedid(_ notification: Notification) {
+        guard let undoManager, notification.object as? UndoManager === undoManager else { return }
+        didChangeText()
+    }
+
     // MARK: Setting up
 
     /// Makes it a plain SQL editor that scrolls in `scroll`.
     func fill(_ scroll: NSScrollView) {
         isRichText = false
         allowsUndo = true
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            // Once, for a view put in another scroll view.
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: nil)
+        }
         usesFindBar = true
         isIncrementalSearchingEnabled = true
         isAutomaticQuoteSubstitutionEnabled = false

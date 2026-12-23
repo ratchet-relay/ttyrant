@@ -1,0 +1,471 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import os
+import PostgresDriver
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+private struct ServerDriver: DatabaseDriver {
+    struct State {
+        /// Definitions by signature.
+        var routines = ["a int": "CREATE FUNCTION shop.sum(a int) one"]
+        var warnings: [String] = []
+        var ran: [String] = []
+        var prepared = 0
+        var refusal: DatabaseError?
+        var failure: DatabaseError?
+        /// What running does.
+        var next: [String: String]?
+        var open = 0
+    }
+    let id = "server"
+    let name = "Server"
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields: [ConnectionField] = []
+    let databaseField: String? = "db"
+    var isAtomic = true
+    var capabilities: DriverCapabilities {
+        DriverCapabilities(hasTransactionalDDL: isAtomic, canEditRoutines: true, hasOverloads: isAtomic)
+    }
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
+        "CREATE \(kind.rawValue.uppercased()) \(name)() x;\n"
+    }
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        state.withLock { $0.open += 1 }
+        return Connection(state: state)
+    }
+
+    struct Connection: DatabaseConnection {
+        let summary = "Server"
+        let state: OSAllocatedUnfairLock<State>
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            try state.withLock {
+                $0.ran.append(sql)
+                if let failure = $0.failure { throw failure }
+                if let next = $0.next { $0.routines = next }
+                return []
+            }
+        }
+        func cancel() {}
+        func databases() async throws -> [String] { ["app"] }
+        func currentSchema() async -> String? { "home" }
+        func catalog() async throws -> [CatalogNode] {
+            let signatures = state.withLock { $0.routines.keys.sorted() }
+            return [CatalogNode(name: "shop", kind: "schema", children: signatures.map {
+                CatalogNode(name: "sum", kind: "function", signature: $0)
+            })]
+        }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { try await routine(object).sql }
+        func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
+            try state.withLock {
+                guard let sql = $0.routines[object.signature ?? ""] else {
+                    throw DatabaseError(kind: .query, message: "There is no function.")
+                }
+                return RoutineDefinition(sql: sql, warnings: $0.warnings)
+            }
+        }
+        func prepare(
+            changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
+        ) async throws {
+            try state.withLock {
+                $0.prepared += 1
+                if let refusal = $0.refusal { throw refusal }
+            }
+        }
+        func close() async { state.withLock { $0.open -= 1 } }
+    }
+}
+
+@MainActor
+@Suite final class RoutineTests {
+    private var kept: [ConnectionStore] = []
+    private static let place = RoutinePlace(
+        connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "a int"))
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
+    }
+
+    private func store(_ driver: ServerDriver) -> ConnectionStore {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "server", values: [:]))
+        kept.append(store)
+        return store
+    }
+
+    private func loaded(_ driver: ServerDriver) async -> RoutineModel {
+        let model = RoutineModel(place: Self.place, store: store(driver))
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        #expect(!model.isEdited)
+        return model
+    }
+
+    private func review(_ model: RoutineModel) throws -> TableDesignReview {
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        return try #require(shown)
+    }
+
+    @Test func savingShowsTheSQLAndRunsItOnlyWhenTold() async throws {
+        let driver = ServerDriver()
+        driver.state.withLock { $0.warnings = ["careful"] }
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(a int) two;\n"
+        #expect(model.isEdited)
+        let review = try review(model)
+        #expect(review.script.sql == "BEGIN;\nCREATE FUNCTION shop.sum(a int) two;\nCOMMIT;\n")
+        #expect(review.warnings == ["careful"] && review.noun == "function")
+        #expect(driver.state.withLock { $0.ran.isEmpty && $0.prepared == 0 })
+        driver.state.withLock { $0.next = ["a int": "CREATE FUNCTION shop.sum(a int) TWO"] }
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice == .init(text: "The function was saved to the database."))
+        #expect(model.text == "CREATE FUNCTION shop.sum(a int) TWO" && !model.isEdited)
+        #expect(driver.state.withLock { $0.prepared } == 1)
+        await waitFor { driver.state.withLock { $0.open } == 0 }
+        model.text += " "
+        #expect(model.notice == nil)
+    }
+
+    /// A comment or a string that began lines before still colors a line.
+    @Test func theChangesAreColoredByLine() {
+        let tokens = RoutineChanges.tokens("select 1\n/* a\nb */ select", SQLDialect(keywords: ["select"]))
+        #expect(tokens[1] == [
+            .init(kind: .keyword, range: NSRange(location: 0, length: 6)), .init(kind: .number, range: NSRange(location: 7, length: 1)),
+        ])
+        #expect(tokens[2]?.map(\.kind) == [.comment] && tokens[3]?.map(\.kind) == [.comment, .keyword])
+        #expect(tokens[3]?.last?.range == NSRange(location: 5, length: 6))
+    }
+
+    private func newOne(_ driver: ServerDriver) -> RoutinePane {
+        let place = RoutinePlace(
+            connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: ""))
+        let pane = RoutinePane(place: place, connections: store(driver), appearance: Appearance())
+        pane.viewDidAttach()
+        return pane
+    }
+
+    @Test func aNewFunctionIsReviewedThenEdited() async throws {
+        let driver = ServerDriver()
+        let pane = newOne(driver)
+        let model = pane.model
+        #expect(model.text == "CREATE FUNCTION shop.new_function() x;\n" && pane.title == "New function")
+        #expect(model.canReview && !pane.hasUnappliedEdits && pane.savedSettings?["name"] == nil)
+        // Its name is the statement's, which may be that of others.
+        model.text = "CREATE FUNCTION shop.sum(b text) mine;"
+        #expect(pane.title == "• sum")
+        let review = try review(model)
+        #expect(review.isNew && review.name == "sum" && review.script.statements == ["CREATE FUNCTION shop.sum(b text) mine"])
+
+        driver.state.withLock { $0.failure = DatabaseError(kind: .query, message: "taken") }
+        review.run()
+        await waitFor { review.failure == "taken" }
+        #expect(model.isNew && pane.hasUnappliedEdits)
+
+        driver.state.withLock {
+            $0.failure = nil
+            $0.next = $0.routines.merging(["b text": "CREATE FUNCTION shop.sum(b text) MINE"]) { $1 }
+        }
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice == .init(text: "The function was created.") && !model.isNew && !model.isEdited)
+        #expect(model.place.routine == CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "b text"))
+        #expect(model.text == "CREATE FUNCTION shop.sum(b text) MINE" && pane.savedSettings?["name"] == "sum")
+    }
+
+    @Test func aNewFunctionComesBackAsATemplate() throws {
+        let pane = newOne(ServerDriver())
+        pane.model.text = "select 1"
+        pane.model.onReview = { _ in Issue.record("shown") }
+        pane.review()
+        #expect(pane.model.problem != nil && pane.title == "• New function")
+        pane.model.confirm = { _, _ in true }
+        pane.model.reload()
+        #expect(!pane.hasUnappliedEdits && pane.model.problem == nil)
+        let settings = try #require(pane.savedSettings)
+        let again = try #require(RoutinePane(settings: settings, connections: kept.last, appearance: Appearance()))
+        again.viewDidAttach()
+        #expect(again.model.isNew && again.model.text == pane.model.text)
+    }
+
+    @Test func anotherNameOrKindIsRefused() async {
+        let model = await loaded(ServerDriver())
+        model.onReview = { _ in Issue.record("shown") }
+        for text in ["CREATE FUNCTION shop.total(a int) x", "CREATE PROCEDURE shop.sum(a int) x", "CREATE FUNCTION other.sum(a int) x", ""] {
+            model.text = text
+            #expect(model.problem == nil)
+            model.review()
+            #expect(model.problem != nil, "\(text)")
+        }
+    }
+
+    @Test func oneChangedMeanwhileIsNotWrittenOver() async throws {
+        let driver = ServerDriver()
+        let model = await loaded(driver)
+        model.text += " mine"
+        let review = try review(model)
+        driver.state.withLock { $0.routines["a int"] = "theirs" }
+        review.run()
+        await waitFor { review.failure != nil }
+        #expect(review.failure?.contains("The function was changed") == true)
+        #expect(driver.state.withLock { $0.ran.isEmpty } && model.isEdited)
+    }
+
+    @Test func otherArgumentsMakeAnotherFunction() async throws {
+        let driver = ServerDriver()
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(a text) two"
+        driver.state.withLock { $0.next = $0.routines.merging(["a text": "CREATE FUNCTION shop.sum(a text) two"]) { $1 } }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == true && model.notice?.text.contains("sum(a int), is still there") == true)
+        #expect(model.place.routine.signature == "a text" && !model.isEdited)
+
+        // The arguments of one there is: that one was changed, not this.
+        model.text = "CREATE FUNCTION shop.sum(a int) three"
+        driver.state.withLock { $0.next?["a int"] = "CREATE FUNCTION shop.sum(a int) three" }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == true && model.notice?.text.contains("reads as it did before") == true)
+    }
+
+    /// Where it is dropped and made again: what the server would not take is
+    /// refused first, and a text that did not make it is not lost.
+    @Test func aFailureNeverLosesTheText() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let model = await loaded(driver)
+        let mine = "CREATE FUNCTION shop.sum(a int) mine"
+        model.text = mine
+        driver.state.withLock { $0.refusal = DatabaseError(kind: .query, message: "bad") }
+        var review = try review(model)
+        review.run()
+        await waitFor { review.failure == "bad" }
+        #expect(review.phase == .asking && !model.isHalfApplied && driver.state.withLock { $0.ran.isEmpty })
+
+        driver.state.withLock {
+            $0.refusal = nil
+            $0.failure = DatabaseError(kind: .query, message: "bad", resultsBefore: [QueryResult()])
+        }
+        review.run()
+        await waitFor { review.phase == .halfApplied }
+        #expect(model.isHalfApplied && model.text == mine && model.isEdited)
+        var asked = 0
+        model.confirm = { _, _ in asked += 1; return false }
+        model.reload()
+        #expect(asked == 1 && model.text == mine)
+
+        // It is gone from the database, and is made from the text all the same.
+        driver.state.withLock {
+            $0.failure = nil
+            $0.routines = [:]
+            $0.next = ["a int": mine]
+        }
+        review = try self.review(model)
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(!model.isHalfApplied && !model.isEdited && model.notice?.isWarning == false)
+    }
+
+    @Test func aWindowKeepsOneTabForAFunction() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let sum = Self.place.routine
+        controller.connectionsModel.onEditRoutine("gone", "app", sum)
+        controller.newTab(directory: nil)
+        controller.connectionsModel.onEditRoutine("gone", "app", sum)
+        #expect(controller.layout.tabs.count == 3)
+        var other = sum
+        other.signature = "a text"
+        controller.connectionsModel.onEditRoutine("gone", "app", other)
+        #expect(controller.layout.tabs.count == 4)
+        let pane = try #require(controller.activePane as? RoutinePane)
+        #expect(pane.title == "sum" && !pane.hasUnappliedEdits)
+        #expect(controller.databasePanes(on: "gone", database: "app").count == 2)
+
+        // The connection is gone: there is no driver to make anything with.
+        controller.connectionsModel.onCreate("gone", "app", "shop", .function)
+        #expect(controller.layout.tabs.count == 4)
+
+        let saved = try #require(controller.snapshot(logging: false))
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(saved))
+        #expect((copy.activePane as? RoutinePane)?.model.place == pane.model.place)
+        #expect(RoutinePane(settings: ["connection": "s", "name": "t", "kind": "table"], connections: nil, appearance: Appearance()) == nil)
+    }
+
+    /// The text is there to type in as soon as it is read, and typing is an edit.
+    @Test func theTextTakesTheKeyboard() async throws {
+        let store = store(ServerDriver())
+        let pane = RoutinePane(place: Self.place, connections: store, appearance: Appearance())
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 400), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        window.makeFirstResponder(pane.keyView)
+        pane.viewDidAttach()
+        await waitFor { window.firstResponder is QueryTextView }
+        let editor = try #require(window.firstResponder as? QueryTextView)
+        #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
+        editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+        #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
+    }
+
+    /// One for a real driver, shown in a window as undo needs one.
+    private func shown() -> (RoutinePane, NSWindow) {
+        let store = ConnectionStore(registry: DriverRegistry([PostgresDriver()]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "Local", driver: "postgres", values: [:]))
+        kept.append(store)
+        let place = RoutinePlace(
+            connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: ""))
+        let pane = RoutinePane(place: place, connections: store, appearance: Appearance())
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFrontRegardless()
+        pane.viewDidAttach()
+        return (pane, window)
+    }
+
+    private func editor(in view: NSView) -> QueryTextView? {
+        (view as? QueryTextView) ?? view.subviews.lazy.compactMap { self.editor(in: $0) }.first
+    }
+
+    @Test func theFieldsAndTheTextFollowEachOther() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        await waitFor { editor(in: pane.view)?.string == model.text }
+        let editor = try #require(editor(in: pane.view))
+        editor.ownUndoManager?.groupsByEvent = false
+        func one(_ change: () -> Void) {
+            editor.ownUndoManager?.beginUndoGrouping()
+            change()
+            editor.ownUndoManager?.endUndoGrouping()
+        }
+        one { model.addArgument() }
+        one { model.edit { $0.name = "Total" } }
+        #expect(editor.string.hasPrefix("CREATE FUNCTION shop.\"Total\"(arg1 integer)\n") && model.text == editor.string)
+        #expect(pane.title == "• Total")
+        let row = try #require(model.fields?.arguments.first?.id)
+
+        // Typed in the text.
+        let at = (editor.string as NSString).range(of: "arg1 integer")
+        one { editor.insertText("OUT arg1 integer, b text", replacementRange: at) }
+        #expect(model.fields?.arguments == [.init(mode: "OUT", name: "arg1", type: "integer"), .init(name: "b", type: "text")])
+        #expect(model.fields?.arguments.first?.id == row)
+
+        editor.undoManager?.undo()
+        #expect(model.fields?.arguments == [.init(name: "arg1", type: "integer")])
+        editor.undoManager?.undo()
+        #expect(model.fields?.name == "new_function" && model.fields?.arguments.count == 1)
+
+        // Half a statement: the fields keep what they had, and write nothing.
+        model.text = "CREATE FUNC"
+        #expect(!model.fieldsFollow && model.fields?.arguments.count == 1)
+        model.edit { $0.name = "lost" }
+        #expect(model.text == "CREATE FUNC")
+        model.text = "CREATE PROCEDURE p(a int) AS $$ $$ LANGUAGE sql"
+        #expect(model.fieldsFollow && model.kind == "procedure" && model.fields?.language == "sql")
+    }
+
+    @Test func aFieldKeepsWhatIsHalfTyped() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        model.addArgument()
+        model.addArgument()
+        // Without a type, `arg1` alone would read as one.
+        model.edit { $0.arguments[0].type = "" }
+        #expect(model.fields?.arguments[0] == .init(name: "arg1", type: ""))
+        model.edit { $0.arguments[0].name = "" }
+        model.edit { $0.arguments[0].type = "date" }
+        model.edit { $0.arguments[0].name = "since" }
+        #expect(model.text.contains("(since date, arg2 integer)"))
+    }
+
+    @Test func theOtherKindHasItsOwnTemplate() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        model.become(.procedure)
+        #expect(model.text.hasPrefix("CREATE PROCEDURE shop.new_procedure()") && !model.isEdited && pane.title == "New procedure")
+        model.become(.function)
+        model.edit { $0.name = "kept" }
+        model.addArgument()
+        model.edit { $0.options = [1, 0, 1] }
+        model.become(.procedure)
+        #expect(model.text.hasPrefix("CREATE PROCEDURE shop.kept(arg1 integer)\nSECURITY DEFINER\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    -- "))
+        model.become(.function)
+        #expect(model.fields?.returns == "integer" && model.text.contains("RETURN NULL;"))
+    }
+    @Test func aNewOneStartsAtItsName() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        window.makeFirstResponder(pane.keyView)
+        await waitFor { (window.firstResponder as? NSTextView)?.string == "new_function" }
+        #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+    }
+
+    /// Or Save would run what is no longer shown.
+    @Test func undoingIsAnEditToo() {
+        let (scroll, editor) = (NSScrollView(), QueryTextView())
+        editor.fill(scroll)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scroll
+        var texts: [String] = []
+        editor.onEdit = { [unowned editor] in texts.append(editor.string) }
+        editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
+        editor.undoManager?.undo()
+        editor.undoManager?.redo()
+        #expect(texts == ["a", "", "a"])
+    }
+
+    @Test func theEditorCompletesFromWhatThePanelHasRead() async throws {
+        let pane = newOne(ServerDriver())
+        let (model, store) = (pane.model, try #require(kept.last))
+        var asked: [String] = []
+        model.onNeedsNames = { asked.append("\($0) \($1 ?? "-")") }
+        #expect(model.assistance == EditorAssistance(Appearance()) && model.assistance.usesNames)
+        #expect(model.completionNames.catalog.isEmpty)
+        // Only an edit has the database read, and only the first.
+        #expect(asked.isEmpty)
+        model.text += "-- a"
+        model.text += "b"
+        #expect(asked == ["s app"])
+        store.connect("s")
+        await waitFor { if case .connected = store.state("s") { true } else { false } }
+        store.loadCatalog("s", database: "app")
+        await waitFor { !model.completionNames.catalog.isEmpty && model.completionNames.schema != nil }
+        // Where the body's own names are looked for, not where the function is.
+        #expect(model.completionNames.schema == "home" && model.completionNames.catalog.map(\.name) == ["shop"])
+
+        var off = Appearance()
+        off.databaseCompletesObjects = false
+        off.databaseHintsParameters = false
+        pane.apply(off)
+        #expect(!model.assistance.usesNames)
+    }
+}

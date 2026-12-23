@@ -107,7 +107,7 @@ private struct ServerDriver: DatabaseDriver {
             TableChange.refresh.sql(kept, options: [.concurrently, .cascade], driver: driver)
                 == #"REFRESH MATERIALIZED VIEW CONCURRENTLY shop."Sums""#)
         #expect(TableChange.drop.sql(CatalogObject(kind: .view, name: "v"), options: [.cascade], driver: MySQLDriver()) == "DROP VIEW v")
-        #expect(TableChange.choices(for: .view) == [.drop] && TableChange.choices(for: .function).isEmpty)
+        #expect(TableChange.choices(for: .view) == [.drop] && TableChange.choices(for: .function) == [.drop])
     }
 
     /// An option the driver does not have is not offered, and not written.
@@ -261,6 +261,19 @@ private struct ServerDriver: DatabaseDriver {
         #expect(try await store.ddl("s", database: "app", for: orders) == "create table shop.orders ();\n")
         #expect(open == 0)
         await #expect(throws: DatabaseError.self) { try await store.ddl("gone", database: nil, for: orders) }
+    }
+
+    @Test func aFunctionIsDroppedByItsWholeSignature() {
+        let sum = CatalogObject(kind: .function, schema: "shop", name: "Sum", signature: "a integer, b text[]")
+        let (postgres, mysql) = (PostgresDriver(), MySQLDriver())
+        #expect(TableChange.drop.sql(sum, options: [.cascade], driver: postgres)
+            == #"DROP FUNCTION shop."Sum"(a integer, b text[]) CASCADE"#)
+        let tidy = CatalogObject(kind: .procedure, name: "tidy", signature: "a int")
+        #expect(TableChange.drop.sql(tidy, options: [], driver: mysql) == "DROP PROCEDURE tidy")
+        let model = TableChangeModel(change: .drop, table: sum, place: "", driver: postgres)
+        #expect(model.title == "Sum(a integer, b text[])" && model.noun == "function")
+        model.typedName = "Sum"
+        #expect(model.canRun)
     }
 
     @Test func theServersOwnTablesAreNotOffered() {

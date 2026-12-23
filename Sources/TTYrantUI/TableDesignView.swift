@@ -22,7 +22,10 @@ struct TableDesignView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
-                DesignSplit(model: model)
+                HalvesView(
+                    share: Binding(get: { model.gridShare }, set: { model.gridShare = $0 }),
+                    top: DesignHalf(model: model) { DesignFields(model: model) },
+                    bottom: DesignHalf(model: model) { DesignPreview(model: model) })
             }
         }
         .font(Font(model.font as CTFont))
@@ -138,22 +141,38 @@ struct TableDesignView: View {
 
     @ViewBuilder private var notice: some View {
         if model.wasRenamedInEdit {
-            line("The table was renamed during these changes. Reload to go on with it.", .warning, .orange)
+            NoticeLine(
+                "The table was renamed during these changes. Reload to go on with it.", .warning, .orange, font: model.font)
         } else if model.isHalfApplied {
-            line("Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange)
+            NoticeLine(
+                "Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange, font: model.font)
         } else if let problem = model.problem {
-            line(problem, .error, .red).textSelection(.enabled)
+            NoticeLine(problem, .error, .red, font: model.font).textSelection(.enabled)
         } else if let applied = model.applied {
-            line(applied, .checkmarkCircle, .green)
+            NoticeLine(applied, .checkmarkCircle, .green, font: model.font)
         }
     }
+}
 
-    /// A line under the toolbar. Its icon is centered on the capitals of the
-    /// first line, whatever the size of the app's font: a label sets it by a
-    /// fixed share of its own height, which sits low beside larger text.
-    private func line(_ text: String, _ icon: Icon, _ color: Color) -> some View {
+/// A line under the toolbar. Its icon is centered on the capitals of the
+/// first line, whatever the size of the app's font: a label sets it by a
+/// fixed share of its own height, which sits low beside larger text.
+struct NoticeLine: View {
+    private let text: String
+    private let icon: Icon
+    private let color: Color
+    private let font: NSFont
+
+    init(_ text: String, _ icon: Icon, _ color: Color, font: NSFont) {
+        self.text = text
+        self.icon = icon
+        self.color = color
+        self.font = font
+    }
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            IconView(icon).alignmentGuide(.firstTextBaseline) { $0.height / 2 + model.font.capHeight / 2 }
+            IconView(icon).alignmentGuide(.firstTextBaseline) { [height = font.capHeight] in $0.height / 2 + height / 2 }
             Text(text).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(color)
@@ -162,27 +181,30 @@ struct TableDesignView: View {
     }
 }
 
-/// The grid over the SQL. Not SwiftUI's `VSplitView`, which moves the divider
-/// when what is in a half changes.
-private struct DesignSplit: NSViewRepresentable {
-    let model: TableDesignModel
+/// One view over another, such as a grid over its SQL. Not SwiftUI's
+/// `VSplitView`, which moves the divider when what is in a half changes. The
+/// halves are made once, and follow their own models from then on.
+struct HalvesView<Top: View, Bottom: View>: NSViewRepresentable {
+    /// How much of the height the top half has.
+    let share: Binding<CGFloat>
+    let top: Top
+    let bottom: Bottom
 
-    func makeNSView(context: Context) -> DesignSplitView { DesignSplitView(model) }
-    func updateNSView(_ split: DesignSplitView, context: Context) {}
+    func makeNSView(context: Context) -> HalvesSplitView { HalvesSplitView(share, AnyView(top), AnyView(bottom)) }
+    func updateNSView(_ split: HalvesSplitView, context: Context) {}
 }
 
-private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
-    private let model: TableDesignModel
+final class HalvesSplitView: NSSplitView, NSSplitViewDelegate {
+    private let share: Binding<CGFloat>
     private var placedHeight: CGFloat = 0
 
-    init(_ model: TableDesignModel) {
-        self.model = model
+    init(_ share: Binding<CGFloat>, _ top: AnyView, _ bottom: AnyView) {
+        self.share = share
         super.init(frame: .zero)
         isVertical = false
         dividerStyle = .thin
         delegate = self
-        for half in [AnyView(DesignHalf(model: model) { DesignFields(model: model) }),
-                     AnyView(DesignHalf(model: model) { DesignPreview(model: model) })] {
+        for half in [top, bottom] {
             let view = NSHostingView(rootView: half)
             // The divider says how large a half is, not what is in it.
             view.sizingOptions = []
@@ -196,10 +218,10 @@ private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
     override func layout() {
         if bounds.height > 0, bounds.height != placedHeight {
             placedHeight = bounds.height
-            let share = model.gridShare
-            setPosition(bounds.height * share, ofDividerAt: 0)
+            let chosen = share.wrappedValue
+            setPosition(bounds.height * chosen, ofDividerAt: 0)
             // Kept as the user chose it, whatever a small window made of it.
-            model.gridShare = share
+            share.wrappedValue = chosen
         }
         super.layout()
     }
@@ -208,7 +230,7 @@ private final class DesignSplitView: NSSplitView, NSSplitViewDelegate {
         // Only a divider that moved, not the whole view.
         guard notification.userInfo?["NSSplitViewDividerIndex"] != nil, bounds.height == placedHeight, placedHeight > 0
         else { return }
-        model.gridShare = arrangedSubviews[0].frame.height / bounds.height
+        share.wrappedValue = arrangedSubviews[0].frame.height / bounds.height
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
@@ -418,7 +440,7 @@ struct SaveButton: View {
     }
 }
 
-/// An icon in the designer's toolbar, with a patch behind it under the pointer.
+/// An icon in the toolbar of a designer or an editor, with a patch behind it under the pointer.
 struct ToolButton: View {
     let icon: Icon
     let help: String
@@ -477,8 +499,9 @@ private struct SQLPreview: NSViewRepresentable {
     }
 }
 
-/// SQL to write, colored as in a query tab: a trigger's statement.
-private struct SQLEditor: NSViewRepresentable {
+/// SQL to write, colored as in a query tab: the statement of a trigger or a
+/// function.
+struct SQLEditor: NSViewRepresentable {
     @Binding var text: String
     let label: String
     let isEditable: Bool
@@ -487,14 +510,16 @@ private struct SQLEditor: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let background: NSColor
+    /// It knows the words, not the tables, unless an owner gives the names of those.
+    var assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
+    /// The view to write in, for an owner that has to reach it.
+    var view: QueryTextView?
 
     func makeNSView(context: Context) -> NSScrollView {
-        let view = QueryTextView()
+        let view = view ?? QueryTextView()
         let scroll = NSScrollView()
         view.fill(scroll)
         view.textContainerInset = NSSize(width: 6, height: 4)
-        // It knows the words, not the tables: nothing here reads the database for it.
-        view.assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
         view.setAccessibilityLabel(label)
         return scroll
     }
@@ -517,12 +542,15 @@ private struct SQLEditor: NSViewRepresentable {
             binding.wrappedValue = view.string
         }
         view.isEditable = isEditable
+        if view.assistance != assistance { view.assistance = assistance }
         view.backgroundColor = background
         scroll.backgroundColor = background
         // Only what changed: coloring it again closes the list of completions.
         var isStale = false
         if view.string != text {
             view.string = text
+            // What it could undo was in the text before.
+            view.ownUndoManager?.removeAllActions()
             isStale = true
         }
         if shown.font != font {
@@ -553,6 +581,7 @@ struct CollationPicker: NSViewRepresentable {
     @Binding var name: String
     let names: [String]
     var label = "Collation"
+    var placeholder = "Default"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -561,7 +590,7 @@ struct CollationPicker: NSViewRepresentable {
         box.usesDataSource = true
         box.dataSource = context.coordinator
         box.delegate = context.coordinator
-        box.placeholderString = "Default"
+        box.placeholderString = placeholder
         box.numberOfVisibleItems = 12
         box.completes = false
         box.setAccessibilityLabel(label)

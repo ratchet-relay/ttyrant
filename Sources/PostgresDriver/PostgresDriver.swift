@@ -82,8 +82,8 @@ public struct PostgresDriver: DatabaseDriver {
             typesWithDecimals: ["numeric"],
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
-            hasTriggerComments: true, triggersRunFunctions: true,
-            duplicateParts: [.foreignKeys, .triggers, .rowSecurity])
+            hasTriggerComments: true, triggersRunFunctions: true, canEditRoutines: true,
+            routineSyntax: Self.routineSyntax, hasOverloads: true, duplicateParts: [.foreignKeys, .triggers, .rowSecurity])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -93,28 +93,80 @@ public struct PostgresDriver: DatabaseDriver {
         case .materializedView: "CREATE MATERIALIZED VIEW \(name) AS\nSELECT 1 AS id;\n"
         case .function:
             """
-            CREATE FUNCTION \(name)(a integer, b integer)
+            CREATE FUNCTION \(name)()
             RETURNS integer
             LANGUAGE plpgsql
             AS $$
-            BEGIN
-                RETURN a + b;
-            END;
+            \(startingBody(for: RoutineHeader(kind: kind, name: "", returns: "integer", language: "plpgsql")))
             $$;
 
             """
         case .procedure:
             """
-            CREATE PROCEDURE \(name)(a integer)
+            CREATE PROCEDURE \(name)()
             LANGUAGE plpgsql
             AS $$
-            BEGIN
-                RAISE NOTICE 'a is %', a;
-            END;
+            \(startingBody(for: RoutineHeader(kind: kind, name: "", language: "plpgsql")))
             $$;
 
             """
         }
+    }
+
+    /// What gives back no value of its own may not return one.
+    public func startingBody(for header: RoutineHeader) -> String {
+        let returns = header.returns.lowercased()
+        let isPlain = header.kind == .function && !["", "void"].contains(returns) && !returns.hasPrefix("table")
+            && !header.arguments.contains { ["OUT", "INOUT"].contains($0.mode) }
+        switch header.language.lowercased() {
+        case "plpgsql":
+            return "BEGIN\n    \(isPlain && !header.returnsSet ? "RETURN NULL;" : "-- Your code goes here.")\nEND;"
+        case "sql": return isPlain ? "SELECT NULL::\(header.returns);" : "-- Your code goes here."
+        default: return ""
+        }
+    }
+
+    private static let routineSyntax = RoutineSyntax(
+        functionModes: ["IN", "OUT", "INOUT", "VARIADIC"], procedureModes: ["IN", "OUT", "INOUT", "VARIADIC"],
+        argumentNamesAreOptional: true, hasDefaults: true, returnsSets: true, languages: ["plpgsql", "sql"],
+        returnTypes: ["void", "trigger", "record"], usualType: "integer",
+        options: [
+            .init("Result", isForFunctionsOnly: true, [
+                .init("Can change at any time", "VOLATILE"), .init("Same within a query", "STABLE"),
+                .init("Always the same", "IMMUTABLE"),
+            ]),
+            .init("With a NULL argument", isForFunctionsOnly: true, [
+                .init("Runs", "CALLED ON NULL INPUT"), .init("Returns NULL", "STRICT", "RETURNS NULL ON NULL INPUT"),
+            ]),
+            .init("Runs as", [
+                .init("The user who calls it", "SECURITY INVOKER", "EXTERNAL SECURITY INVOKER"),
+                .init("Its owner", "SECURITY DEFINER", "EXTERNAL SECURITY DEFINER"),
+            ]),
+        ],
+        clauseStarts: [
+            "LANGUAGE", "TRANSFORM", "WINDOW", "IMMUTABLE", "STABLE", "VOLATILE", "NOT", "LEAKPROOF", "CALLED", "RETURNS",
+            "STRICT", "EXTERNAL", "SECURITY", "PARALLEL", "COST", "ROWS", "SUPPORT", "SET", "AS",
+        ],
+        bodyStarts: ["BEGIN", "RETURN"])
+
+    /// Each value has its type with it: without one the server could not tell
+    /// which of several functions of a name is meant, and a default need not
+    /// be of its argument's own type.
+    public func call(_ routine: CatalogNode, named name: String) -> String? {
+        // Only a trigger can run one of these.
+        if ["trigger", "event_trigger"].contains(routine.detail) { return nil }
+        let arguments = (routine.parameters ?? []).map { parameter in
+            // Such as `anyelement`, which stands for a type and is none.
+            let isPseudo = parameter.type.hasPrefix("any") || parameter.type == "\"any\"" || parameter.type == "record"
+            var value = parameter.defaultValue ?? "NULL"
+            // The server gives a default of several terms in parentheses.
+            if !isPseudo { value += "::\(parameter.type)" }
+            let note = [parameter.name, isPseudo ? parameter.type : nil, parameter.mode, parameter.isOptional ? "(optional)" : nil]
+            return CallArgument(
+                parameter.isVariadic ? "VARIADIC \(value)" : value,
+                note: note.compactMap { $0 }.joined(separator: " "))
+        }
+        return CallArgument.call((routine.kind == "procedure" ? "CALL " : "SELECT ") + name, arguments)
     }
 
     public func insertSession(copyingTable: Bool) -> InsertSession {

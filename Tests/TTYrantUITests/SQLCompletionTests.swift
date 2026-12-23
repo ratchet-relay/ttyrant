@@ -64,6 +64,20 @@ private func texts(
         #expect(texts(sql, .mysql) == ["orders", "order_totals"])
     }
 
+    @Test(arguments: ["CREATE FUNCTION public.f(a integer)\nRETURNS integer\nLANGUAGE plpgsql\nAS $$\n", "CREATE PROCEDURE f() AS $f$ "])
+    func theBodyOfARoutineIsCompletedAsAQueryIs(_ header: String) {
+        #expect(texts(header + "BEGIN\n    SELECT * FROM or|") == texts("select * from or|"))
+        #expect(texts(header + "BEGIN\n    SELECT * FROM or|;\nEND;\n$$;") == texts("select * from or|"))
+        #expect(texts(header + "DECLARE n int;\nBEGIN\n    n := 1;\n    UPDATE customers c SET email = 'x' WHERE c.|").contains("email"))
+        #expect(texts(header + "BEGIN\n    PERFORM 1;\n    SELECT o.pla| FROM orders o;\nEND;\n$$;") == ["placed_at"])
+    }
+
+    @Test func aMySQLBodyIsCompletedAsAQueryIs() {
+        let header = "CREATE FUNCTION f(a INT)\nRETURNS INT\nDETERMINISTIC\nBEGIN\n    "
+        #expect(texts(header + "SELECT * FROM or|", .mysql) == texts("select * from or|", .mysql))
+        #expect(texts(header + "SELECT o.pla| FROM orders o;\nEND", .mysql) == ["placed_at"])
+    }
+
     @Test func aFunctionReadAsATableIsACall() {
         #expect(complete("select * from orders_|")?.items.first?.caretFromEnd == 1)
         #expect(texts("select * from orders_|(1)") == ["orders_of"])

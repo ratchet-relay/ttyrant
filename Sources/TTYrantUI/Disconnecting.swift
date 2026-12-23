@@ -63,10 +63,10 @@ struct Disconnecting {
                 window.queryPrompts.failed("“\(query.title)” is being saved.", "Save or cancel it, then try again.")
                 return true
             }
-            if let design = pane as? TableDesignPane, window.reviewedDesign == id {
+            if let edited = pane as? any ReviewedPane, window.reviewedDesign == id {
                 window.show(id)
                 window.queryPrompts.failed(
-                    "The changes to “\(design.model.name)” are being reviewed.", "Run or cancel them, then try again.")
+                    "The changes to “\(edited.editedName)” are being reviewed.", "Run or cancel them, then try again.")
                 return true
             }
         }
