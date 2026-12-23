@@ -27,6 +27,7 @@ name: Release
 #    and its update feed, appcast-silicon.xml or appcast-intel.xml, to the draft.
 # 5. `publish` publishes the release. Installed copies read the feed of their chip from the
 #    latest release, so they see the new version from then on.
+#    Then it asks Cloudflare to rebuild ttyrant.com, which reads the releases as it builds.
 #
 # Immutable releases are on: a published release takes no more files and its tag cannot
 # move, so every file goes on while the release is a draft. To redo a failed run, re-run its
@@ -40,6 +41,7 @@ name: Release
 #   NOTARY_ISSUER_ID           the team's issuer ID
 #   SPARKLE_ED_PRIVATE_KEY     the Sparkle key that signs the disk images for the app's
 #                              updater (generate_keys --account ttyrant -x <file>)
+#   WEBSITE_DEPLOY_HOOK        the URL that rebuilds ttyrant.com, from its Worker's build settings
 on:
   push:
     tags: ["v*"]
@@ -249,6 +251,7 @@ jobs:
     needs: app
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: release
     permissions:
       contents: write
     steps:
@@ -257,3 +260,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+
+      # The release is out by now, so a failure here only warns: rebuild the site by hand.
+      - name: Rebuild ttyrant.com
+        env:
+          WEBSITE_DEPLOY_HOOK: ${{ secrets.WEBSITE_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$WEBSITE_DEPLOY_HOOK" ]; then
+            echo "::warning::WEBSITE_DEPLOY_HOOK is not set, so ttyrant.com was not rebuilt."
+          elif ! curl -fsS --retry 3 --max-time 30 -o /dev/null -X POST "$WEBSITE_DEPLOY_HOOK"; then
+            echo "::warning::ttyrant.com was not rebuilt. Run its build again in Cloudflare."
+          fi
