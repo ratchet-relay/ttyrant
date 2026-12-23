@@ -511,6 +511,51 @@ import TTYrantKit
         #expect(second.openedPullRequests == [new(3): true])
     }
 
+    /// What the user cleared from before a `/clear` is saved with its
+    /// session, with turns or without, and is still hidden after a relaunch.
+    @Test(arguments: [true, false])
+    func hiddenPullRequestsStayHiddenAcrossARelaunch(hasTurns: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-hidden-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = "https://github.com/o/r/pull/7"
+        // No `gh` in the folder: nothing is asked of GitHub.
+        func open() -> AgentStore { AgentStore(archive: folder, cli: GitHubCLI(places: [folder.path])) }
+        func start(_ session: String, _ reason: String, in store: AgentStore) {
+            var event = event("SessionStart", pane: "p")
+            event.sessionID = session
+            event.reason = reason
+            store.apply(event)
+        }
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: [url]).save(in: folder)
+
+        let first = open()
+        start("s1", "resume", in: first)
+        try await wait { first.roster["p"]?.pullRequests == [url] }
+        if hasTurns {
+            for name in ["UserPromptSubmit", "Stop"] {
+                var event = event(name, pane: "p")
+                event.sessionID = "s1"
+                event.prompt = "go"
+                first.apply(event)
+            }
+        }
+        start("s2", "clear", in: first)
+        #expect(first.roster["p"]?.earlierPullRequests == [url])
+        first.hideEarlierPullRequests(paneID: "p")
+        #expect(first.roster["p"]?.earlierPullRequests == [])
+        first.saveNow(synchronously: true)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: folder))
+        #expect(saved.turns.isEmpty == !hasTurns)
+        #expect(saved.pullRequests == [url])
+        #expect(saved.hiddenPullRequests == [url])
+
+        let second = open()
+        start("s1", "resume", in: second)
+        try await wait { second.roster["p"]?.pullRequests == [url] }
+        start("s3", "clear", in: second)
+        #expect(second.roster["p"]?.earlierPullRequests == [])
+    }
+
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
         let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }
