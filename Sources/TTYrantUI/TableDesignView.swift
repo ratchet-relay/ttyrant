@@ -546,6 +546,8 @@ struct SQLEditor: NSViewRepresentable {
         var isStale = false
         if view.string != text {
             view.string = text
+            // What it could undo was in the text before.
+            view.ownUndoManager?.removeAllActions()
             isStale = true
         }
         if shown.font != font {
@@ -576,6 +578,7 @@ struct CollationPicker: NSViewRepresentable {
     @Binding var name: String
     let names: [String]
     var label = "Collation"
+    var placeholder = "Default"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -584,7 +587,7 @@ struct CollationPicker: NSViewRepresentable {
         box.usesDataSource = true
         box.dataSource = context.coordinator
         box.delegate = context.coordinator
-        box.placeholderString = "Default"
+        box.placeholderString = placeholder
         box.numberOfVisibleItems = 12
         box.completes = false
         box.setAccessibilityLabel(label)

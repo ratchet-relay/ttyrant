@@ -2,6 +2,7 @@ import AppKit
 import DatabaseDriver
 import Foundation
 import os
+import PostgresDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -324,5 +325,119 @@ private struct ServerDriver: DatabaseDriver {
         #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
         editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
         #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
+    }
+
+    /// One for a real driver, shown in a window as undo needs one.
+    private func shown() -> (RoutinePane, NSWindow) {
+        let store = ConnectionStore(registry: DriverRegistry([PostgresDriver()]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "Local", driver: "postgres", values: [:]))
+        kept.append(store)
+        let place = RoutinePlace(
+            connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: ""))
+        let pane = RoutinePane(place: place, connections: store, appearance: Appearance())
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFrontRegardless()
+        pane.viewDidAttach()
+        return (pane, window)
+    }
+
+    private func editor(in view: NSView) -> QueryTextView? {
+        (view as? QueryTextView) ?? view.subviews.lazy.compactMap { self.editor(in: $0) }.first
+    }
+
+    @Test func theFieldsAndTheTextFollowEachOther() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        await waitFor { editor(in: pane.view)?.string == model.text }
+        let editor = try #require(editor(in: pane.view))
+        editor.ownUndoManager?.groupsByEvent = false
+        func one(_ change: () -> Void) {
+            editor.ownUndoManager?.beginUndoGrouping()
+            change()
+            editor.ownUndoManager?.endUndoGrouping()
+        }
+        one { model.addArgument() }
+        one { model.edit { $0.name = "Total" } }
+        #expect(editor.string.hasPrefix("CREATE FUNCTION shop.\"Total\"(arg1 integer)\n") && model.text == editor.string)
+        #expect(pane.title == "• Total")
+        let row = try #require(model.fields?.arguments.first?.id)
+
+        // Typed in the text.
+        let at = (editor.string as NSString).range(of: "arg1 integer")
+        one { editor.insertText("OUT arg1 integer, b text", replacementRange: at) }
+        #expect(model.fields?.arguments == [.init(mode: "OUT", name: "arg1", type: "integer"), .init(name: "b", type: "text")])
+        #expect(model.fields?.arguments.first?.id == row)
+
+        editor.undoManager?.undo()
+        #expect(model.fields?.arguments == [.init(name: "arg1", type: "integer")])
+        editor.undoManager?.undo()
+        #expect(model.fields?.name == "new_function" && model.fields?.arguments.count == 1)
+
+        // Half a statement: the fields keep what they had, and write nothing.
+        model.text = "CREATE FUNC"
+        #expect(!model.fieldsFollow && model.fields?.arguments.count == 1)
+        model.edit { $0.name = "lost" }
+        #expect(model.text == "CREATE FUNC")
+        model.text = "CREATE PROCEDURE p(a int) AS $$ $$ LANGUAGE sql"
+        #expect(model.fieldsFollow && model.kind == "procedure" && model.fields?.language == "sql")
+    }
+
+    @Test func aFieldKeepsWhatIsHalfTyped() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        model.addArgument()
+        model.addArgument()
+        // Without a type, `arg1` alone would read as one.
+        model.edit { $0.arguments[0].type = "" }
+        #expect(model.fields?.arguments[0] == .init(name: "arg1", type: ""))
+        model.edit { $0.arguments[0].name = "" }
+        model.edit { $0.arguments[0].type = "date" }
+        model.edit { $0.arguments[0].name = "since" }
+        #expect(model.text.contains("(since date, arg2 integer)"))
+    }
+
+    @Test func theOtherKindHasItsOwnTemplate() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        let model = pane.model
+        model.become(.procedure)
+        #expect(model.text.hasPrefix("CREATE PROCEDURE shop.new_procedure()") && !model.isEdited && pane.title == "New procedure")
+        model.become(.function)
+        model.edit { $0.name = "kept" }
+        model.addArgument()
+        model.edit { $0.options = [1, 0, 1] }
+        model.become(.procedure)
+        #expect(model.text.hasPrefix("CREATE PROCEDURE shop.kept(arg1 integer)\nSECURITY DEFINER\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    -- "))
+        model.become(.function)
+        #expect(model.fields?.returns == "integer" && model.text.contains("RETURN NULL;"))
+    }
+    @Test func aNewOneStartsAtItsName() async throws {
+        let (pane, window) = shown()
+        defer { window.close() }
+        window.makeFirstResponder(pane.keyView)
+        await waitFor { (window.firstResponder as? NSTextView)?.string == "new_function" }
+        #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+    }
+
+    /// Or Save would run what is no longer shown.
+    @Test func undoingIsAnEditToo() {
+        let (scroll, editor) = (NSScrollView(), QueryTextView())
+        editor.fill(scroll)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scroll
+        var texts: [String] = []
+        editor.onEdit = { [unowned editor] in texts.append(editor.string) }
+        editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
+        editor.undoManager?.undo()
+        editor.undoManager?.redo()
+        #expect(texts == ["a", "", "a"])
     }
 }

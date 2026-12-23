@@ -64,6 +64,10 @@ public protocol DatabaseDriver: Sendable {
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
 
+    /// The body a new function or procedure starts with, one the server takes
+    /// where it can be told what that is.
+    func startingBody(for header: RoutineHeader) -> String
+
     /// A statement that calls a function or a procedure of the catalog, with
     /// something in the place of each argument for the user to write over.
     /// `name` is SQL, as for `template`. Nil for one that cannot be called.
@@ -108,6 +112,7 @@ extension DatabaseDriver {
     public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
         TableScript(statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL)
     }
+    public func startingBody(for header: RoutineHeader) -> String { "" }
     public func call(_ routine: CatalogNode, named name: String) -> String? { nil }
 
     /// Drops the secret fields. A driver whose other fields can carry a

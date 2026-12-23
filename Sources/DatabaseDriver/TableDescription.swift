@@ -339,6 +339,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Whether a function or a procedure can be edited, with
     /// `DatabaseDriver.script(changing:to:)`.
     public var canEditRoutines: Bool
+    /// How a function or a procedure is written; nil shows no fields for one.
+    public var routineSyntax: RoutineSyntax?
     /// Whether functions can share a name, told apart by their arguments.
     public var hasOverloads: Bool
 
@@ -350,7 +352,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
-        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, hasOverloads: Bool = false
+        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil, hasOverloads: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -374,6 +376,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasTriggerComments = hasTriggerComments
         self.triggersRunFunctions = triggersRunFunctions
         self.canEditRoutines = canEditRoutines
+        self.routineSyntax = routineSyntax
         self.hasOverloads = hasOverloads
     }
 }

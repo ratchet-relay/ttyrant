@@ -1000,6 +1000,24 @@ struct PostgresDriverTests {
         #expect(made.map(\.name) == ["t0", "t1", "t2", "t3"])
         #expect(made.map(\.kind) == kinds.map(\.rawValue))
         #expect(driver.hasSchemas && driver.template(creating: .table, named: "t") == nil)
+
+        // Every body one can start with is one the server takes and runs.
+        let returns = [("integer", false), ("date", true), ("void", false)]
+        for (index, (type, isSet)) in returns.enumerated() {
+            for language in ["plpgsql", "sql"] {
+                let header = RoutineHeader(
+                    kind: .function, name: "\(language)\(index)", returns: type, returnsSet: isSet, language: language)
+                _ = try await connection.run(
+                    "create function \(header.name)() returns \(isSet ? "setof " : "")\(type) language \(language) "
+                        + "as $$\n\(driver.startingBody(for: header))\n$$; select * from \(header.name)()", rowLimit: 5)
+            }
+        }
+        let header = RoutineHeader(
+            kind: .function, name: "f", arguments: [.init(mode: "OUT", name: "a", type: "int")], returns: "integer",
+            language: "plpgsql")
+        _ = try await connection.run(
+            "create function f(out a int) returns integer language plpgsql as $$\(driver.startingBody(for: header))$$; select f()",
+            rowLimit: 5)
         await connection.close()
     }
 

@@ -95,7 +95,7 @@ extension SQLDialect {
     }
 
     /// A name as the database will have it, from how it is written.
-    private func plainName(_ written: String, isQuoted: Bool) -> String {
+    public func plainName(_ written: String, isQuoted: Bool) -> String {
         guard isQuoted, let quote = headerQuotes.first(where: { $0.open == written.first }) else {
             return foldsBareNames ? written.lowercased() : written
         }

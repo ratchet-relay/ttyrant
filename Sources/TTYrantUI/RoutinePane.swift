@@ -35,9 +35,19 @@ final class RoutineModel {
             guard text != oldValue else { return }
             problem = nil
             notice = nil
+            if isNew, !isWritingField { readFields() }
             onChange()
         }
     }
+    /// What the fields beside a new one show. They keep what they had while
+    /// the text reads as no statement.
+    private(set) var fields: RoutineHeader?
+    private(set) var fieldsFollow = false
+    /// The text is changing by a field, which has what was typed already.
+    @ObservationIgnored private var isWritingField = false
+    /// Changes the text where it is shown, for undo to know of it. False
+    /// where it is not on screen.
+    @ObservationIgnored var rewrite: (String) -> Bool = { _ in false }
     /// What a new one started from: closing it unchanged loses nothing.
     private(set) var template = ""
     /// What the database has.
@@ -63,6 +73,8 @@ final class RoutineModel {
 
     /// How much of the height the text has; what changed has the rest.
     @ObservationIgnored var textShare: CGFloat = 0.62
+    /// How much of it the fields of a new one have; the text has the rest.
+    @ObservationIgnored var fieldsShare: CGFloat = 0.52
 
     @ObservationIgnored private weak var store: ConnectionStore?
     /// The title may have changed.
@@ -113,20 +125,97 @@ final class RoutineModel {
         if isNew { startOver() } else { load() }
     }
 
+    private func newTemplate() -> String? {
+        driver.flatMap {
+            let name = QueryText.qualified("new_\(kind)", schema: place.routine.schema, in: $0.dialect)
+            return $0.template(creating: place.routine.kind, named: name)
+        }
+    }
+
     /// A new one begins as the driver's template, with nothing to read.
     private func startOver() {
-        let name = driver.map {
-            QueryText.qualified("new_\(kind)", schema: place.routine.schema, in: $0.dialect)
-        }
-        guard let name, let template = driver?.template(creating: place.routine.kind, named: name) else {
+        guard let template = newTemplate() else {
             phase = .failed("The connection is no longer there.")
             return onChange()
         }
         self.template = template
         phase = .ready
         text = template
+        readFields()
         problem = nil
         onChange()
+    }
+
+    // MARK: The fields of a new one
+
+    var syntax: RoutineSyntax? { driver?.capabilities.routineSyntax }
+
+    private func statement() -> RoutineStatement? {
+        guard let driver, let syntax else { return nil }
+        return RoutineStatement(text, dialect: driver.dialect, syntax: syntax)
+    }
+
+    private func readFields() {
+        var read = statement()?.header
+        fieldsFollow = read != nil
+        guard read != nil else { return }
+        // The same rows, for the one being typed in to stay.
+        for place in read?.arguments.indices ?? 0..<0 where fields?.arguments.indices.contains(place) == true {
+            read?.arguments[place].id = fields!.arguments[place].id
+        }
+        fields = read
+        if let read { place.routine.kind = read.kind }
+    }
+
+    /// Writes what a field changed into the text, and nothing else.
+    func edit(_ change: (inout RoutineHeader) -> Void) {
+        guard phase == .ready, fieldsFollow, let old = fields, let driver, var statement = statement() else { return }
+        var new = old
+        change(&new)
+        guard new != old else { return fields = new }
+        statement.change(from: old, to: new, startingBody: driver.startingBody)
+        write(statement.text)
+        fields = new
+        onChange()
+    }
+
+    private func write(_ text: String) {
+        isWritingField = true
+        if !rewrite(text) { self.text = text }
+        isWritingField = false
+    }
+
+    /// The other kind has other modes and options, and a procedure returns nothing.
+    func become(_ kind: CatalogObject.Kind) {
+        guard let syntax, fieldsFollow, let old = fields, old.kind != kind else { return }
+        let isUntouched = !isEdited
+        place.routine.kind = kind
+        if isUntouched, let other = newTemplate() {
+            template = other
+            write(other)
+            readFields()
+            return onChange()
+        }
+        edit { header in
+            header.kind = kind
+            header.returns = kind == .function ? syntax.usualType : ""
+            header.returnsSet = false
+            for place in header.arguments.indices where header.arguments[place].mode.map(syntax.modes(of: kind).contains) == false {
+                header.arguments[place].mode = nil
+            }
+            for (place, option) in syntax.options.enumerated() where option.isForFunctionsOnly && kind == .procedure {
+                header.options[place] = 0
+            }
+        }
+    }
+
+    func addArgument() {
+        guard let syntax else { return }
+        edit { header in
+            let names = Set(header.arguments.map(\.name))
+            let name = (1...).lazy.map { "arg\($0)" }.first { !names.contains($0) } ?? "arg"
+            header.arguments.append(.init(name: name, type: syntax.usualType))
+        }
     }
 
     func retry() {
@@ -331,7 +420,13 @@ final class RoutinePane: NSObject, ReviewedPane {
         hosting = NSHostingView(rootView: RoutineView(model: model, editor: editor))
         hosting.sizingOptions = []
         super.init()
+        editor.ownUndoManager = UndoManager()
         model.onChange = { [weak self] in self?.changed() }
+        model.rewrite = { [weak self] text in
+            guard let self, editor.window != nil, editor.string == model.text else { return false }
+            editor.rewrite(as: text)
+            return model.text == text
+        }
         padded.contentInset = 0
         padded.content = hosting
         apply(appearance)
@@ -354,12 +449,21 @@ final class RoutinePane: NSObject, ReviewedPane {
         guard model.phase == .ready else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = editor.window, window.firstResponder === hosting else { return }
-            window.makeFirstResponder(editor)
+            window.makeFirstResponder(keyView)
         }
     }
 
     var view: NSView { padded }
-    var keyView: NSView { model.phase == .ready && editor.window != nil ? editor : hosting }
+    private var hasFields: Bool { model.isNew && model.syntax != nil }
+    /// A new one starts at its name, the first of the fields.
+    var keyView: NSView {
+        guard model.phase == .ready, editor.window != nil else { return hosting }
+        return hasFields ? Self.firstField(in: hosting) ?? hosting : editor
+    }
+    private static func firstField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { firstField(in: $0) }.first
+    }
     var showsFocus: Bool {
         get { padded.showsFocus }
         set { padded.showsFocus = newValue }
@@ -426,9 +530,17 @@ struct RoutineView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
-                HalvesView(
-                    share: Binding(get: { model.textShare }, set: { model.textShare = $0 }),
-                    top: RoutineText(model: model, editor: editor), bottom: RoutineChangesHalf(model: model))
+                if model.isNew, model.syntax != nil {
+                    HalvesView(
+                        share: Binding(get: { model.fieldsShare }, set: { model.fieldsShare = $0 }),
+                        top: RoutineFields(model: model), bottom: RoutineText(model: model, editor: editor))
+                } else if model.isNew {
+                    RoutineText(model: model, editor: editor)
+                } else {
+                    HalvesView(
+                        share: Binding(get: { model.textShare }, set: { model.textShare = $0 }),
+                        top: RoutineText(model: model, editor: editor), bottom: RoutineChangesHalf(model: model))
+                }
             }
         }
         .font(Font(model.font as CTFont))
@@ -485,7 +597,7 @@ private struct RoutineChangesHalf: View {
 
     var body: some View {
         RoutineChanges(
-            original: model.isNew ? nil : model.original.sql, text: model.text, dialect: model.driver?.dialect,
+            original: model.original.sql, text: model.text, dialect: model.driver?.dialect,
             font: model.font, codeFont: model.codeFont, textColor: model.textColor, background: model.background,
             sqlColors: model.sqlColors)
     }
@@ -493,9 +605,8 @@ private struct RoutineChangesHalf: View {
 
 /// What saving a definition would change, as it is typed.
 struct RoutineChanges: View {
-    /// What the database has; nil for what is not made yet, all of which is
-    /// then shown as added.
-    let original: String?
+    /// What the database has.
+    let original: String
     let text: String
     let dialect: SQLDialect?
     let font: NSFont
@@ -505,7 +616,7 @@ struct RoutineChanges: View {
     let sqlColors: SQLColors
 
     var body: some View {
-        let diff = GitDiff(from: original ?? "", to: text)
+        let diff = GitDiff(from: original, to: text)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("Changes").fontWeight(.semibold)
@@ -517,7 +628,7 @@ struct RoutineChanges: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             if diff.lines.isEmpty {
-                Text(original == nil ? "Nothing to create yet." : "Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 rows(diff)
             }
@@ -531,7 +642,7 @@ struct RoutineChanges: View {
     private func rows(_ diff: GitDiff) -> some View {
         let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
         let digit = ("0" as NSString).size(withAttributes: [.font: codeFont]).width
-        let old = Self.tokens(original ?? "", dialect)
+        let old = Self.tokens(original, dialect)
         let new = Self.tokens(text, dialect)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
