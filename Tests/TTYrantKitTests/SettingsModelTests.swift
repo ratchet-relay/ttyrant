@@ -447,6 +447,27 @@ import Testing
         #expect(read.problems.count == 2)
     }
 
+    @Test func theGaugeIsOnTheScaleOfTheWholeWindow() {
+        var agent = Agent(paneID: "p", since: Date())
+        #expect(ClearMark(percent: 60).gauge(agent) == nil)
+        agent.contextPercent = 16
+        #expect(ClearMark(percent: 60).gauge(agent) == .init(fill: 0.16, mark: 0.6))
+        #expect(ClearMark(percent: 0).gauge(agent) == nil)
+        // In tokens, by the window when it is known, and else by the share.
+        let mark = ClearMark(percent: 60, tokens: 100_000)
+        #expect(mark.gauge(agent) == nil)
+        agent.contextTokens = 50_000
+        agent.contextPercent = 25
+        #expect(mark.gauge(agent) == .init(fill: 0.25, mark: 0.5))
+        agent.contextWindow = 1_000_000
+        #expect(mark.gauge(agent) == .init(fill: 0.05, mark: 0.1))
+        // Just cleared.
+        (agent.contextTokens, agent.contextPercent, agent.contextWindow) = (0, 0, nil)
+        #expect(mark.gauge(agent) == .init(fill: 0, mark: 0.5))
+        // A mark past the end of the window has no place on the bar.
+        #expect(ClearMark(percent: 60, tokens: 360_000).gauge(agent) == .init(fill: 0, mark: nil))
+    }
+
     @Test func clearMarkGoesByTokensWhenAsked() {
         let file = #"{"agents": {"clearBy": "tokens", "clearAtTokens": 150000}}"#
         let read = Appearance(json: Data(file.utf8))

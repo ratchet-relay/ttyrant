@@ -68,8 +68,7 @@ struct AgentDetailView: View {
                             isCheckingGitHub: model.store.isCheckingGitHub,
                             checkGitHub: { model.store.checkGitHub() },
                             dismissGitHubNote: { model.store.dismissGitHubNote() },
-                            dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
-                            meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
+                            dueClear: model.dueClear(agent), meter: model.meter(agent),
                             hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
@@ -167,10 +166,7 @@ private struct AgentDetailBody: View {
     var checkGitHub: () -> Void = {}
     var dismissGitHubNote: () -> Void = {}
     let dueClear: String?
-    /// How far its context has come toward the `/clear` mark.
-    var meter: Double?
-    var meterLabel = ""
-    var usageColors = Appearance.defaultAgentUsageColors
+    var meter: ContextMeter?
     /// Takes the pull requests from before a `/clear` off the list.
     var hideEarlierPulls: () -> Void = {}
     /// Asks GitHub again how the pull requests stand, when it has not lately.
@@ -398,7 +394,7 @@ private struct AgentDetailBody: View {
                 }
             }
             if let meter {
-                ContextMeter(fill: meter, colors: usageColors, label: meterLabel)
+                meter
                     .padding(.top, 4)
             }
         }
