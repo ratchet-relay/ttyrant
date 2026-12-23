@@ -72,6 +72,19 @@ extension MySQLConnection {
         }
     }
 
+    func viewDefinition(of object: CatalogObject) async throws -> ViewDefinition {
+        guard object.kind == .view else {
+            throw DatabaseError(kind: .query, message: "MySQL cannot replace a \(object.kind.rawValue).")
+        }
+        return try await reading {
+            let created = try self.created("VIEW", Self.qualified(object.schema, object.name))
+            guard let definition = MySQLViewStatement.definition(of: created) else {
+                throw DatabaseError(kind: .query, message: "The server's definition of \(object.name) cannot be edited.")
+            }
+            return definition
+        }
+    }
+
     /// A routine runs with the SQL mode it was made in, so the one it had is
     /// kept. Dropping it takes the rights given on it alone.
     func routine(_ object: CatalogObject) async throws -> RoutineDefinition {

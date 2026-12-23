@@ -424,6 +424,7 @@ private struct DesignPreview: View {
 /// Save in the toolbar of an editor of SQL, in words: beside so much text, an
 /// icon alone is missed. Command-S does the same through the menu.
 struct SaveButton: View {
+    var help = "Show the SQL, then run it (⌘S)"
     let action: () -> Void
 
     var body: some View {
@@ -435,7 +436,7 @@ struct SaveButton: View {
         }
         // In color, for it to look disabled only when it is.
         .buttonStyle(.borderedProminent)
-        .help("Show the SQL, then run it (⌘S)")
+        .help(help)
     }
 }
 

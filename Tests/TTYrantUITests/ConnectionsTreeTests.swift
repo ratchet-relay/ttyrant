@@ -18,6 +18,7 @@ private struct TreeDriver: DatabaseDriver {
             var connects = 0
             var ran = 0
             var extra: [String] = []
+            var others: [CatalogNode] = []
             var delay = Duration.zero
             var fails = false
         }
@@ -70,7 +71,7 @@ private struct TreeDriver: DatabaseDriver {
                     CatalogNode(name: "sum", kind: "function", signature: "a integer"),
                     CatalogNode(name: "sum", kind: "function", signature: "a text"),
                     CatalogNode(name: "crypt", kind: "function", signature: "text, text", isFromExtension: true),
-                ] + now.extra.map { CatalogNode(name: $0, kind: "table") }
+                ] + now.extra.map { CatalogNode(name: $0, kind: "table") } + now.others
             return driver.hasSchemas ? [CatalogNode(name: "shop", kind: "schema", children: nodes)] : nodes
         }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
@@ -361,7 +362,7 @@ private func waitFor(_ condition: () -> Bool) async {
         ])
         #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
         #expect(try menu(place + "/Views/late", in: model) == [
-            "Open View, New View…, New Query", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+            "Open View, New View…, New Query", "Drop View…", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Functions/function sum(a text)", in: model) == [
             "Edit Function… ⌘E, New Function…, New Query", "Drop Function…", "Copy [Name, Qualified Name, DDL], View DDL",
@@ -383,6 +384,27 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu("a/app//Queries/late", in: model) == [
             "Open Query, Run Query, New Query", "Rename, Duplicate", "Delete…", "Copy Name, Show in Finder", "Refresh ⌘R",
         ])
+    }
+
+    /// A materialized view cannot be replaced, and is the only one with data to refresh.
+    @Test func aViewIsEditedAndAMaterializedOneRefreshed() async throws {
+        let driver = TreeDriver(capabilities: DriverCapabilities(replaceableKinds: [.view]))
+        driver.server.state.withLock { $0.others = [CatalogNode(name: "sums", kind: "materialized view")] }
+        let model = await openModel(driver)
+        model.expanded.insert("a/app/shop/Views")
+        #expect(try menu("a/app/shop/Views/late", in: model).prefix(2) == [
+            "Open View, Edit View… ⌘E, New View…, New Query", "Drop View…",
+        ])
+        #expect(try menu("a/app/shop/Views/sums", in: model).prefix(2) == [
+            "Open View, New View…, New Query", "Refresh Data…, Drop View…",
+        ])
+        var edited: [String] = []
+        model.onEditView = { edited.append("\($1 ?? "") \($2.schema ?? "") \($2.name)") }
+        model.selected = "a/app/shop/Views/late"
+        #expect(model.press(.edit))
+        model.selected = "a/app/shop/Views/sums"
+        #expect(!model.press(.edit))
+        #expect(edited == ["app shop late"])
     }
 
     @Test func aDatabaseWithoutSchemasMakesTablesItself() async throws {
