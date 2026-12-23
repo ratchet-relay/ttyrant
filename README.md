@@ -63,8 +63,9 @@ xattr -dr com.apple.quarantine /Applications/TTYrant.app
 
 TTYrant follows your Claude Code sessions through Claude Code's hooks, so the
 Agents panel, permission prompts and bringing sessions back depend on them.
-Claude Code 2.1.335 or later is recommended. On older versions, an interrupted
-turn may not show as interrupted right away.
+Claude Code 2.1.89 or later is required: older versions do not accept TTYrant's
+hooks. 2.1.335 or later is recommended. Before that, an interrupted turn may not
+show as interrupted right away.
 
 Claude Code updates often, and a new version can change how these features
 behave. If something breaks, tell us which version you have
