@@ -10,9 +10,14 @@ struct TranscriptLines: Sendable {
     /// How much is read at once.
     static let chunk = 8 << 20
 
-    init(path: String) {
+    /// Goes on from `offset`, where a line starts.
+    init(path: String, from offset: UInt64 = 0) {
         self.path = path
+        self.offset = offset
     }
+
+    /// Where the whole lines read so far end: where to go on from later.
+    var end: UInt64 { offset - UInt64(partial.count) }
 
     /// Whether the transcript is shorter than what was read of it: it was
     /// written over, so has to be read again from its start.

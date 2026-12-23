@@ -49,6 +49,11 @@ final class AgentStore {
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var sweeping: Task<Void, Never>?
+    /// Where token usage and session time are kept by day; none in tests
+    /// unless given.
+    @ObservationIgnored private let usage: UsageRecorder?
+    @ObservationIgnored private var clock = SessionClock()
+    @ObservationIgnored private var indexing: Task<Void, Never>?
     /// The turns the user removed this run. By session and start, not by
     /// number: a new Claude in the pane numbers its turns from one again.
     private(set) var removedTurns: Set<RemovedTurn> = []
@@ -83,9 +88,12 @@ final class AgentStore {
     /// `defaults` remembers each model's context window and the note
     /// dismissed, and `archive` is where turns are saved; neither in tests
     /// unless given.
-    init(defaults: UserDefaults? = nil, archive: URL? = nil, cli: GitHubCLI = .standard) {
+    init(
+        defaults: UserDefaults? = nil, archive: URL? = nil, usage: UsageRecorder? = nil, cli: GitHubCLI = .standard
+    ) {
         self.defaults = defaults
         self.archive = archive
+        self.usage = usage
         self.cli = cli
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
@@ -142,6 +150,7 @@ final class AgentStore {
     /// work; the agent list only stays empty.
     func start(socket: URL) {
         startSweeping()
+        startIndexing()
         checkGitHub()
         do {
             listener = try AgentListener(path: socket.path) { [weak self] event, reply in
@@ -178,6 +187,11 @@ final class AgentStore {
             } else {
                 onNeedsUser(agent)
             }
+        }
+        if let usage, let session = event.sessionID ?? roster[event.paneID]?.sessionID,
+            let count = SessionTime(counting: event)
+        {
+            usage.add(count, session: session, directory: event.directory, at: date)
         }
         // Git and the transcript are asked at the ends of a turn, and now
         // and then during one.
@@ -708,6 +722,7 @@ final class AgentStore {
         }
         let before = roster
         roster = changed
+        noteTime()
         for agent in changed.agents {
             if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
                 restore(session: session, pane: agent.paneID)
@@ -743,6 +758,7 @@ final class AgentStore {
         listener?.stop()
         listener = nil
         sweeping?.cancel()
+        indexing?.cancel()
         saveNow(synchronously: true)
     }
 
@@ -784,6 +800,10 @@ final class AgentStore {
     func saveNow(synchronously: Bool = false) {
         saving?.cancel()
         saving = nil
+        if synchronously, let usage {
+            noteTime(settling: true)
+            usage.save()
+        }
         guard let archive else { return }
         let agents = unsaved.compactMap { roster[$0] }
         let archives = agents.flatMap(Self.archives)
@@ -913,6 +933,31 @@ final class AgentStore {
                 try? await Task.sleep(for: .seconds(24 * 3600))
             }
         }
+    }
+
+    // MARK: Usage by day
+
+    /// How long after one look at the transcripts the next one starts.
+    private static let indexInterval: Duration = .seconds(300)
+
+    /// Adds what the transcripts have gained to the index of usage, at once
+    /// and then every few minutes.
+    private func startIndexing() {
+        guard let usage, indexing == nil else { return }
+        indexing = Task.detached(priority: .background) { [weak self] in
+            while !Task.isCancelled {
+                await self?.noteTime(settling: true)
+                usage.refresh()
+                try? await Task.sleep(for: Self.indexInterval)
+            }
+        }
+    }
+
+    /// Adds up the time of the sessions whose state has changed, or of every
+    /// session when `settling`.
+    private func noteTime(settling: Bool = false) {
+        guard let usage else { return }
+        for span in clock.read(roster.agents, settling: settling) { usage.add(span) }
     }
 
     /// Marks a saved turn reviewed when no agent holds it any longer, as
