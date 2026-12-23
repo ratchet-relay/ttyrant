@@ -79,7 +79,8 @@ struct AgentDetailView: View {
                             markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
                             remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
                             clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font,
-                            found: model.found, foldFound: model.foldFound)
+                            found: model.found, foldFound: model.foldFound,
+                            buildsEveryTurn: model.foundPane == agent.paneID)
                             .font(font)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
@@ -137,6 +138,22 @@ enum ScrollToFound {
     }
 }
 
+/// The turns' cards, one under another. Only those near the view are built:
+/// a session has dozens, and the panel shows another agent's with every
+/// change of tab, which waited for all of them.
+private struct TurnStack<Content: View>: View {
+    let buildsAll: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if buildsAll {
+            VStack(alignment: .leading, spacing: 8) { content }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 8) { content }
+        }
+    }
+}
+
 private struct AgentDetailBody: View {
     let agent: Agent
     let git: AgentGit?
@@ -176,6 +193,9 @@ private struct AgentDetailBody: View {
     /// The turn the search led to.
     var found: FoundTurn?
     var foldFound: () -> Void = {}
+    /// Whether the cards out of view are built too: only what is built can
+    /// be scrolled to, as the search does.
+    var buildsEveryTurn = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -292,7 +312,7 @@ private struct AgentDetailBody: View {
                             .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
                     }
                 }) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    TurnStack(buildsAll: buildsEveryTurn) {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(

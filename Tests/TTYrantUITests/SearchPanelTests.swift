@@ -426,7 +426,8 @@ import TTYrantKit
     }
 
     /// A long reply is unfolded and scrolled to its words, which are marked.
-    @Test func aFoundTurnIsUnfoldedAtItsWords() async throws {
+    /// So is one far down a long session, whose card was not built yet.
+    @Test(arguments: [0, 60]) func aFoundTurnIsUnfoldedAtItsWords(laterTurns: Int) async throws {
         let store = AgentStore(archive: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         func apply(_ fields: [String: Any]) throws {
             let payload = try JSONSerialization.data(withJSONObject: fields)
@@ -437,7 +438,7 @@ import TTYrantKit
         for (prompt, reply) in [
             ("first", (0..<60).map { $0 == 40 ? "- item to **triage** in it" : "- filler \($0)" }.joined(separator: "\n")),
             ("second", "nothing here"),
-        ] {
+        ] + (0..<laterTurns).map({ ("later \($0)", "nothing here either") }) {
             try apply(["hook_event_name": "UserPromptSubmit", "prompt": prompt, "session_id": session])
             try apply(["hook_event_name": "Stop", "session_id": session, "last_assistant_message": reply])
         }
