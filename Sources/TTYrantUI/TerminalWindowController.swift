@@ -224,6 +224,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onDuplicateTable = { [weak self] in
             self?.showTableDuplicateSheet($0, database: $1, table: $2, includesRows: $3)
         }
+        connectionsModel.onMaintainTable = { [weak self] in self?.maintain($0, database: $1, table: $2, $3) }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
         connectionsModel.onEditView = { [weak self] in self?.editView($0, database: $1, $2) }
@@ -2288,6 +2289,37 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if sheet.isVisible { sheet.orderOut(nil) }
         }
         window.beginSheet(sheet)
+    }
+
+    private var tableMaintenanceSheet: NSWindow?
+
+    /// Maintenance in the Connections panel: runs at once, unless it keeps
+    /// others from the table, which it asks about first.
+    func maintain(_ id: String, database: String?, table: CatalogObject, _ maintenance: TableMaintenance) {
+        guard let window, window.attachedSheet == nil, let store = app?.connections,
+            let connection = store.saved.connection(id), let driver = store.driver(of: connection)
+        else { return NSSound.beep() }
+        let container = [database, table.schema].compactMap { $0 }.joined(separator: ".")
+        let model = TableMaintenanceModel(
+            maintenance: maintenance, table: table,
+            place: container.isEmpty ? "On \(connection.name)" : "In \(container) on \(connection.name)",
+            dialect: driver.dialect)
+        if let warning = maintenance.warning {
+            guard confirm("\(model.title)?", "\(model.place).\n\n\(warning)", maintenance.name) else { return }
+        }
+        model.perform = { willSend, onMessage in
+            try await store.maintain(id, database: database, sql: model.sql, willSend: willSend, onMessage: onMessage)
+        }
+        let sheet = TableMaintenanceSheet.window(model)
+        tableMaintenanceSheet = sheet
+        model.onClose = { [weak self] in
+            guard let self, let sheet = tableMaintenanceSheet else { return }
+            tableMaintenanceSheet = nil
+            self.window?.endSheet(sheet)
+            if sheet.isVisible { sheet.orderOut(nil) }
+        }
+        window.beginSheet(sheet)
+        model.run()
     }
 
     private var exportSheet: NSWindow?

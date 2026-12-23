@@ -172,7 +172,8 @@ extension ConnectionsPanelModel {
             first,
             isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
             changes.map { change in .init(change.title(for: object.kind)) { self.onChangeTable(id, database, object, change) } },
-            duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)]),
+            duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)])
+                + (isTable && canChange ? maintain(row, object) : []),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],
             [refresh(row)],
         ]
@@ -214,6 +215,26 @@ extension ConnectionsPanelModel {
                     .init("Structure and Data…") { self.onDuplicateTable(row.connection, row.database, object, true) },
                 ])
         ]
+    }
+
+    /// Kinds of one thing are in a submenu of their own. One that asks first has a "…".
+    private func maintain(_ row: ConnectionsRow, _ object: CatalogObject) -> [ConnectionsMenuItem] {
+        let offered = maintenance(of: object, on: row.connection)
+        func item(_ title: String, _ maintenance: TableMaintenance) -> ConnectionsMenuItem {
+            .init(maintenance.warning == nil ? title : title + "…") {
+                self.onMaintainTable(row.connection, row.database, object, maintenance)
+            }
+        }
+        var items: [ConnectionsMenuItem] = []
+        var names: Set<String> = []
+        for maintenance in offered where names.insert(maintenance.name).inserted {
+            let title = "\(maintenance.name) Table"
+            let variants = offered.filter { $0.name == maintenance.name }
+            items.append(
+                variants.count == 1
+                    ? item(title, maintenance) : .init(title, submenu: variants.map { item($0.variant ?? "Plain", $0) }))
+        }
+        return items.isEmpty ? [] : [.init("Maintenance", submenu: items)]
     }
 
     private func copyName(_ row: ConnectionsRow) -> ConnectionsMenuItem {

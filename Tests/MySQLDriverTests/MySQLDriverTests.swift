@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import TTYrantKit
 
@@ -1785,6 +1786,59 @@ struct MySQLDriverTests {
         #expect(throws: DatabaseError.self) {
             try driver.script(for: TableDraft(creating: CatalogObject(kind: .view, name: "v")))
         }
+    }
+
+    @Test func everyMaintenanceStatementRunsAndSaysWhatItDid() async throws {
+        let connection = try await freshDatabase("maintained")
+        _ = try await connection.run("create table `Order Lines` (id int primary key); insert into `Order Lines` values (1)", rowLimit: 1)
+        #expect(driver.capabilities.maintenance.map(\.name) == ["Analyze", "Optimize", "Check"])
+        for maintenance in driver.capabilities.maintenance {
+            let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+            try await connection.maintain(maintenance.sql("`Order Lines`")) { message in messages.withLock { $0.append(message) } }
+            let said = messages.withLock { $0 }
+            #expect(said.last == ServerMessage(text: "status: OK"), "\(maintenance.statement)")
+            #expect(said.allSatisfy { $0.level == .info })
+
+            // The statement does not fail: a row says that the table is not there.
+            messages.withLock { $0 = [] }
+            try await connection.maintain(maintenance.sql("gone")) { message in messages.withLock { $0.append(message) } }
+            #expect(messages.withLock { $0 }.contains { $0.level == .error && $0.text.contains("gone") })
+        }
+        await connection.close()
+    }
+
+    /// Not every storage engine can do all of it, and the server only notes that.
+    @Test(arguments: [
+        ("InnoDB", []), ("MyISAM", []), ("ARCHIVE", ["Analyze"]), ("CSV", ["Analyze", "Optimize"]),
+        ("MEMORY", ["Analyze", "Optimize", "Check"]),
+    ])
+    func maintenanceAnEngineCannotDoIsAWarning(engine: String, cannot: [String]) async throws {
+        let connection = try await freshDatabase("maintained_\(engine.lowercased())")
+        _ = try await connection.run("create table kept (id int not null) engine = \(engine); insert into kept values (1)", rowLimit: 1)
+        var warned: [String] = []
+        for maintenance in driver.capabilities.maintenance {
+            let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+            try await connection.maintain(maintenance.sql("kept")) { message in messages.withLock { $0.append(message) } }
+            let said = messages.withLock { $0 }
+            #expect(!said.isEmpty && !said.contains { $0.level == .error })
+            if said.contains(where: { $0.level == .warning }) { warned.append(maintenance.name) }
+        }
+        #expect(warned == cannot)
+        await connection.close()
+    }
+
+    @Test func maintenanceCanBeStopped() async throws {
+        let connection = try await freshDatabase("maintained_not")
+        _ = try await connection.run("create table kept (id int primary key)", rowLimit: 1)
+        let blocker = try await connect { $0["database"] = "maintained_not" }
+        _ = try await blocker.run("lock tables kept write", rowLimit: 1)
+        let running = Task { try await connection.maintain("OPTIMIZE TABLE kept") { _ in } }
+        try await Task.sleep(for: .milliseconds(500))
+        connection.cancel()
+        let stopped = await #expect(throws: DatabaseError.self) { try await running.value }
+        #expect(stopped?.kind == .canceled)
+        await blocker.close()
+        await connection.close()
     }
 
     @Test func itOffersNothingItsStatementsWouldIgnore() {

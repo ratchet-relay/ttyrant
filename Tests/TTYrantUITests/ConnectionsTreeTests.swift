@@ -363,6 +363,37 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu("a/app//Queries", in: model) == ["New Query", "Refresh ⌘R"])
     }
 
+    @Test func aTableIsMaintainedFromItsMenu() async throws {
+        let driver = TreeDriver(capabilities: DriverCapabilities(maintenance: [
+            .init("Analyze", statement: "ANALYZE", takesForeignTables: true),
+            .init("Vacuum", variant: "Plain", statement: "VACUUM"),
+            .init("Vacuum", variant: "Full", statement: "VACUUM FULL", warning: "It waits."),
+            .init("Reindex", statement: "REINDEX TABLE", warning: "It waits."),
+        ]))
+        let model = await openModel(driver)
+        let id = "a/app/shop/Tables/orders"
+        #expect(try menu(id, in: model).contains {
+            $0.hasSuffix("Maintenance [Analyze Table, Vacuum Table [Plain, Full…], Reindex Table…]")
+        })
+        var done: [String] = []
+        model.onMaintainTable = { done.append("\($1 ?? "") \($2.schema ?? "") \($2.name) \($3.statement)") }
+        func run(_ items: [ConnectionsMenuItem]) {
+            for item in items {
+                switch item.action {
+                case .submenu(let items): run(items)
+                case .perform(let perform): perform()
+                }
+            }
+        }
+        let row = try #require(model.rows.first { $0.id == id })
+        let maintain = model.menu(for: row).joined().filter { $0.title == "Maintenance" }
+        run(maintain)
+        #expect(done == [
+            "app shop orders ANALYZE", "app shop orders VACUUM", "app shop orders VACUUM FULL", "app shop orders REINDEX TABLE",
+        ])
+        #expect(model.maintenance(of: CatalogObject(kind: .foreignTable, name: "far"), on: "a").map(\.name) == ["Analyze"])
+    }
+
     @Test func aSavedQueryHasItsMenu() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

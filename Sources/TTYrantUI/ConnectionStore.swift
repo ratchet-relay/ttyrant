@@ -373,6 +373,31 @@ final class ConnectionStore {
         reread(id, database: database) { opened }
     }
 
+    /// Runs a maintenance statement on a connection of its own, handing over
+    /// what the server says as it comes. All of it has been handed over when
+    /// this returns or throws. `willSend` is as for `change`.
+    func maintain(
+        _ id: String, database: String?, sql: String,
+        willSend: @MainActor () -> Void = {}, onMessage: @escaping @MainActor (ServerMessage) -> Void
+    ) async throws {
+        try await withConnection(id, database: database) { opened in
+            try Task.checkCancellation()
+            willSend()
+            let (messages, incoming) = AsyncStream.makeStream(of: ServerMessage.self)
+            // Not a child of this task: canceled, it would drop the last ones.
+            let reading = Task { @MainActor in for await message in messages { onMessage(message) } }
+            do {
+                try await Self.runStoppably(on: opened) { try await opened.maintain(sql) { incoming.yield($0) } }
+            } catch {
+                incoming.finish()
+                await reading.value
+                throw error
+            }
+            incoming.finish()
+            await reading.value
+        }
+    }
+
     /// Gives a table another name. The tree has it at once, before the
     /// catalog is read again. `check` is as for `change`.
     func rename(
@@ -561,11 +586,17 @@ final class ConnectionStore {
     /// statement starts, and a DROP waiting for a lock would then go through
     /// later, so the cancel is sent until the statement ends.
     private static func runStoppably(_ sql: String, on connection: any DatabaseConnection) async throws {
+        try await runStoppably(on: connection) { _ = try await connection.run(sql, rowLimit: 1) }
+    }
+
+    private static func runStoppably(
+        on connection: any DatabaseConnection, _ run: @escaping @Sendable () async throws -> Void
+    ) async throws {
         let isOver = OSAllocatedUnfairLock(initialState: false)
         // Not a child of this task, whose canceling is passed on below.
         let statement = Task {
             defer { isOver.withLock { $0 = true } }
-            _ = try await connection.run(sql, rowLimit: 1)
+            try await run()
         }
         try await withTaskCancellationHandler {
             try await statement.value
