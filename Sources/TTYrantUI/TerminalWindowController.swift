@@ -2005,6 +2005,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if tabBar.accent != accent { tabBar.accent = accent }
     }
 
+    /// The panes with a Claude session in front, as the system sees it: the
+    /// hooks have no part in it.
+    var panesRunningClaude: [String] {
+        layout.workspaces.flatMap(\.panes).filter { (panes[$0] as? TerminalPane)?.runsClaude == true }
+            .map(\.rawValue.uuidString)
+    }
+
     /// The programs a workspace's shells run, by name, each once, in tab
     /// order, and the hosts its `ssh` connects to. Claude is told apart as an
     /// agent, not listed here. An `ssh` whose host cannot be read is a program.

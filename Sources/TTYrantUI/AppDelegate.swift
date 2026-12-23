@@ -102,7 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // From here on the state is kept while running, so that a crash or
         // a kill costs a few seconds of changes and not the whole session.
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveState(quitting: false) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.saveState(quitting: false)
+                self.agents.look(atPanesRunningClaude: self.controllers.flatMap(\.panesRunningClaude))
+            }
         }
         timer.tolerance = 2
         RunLoop.main.add(timer, forMode: .default)
