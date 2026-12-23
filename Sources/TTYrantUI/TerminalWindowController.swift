@@ -226,6 +226,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
+        connectionsModel.onEditView = { [weak self] in self?.editView($0, database: $1, $2) }
         connectionsModel.onDesignTable = { [weak self] in self?.openDesign($0, database: $1, of: $2) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
@@ -412,6 +413,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return newQueryTab()
     }
 
+    @discardableResult
     private func openQueryTab(_ settings: [String: String], runs: Bool = false) -> QueryPane {
         let id = PaneID()
         let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
@@ -539,6 +541,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func saveActiveQuery(asNew: Bool = false) {
         if !asNew, let design = activePane as? TableDesignPane { return design.model.review() }
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
+        if pane.viewTab != nil { return asNew ? NSSound.beep() : pane.saveView() }
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
 
@@ -607,6 +610,57 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout.panes.compactMap { panes[$0] as? TableDesignPane }.filter(\.model.isEdited).map(\.model.name)
     }
 
+    // MARK: Views
+
+    /// New View in the Connections panel: a query tab whose Save makes a view.
+    func newView(_ connection: String, database: String?, schema: String?, isMaterialized: Bool = false) {
+        open(ViewTab(database: database, schema: schema, isMaterialized: isMaterialized), text: nil, on: connection)
+    }
+
+    /// Views being read for a tab, not to open two.
+    private var openingViews: [(connection: String, database: String?, view: CatalogObject)] = []
+
+    /// Opens a view's query in a tab whose Save puts it in the view, or
+    /// brings forward the one it is in, in whatever window.
+    func editView(_ connection: String, database: String?, _ view: CatalogObject) {
+        if reveal(view: view, database: database, on: connection)
+            || app?.reveal(view: view, database: database, on: connection) == true { return }
+        let place = (connection: connection, database: database, view: view)
+        guard let store = app?.connections, !openingViews.contains(where: { $0 == place }) else { return }
+        openingViews.append(place)
+        Task {
+            defer { openingViews.removeAll { $0 == place } }
+            do {
+                let definition = try await store.withConnection(connection, database: database) {
+                    try await $0.viewDefinition(of: view)
+                }
+                guard let driver = store.saved.connection(connection).flatMap({ store.driver(of: $0) }) else { return }
+                open(
+                    ViewTab(name: view.name, database: database, schema: view.schema, definition: definition),
+                    text: SQLFormatter.format(definition.query, dialect: driver.dialect), on: connection)
+            } catch {
+                Confirm.tell("Could not read the view “\(view.name)”.", detail: ConnectionStore.describe(error))
+            }
+        }
+    }
+
+    /// Brings forward the tab a view is edited in, if this window has it.
+    func reveal(view: CatalogObject, database: String?, on connection: String) -> Bool {
+        let found = panes.first {
+            guard let pane = $0.value as? QueryPane, let tab = pane.viewTab else { return false }
+            return pane.savedConnectionID == connection && tab.name == view.name && tab.schema == view.schema
+                && tab.database == database
+        }
+        return found.map { reveal($0.key) } ?? false
+    }
+
+    private func open(_ tab: ViewTab, text: String?, on connection: String) {
+        var settings = ["connection": connection, "text": text ?? ""]
+        settings["database"] = tab.database
+        settings["schema"] = tab.schema
+        openQueryTab(settings.merging(tab.settings(unedited: text)) { $1 })
+    }
+
     // MARK: Designing tables
 
     /// Opens a table in a designer tab, or brings forward the one it is in,
@@ -665,6 +719,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func create(_ connection: String, database: String?, schema: String?, kind: CatalogObject.Kind) {
         let store = app?.connections
         let driver = store?.saved.connection(connection).flatMap { store?.driver(of: $0) }
+        if kind == .view || kind == .materializedView, driver != nil {
+            return newView(connection, database: database, schema: schema, isMaterialized: kind == .materializedView)
+        }
         guard kind == .table, driver?.capabilities.canDesignTables == true else {
             return openTemplate(connection, database: database, schema: schema, creating: kind)
         }
@@ -1950,7 +2007,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if panes[tab.activePane] is TableDesignPane { return .design }
         if panes[tab.activePane] is DDLPane { return .ddl }
         if panes[tab.activePane] is SubagentPane { return .subagent }
-        return panes[tab.activePane] is QueryPane ? .query : .terminal
+        guard let query = panes[tab.activePane] as? QueryPane else { return .terminal }
+        return query.viewTab == nil ? .query : .view
     }
 
     private func updateStatusBar() {

@@ -4,16 +4,36 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
-/// What the Connections panel can do to a whole table that cannot be undone.
+/// What the Connections panel can do to a whole table or view once asked.
 enum TableChange: String, CaseIterable {
     case truncate = "Truncate"
     case drop = "Drop"
+    /// Runs a materialized view's query again.
+    case refresh = "Refresh Data"
+
+    static func choices(for kind: CatalogObject.Kind) -> [TableChange] {
+        switch kind {
+        case .table, .foreignTable: [.truncate, .drop]
+        case .view: [.drop]
+        case .materializedView: [.refresh, .drop]
+        case .function, .procedure: []
+        }
+    }
+
+    /// Whether something is lost by it, so that the name must be typed.
+    var isDestructive: Bool { self != .refresh }
+
+    /// Its item in the context menu.
+    func title(for kind: CatalogObject.Kind) -> String {
+        self == .refresh ? "\(rawValue)…" : "\(rawValue) \(kind.isView ? "View" : "Table")…"
+    }
 
     /// The words its statement may end with, in the order it takes them.
     func options(of driver: any DatabaseDriver) -> [DriverCapabilities.Option] {
         switch self {
         case .truncate: driver.capabilities.truncateOptions
         case .drop: driver.capabilities.dropOptions
+        case .refresh: driver.capabilities.refreshOptions
         }
     }
 
@@ -27,29 +47,42 @@ enum TableChange: String, CaseIterable {
             switch self {
             case .truncate: "TRUNCATE TABLE"
             case .drop: "DROP \(table.kind.rawValue.uppercased())"
+            case .refresh: "REFRESH \(table.kind.rawValue.uppercased())"
             }
-        return ([verb, name] + options(of: driver).filter(chosen.contains).map(\.rawValue)).joined(separator: " ")
+        let words = options(of: driver).filter(chosen.contains).map(\.rawValue)
+        return ([verb] + (self == .refresh ? words + [name] : [name] + words)).joined(separator: " ")
     }
 
     /// What an option does here, for its checkbox.
-    func label(_ option: DriverCapabilities.Option) -> String {
+    func label(_ option: DriverCapabilities.Option, for kind: CatalogObject.Kind) -> String {
         switch (option, self) {
         case (.restartIdentity, _): "Restart the counters of its identity columns"
         case (.cascade, .truncate): "Truncate the tables whose foreign keys point to it too"
-        case (.cascade, .drop): "Drop what depends on it too, such as views and foreign keys"
+        case (.cascade, _):
+            kind.isView ? "Drop what depends on it too, such as other views" : "Drop what depends on it too, such as views and foreign keys"
+        case (.concurrently, _): "Let it be read meanwhile; needs a unique index"
         }
     }
 
-    var warning: String {
+    func warning(for kind: CatalogObject.Kind) -> String {
         switch self {
         case .truncate: "Every row in it is deleted. This cannot be undone."
+        case .drop where kind == .view: "The view is deleted. The tables it reads stay as they are. This cannot be undone."
+        case .drop where kind == .materializedView:
+            "The view, the rows it holds and its indexes are deleted. The tables it reads stay as they are. This cannot be undone."
+        case .refresh: "Its query runs again, and what it finds takes the place of the rows it holds. That can take a while."
         case .drop: "The table and every row in it are deleted. This cannot be undone."
         }
     }
 }
 
-/// The question asked before a table is truncated or dropped. Nothing runs
-/// until the table's name is typed.
+extension CatalogObject.Kind {
+    var isView: Bool { self == .view || self == .materializedView }
+}
+
+/// The question asked before a table is truncated, or a table or view
+/// dropped or refreshed. Nothing that loses something runs until the name is
+/// typed.
 @MainActor
 @Observable
 final class TableChangeModel {
@@ -86,7 +119,10 @@ final class TableChangeModel {
 
     var options: [DriverCapabilities.Option] { change.options(of: driver) }
     var sql: String { change.sql(table, options: chosen, driver: driver) }
-    var canRun: Bool { phase == .asking && typedName == table.name }
+    var canRun: Bool { phase == .asking && (!change.isDestructive || typedName == table.name) }
+    var question: String {
+        change == .refresh ? "Refresh the data of “\(table.name)”?" : "\(change.rawValue) “\(table.name)”?"
+    }
 
     func binding(_ option: DriverCapabilities.Option) -> Binding<Bool> {
         Binding(
@@ -140,31 +176,35 @@ struct TableChangeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(model.change.rawValue) “\(model.table.name)”?")
+                Text(model.question)
                     .font(.headline)
                 Text(model.place)
                     .foregroundStyle(.secondary)
             }
-            Text(model.change.warning)
+            Text(model.change.warning(for: model.table.kind))
+                .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 14) {
                 if !model.options.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(model.options, id: \.self) { option in
                             Toggle(isOn: model.binding(option)) {
-                                Text("\(model.change.label(option)) (\(option.rawValue))")
+                                Text("\(model.change.label(option, for: model.table.kind)) (\(option.rawValue))")
                             }
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Type the table's name to confirm:")
-                    TextField("", text: $model.typedName, prompt: Text(verbatim: model.table.name))
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .focused($nameHasFocus)
-                        .accessibilityLabel("Table name")
+                if model.change.isDestructive {
+                    let what = model.table.kind.isView ? "view" : "table"
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Type the \(what)'s name to confirm:")
+                        TextField("", text: $model.typedName, prompt: Text(verbatim: model.table.name))
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .focused($nameHasFocus)
+                            .accessibilityLabel("\(what.capitalized) name")
+                    }
                 }
             }
             .disabled(model.phase != .asking)
@@ -190,7 +230,7 @@ struct TableChangeSheet: View {
                 Button("Cancel") { model.cancel() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.phase == .stopping)
-                Button(model.change.rawValue, role: .destructive) { model.run() }
+                Button(model.change.rawValue, role: model.change.isDestructive ? .destructive : nil) { model.run() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canRun)
             }

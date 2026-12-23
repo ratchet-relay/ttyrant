@@ -58,6 +58,11 @@ struct Disconnecting {
                     "“\(query.title)” is exporting its results.", "Finish or close the export, then try again.")
                 return true
             }
+            if let query = pane as? QueryPane, query.isSavingView {
+                window.show(id)
+                window.queryPrompts.failed("“\(query.title)” is being saved.", "Save or cancel it, then try again.")
+                return true
+            }
             if let design = pane as? TableDesignPane, window.reviewedDesign == id {
                 window.show(id)
                 window.queryPrompts.failed(

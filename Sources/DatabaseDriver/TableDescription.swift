@@ -284,15 +284,22 @@ public struct TableDescription: Equatable, Sendable {
 /// What a kind of database can do that another cannot, as data, so the app
 /// offers only what will work.
 public struct DriverCapabilities: Equatable, Sendable {
-    /// A word a `TRUNCATE` or `DROP` may end with.
+    /// A word a `TRUNCATE` or `DROP` may end with, or a `REFRESH` may have
+    /// before the name.
     public enum Option: String, Equatable, Sendable {
         case restartIdentity = "RESTART IDENTITY"
         case cascade = "CASCADE"
+        case concurrently = "CONCURRENTLY"
     }
 
     /// In the order the statement takes them.
     public var truncateOptions: [Option]
     public var dropOptions: [Option]
+    /// Those of `REFRESH MATERIALIZED VIEW`.
+    public var refreshOptions: [Option]
+    /// What a changed query can be put in place of, by what
+    /// `DatabaseConnection.viewDefinition(of:)` gives.
+    public var replaceableKinds: Set<CatalogObject.Kind>
     /// Whether a transaction can take back a `CREATE`, `ALTER` or `DROP`.
     public var hasTransactionalDDL: Bool
     /// Whether `DatabaseDriver.script(for:)` can write its tables.
@@ -340,7 +347,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var duplicateParts: [TableDuplicate.Part]?
 
     public init(
-        truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
+        truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
+        replaceableKinds: Set<CatalogObject.Kind> = [], hasTransactionalDDL: Bool = false,
         canDesignTables: Bool = false, identityTypes: Set<String> = [], autoIncrementTypes: Set<String> = [],
         onUpdateTypes: Set<String> = [], collatedTypes: Set<String> = [], columnTypes: [String] = [],
         otherColumnTypes: [String] = [], neededLengths: [String: Int] = [:], typesNeedingLength: Set<String> = [],
@@ -351,6 +359,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
+        self.refreshOptions = refreshOptions
+        self.replaceableKinds = replaceableKinds
         self.hasTransactionalDDL = hasTransactionalDDL
         self.canDesignTables = canDesignTables
         self.identityTypes = identityTypes
@@ -371,6 +381,28 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasTriggerComments = hasTriggerComments
         self.triggersRunFunctions = triggersRunFunctions
         self.duplicateParts = duplicateParts
+    }
+}
+
+/// A view as the statement that puts it in its own place, in parts: the user
+/// edits the query, and the rest stays as it is.
+public struct ViewDefinition: Codable, Equatable, Sendable {
+    /// Up to and with the `AS`: the name, and settings such as its security.
+    public var head: String
+    public var query: String
+    /// What comes after the query, such as MySQL's `WITH CHECK OPTION`.
+    public var tail: String
+
+    public init(head: String, query: String, tail: String = "") {
+        self.head = head
+        self.query = query
+        self.tail = tail
+    }
+
+    /// The statement with another query in it. The query may end in a line
+    /// comment, so what follows is on a line of its own.
+    public func statement(with query: String) -> String {
+        [head, query, tail].filter { !$0.isEmpty }.joined(separator: "\n") + "\n;\n"
     }
 }
 

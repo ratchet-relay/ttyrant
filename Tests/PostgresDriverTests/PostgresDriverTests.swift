@@ -1101,6 +1101,123 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// What Edit View runs: its options come along, and what is not in it stays.
+    @Test func aViewIsReplacedInPlace() async throws {
+        let connection = try await freshDatabase("replaced")
+        _ = try await connection.run(
+            """
+            create schema "My Shop"; set search_path = "My Shop";
+            create table orders (id int, note text);
+            create view "Late" with (security_barrier = true) as select id, note as "The Note" from orders where id > 5;
+            comment on view "Late" is 'kept';
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create trigger t instead of insert on "Late" for each row execute function f();
+            create materialized view sums as select count(*) from orders;
+            """, rowLimit: 1)
+        let view = CatalogObject(kind: .view, schema: "My Shop", name: "Late")
+        let before = try await connection.ddl(for: view)
+        let definition = try await connection.viewDefinition(of: view)
+        #expect(definition.query.hasPrefix("SELECT id") && definition.query.contains("> 5") && definition.tail.isEmpty)
+        #expect(try QueryText.viewQuery(definition.query, dialect: driver.dialect) == definition.query)
+        let sql = definition.statement(with: definition.query)
+        _ = try await connection.run(sql, rowLimit: 1)
+        #expect(try await connection.ddl(for: view) == before)
+        let changed = definition.query.replacingOccurrences(of: "> 5", with: "> 6") + " -- why"
+        _ = try await connection.run(definition.statement(with: changed), rowLimit: 1)
+        let after = try await connection.ddl(for: view)
+        #expect(after == before.replacingOccurrences(of: "> 5", with: "> 6"))
+        #expect(after.contains("kept") && after.contains("CREATE TRIGGER") && after.contains("security_barrier"))
+        for (kind, name) in [(CatalogObject.Kind.materializedView, "sums"), (.table, "orders")] {
+            await #expect(throws: DatabaseError.self) {
+                try await connection.viewDefinition(of: CatalogObject(kind: kind, schema: "My Shop", name: name))
+            }
+        }
+        await connection.close()
+    }
+
+    /// What saving a new view runs, its query ending in a comment.
+    @Test func aNewViewIsMadeOfItsQuery() async throws {
+        let connection = try await freshDatabase("new_views")
+        for (kind, name) in [(CatalogObject.Kind.view, "One View"), (.materializedView, "kept")] {
+            let view = CatalogObject(kind: kind, schema: "public", name: name)
+            let query = try QueryText.viewQuery("-- first\nselect ';' as a; -- done", dialect: driver.dialect)
+            _ = try await connection.run(QueryText.createView(view, as: query + " -- end", dialect: driver.dialect), rowLimit: 1)
+            #expect(try await connection.describe(view).columns.map(\.name) == ["a"])
+        }
+        await connection.close()
+    }
+
+    /// What the tab shows is still the same view to the server.
+    @Test func aViewLaidOutIsTheSameView() async throws {
+        let connection = try await freshDatabase("laid_out")
+        _ = try await connection.run("create table orders (id int, note text, at timestamptz)", rowLimit: 1)
+        let queries = [
+            "with recent as (select * from orders where at > now() - interval '1 day'), n as (select 1 as one) select r.id, count(*) filter (where r.id > 5) as c, string_agg(r.note, ', ' order by r.id) from recent r join orders o using (id) left join n on n.one = o.id and o.id > 2 group by r.id having count(*) > 1 order by r.id limit 5",
+            "select id, case when id between 1 and 5 then 'low' when id is distinct from 7 then left(note, 2) else 'x' end as size, row_number() over (partition by note order by id rows between 1 preceding and current row) from orders where (id = 1 or id = 2) and extract(year from at) = 2026 and id in (select id from orders where id > 5)",
+            "select id from orders union all (select 5 order by 1 limit 1) except select 6",
+            "select distinct on (o.note) o.note, l.n from orders o cross join lateral (select count(*) as n from orders i where i.id = o.id) l order by o.note, o.id desc",
+        ]
+        for (index, query) in queries.enumerated() {
+            let view = CatalogObject(kind: .view, schema: "public", name: "v\(index)")
+            _ = try await connection.run("create view v\(index) as \(query)", rowLimit: 1)
+            let before = try await connection.ddl(for: view)
+            let definition = try await connection.viewDefinition(of: view)
+            let shown = SQLFormatter.format(definition.query, dialect: driver.dialect)
+            #expect(SQLFormatter.format(shown, dialect: driver.dialect) == shown)
+            #expect(shown.filter { !$0.isWhitespace } == definition.query.filter { !$0.isWhitespace })
+            _ = try await connection.run(definition.statement(with: shown), rowLimit: 1)
+            #expect(try await connection.ddl(for: view) == before)
+        }
+        await connection.close()
+    }
+
+    @Test func aMaterializedViewIsRefreshed() async throws {
+        let connection = try await freshDatabase("refreshed")
+        _ = try await connection.run(
+            "create table orders (id int); create materialized view sums as select count(*)::int as n from orders; insert into orders values (1)",
+            rowLimit: 1)
+        let view = CatalogObject(kind: .materializedView, schema: "public", name: "sums")
+        func refresh(_ options: Set<DriverCapabilities.Option> = []) async throws {
+            _ = try await connection.run(TableChange.refresh.sql(view, options: options, driver: driver), rowLimit: 1)
+        }
+        func count() async throws -> String? { try await connection.run("select n from sums", rowLimit: 1).first?.rows.first?[0] }
+        #expect(try await count() == "0")
+        try await refresh()
+        #expect(try await count() == "1")
+        // The server says what CONCURRENTLY needs.
+        let error = await #expect(throws: DatabaseError.self) { try await refresh([.concurrently]) }
+        #expect(error?.hint?.contains("unique index") == true)
+        _ = try await connection.run("create unique index on sums (n); insert into orders values (2)", rowLimit: 1)
+        try await refresh([.concurrently])
+        #expect(try await count() == "2")
+        _ = try await connection.run(TableChange.drop.sql(view, options: [], driver: driver), rowLimit: 1)
+        await connection.close()
+    }
+
+    /// Canceled, it keeps the rows it had.
+    @Test func aRefreshCanBeCanceled() async throws {
+        let connection = try await freshDatabase("refresh_canceled")
+        _ = try await connection.run(
+            "create table waits (s int); create materialized view slow as select pg_sleep(s)::text, s from waits; insert into waits values (30)",
+            rowLimit: 1)
+        let view = CatalogObject(kind: .materializedView, schema: "public", name: "slow")
+        let sql = TableChange.refresh.sql(view, options: [], driver: driver)
+        let refreshing = Task { try await connection.run(sql, rowLimit: 1) }
+        // A cancel before the statement starts is lost, so it is sent until it takes.
+        let canceling = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                connection.cancel()
+            }
+        }
+        let error = await #expect(throws: DatabaseError.self) { try await refreshing.value }
+        canceling.cancel()
+        await canceling.value
+        #expect(error?.kind == .canceled)
+        #expect(try await connection.run("select count(*) from slow", rowLimit: 1).first?.rows == [["0"]])
+        await connection.close()
+    }
+
     @Test func aTemplateRunsAsItIs() async throws {
         let connection = try await freshDatabase("templates")
         _ = try await connection.run(#"create schema "My Shop""#, rowLimit: 1)

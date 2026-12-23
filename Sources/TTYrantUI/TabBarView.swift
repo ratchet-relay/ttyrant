@@ -9,6 +9,7 @@ struct TabBarItem: Equatable {
         case query
         case review
         case design
+        case view
         case ddl
         case subagent
     }
@@ -34,6 +35,7 @@ extension TabBarItem.Kind {
         case .agent: "Agent"
         case .review: "Review"
         case .design: "Table"
+        case .view: "View"
         case .ddl: "DDL"
         case .subagent: "Subagent"
         }
@@ -46,6 +48,7 @@ extension TabBarItem.Kind {
         case .agent: .sparkle
         case .review: .taskList
         case .design: .table
+        case .view: .pictureInPicture
         case .ddl: .document
         case .subagent: .stack
         }

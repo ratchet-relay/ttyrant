@@ -1014,6 +1014,50 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// What Edit View shows and runs, of views whose text could be misread.
+    @Test func viewsAreReplacedInPlace() async throws {
+        let connection = try await freshDatabase("replaced")
+        _ = try await connection.run("create table orders (id int, `a, from b` int, note text)", rowLimit: 1)
+        let views: [(name: String, sql: String, lines: Int, tail: String)] = [
+            ("The Late", "create sql security invoker view `The Late` as select id, note from orders where id > 5 with local check option",
+             4, "WITH LOCAL CHECK OPTION"),
+            ("as view", "create view `as view` as select `a, from b`, ' as x, from y where \\' `' as `from` from orders order by id limit 5",
+             5, ""),
+            ("listed", "create view listed (`x as y`, z) as select id, count(*) from orders where id in (select 5 from dual) group by id having count(*) > 5",
+             8, ""),
+            ("joined", "create view joined as select o.id, case when o.id > 1 and o.id < 9 then 'a' else 'b' end as size from orders o join orders p on p.id = o.id left join orders q on q.id = o.id where (o.id > 5 or o.id < 2) and o.note is not null and exists (select 1 from orders r where r.id between 1 and 5)",
+             15, ""),
+            ("both_of", "create view both_of as with c as (select id, 5 as n from orders) select id, n from c union all select 5, 6", 11, ""),
+        ]
+        for view in views {
+            _ = try await connection.run(view.sql, rowLimit: 1)
+            let object = CatalogObject(kind: .view, name: view.name)
+            let before = try await connection.ddl(for: object)
+            let definition = try await connection.viewDefinition(of: object)
+            let query = SQLFormatter.format(definition.query, dialect: driver.dialect)
+            #expect(query.split(separator: "\n").count == view.lines, "\(query)")
+            #expect(SQLFormatter.format(query, dialect: driver.dialect) == query)
+            #expect(definition.tail == view.tail && definition.head.hasSuffix(" AS"), "\(definition)")
+            #expect(try QueryText.viewQuery(definition.query, dialect: driver.dialect) == definition.query)
+            _ = try await connection.run(definition.statement(with: query + " -- why"), rowLimit: 1)
+            #expect(try await connection.ddl(for: object) == before, "\(definition)")
+            // The same each time, or it would seem changed by somebody else.
+            #expect(try await connection.viewDefinition(of: object) == definition)
+        }
+        let late = CatalogObject(kind: .view, name: "The Late")
+        let definition = try await connection.viewDefinition(of: late)
+        let changed = definition.query.replacingOccurrences(of: "> 5", with: "> 6")
+        _ = try await connection.run(definition.statement(with: changed), rowLimit: 1)
+        #expect(try await connection.ddl(for: late).contains("> 6"))
+        #expect(definition.head.contains("SQL SECURITY INVOKER"))
+        await #expect(throws: DatabaseError.self) {
+            try await connection.viewDefinition(of: CatalogObject(kind: .table, name: "orders"))
+        }
+        _ = try await connection.run(TableChange.drop.sql(late, options: [], driver: driver), rowLimit: 1)
+        #expect(try await !connection.catalog().map(\.name).contains("The Late"))
+        await connection.close()
+    }
+
     @Test func aTemplateRunsAsItIs() async throws {
         let connection = try await freshDatabase("templates")
         let kinds: [CatalogObject.Kind] = [.view, .function, .procedure]

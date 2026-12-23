@@ -39,6 +39,23 @@ import Testing
         #expect(GitDiff(Data()).lines.isEmpty)
     }
 
+    @Test func comparesTwoTexts() {
+        func shown(_ old: String, _ new: String) -> [String] {
+            GitDiff(from: old, to: new, contextLines: 1).lines.map { line in
+                let sign = switch line.kind { case .hunk: "@"; case .added: "+"; case .deleted: "-"; default: " " }
+                return "\(sign)\(line.old.map(String.init) ?? "")/\(line.new.map(String.init) ?? "") \(line.text)"
+            }
+        }
+        #expect(shown("a\nb\n", "a\nb") == [])
+        #expect(shown("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nf\ng\nh\n") == [
+            "@/ Line 1", " 1/1 a", "-2/ b", "+/2 B", " 3/3 c", "@/ Line 7", " 7/7 g", "+/8 h",
+        ])
+        #expect(shown("a", "") == ["@/ Line 1", "-1/ a"])
+        #expect(shown("", "a") == ["@/ Line 1", "+/1 a"])
+        let diff = GitDiff(from: "a\nb", to: "a\nc\nd")
+        #expect(diff.added == 2 && diff.deleted == 1 && diff.lines.map(\.id) == Array(diff.lines.indices))
+    }
+
     @Test func cutsADiffThatIsTooLong() {
         let body = (0..<(GitDiff.limit + 50)).map { "+line \($0)" }.joined(separator: "\n")
         let diff = GitDiff(Data("@@ -0,0 +1,\(GitDiff.limit + 50) @@\n\(body)\n".utf8))

@@ -154,18 +154,21 @@ extension ConnectionsPanelModel {
         if canDesign(object, database: database, on: id) {
             first.append(.init("Design Table…", .edit) { self.onDesignTable(id, database, object) })
         }
+        if canEdit(object, database: database, on: id) {
+            first.append(.init("Edit \(object.kind.rawValue.capitalized)…", .edit) { self.onEditView(id, database, object) })
+        }
         let creatable = CatalogFolder.allCases.flatMap {
             self.creatable(in: $0, database: database, schema: row.schema, on: id)
         }
         if creatable.contains(kind) { first.append(new(kind, row)) }
         first.append(newQuery(row))
 
-        let canChange = isTable && canChangeTables(database: database, schema: row.schema, on: id)
-        let changes = canChange ? TableChange.allCases : []
+        let canChange = canChangeTables(database: database, schema: row.schema, on: id)
+        let changes = canChange ? TableChange.choices(for: object.kind) : []
         return [
             first,
-            canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
-            changes.map { change in .init("\(change.rawValue) Table…") { self.onChangeTable(id, database, object, change) } },
+            isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
+            changes.map { change in .init(change.title(for: object.kind)) { self.onChangeTable(id, database, object, change) } },
             duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)]),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],
             [refresh(row)],

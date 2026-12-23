@@ -76,6 +76,56 @@ public struct GitDiff: Equatable, Sendable {
         }
     }
 
+    /// What changed between two texts, line by line, as git would show it. A
+    /// hunk's line says where it starts in the new text, in plain words.
+    public init(from old: String, to new: String, contextLines: Int = 3) {
+        func split(_ text: String) -> [String] {
+            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if lines.last == "" { lines.removeLast() }
+            return lines
+        }
+        let (old, new) = (split(old), split(new))
+        var isRemoved = Array(repeating: false, count: old.count)
+        var isInserted = Array(repeating: false, count: new.count)
+        for change in new.difference(from: old) {
+            switch change {
+            case .remove(let offset, _, _): isRemoved[offset] = true
+            case .insert(let offset, _, _): isInserted[offset] = true
+            }
+        }
+        var all: [Line] = []
+        var (a, b) = (0, 0)
+        while a < old.count || b < new.count {
+            if a < old.count, isRemoved[a] {
+                all.append(Line(id: 0, kind: .deleted, text: old[a], old: a + 1, new: nil))
+                a += 1
+            } else if b < new.count, isInserted[b] {
+                all.append(Line(id: 0, kind: .added, text: new[b], old: nil, new: b + 1))
+                b += 1
+            } else {
+                all.append(Line(id: 0, kind: .context, text: new[b], old: a + 1, new: b + 1))
+                a += 1
+                b += 1
+            }
+        }
+        var isShown = Array(repeating: false, count: all.count)
+        for (place, line) in all.enumerated() where line.kind != .context {
+            for near in max(0, place - contextLines)...min(all.count - 1, place + contextLines) { isShown[near] = true }
+        }
+        func append(_ line: Line) {
+            lines.append(Line(id: lines.count, kind: line.kind, text: line.text, old: line.old, new: line.new))
+        }
+        for (place, line) in all.enumerated() where isShown[place] {
+            if place == 0 || !isShown[place - 1] {
+                let start = all[place...].lazy.compactMap(\.new).first ?? max(new.count, 1)
+                append(Line(id: 0, kind: .hunk, text: "Line \(start)", old: nil, new: nil))
+            }
+            append(line)
+            if line.kind == .added { added += 1 }
+            if line.kind == .deleted { deleted += 1 }
+        }
+    }
+
     /// Where a hunk starts in the old file and the new: `@@ -12,7 +14,9 @@`.
     static func starts(ofHunk line: Substring) -> (old: Int, new: Int) {
         var old = 0
