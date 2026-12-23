@@ -1,7 +1,7 @@
 import Foundation
 
 /// The tokens of one reply, or of several added up.
-public struct TokenUsage: Equatable, Sendable {
+public struct TokenUsage: Codable, Equatable, Sendable {
     /// Read as new: neither from the cache nor written to it.
     public var input: Int
     public var output: Int
@@ -22,6 +22,12 @@ public struct TokenUsage: Equatable, Sendable {
         TokenUsage(
             input: a.input + b.input, output: a.output + b.output,
             cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite)
+    }
+
+    public static func - (a: TokenUsage, b: TokenUsage) -> TokenUsage {
+        TokenUsage(
+            input: a.input - b.input, output: a.output - b.output,
+            cacheRead: a.cacheRead - b.cacheRead, cacheWrite: a.cacheWrite - b.cacheWrite)
     }
 
     /// The usage in a transcript's record, or nil when it is not all there.
@@ -78,6 +84,38 @@ public struct TranscriptTokens: Equatable, Sendable {
     public var largestContext: Int { replies.map(\.usage.context).max() ?? 0 }
 }
 
+/// One of a transcript's records of a reply. A reply has one for each of its
+/// blocks.
+struct ReplyRecord {
+    /// Whether a subagent wrote it.
+    var isSidechain: Bool
+    /// When it was written, as the transcript has it: ISO 8601, in UTC.
+    var timestamp: String?
+    /// Nil when the record does not say all of it, or the reply used nothing.
+    var reply: TranscriptTokens.Reply?
+
+    private static let mark = Data("\"assistant\"".utf8)
+
+    /// Nil when the line is not a record of a reply.
+    init?(line: Data) {
+        // Most lines are not replies; skip them without parsing.
+        guard line.range(of: Self.mark) != nil,
+            let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+            record["type"] as? String == "assistant"
+        else { return nil }
+        isSidechain = record["isSidechain"] as? Bool == true
+        timestamp = record["timestamp"] as? String
+        // Without an id there is no telling whether it was counted already.
+        guard let message = record["message"] as? [String: Any],
+            let id = message["id"] as? String,
+            let usage = (message["usage"] as? [String: Any]).flatMap(TokenUsage.init(record:)),
+            // Claude Code's own messages, such as an API error's, use nothing.
+            usage != TokenUsage()
+        else { return }
+        reply = .init(id: id, model: message["model"] as? String, usage: usage)
+    }
+}
+
 /// Reads a transcript as it grows, a little more each time, into
 /// `TranscriptTokens`. A session's transcript and a subagent's are read alike.
 public struct TokenReader: Sendable {
@@ -88,8 +126,6 @@ public struct TokenReader: Sendable {
     private var places: [String: Int] = [:]
     /// Whether the transcript is a subagent's, as its first reply says.
     private var isSubagent: Bool?
-
-    private static let mark = Data("\"assistant\"".utf8)
 
     public init(path: String) {
         self.path = path
@@ -115,31 +151,19 @@ public struct TokenReader: Sendable {
 
     /// Takes in one line of a transcript.
     mutating func note(_ line: Data) {
-        // Most lines are not replies; skip them without parsing.
-        guard line.range(of: Self.mark) != nil,
-            let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-            record["type"] as? String == "assistant"
-        else { return }
+        guard let record = ReplyRecord(line: line) else { return }
         // Should a session's transcript hold a subagent's replies, they are
         // the subagent's use and not the session's.
-        let isSidechain = record["isSidechain"] as? Bool == true
-        if isSubagent == nil { isSubagent = isSidechain }
-        // Without an id there is no telling whether it was counted already.
-        guard isSidechain == isSubagent,
-            let message = record["message"] as? [String: Any],
-            let id = message["id"] as? String,
-            let usage = (message["usage"] as? [String: Any]).flatMap(TokenUsage.init(record:)),
-            // Claude Code's own messages, such as an API error's, use nothing.
-            usage != TokenUsage()
-        else { return }
+        if isSubagent == nil { isSubagent = record.isSidechain }
+        guard record.isSidechain == isSubagent, let reply = record.reply else { return }
         // A reply comes as a record for each block, each with the reply's
         // usage. When they differ the larger counts are the reply's: one cut
         // off can end in a record of zeros.
-        if let place = places[id] {
-            replies[place].usage = replies[place].usage.largest(usage)
+        if let place = places[reply.id] {
+            replies[place].usage = replies[place].usage.largest(reply.usage)
         } else {
-            places[id] = replies.count
-            replies.append(.init(id: id, model: message["model"] as? String, usage: usage))
+            places[reply.id] = replies.count
+            replies.append(reply)
         }
     }
 }

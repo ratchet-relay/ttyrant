@@ -767,4 +767,24 @@ import TTYrantKit
         #expect(store.roster["p"]?.contextPercent == 25)
         #expect(changes >= 2)
     }
+
+    /// What only the hooks say goes into the usage by day, saved at quit.
+    @Test func turnsAndTimeGoIntoTheUsageByDay() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let usage = { UsageRecorder(file: folder.appendingPathComponent("usage.json"), transcripts: folder) }
+        let store = AgentStore(usage: usage())
+        for (name, tool) in [("UserPromptSubmit", nil), ("PermissionRequest", "Bash"), ("Stop", nil)] {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.toolName = tool
+            store.apply(event)
+        }
+        store.saveNow(synchronously: true)
+        let time = try #require(usage().current().days.values.first?["s1"]?.time)
+        #expect(time.turns == 1)
+        #expect(time.approvals == 1)
+        #expect(time.working > 0)
+        #expect(time.blocked > 0)
+    }
 }
