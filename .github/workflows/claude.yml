@@ -1,0 +1,67 @@
+name: Claude Code
+
+# Checks every day that TTYrant still works with Claude Code, which changes several times a
+# week without us: LiveClaudeTests starts a real one behind our `claude` stand-in and expects
+# each hook the app relies on to report. It fails when Claude opens a dialog about our
+# settings, or when a hook stops coming or changes shape.
+#
+# It runs the newest version and the oldest one we support. The oldest is pinned in OLDEST:
+# raise it when we stop supporting it, and say so in the README.
+#
+# Claude gets a made-up key and a server in the test in place of the API, so this needs no
+# account and no secret. It is not a required check: a new Claude must not block a pull request.
+# GitHub mails a failed scheduled run to whoever last changed the schedule.
+on:
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A Claude Code version to check as well, such as 2.1.340
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  OLDEST: 2.1.334
+
+jobs:
+  hooks:
+    name: hooks
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the package and its tests
+        run: swift build --build-tests
+
+      # One version's failure does not keep the others from being checked.
+      - name: Check each Claude Code version
+        env:
+          ASKED: ${{ inputs.version }}
+        run: |
+          newest=$(npm view @anthropic-ai/claude-code version)
+          failed=
+          for version in $(printf '%s\n' "$newest" "$OLDEST" "$ASKED" | awk 'NF && !seen[$0]++'); do
+            echo "::group::Claude Code $version"
+            if Tools/check-claude.sh "$version"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            echo "::endgroup::"
+            echo "- Claude Code $version: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$result" = passed ] || echo "::error::TTYrant's hooks do not work with Claude Code $version"
+          done
+          [ -z "$failed" ]
