@@ -1663,3 +1663,29 @@ private struct Shape: Equatable {
                 triggers: draft.triggers.map(\.value), comment: draft.comment, options: draft.options))
     }
 }
+
+/// Renaming a table on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct MySQLRenameTests {
+    @Test func aTableIsRenamedWhereItIsOrKeepsItsName() async throws {
+        let driver = MySQLDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        let schema: String? = nil
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        for sql in [
+            "drop table if exists `Old Name`, `New ``Name`, taken", "create table `Old Name` (a int)", "create table taken (a int)",
+        ] { try await run(sql) }
+        func isThere(_ name: String) async throws -> Bool {
+            try await !connection.describe(CatalogObject(kind: .table, schema: schema, name: name)).columns.isEmpty
+        }
+        let old = CatalogObject(kind: .table, schema: schema, name: "Old Name")
+        try await run(try driver.statement(renaming: old, to: "New `Name"))
+        #expect(try await isThere("New `Name"))
+        let renamed = CatalogObject(kind: .table, schema: schema, name: "New `Name")
+        let taken = try driver.statement(renaming: renamed, to: "taken")
+        await #expect(throws: DatabaseError.self) { try await run(taken) }
+        #expect(try await isThere("New `Name"))
+        for sql in ["drop table `New ``Name`, taken"] { try await run(sql) }
+        await connection.close()
+    }
+}

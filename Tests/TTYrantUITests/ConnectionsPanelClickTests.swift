@@ -223,6 +223,23 @@ private struct OneTableDriver: DatabaseDriver {
         #expect(renamed == ["late taken", "late gone"])
     }
 
+    /// A table's row has the same field.
+    @Test func aTableIsRenamedInItsRow() async throws {
+        var renamed: [String] = []
+        model.onRenameTable = { renamed.append("\($0) \($1 ?? "") \($2.schema ?? "").\($2.name) \($3)"); return true }
+        let row = try #require(model.rows.first { $0.id == "s/app/shop/Tables/orders" })
+        model.beginRenaming(row, CatalogObject(kind: .table, schema: "shop", name: "orders"))
+        func editor() -> NSTextView? { window.firstResponder as? NSTextView }
+        await wait { editor()?.string == "orders" && editor()?.selectedRange().length == 6 }
+        editor()?.insertText("sales", replacementRange: NSRange(location: 0, length: 6))
+        await wait { model.renaming?.name == "sales" }
+        window.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+        await wait { renamed == ["s app shop.orders sales"] && window.firstResponder === window.contentView }
+        #expect(model.renaming == nil && model.selected == "s/app/shop/Tables/sales")
+    }
+
     /// Two quick clicks on an arrow fold and unfold; they open nothing.
     @Test func aDoubleClickOnAnArrowOpensNothing() async {
         var opened = 0

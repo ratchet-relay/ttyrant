@@ -5,6 +5,14 @@ extension PostgresDriver {
     public func script(for draft: TableDraft) throws -> TableScript {
         TableScript(statements: try PostgresTableWriter(draft).statements(), isAtomic: true)
     }
+
+    /// The server cuts a longer name short, and only gives a notice of it.
+    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+        guard name.utf8.count <= 63 else {
+            throw DatabaseError(kind: .query, message: "A PostgreSQL name can be at most 63 bytes long.")
+        }
+        return dialect.statement(renaming: table, to: name)
+    }
 }
 
 /// Writes what a draft changes as PostgreSQL's statements. What a constraint

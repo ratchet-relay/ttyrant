@@ -79,6 +79,8 @@ final class TableDesignModel {
     /// Statements failed after others were done: what the tab started from
     /// is not what the database has.
     private(set) var isHalfApplied = false
+    /// As when half applied, but it was renamed while it was being edited.
+    private(set) var wasRenamedInEdit = false
     /// How much of the height the grid has; the SQL under it has the rest.
     @ObservationIgnored var gridShare: CGFloat = 0.5
     /// What the server has for columns; until it is read, nothing is ruled out.
@@ -163,15 +165,32 @@ final class TableDesignModel {
             do {
                 guard let store else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
                 let read = try await store.readForDesign(place.connection, database: place.database, table: place.object)
-                guard let self, let description = read.description else { return }
+                guard let self, self.place == place, let description = read.description else { return }
                 choices = read.choices ?? choices
                 show(description, keepingPicks: applied != nil)
                 self.applied = applied
             } catch {
-                self?.phase = .failed(ConnectionStore.describe(error))
-                self?.onChange()
+                guard let self, self.place == place else { return }
+                phase = .failed(ConnectionStore.describe(error))
+                onChange()
             }
         }
+    }
+
+    /// The table has another name now. It is read again under that one, by a
+    /// tab not looked at yet once it is. Edits made while the statement ran
+    /// are kept in view, but were made to the table as it was.
+    func tableWasRenamed(to name: String) {
+        let (wasEdited, wasRead) = (isEdited, phase != .waiting)
+        place.table = name
+        if wasEdited {
+            isHalfApplied = true
+            wasRenamedInEdit = true
+        } else if wasRead {
+            phase = .waiting
+            load()
+        }
+        onChange()
     }
 
     /// A trigger that was picked is picked again by its name, so its
@@ -180,6 +199,7 @@ final class TableDesignModel {
         let triggers = keepingPicks ? Set(pickedTriggerRows.map(\.value.name)) : []
         design = TableDesign(editing: place.object, description)
         isHalfApplied = false
+        wasRenamedInEdit = false
         selection = []
         pickedForeignKeys = []
         pickedConstraints = []
