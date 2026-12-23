@@ -30,6 +30,30 @@ import TTYrantKit
         #expect(model.detailed?.paneID == "one")
     }
 
+    @Test func theBarSaysWhatIsLeftBeforeTheClearMark() throws {
+        let model = model(agents: ["p"])
+        var agent = try #require(model.store.roster["p"])
+        func label(_ percent: Double) -> String {
+            agent.contextPercent = percent
+            return model.meterLabel(agent)
+        }
+        model.clearMark = ClearMark(percent: 50)
+        #expect(label(30) == "20% left")
+        // The row says 30% for this one.
+        #expect(label(29.6) == "20% left")
+        #expect(label(49.9) == "1% left")
+        #expect(label(50) == "")
+        #expect(label(80) == "")
+
+        model.clearMark = ClearMark(percent: 50, tokens: 180_000)
+        agent.contextTokens = 12_000
+        #expect(model.meterLabel(agent) == "168k left")
+        agent.contextTokens = 179_600
+        #expect(model.meterLabel(agent) == "400 left")
+        agent.contextTokens = 180_000
+        #expect(model.meterLabel(agent) == "")
+    }
+
     /// Two workspaces in one window and one in another, each tab with an
     /// agent but "quiet"; rows 40 high, one after the other from the top.
     private func listed(grouped: Bool) -> (AgentsPanelModel, [PaneGroup]) {
