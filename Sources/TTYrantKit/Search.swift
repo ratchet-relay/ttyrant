@@ -21,7 +21,20 @@ public struct SearchQuery: Equatable, Sendable {
         words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
+    /// Text to be found as it is typed, spaces and all, as Find does.
+    public init(phrase: String) {
+        text = phrase
+        words = phrase.isEmpty ? [] : [phrase.lowercased()]
+        pullRequestURL = nil
+        pullRequestNumber = nil
+    }
+
     public var isEmpty: Bool { words.isEmpty }
+
+    /// Whether a text holds every word.
+    public func isIn(_ text: String) -> Bool {
+        !isEmpty && words.allSatisfy { range(of: $0, in: text) != nil }
+    }
 
     /// Where a text holds a word, whatever the case. A URL is not found in
     /// the URL of a pull request whose number only begins the same.
@@ -143,7 +156,7 @@ public struct SessionRecord: Equatable, Sendable {
             self.opened = opened
         }
 
-        public var number: Int? { url.split(separator: "/").last.flatMap { Int($0) } }
+        public var number: Int? { PullRequest.number(of: url) }
         /// The repository's name, from the URL's `owner/name/pull/number`.
         var repository: String? {
             let parts = url.split(separator: "/")
@@ -195,6 +208,8 @@ public struct SessionRecord: Equatable, Sendable {
     public var title: String
     /// The turn whose prompt the title is, for a session with no name of its own.
     private var titleTurn: Int?
+    /// The turn each pull request was opened in, by URL, where that is known.
+    private var pullTurns: [String: Int] = [:]
     public var branches: [String]
     /// The folder it works in.
     public var directory: String?
@@ -219,15 +234,17 @@ public struct SessionRecord: Equatable, Sendable {
                 texts.append(.file(file.path))
             }
             textTurns += Array(repeating: turn.id, count: texts.count - textTurns.count)
+            for url in turn.openedPullRequests ?? [] { pullTurns[url] = turn.id }
         }
         self.texts = texts
         self.textTurns = textTurns
     }
 
     /// The names besides the title: what is searched, and what is shown for it.
-    private var otherNames: [(searched: String, shown: String)] {
+    private var otherNames: [(searched: String, shown: String, turn: Int?)] {
         let folder = directory.map { ($0 as NSString).lastPathComponent }
-        return pulls.map { ($0.searched, $0.line) } + (branches + [folder].compactMap { $0 }).map { ($0, $0) }
+        return pulls.map { ($0.searched, $0.line, pullTurns[$0.url]) }
+            + (branches + [folder].compactMap { $0 }).map { ($0, $0, nil) }
     }
 
     /// Looks at its pull requests and names only, which is quick.
@@ -238,15 +255,16 @@ public struct SessionRecord: Equatable, Sendable {
         }
         // The same number in two repositories: the one it opened, else the latest.
         if let pull = asked.reversed().max(by: { $0.closeness < $1.closeness }) {
-            return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line)
+            return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line, turn: pullTurns[pull.url])
         }
         guard let score = query.score(names: [title] + otherNames.map(\.searched)) else { return nil }
         // What is not in the title is in another name: the one with most of it.
         let missing = query.words.filter { query.range(of: $0, in: title) == nil }
         func count(_ name: String) -> Int { missing.count { query.range(of: $0, in: name) != nil } }
-        let detail = missing.isEmpty ? nil : otherNames.max { count($0.searched) < count($1.searched) }?.shown
+        let other = missing.isEmpty ? nil : otherNames.max { count($0.searched) < count($1.searched) }
         // A title that is a prompt was asked: a word in it is in that turn.
-        return Match(score: score, detail: detail, turn: missing.count < query.words.count ? titleTurn : nil)
+        return Match(
+            score: score, detail: other?.shown, turn: other?.turn ?? (missing.count < query.words.count ? titleTurn : nil))
     }
 
     /// Looks through what was asked, said and changed: slower, so not for

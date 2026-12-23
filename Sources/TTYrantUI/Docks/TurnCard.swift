@@ -47,6 +47,16 @@ struct TurnCard: View {
                     .help(call.line)
             }
             files
+            ForEach(turn.openedPullRequests ?? [], id: \.self) { url in
+                if let link = URL(string: url) {
+                    Link(destination: link) {
+                        Label { Text(FoundWords.mark(Self.opened(url), found)) } icon: { IconView(.merge, size: 14) }
+                    }
+                    .foregroundStyle(Color.ink(0.75))
+                    .help(url)
+                    .id(foundPlace == .pullRequest ? FoundWords.id : url)
+                }
+            }
             failures
             if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
                 if found != nil {
@@ -90,14 +100,20 @@ struct TurnCard: View {
         .help("Review this turn")
     }
 
-    private enum Place { case prompt, message, files }
+    private enum Place { case prompt, message, files, pullRequest }
+
+    /// What the card says of a pull request opened in the turn.
+    private static func opened(_ url: String) -> String {
+        "Opened PR \(PullRequest.number(of: url).map(String.init) ?? url)"
+    }
 
     /// Where in the card to scroll to.
     private var foundPlace: Place? {
         guard let found else { return nil }
         let files = turn.parts.flatMap { $0.files ?? [] }.map(\.path).joined(separator: "\n")
-        let places: [Place] = [.prompt, .message, .files]
-        return found.best(of: [turn.prompt, turn.message ?? "", files]).map { places[$0] } ?? .prompt
+        let places: [Place] = [.prompt, .message, .files, .pullRequest]
+        let pulls = (turn.openedPullRequests ?? []).map { Self.opened($0) + " " + $0 }.joined(separator: "\n")
+        return found.best(of: [turn.prompt, turn.message ?? "", files, pulls]).map { places[$0] } ?? .prompt
     }
 
     /// The changed file the words are in.

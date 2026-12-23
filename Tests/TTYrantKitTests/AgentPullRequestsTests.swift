@@ -145,4 +145,39 @@ import Testing
         roster.apply(try start("startup", session: "s2"))
         #expect(roster["p"]?.sessionRoots == [])
     }
+
+    /// A pull request is kept with the turn that opened it, not one found by
+    /// its branch, follows it to a new URL and leads a search to the turn.
+    @Test func theTurnThatOpenedAPullRequestKeepsIt() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        for (prompt, opens) in [("one", false), ("open it", true), ("three", false)] {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"\#(prompt)"}"#))
+            if opens {
+                roster.apply(try event(created))
+                roster.apply(try event(created))
+            }
+            roster.apply(try event(#"{"hook_event_name":"Stop","session_id":"s1"}"#))
+        }
+        roster.note(pullRequests: ["https://github.com/o/r/pull/81"], paneID: "p")
+        let agent = try #require(roster["p"])
+        #expect(agent.turns.map(\.openedPullRequests) == [nil, [url], nil])
+
+        let titles = [url: "Search it all"]
+        let record = SessionRecord(agent, titles: titles)
+        for query in ["80", "pr 80", url, "search it"] {
+            #expect(record.matchNames(SearchQuery(query))?.turn == agent.turns[1].id, "\(query)")
+        }
+        let other = record.matchNames(SearchQuery("81"))
+        #expect(other != nil && other?.turn == nil)
+
+        let moved = "https://github.com/new/r/pull/80"
+        roster.follow(movedPullRequests: [url: moved])
+        #expect(roster["p"]?.turns[1].openedPullRequests == [moved])
+        var archive = TurnArchive(sessionID: "s1", transcriptPath: nil, turns: agent.turns, pullRequests: [url])
+        archive.follow(movedPullRequests: [url: moved])
+        #expect(archive.turns[1].openedPullRequests == [moved])
+        #expect(SessionRecord(archive).matchNames(SearchQuery("80"))?.turn == agent.turns[1].id)
+    }
 }
