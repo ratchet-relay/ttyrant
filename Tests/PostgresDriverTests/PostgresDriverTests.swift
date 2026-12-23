@@ -497,6 +497,24 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    @Test func theCatalogMarksWhatAnExtensionBrought() async throws {
+        let connection = try await freshDatabase("extension_functions")
+        _ = try await connection.run(
+            """
+            create schema identity;
+            create extension pgcrypto schema identity;
+            create function identity.hashed(word text) returns text language sql
+              as $$ select identity.crypt(word, identity.gen_salt('bf')) $$;
+            """, rowLimit: 1)
+        let nodes = try #require(try await connection.catalog().first { $0.name == "identity" }).children
+        #expect(nodes.filter { !$0.isFromExtension }.map(\.name) == ["hashed"])
+        let crypt = try #require(nodes.first { $0.name == "crypt" })
+        #expect(crypt.isFromExtension)
+        // Still there for completion and the parameter hint.
+        #expect(crypt.parameters?.map(\.type) == ["text", "text"])
+        await connection.close()
+    }
+
     /// In a database of its own: another test reading the catalog as the enum
     /// goes would fail on the default that is a value of it.
     @Test func theCatalogSaysWhatACallTakes() async throws {

@@ -365,17 +365,22 @@ public struct CatalogNode: Equatable, Sendable {
     /// What a call of a function or a procedure passes, in order; nil when
     /// the driver does not say, and for anything else.
     public var parameters: [RoutineParameter]?
+    /// An extension brought it, so it is not the user's own: it can be called
+    /// and completed, and the browser leaves it out. Said of functions and
+    /// procedures only.
+    public var isFromExtension: Bool
     public var children: [CatalogNode]
 
     public init(
         name: String, kind: String, detail: String? = nil, signature: String? = nil,
-        parameters: [RoutineParameter]? = nil, children: [CatalogNode] = []
+        parameters: [RoutineParameter]? = nil, isFromExtension: Bool = false, children: [CatalogNode] = []
     ) {
         self.name = name
         self.kind = kind
         self.detail = detail
         self.signature = signature
         self.parameters = parameters
+        self.isFromExtension = isFromExtension
         self.children = children
     }
 }

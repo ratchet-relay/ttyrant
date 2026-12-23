@@ -46,6 +46,15 @@ private func texts(
 }
 
 @Suite struct SQLCompletionTests {
+    /// The Connections panel leaves them out, but they are called by hand.
+    @Test func anExtensionsFunctionsAreOffered() {
+        let crypt = CatalogNode(
+            name: "crypt", kind: "function", detail: "text", signature: "text, text", isFromExtension: true)
+        let names = SQLCompletion.Names(
+            catalog: [CatalogNode(name: "public", kind: "schema", children: [crypt])], schema: "public")
+        #expect(texts("select cryp|", names: names).contains { $0.hasPrefix("crypt") })
+    }
+
     @Test(arguments: [
         "insert into or|", "update or|", "delete from or|", "drop table or|",
     ])

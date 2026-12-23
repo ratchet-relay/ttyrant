@@ -329,8 +329,12 @@ enum CatalogFolder: String, CaseIterable {
     /// Drawn as the first of its kinds is.
     var style: CatalogIcon.Style { CatalogIcon.style(CatalogNode(name: rawValue, kind: kinds[0].rawValue)) }
 
+    /// Not what an extension brought: dozens of functions, among which the
+    /// user's own few are lost.
     func contents(of nodes: [CatalogNode]) -> [CatalogNode] {
-        nodes.filter { node in CatalogObject.Kind(rawValue: node.kind).map(kinds.contains) == true }
+        nodes.filter { node in
+            !node.isFromExtension && CatalogObject.Kind(rawValue: node.kind).map(kinds.contains) == true
+        }
     }
 
     func path(under parent: String) -> String { "\(parent)/\(rawValue)" }

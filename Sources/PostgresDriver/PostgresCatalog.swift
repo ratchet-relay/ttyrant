@@ -140,7 +140,8 @@ extension PostgresConnection {
 
     /// The functions and procedures of each schema, by its name. Aggregates
     /// are left out: the server has no definition to give for one. So are
-    /// the server's own, over three thousand of them.
+    /// the server's own, over three thousand of them. An extension's are
+    /// marked as such.
     func routines() throws -> [String: [CatalogNode]] {
         // `prokind` came with procedures, in version 11.
         let kind =
@@ -152,7 +153,10 @@ extension PostgresConnection {
                 select * from (
                   select n.nspname, p.proname, \(kind) as kind,
                          pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
-                         pg_catalog.pg_get_function_result(p.oid), p.oid::text
+                         pg_catalog.pg_get_function_result(p.oid), p.oid::text,
+                         exists (select 1 from pg_catalog.pg_depend d
+                                 where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid
+                                   and d.deptype = 'e')
                   from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
                   where n.nspname not in ('pg_catalog', 'information_schema')
                 ) r where kind <> 'a' order by nspname, proname, arguments
@@ -178,7 +182,8 @@ extension PostgresConnection {
             routines[schema, default: []].append(
                 CatalogNode(
                     name: name, kind: isProcedure ? "procedure" : "function", detail: row[4], signature: row[3] ?? "",
-                    parameters: (byRoutine[row[5]] ?? []).compactMap { Self.parameter($0, ofProcedure: isProcedure) }))
+                    parameters: (byRoutine[row[5]] ?? []).compactMap { Self.parameter($0, ofProcedure: isProcedure) },
+                    isFromExtension: row[6] == "t"))
         }
         return routines
     }
