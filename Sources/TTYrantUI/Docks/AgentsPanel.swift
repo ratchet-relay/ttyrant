@@ -81,12 +81,16 @@ final class AgentsPanelModel {
     /// nil when the bar is off.
     func clearProgress(_ agent: Agent) -> Double? { showsUsageBar ? clearMark.progress(agent) : nil }
 
-    /// What its bar says beside it: how much is held, of how much.
+    /// What its bar says beside it: how much is left before the mark, or
+    /// nothing at the mark, where the bar says the rest.
     func meterLabel(_ agent: Agent) -> String {
+        guard !clearMark.isDue(agent) else { return "" }
         if let tokens = clearMark.tokens {
-            return agent.contextTokens.map { "\(UsageColor.short($0)) of \(UsageColor.short(tokens))" } ?? ""
+            return agent.contextTokens.map { "\(UsageColor.short(tokens - $0)) left" } ?? ""
         }
-        return agent.contextPercent.map { "\(Int($0.rounded()))% of \(Int(clearMark.percent))%" } ?? ""
+        // From the share as the row shows it, so that the two add up to the
+        // mark; never zero, as the mark is still ahead.
+        return agent.contextPercent.map { "\(max(1, Int(clearMark.percent) - Int($0.rounded())))% left" } ?? ""
     }
 
     /// The mark's threshold when an agent has reached it, else nil.
@@ -672,18 +676,18 @@ enum UsageColor {
 }
 
 /// A bar of how far an agent's context has come toward its `/clear` mark,
-/// under a "Usage" label, colored from green through yellow to red.
+/// under how much is left before it, colored from green through yellow to red.
 struct ContextMeter: View {
     /// From 0 to 1.
     let fill: Double
     let colors: UsageColors
-    /// How much is held, of how much, such as `12k of 180k`.
+    /// How much is left before the mark, such as `168k left`.
     let label: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text("Usage").foregroundStyle(Color.ink(0.5))
+                Text(fill < 1 ? "Until clear" : "Time to clear").foregroundStyle(Color.ink(0.5))
                 Spacer(minLength: 4)
                 Text(label).monospacedDigit().foregroundStyle(Color(nsColor: UsageColor.at(fill, in: colors)))
             }
