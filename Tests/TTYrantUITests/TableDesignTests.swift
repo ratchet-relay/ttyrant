@@ -950,6 +950,62 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.design.triggers.count == 1 && model.pickedTriggers.isEmpty && !model.canEditTriggers)
     }
 
+    @Test func aTriggerIsCompletedFromTheDatabaseAndTheTableAsDesigned() async throws {
+        let model = await designing()
+        var asked: [String] = []
+        model.names.onNeeded = { asked.append("\($0) \($1 ?? "-")") }
+        model.addTrigger()
+        #expect(asked.isEmpty)
+        // Either editor has the names read, and only the first edit does.
+        model.function(ofTrigger: 0).wrappedValue += " "
+        model.definition(ofTrigger: 0).wrappedValue += " "
+        #expect(asked == ["s app"])
+
+        let columns = model.design.rows.map(\.column.name)
+        #expect(!columns.isEmpty && model.triggerNames.triggerColumns.map(\.name) == columns)
+        #expect(model.triggerNames.routineSyntax != nil)
+        let gone = model.design.rows[0].id
+        model.edit {
+            $0.drop(gone)
+            $0.addColumn(.init(name: "added", type: "uuid"))
+        }
+        #expect(model.triggerNames.triggerColumns.map(\.name) == columns.dropFirst() + ["added"])
+        #expect(model.triggerNames.triggerColumns.last?.detail == "uuid")
+    }
+
+    @Test func bothEditorsOfATriggerFollowTheSettingsAndHaveItsNames() async throws {
+        let driver = ServerDriver(dialect: .postgres, capabilities: PostgresDriver().capabilities)
+        kept.append(store(driver))
+        var appearance = Appearance()
+        appearance.databaseHintsParameters = false
+        let pane = TableDesignPane(
+            place: TablePlace(connection: "s", database: "app", schema: "shop", table: "orders"), connections: kept.last,
+            appearance: appearance)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = pane.view
+        pane.viewDidAttach()
+        await waitFor { pane.model.phase == .ready }
+        pane.model.page = .triggers
+        pane.model.addTrigger()
+        func editors(in view: NSView) -> [QueryTextView] {
+            view.subviews.flatMap { ($0 as? QueryTextView).map { [$0] } ?? editors(in: $0) }
+        }
+        func shown() -> [QueryTextView] {
+            pane.view.layoutSubtreeIfNeeded()
+            return editors(in: pane.view).filter(\.isEditable)
+        }
+        await waitFor { shown().count == 2 }
+        for editor in shown() {
+            #expect(editor.assistance == EditorAssistance(appearance))
+            #expect(editor.names?().triggerColumns.map(\.name) == ["id", "note"])
+        }
+        pane.apply(Appearance())
+        await waitFor { shown().allSatisfy { $0.assistance == EditorAssistance(Appearance()) } }
+    }
+
     @Test func anOptionBringsWhatGoesWithIt() async throws {
         let model = await designing {
             $0.table?.comment = "orders"

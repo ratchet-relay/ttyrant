@@ -97,8 +97,12 @@ final class TableDesignModel {
     var text = NSColor.textColor
     var background = NSColor.black
     var sqlColors = SQLColors(Appearance())
+    /// How the editors of a trigger help, as in a query tab.
+    var assistance = EditorAssistance(Appearance())
 
     @ObservationIgnored private weak var store: ConnectionStore?
+    /// What a trigger is completed from, but for the table's own columns.
+    @ObservationIgnored let names: EditorNames
     /// The title may have changed.
     @ObservationIgnored var onChange: () -> Void = {}
     /// Shows the statements to the user, who may run them.
@@ -111,6 +115,7 @@ final class TableDesignModel {
     init(place: TablePlace, store: ConnectionStore?) {
         self.place = place
         self.store = store
+        names = EditorNames(connection: place.connection, database: place.database, store: store)
         design = TableDesign(creating: place.object)
         phase = place.table == nil ? .ready : .waiting
     }
@@ -681,6 +686,7 @@ final class TableDesignModel {
                 value.definition = text
                 value.name = self.driver?.dialect.triggerName(in: text) ?? ""
                 self.edit { $0[trigger: id] = value }
+                self.names.read(for: self.assistance)
             })
     }
 
@@ -690,7 +696,18 @@ final class TableDesignModel {
             set: { text in
                 guard self.design[trigger: id]?.function != text else { return }
                 self.edit { $0[trigger: id]?.function = text }
+                self.names.read(for: self.assistance)
             })
+    }
+
+    /// `NEW` and `OLD` have the columns as they are designed: saving changes
+    /// those along with the trigger.
+    var triggerNames: SQLCompletion.Names {
+        var names = names.known
+        names.triggerColumns = design.rows.filter { !$0.isDropped && !$0.column.name.isEmpty }.map {
+            CatalogNode(name: $0.column.name, kind: "column", detail: $0.column.type)
+        }
+        return names
     }
 
     // MARK: Comment and options
@@ -1087,6 +1104,7 @@ final class TableDesignPane: NSObject, ReviewedPane {
         model.text = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
         model.sqlColors = SQLColors(appearance)
+        model.assistance = EditorAssistance(appearance)
     }
 
     func viewDidAttach() { model.loadIfNeeded() }

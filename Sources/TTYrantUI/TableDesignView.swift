@@ -325,7 +325,8 @@ private struct DesignFields: View {
             Text(title).opacity(0.55).padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
             SQLEditor(
                 text: text, label: title, isEditable: !model.isHalfApplied, dialect: model.driver?.dialect,
-                colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background)
+                colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background,
+                assistance: model.assistance, names: { [weak model] in model?.triggerNames ?? .init() })
         }
     }
 
@@ -510,8 +511,9 @@ struct SQLEditor: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let background: NSColor
-    /// It knows the words, not the tables, unless an owner gives the names of those.
-    var assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
+    let assistance: EditorAssistance
+    /// The names to complete from, unless the owner of `view` has set them there.
+    var names: (() -> SQLCompletion.Names)?
     /// The view to write in, for an owner that has to reach it.
     var view: QueryTextView?
 
@@ -542,6 +544,7 @@ struct SQLEditor: NSViewRepresentable {
             binding.wrappedValue = view.string
         }
         view.isEditable = isEditable
+        if let names { view.names = names }
         if view.assistance != assistance { view.assistance = assistance }
         view.backgroundColor = background
         scroll.backgroundColor = background

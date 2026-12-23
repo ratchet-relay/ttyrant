@@ -468,9 +468,9 @@ private struct ServerDriver: DatabaseDriver {
         let pane = newOne(ServerDriver())
         let (model, store) = (pane.model, try #require(kept.last))
         var asked: [String] = []
-        model.onNeedsNames = { asked.append("\($0) \($1 ?? "-")") }
+        model.names.onNeeded = { asked.append("\($0) \($1 ?? "-")") }
         #expect(model.assistance == EditorAssistance(Appearance()) && model.assistance.usesNames)
-        #expect(model.completionNames.catalog.isEmpty)
+        #expect(model.names.known.catalog.isEmpty)
         // Only an edit has the database read, and only the first.
         #expect(asked.isEmpty)
         model.text += "-- a"
@@ -479,9 +479,9 @@ private struct ServerDriver: DatabaseDriver {
         store.connect("s")
         await waitFor { if case .connected = store.state("s") { true } else { false } }
         store.loadCatalog("s", database: "app")
-        await waitFor { !model.completionNames.catalog.isEmpty && model.completionNames.schema != nil }
+        await waitFor { !model.names.known.catalog.isEmpty && model.names.known.schema != nil }
         // Where the body's own names are looked for, not where the function is.
-        #expect(model.completionNames.schema == "home" && model.completionNames.catalog.map(\.name) == ["shop"])
+        #expect(model.names.known.schema == "home" && model.names.known.catalog.map(\.name) == ["shop"])
 
         var off = Appearance()
         off.databaseCompletesObjects = false

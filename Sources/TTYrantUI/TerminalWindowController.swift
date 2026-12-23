@@ -896,10 +896,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let edited = pane as? any ReviewedPane {
             edited.onReview = { [weak self] in self?.show($0, of: id) }
         }
-        if let routine = pane as? RoutinePane {
-            routine.model.onNeedsNames = { [weak self] in
-                self?.connectionsModel.reveal($0, database: $1, named: [], current: nil)
-            }
+        if let names = (pane as? RoutinePane)?.model.names ?? (pane as? TableDesignPane)?.model.names {
+            names.onNeeded = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: nil) }
         }
         if let review = pane as? ReviewPane {
             review.model.send = { [weak self, weak review] text, submits in

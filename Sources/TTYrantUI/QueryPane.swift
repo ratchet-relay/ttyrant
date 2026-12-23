@@ -2068,7 +2068,10 @@ final class QueryTextView: NSTextView {
     private func updateCompletions() {
         let cursor = selectedRange()
         var names = names?() ?? .init()
-        if !assistance.completesObjects { names.catalog = [] }
+        if !assistance.completesObjects {
+            names.catalog = []
+            names.triggerColumns = []
+        }
         guard isEditable, assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
             cursor.length == 0,
             let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),

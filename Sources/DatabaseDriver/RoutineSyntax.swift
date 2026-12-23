@@ -97,11 +97,14 @@ public struct RoutineSyntax: Equatable, Sendable {
     public var clauseStarts: Set<String>
     /// The words a body can start with where it is not a string.
     public var bodyStarts: Set<String>
+    /// Whether `DECLARE` starts a list of variables that ends at `BEGIN`,
+    /// and is not a statement of its own for each.
+    public var declaresInSections: Bool
 
     public init(
         functionModes: [String], procedureModes: [String], argumentNamesAreOptional: Bool, hasDefaults: Bool,
         returnsSets: Bool, languages: [String], returnTypes: [String], usualType: String, options: [Option],
-        clauseStarts: Set<String>, bodyStarts: Set<String>
+        clauseStarts: Set<String>, bodyStarts: Set<String>, declaresInSections: Bool
     ) {
         self.functionModes = functionModes
         self.procedureModes = procedureModes
@@ -114,6 +117,7 @@ public struct RoutineSyntax: Equatable, Sendable {
         self.options = options
         self.clauseStarts = clauseStarts
         self.bodyStarts = bodyStarts
+        self.declaresInSections = declaresInSections
     }
 
     public func modes(of kind: CatalogObject.Kind) -> [String] { kind == .function ? functionModes : procedureModes }

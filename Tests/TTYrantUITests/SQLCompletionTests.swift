@@ -78,6 +78,93 @@ private func texts(
         #expect(texts(header + "SELECT o.pla| FROM orders o;\nEND", .mysql) == ["placed_at"])
     }
 
+    /// With what an editor of a routine or a trigger knows.
+    private func inEditor(_ marked: String, _ driver: any DatabaseDriver = PostgresDriver(), isAsked: Bool = false) -> [SQLCompletion.Item] {
+        var known = names()
+        known.routineSyntax = driver.capabilities.routineSyntax
+        known.triggerColumns = [CatalogNode(name: "state", kind: "column", detail: "text"), CatalogNode(name: "Big One", kind: "column")]
+        return complete(marked, driver.dialect, names: known, isAsked: isAsked)?.items ?? []
+    }
+    private func locals(_ marked: String, _ driver: any DatabaseDriver = PostgresDriver()) -> [String] {
+        inEditor(marked, driver, isAsked: true).compactMap { item in
+            guard case .object(let node) = item.kind, ["argument", "variable"].contains(node.kind) else { return nil }
+            return [item.text, item.detail].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    @Test func aBodyIsOfferedItsArguments() {
+        let header = "CREATE FUNCTION public.f(zCustomer uuid, OUT \"zBig One\" numeric(10, 2), integer, VARIADIC zrest text[] DEFAULT '{}')\n"
+            + "RETURNS integer LANGUAGE plpgsql AS $$\n"
+        let all = ["zCustomer uuid", "\"zBig One\" numeric(10, 2)", "zrest text[]"]
+        // Closed or still to be.
+        #expect(locals(header + "BEGIN\n    RETURN z|") == all)
+        #expect(locals(header + "BEGIN\n    RETURN z|;\nEND;\n$$;") == all)
+        #expect(locals(header + "BEGIN\n    PERFORM 1;\n    IF z| THEN\nEND;\n$$;") == all)
+        #expect(locals(header + "BEGIN\n    LOOP\n    z|\nEND;\n$$;") == all)
+        #expect(locals(header + "BEGIN\n    PERFORM 1;\n    z| := 1;\nEND;\n$$;") == all)
+        #expect(locals(header + "BEGIN\n    SELECT id FROM orders WHERE customer_id = z|;\nEND;\n$$;") == all)
+        #expect(inEditor(header + "BEGIN RETURN \"zB|\"; END; $$").map(\.text) == ["\"zBig One\""])
+        // Renamed, it goes by its new name.
+        #expect(locals("CREATE FUNCTION f(renamed integer) RETURNS int AS $$ BEGIN RETURN ren| END $$") == ["renamed integer"])
+        // Not outside of the body, nor where a table or a column of one goes.
+        #expect(locals("CREATE FUNCTION f(zone integer DEFAULT z|) RETURNS integer AS $$ $$").isEmpty)
+        #expect(locals(header + "BEGIN END; $$ LANGUAGE z|").isEmpty)
+        #expect(locals(header + "BEGIN SELECT * FROM z|").isEmpty && locals(header + "BEGIN SELECT o.| FROM orders o").isEmpty)
+        #expect(locals(header + "BEGIN INSERT INTO z|").isEmpty)
+        // A query tab reads none.
+        #expect(!texts(header + "BEGIN RETURN zre|").contains("zrest"))
+    }
+
+    @Test func theColumnsOfAReturnedTableAreArgumentsToo() {
+        let header = "CREATE FUNCTION f(za int) RETURNS TABLE (zb numeric(4, 1), zc text) LANGUAGE plpgsql AS $$ "
+        #expect(locals(header + "BEGIN zc := z| END $$") == ["za int", "zb numeric(4, 1)", "zc text"])
+    }
+
+    @Test func whatADeclareSectionDeclaresIsOffered() {
+        let header = "CREATE FUNCTION f(za int) RETURNS int LANGUAGE plpgsql AS $$\n<<top>>\nDECLARE\n"
+            + "    zn CONSTANT integer NOT NULL := 1; -- z\n    zrow orders%ROWTYPE;\n    zc NO SCROLL CURSOR FOR SELECT 1;\n"
+            + "    zt timestamp\n        with time zone = now();\n"
+        let all = ["za int", "zn integer", "zrow orders%ROWTYPE", "zc cursor", "zt timestamp with time zone"]
+        #expect(locals(header + "BEGIN\n    RETURN z|;\nEND;\n$$") == all)
+        #expect(locals(header + "    zlast int := z|;\nBEGIN\nEND;\n$$") == all)
+        #expect(locals(header + "BEGIN\n    SELECT 1 INTO z| FROM orders;\nEND;\n$$") == all)
+        #expect(locals(header + "BEGIN\n    SELECT 1, 2 INTO zn, z|;\nEND;\n$$") == all)
+        // An inner block has the outer one's, and keeps its own.
+        let inner = header + "BEGIN\n    IF true THEN zn := CASE WHEN true THEN 1 END; END IF;\n    DECLARE zn text; zin int; BEGIN "
+        #expect(locals(inner + "z| END;\nEND;\n$$") == all.filter { $0 != "zn integer" } + ["zn text", "zin int"])
+        #expect(locals(inner + "NULL; END;\n    RETURN z|;\nEND;\n$$") == all)
+    }
+
+    @Test func aMySQLBodyIsOfferedItsArgumentsAndVariables() {
+        let header = "CREATE PROCEDURE `f`(IN za INT, OUT `z b` ENUM('x', 'y'))\nBEGIN\n"
+            + "    DECLARE zn, zm INT UNSIGNED DEFAULT 0;\n    DECLARE zgone CONDITION FOR SQLSTATE '42S02';\n"
+            + "    DECLARE zc CURSOR FOR SELECT 1;\n    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN DECLARE zin INT; ROLLBACK; END;\n"
+        let all = ["za INT", "`z b` ENUM('x', 'y')", "zn INT UNSIGNED", "zm INT UNSIGNED", "zc cursor"]
+        #expect(locals(header + "    SET z| = 1;\nEND", MySQLDriver()) == all)
+        #expect(locals(header + "    FETCH zc INTO z|;\nEND", MySQLDriver()) == all)
+        #expect(locals(header + "    INSERT IGNORE INTO z|;\nEND", MySQLDriver()).isEmpty)
+        let trigger = "CREATE TRIGGER t BEFORE INSERT ON orders FOR EACH ROW\nBEGIN\n    DECLARE zn INT;\n    "
+        #expect(locals(trigger + "SET z|;\nEND", MySQLDriver()) == ["zn INT"])
+    }
+
+    @Test func aTriggerIsCompletedWithItsTableAndFunctions() {
+        let start = "CREATE OR REPLACE TRIGGER t BEFORE INSERT OR UPDATE OF id ON "
+        #expect(inEditor(start + "or|").map(\.text) == ["orders", "order_totals"])
+        #expect(inEditor(start + "sales.|").map(\.text) == ["leads"])
+        let row = start + "orders FOR EACH ROW "
+        #expect(inEditor(row + "EXECUTE FUNCTION |", isAsked: true).map(\.text) == ["touch()"])
+        #expect(inEditor(row + "EXECUTE FUNCTION public.|").map(\.text) == ["touch()"])
+        #expect(inEditor(row + "EXECUTE FUNCTION to|()").map(\.text) == ["touch"])
+        for name in ["NEW", "old"] {
+            #expect(inEditor(row + "WHEN (\(name).|").map(\.text) == ["state", "\"Big One\""])
+            #expect(inEditor("CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \(name).st| := 1; END $$").map(\.text) == ["state"])
+        }
+        #expect(inEditor("CREATE TRIGGER t BEFORE INSERT ON orders FOR EACH ROW SET NEW.|", MySQLDriver()).first?.text == "state")
+        // A function that returns a trigger names no table of one.
+        #expect(!inEditor("CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN SELECT * FROM orders o JOIN customers c ON or|").contains { $0.text == "order_totals" })
+        #expect(texts("select new.|").isEmpty)
+    }
+
     @Test func aFunctionReadAsATableIsACall() {
         #expect(complete("select * from orders_|")?.items.first?.caretFromEnd == 1)
         #expect(texts("select * from orders_|(1)") == ["orders_of"])
