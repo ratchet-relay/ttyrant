@@ -17,7 +17,14 @@ final class SubagentModel {
     /// The subagent as last known: from the agent while there is one, else as saved.
     private(set) var subagent: Agent.Subagent
     /// What its transcript says, nil until that is read and when it cannot be.
-    private(set) var activity: SubagentActivity?
+    private(set) var activity: SubagentActivity? {
+        didSet {
+            guard activity?.report != oldValue?.report else { return }
+            report = activity?.report.map(MarkdownBlock.parse) ?? []
+        }
+    }
+    /// Its report, block by block, so that Find can go from one to the next.
+    private(set) var report: [MarkdownBlock] = []
     /// Whether the transcript has been looked for yet.
     private(set) var hasLooked = false
 
@@ -114,6 +121,89 @@ final class SubagentModel {
     func stop() {
         following?.cancel()
         following = nil
+    }
+
+    // MARK: Find
+
+    /// A part of the tab that Find stops at.
+    enum Place: Hashable {
+        case prompt
+        /// A tool call, by its id.
+        case call(String)
+        /// A block of the report, by its number.
+        case block(Int)
+    }
+
+    /// Whether the Find bar is shown.
+    private(set) var isFinding = false
+    /// What is typed in the Find bar. A change goes to the first place that has it.
+    var findText = "" {
+        didSet {
+            guard findText != oldValue else { return }
+            current = places.first
+            scrolls += 1
+        }
+    }
+    /// The place Find went to last.
+    private(set) var current: Place?
+    /// Counts each time Find goes somewhere, and each time its field is to
+    /// take the keyboard: the view scrolls and focuses when they change.
+    private(set) var scrolls = 0
+    private(set) var focuses = 0
+
+    /// What to mark in the tab's text, nil when Find looks for nothing.
+    var query: SearchQuery? {
+        isFinding && !findText.isEmpty ? SearchQuery(phrase: findText) : nil
+    }
+
+    /// The tool calls as the tab lists them: the transcript's when it could
+    /// be read, else the latest the hooks reported.
+    var calls: [SubagentActivity.Call] {
+        if let calls = activity?.calls, !calls.isEmpty { return calls }
+        return subagent.tools.map {
+            SubagentActivity.Call(id: String($0.id), name: $0.name, detail: $0.detail, date: $0.date, failed: $0.failed)
+        }
+    }
+
+    /// Every place that has what Find looks for, from the top of the tab down.
+    var places: [Place] {
+        guard let query else { return [] }
+        func has(_ text: String?) -> Bool { text.map { !query.ranges(in: $0).isEmpty } ?? false }
+        var places: [Place] = has(activity?.prompt) ? [.prompt] : []
+        places += calls.filter { has($0.line) }.map { .call($0.id) }
+        places += report.indices.filter { has(report[$0].words) }.map { .block($0) }
+        return places
+    }
+
+    /// Where Find stands among the places, counted from one.
+    var currentNumber: Int? {
+        current.flatMap { places.firstIndex(of: $0) }.map { $0 + 1 }
+    }
+
+    /// What the Edit menu's Find commands do here.
+    func find(_ action: NSTextFinder.Action) {
+        switch action {
+        case .nextMatch where isFinding: step(1)
+        case .previousMatch where isFinding: step(-1)
+        case .hideFindInterface: endFind()
+        default:
+            isFinding = true
+            focuses += 1
+        }
+    }
+
+    /// Goes to the next place, or the one before, around the ends.
+    func step(_ by: Int) {
+        let places = places
+        guard !places.isEmpty else { return NSSound.beep() }
+        let at = current.flatMap { places.firstIndex(of: $0) }
+        current = places[at.map { ($0 + by + places.count) % places.count } ?? (by > 0 ? 0 : places.count - 1)]
+        scrolls += 1
+    }
+
+    func endFind() {
+        isFinding = false
+        current = nil
     }
 
     // MARK: Saving
@@ -220,6 +310,7 @@ final class SubagentPane: NSObject, Pane {
 struct SubagentView: View {
     let model: SubagentModel
     @State private var showsWholePrompt = false
+    @FocusState private var findHasKeyboard: Bool
 
     /// How much of a prompt shows before the rest is folded away.
     private static let promptLines = 12
@@ -230,35 +321,95 @@ struct SubagentView: View {
     var body: some View {
         let subagent = model.subagent
         let activity = model.activity
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                header(subagent, activity)
-                if let tokens = activity?.tokens {
-                    section("Tokens") { self.tokens(tokens) }
-                } else if model.hasLooked {
-                    Text(
-                        activity == nil
-                            ? "Its transcript cannot be read\(subagent.isRunning ? " yet" : ""). Shown is what its hooks reported: its tool calls and times, with no tokens."
-                            : "Its transcript has no token counts\(subagent.isRunning ? " yet" : "").")
-                        .foregroundStyle(Color.ink(0.5))
-                }
-                if let prompt = activity?.prompt {
-                    section("Prompt") { self.prompt(prompt) }
-                }
-                calls(subagent, activity)
-                if let report = activity?.report {
-                    section(subagent.isRunning ? "Latest reply" : "Final report") {
-                        MarkdownView(text: report, font: model.font, codeFont: model.codeFont)
-                            .textSelection(.enabled)
+        let query = model.query
+        VStack(spacing: 0) {
+            if model.isFinding { findBar }
+            ScrollViewReader { reader in
+                ScrollView {
+                    // One flat list, each tool call and each block of the
+                    // report a row of its own: Find can scroll to any.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        header(subagent, activity)
+                        if let tokens = activity?.tokens {
+                            section("Tokens") { self.tokens(tokens) }
+                        } else if model.hasLooked {
+                            Text(
+                                activity == nil
+                                    ? "Its transcript cannot be read\(subagent.isRunning ? " yet" : ""). Shown is what its hooks reported: its tool calls and times, with no tokens."
+                                    : "Its transcript has no token counts\(subagent.isRunning ? " yet" : "").")
+                                .foregroundStyle(Color.ink(0.5))
+                                .padding(.top, Self.sectionSpacing)
+                        }
+                        if let prompt = activity?.prompt {
+                            section("Prompt") { self.prompt(prompt, query) }
+                                .background(mark(.prompt))
+                                .id(SubagentModel.Place.prompt)
+                        }
+                        calls(subagent, activity, query)
+                        if !model.report.isEmpty {
+                            caption(subagent.isRunning ? "Latest reply" : "Final report")
+                                .padding(.top, Self.sectionSpacing)
+                            ForEach(Array(model.report.enumerated()), id: \.offset) { index, block in
+                                ParsedMarkdownView(blocks: [block], font: model.font, codeFont: model.codeFont, found: query)
+                                    .textSelection(.enabled)
+                                    .background(mark(.block(index)))
+                                    .padding(.top, index == 0 ? 6 : 12)
+                                    .id(SubagentModel.Place.block(index))
+                            }
+                        }
                     }
+                    .padding(20)
+                    .frame(maxWidth: 1100, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: model.scrolls) {
+                    guard let place = model.current else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(place, anchor: .center) }
                 }
             }
-            .padding(20)
-            .frame(maxWidth: 1100, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(font)
         .background(model.background)
+    }
+
+    private static let sectionSpacing: CGFloat = 18
+
+    /// What sets off the place Find is at from the others it marked.
+    private func mark(_ place: SubagentModel.Place) -> some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(model.current == place ? Color.accentColor.opacity(0.16) : Color.clear)
+            .padding(.horizontal, -4)
+            .padding(.vertical, -2)
+    }
+
+    /// The field Find types in, how many places have the words, and the
+    /// buttons that go between them.
+    private var findBar: some View {
+        @Bindable var model = model
+        let count = model.places.count
+        return HStack(spacing: 6) {
+            IconView(.search, size: 14).foregroundStyle(Color.ink(0.5))
+            TextField("Find in this subagent", text: $model.findText)
+                .textFieldStyle(.plain)
+                .focused($findHasKeyboard)
+                .onSubmit { model.step(1) }
+                .onExitCommand { model.endFind() }
+            if !model.findText.isEmpty {
+                Text(count == 0 ? "Not found" : "\(model.currentNumber ?? 0) of \(count)")
+                    .monospacedDigit()
+                    .foregroundStyle(count == 0 ? Agent.warningColor : Color.ink(0.5))
+                    .fixedSize()
+            }
+            PanelHeaderButton(icon: .arrowUp, help: "Previous") { model.step(-1) }.disabled(count == 0)
+            PanelHeaderButton(icon: .arrowDown, help: "Next") { model.step(1) }.disabled(count == 0)
+            PanelHeaderButton(icon: .dismiss, help: "Done") { model.endFind() }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 34)
+        .background(Color.ink(1, opacity: 0.06))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.ink(1, opacity: 0.1)).frame(height: 1) }
+        .onChange(of: model.focuses, initial: true) { findHasKeyboard = true }
     }
 
     private func caption(_ text: String) -> some View {
@@ -273,6 +424,7 @@ struct SubagentView: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, Self.sectionSpacing)
     }
 
     /// What it is and how it stands: type, model, how long, how many calls.
@@ -326,67 +478,110 @@ struct SubagentView: View {
     }
 
     @ViewBuilder
-    private func prompt(_ prompt: String) -> some View {
+    private func prompt(_ prompt: String, _ query: SearchQuery?) -> some View {
         let isLong = prompt.count > 1200 || prompt.split(separator: "\n", omittingEmptySubsequences: false).count > Self.promptLines
-        Text(prompt)
-            .lineLimit(isLong && !showsWholePrompt ? Self.promptLines : nil)
+        // Shown whole while Find looks through it: the words may be in the fold.
+        Text(FoundWords.mark(prompt, query))
+            .lineLimit(isLong && !showsWholePrompt && query == nil ? Self.promptLines : nil)
+            .lineSpacing(4)
             .foregroundStyle(Color.ink(0.85))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-        if isLong {
+        if isLong, query == nil {
             Button(showsWholePrompt ? "Show less" : "Show all") { showsWholePrompt.toggle() }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink(0.55))
         }
     }
 
-    /// Its tool calls in order: the transcript's when it could be read,
-    /// else the latest the hooks reported.
+    /// Its tool calls in order, each a row of the tab's list.
     @ViewBuilder
-    private func calls(_ subagent: Agent.Subagent, _ activity: SubagentActivity?) -> some View {
-        if let calls = activity?.calls, !calls.isEmpty {
-            section("Tool calls") {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(calls) { call in
-                        row(date: call.date, name: call.name, detail: call.detail, failed: call.failed)
-                    }
-                }
-            }
-        } else if !subagent.tools.isEmpty {
-            section(subagent.toolCount > subagent.tools.count ? "Tool calls · the latest \(subagent.tools.count) of \(subagent.toolCount)" : "Tool calls") {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(subagent.tools) { call in
-                        row(date: call.date, name: call.name, detail: call.detail, failed: call.failed)
-                    }
-                }
+    private func calls(_ subagent: Agent.Subagent, _ activity: SubagentActivity?, _ query: SearchQuery?) -> some View {
+        let calls = model.calls
+        if !calls.isEmpty {
+            // The hooks keep only the latest calls of a subagent that made many.
+            let fromHooks = activity?.calls.isEmpty != false
+            caption(fromHooks && subagent.toolCount > calls.count ? "Tool calls · the latest \(calls.count) of \(subagent.toolCount)" : "Tool calls")
+                .padding(.top, Self.sectionSpacing)
+                .padding(.bottom, 3)
+            ForEach(calls) { call in
+                SubagentCallRow(call: call, font: codeFont, width: model.codeFont.pointSize * 7, found: query)
+                    .background(mark(.call(call.id)))
+                    .id(SubagentModel.Place.call(call.id))
             }
         } else if model.hasLooked {
-            Text(subagent.isRunning ? "No tool calls yet." : "It made no tool calls.").foregroundStyle(Color.ink(0.5))
+            Text(subagent.isRunning ? "No tool calls yet." : "It made no tool calls.")
+                .foregroundStyle(Color.ink(0.5))
+                .padding(.top, Self.sectionSpacing)
         }
     }
+}
 
-    private func row(date: Date?, name: String, detail: String?, failed: Bool) -> some View {
+/// One tool call: when, what, and a button that copies it.
+private struct SubagentCallRow: View {
+    let call: SubagentActivity.Call
+    let font: Font
+    /// The room the time takes.
+    let width: CGFloat
+    var found: SearchQuery?
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(date.map { $0.formatted(date: .omitted, time: .standard) } ?? "")
+            Text(call.date.map { $0.formatted(date: .omitted, time: .standard) } ?? "")
                 .foregroundStyle(Color.ink(0.4))
-                .frame(width: model.codeFont.pointSize * 7, alignment: .leading)
-            if failed {
+                .frame(width: width, alignment: .leading)
+            if call.failed {
                 IconView(.dismissCircleFilled, size: 12)
                     .foregroundStyle(Agent.State.blocked.color)
                     .help("Failed")
             }
-            Text(name).foregroundStyle(failed ? Agent.State.blocked.color : Color.ink(0.9))
-            if let detail {
-                Text(detail)
+            Text(FoundWords.mark(call.name, found))
+                .foregroundStyle(call.failed ? Agent.State.blocked.color : Color.ink(0.9))
+                .fixedSize()
+            if let detail = call.detail {
+                Text(FoundWords.mark(detail, found))
                     .foregroundStyle(Color.ink(0.6))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(detail)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            CopyButton(text: call.input ?? call.detail ?? call.name, help: call.input == nil && call.detail == nil ? "Copy the tool's name" : "Copy what it was called with")
         }
-        .font(codeFont)
+        .font(font)
         .monospacedDigit()
         .textSelection(.enabled)
+        .padding(.vertical, 3)
+    }
+}
+
+/// A small button that copies a text, and shows for a moment that it did.
+struct CopyButton: View {
+    let text: String
+    var help = "Copy"
+    @State private var copied = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+        } label: {
+            IconView(copied ? .checkmark : .copy, size: 13)
+                .foregroundStyle(copied ? DiffColors.added : Color.ink(isHovered ? 0.95 : 0.5))
+                .frame(width: 20, height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.ink(1, opacity: isHovered ? 0.1 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
+        .onHover { isHovered = $0 }
+        .help(copied ? "Copied" : help)
+        .accessibilityLabel(help)
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            copied = false
+        }
     }
 }

@@ -133,13 +133,29 @@ public struct AgentEvent: Equatable, Sendable {
         {
             return String(question.prefix(300))
         }
-        for key in ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"] {
+        for key in detailKeys {
             if let value = input[key] as? String, !value.isEmpty {
                 let line = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first
                 return line.map { String($0.prefix(200)) }
             }
         }
         return nil
+    }
+
+    /// What a tool's input is known by, the likeliest first.
+    private static let detailKeys = ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"]
+
+    /// The whole of what `detail` gives a line of, to copy: the command with
+    /// every line, the path, the pattern. Input known by nothing is given
+    /// as JSON.
+    static func text(_ input: [String: Any]) -> String? {
+        for key in detailKeys {
+            if let value = input[key] as? String, !value.isEmpty { return String(value.prefix(100_000)) }
+        }
+        guard !input.isEmpty,
+            let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(String(decoding: data, as: UTF8.self).prefix(100_000))
     }
 }
 

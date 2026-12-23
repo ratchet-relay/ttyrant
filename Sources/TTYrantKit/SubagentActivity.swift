@@ -9,14 +9,20 @@ public struct SubagentActivity: Equatable, Sendable {
         public let id: String
         public var name: String
         public var detail: String?
+        /// The whole of what `detail` is a line of, such as a command with
+        /// every line, to copy.
+        public var input: String?
         /// When it was asked for. Nil when the record does not say.
         public var date: Date?
         public var failed = false
 
-        public init(id: String, name: String, detail: String? = nil, date: Date? = nil, failed: Bool = false) {
+        public init(
+            id: String, name: String, detail: String? = nil, input: String? = nil, date: Date? = nil, failed: Bool = false
+        ) {
             self.id = id
             self.name = name
             self.detail = detail
+            self.input = input
             self.date = date
             self.failed = failed
         }
@@ -118,7 +124,10 @@ public struct SubagentReader: Sendable {
                     // What it said before a call led up to it: not a report.
                     report = nil
                     places[id] = calls.count
-                    calls.append(.init(id: id, name: name, detail: AgentEvent.detail(input), date: Self.date(record["timestamp"])))
+                    calls.append(
+                        .init(
+                            id: id, name: name, detail: AgentEvent.detail(input), input: AgentEvent.text(input),
+                            date: Self.date(record["timestamp"])))
                 }
             default:
                 continue

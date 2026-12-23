@@ -66,6 +66,27 @@ import Testing
         #expect(model.activity?.report == "It is in a.swift.")
         #expect(model.activity?.tokens?.replies.count == 2)
 
+        // Find stops at the prompt, each call and each block of the report that has the words.
+        #expect(model.places.isEmpty)
+        model.find(.showFindInterface)
+        #expect(model.isFinding)
+        model.findText = "PARSE"
+        #expect(model.places == [.prompt, .call("t1")])
+        #expect(model.current == .prompt)
+        model.find(.nextMatch)
+        #expect(model.current == .call("t1"))
+        #expect(model.currentNumber == 2)
+        model.find(.nextMatch)
+        #expect(model.current == .prompt)
+        model.find(.previousMatch)
+        #expect(model.current == .call("t1"))
+        model.findText = "a.swift"
+        #expect(model.places == [.block(0)])
+        #expect(model.current == .block(0))
+        model.endFind()
+        #expect(model.query == nil)
+        #expect(model.current == nil)
+
         let saved = try JSONDecoder().decode(SubagentModel.Saved.self, from: JSONEncoder().encode(model.saved))
         let again = SubagentModel(saved: saved, store: nil, pace: .milliseconds(20))
         defer { again.stop() }
@@ -81,5 +102,9 @@ import Testing
             saved: .init(agentPane: "p", agentTitle: "repo", subagent: subagent, sessionTranscript: nil), store: nil)
         defer { model.stop() }
         #expect(model.subagent.ended == Date(timeIntervalSince1970: 15))
+        // With no transcript, Find looks through the calls the hooks reported.
+        model.find(.showFindInterface)
+        model.findText = "grep"
+        #expect(model.places == [.call("1")])
     }
 }

@@ -87,6 +87,26 @@ import Testing
         #expect(read([fork])?.prompt == "Annotate it")
     }
 
+    @Test func aCallKeepsTheWholeOfWhatItWasCalledWithToCopy() throws {
+        let activity = try #require(read([
+            said("m1", call("t1", "Bash", #"{"command":"cd /tmp\nls -la","description":"List"}"#)),
+            said("m1", call("t2", "TaskList", "{}")),
+            said("m1", call("t3", "Odd", #"{"limit":3}"#)),
+        ]))
+        #expect(activity.calls[0].detail == "cd /tmp")
+        #expect(activity.calls[0].input == "cd /tmp\nls -la")
+        #expect(activity.calls[1].input == nil)
+        #expect(activity.calls[2].detail == nil)
+        #expect(activity.calls[2].input == "{\n  \"limit\" : 3\n}")
+    }
+
+    @Test func findLooksForThePhraseAsTypedWhateverTheCase() {
+        let query = SearchQuery(phrase: "Tool call")
+        #expect(query.ranges(in: "3 tool calls, one tool, one call").count == 1)
+        #expect(query.ranges(in: "tool, call").isEmpty)
+        #expect(SearchQuery(phrase: "").isEmpty)
+    }
+
     @Test func aCallRepeatedInTheTranscriptIsListedOnce() throws {
         let activity = try #require(read([
             said("m1", call("t1", "Bash", #"{"command":"ls"}"#)),

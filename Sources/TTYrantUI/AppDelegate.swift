@@ -666,6 +666,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.engine.performFind(action)
             return
         }
+        // A subagent's tab finds for itself. Its field, once it has the
+        // keyboard, would take the action and do nothing with it.
+        if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }),
+            let pane = controller.activePane as? SubagentPane,
+            controller.paneWithKeyboard != nil || controller.window?.firstResponder === controller.window
+        {
+            pane.model.find(action)
+            return
+        }
         let item = NSMenuItem()
         item.tag = action.rawValue
         NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
