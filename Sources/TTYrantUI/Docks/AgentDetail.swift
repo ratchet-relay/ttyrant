@@ -522,7 +522,11 @@ private struct PullRequestLink: View {
         case .merged: ("Merged", Color.hue(red: 0.69, green: 0.55, blue: 0.95))
         case .closed: ("Closed", Color.hue(red: 0.93, green: 0.45, blue: 0.43))
         case .open:
-            if pull.isDraft {
+            if let queue = pull.queue {
+                queue.isUnmergeable
+                    ? ("Cannot merge", Color.hue(red: 0.93, green: 0.45, blue: 0.43))
+                    : ("Queued", Color.hue(red: 0.9, green: 0.75, blue: 0.4))
+            } else if pull.isDraft {
                 ("Draft", Color.ink(0.6))
             } else if pull.review == "APPROVED" {
                 ("Approved", Color.hue(red: 0.45, green: 0.78, blue: 0.5))
@@ -535,12 +539,18 @@ private struct PullRequestLink: View {
     }
 
     private var checks: (icon: Icon, color: Color, meaning: String)? {
-        switch pull.checks {
+        // Those of the branch passed before it could join the queue.
+        switch pull.queue.map(\.checks) ?? pull.checks {
         case .passing: (.checkmarkCircleFilled, Color.hue(red: 0.45, green: 0.78, blue: 0.5), "Checks pass")
         case .failing: (.dismissCircleFilled, Color.hue(red: 0.93, green: 0.45, blue: 0.43), "Checks fail")
         case .running: (.clockFilled, Color.hue(red: 0.9, green: 0.75, blue: 0.4), "Checks are running")
         case nil: nil
         }
+    }
+
+    private var help: String {
+        let title = pull.title.isEmpty ? pull.url : pull.title
+        return pull.queue?.position.map { "\(title)\nNumber \($0) in the merge queue" } ?? title
     }
 
     var body: some View {
@@ -562,7 +572,7 @@ private struct PullRequestLink: View {
         .buttonStyle(.plain)
         .textSelection(.disabled)
         .onHover { isHovered = $0 }
-        .help(pull.title.isEmpty ? pull.url : pull.title)
+        .help(help)
         .accessibilityAddTraits(.isLink)
     }
 

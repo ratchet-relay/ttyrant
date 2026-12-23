@@ -13,6 +13,43 @@ public struct PullRequest: Equatable, Sendable {
         case passing, failing, running
     }
 
+    /// Its place in the merge queue, which runs checks of its own.
+    public struct QueueEntry: Equatable, Sendable {
+        /// Counted from 1.
+        public var position: Int?
+        /// The queue found that it cannot be merged.
+        public var isUnmergeable: Bool
+        /// The queue's checks, on the commit it makes; nil when it has none yet.
+        public var checks: Checks?
+
+        /// Reads what `gh api graphql` printed for `query`. Nil for a pull
+        /// request that is not in a queue.
+        public init?(json data: Data) {
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let pull = (object["data"] as? [String: Any])?["resource"] as? [String: Any],
+                pull["isInMergeQueue"] as? Bool == true
+            else { return nil }
+            let entry = pull["mergeQueueEntry"] as? [String: Any]
+            position = entry?["position"] as? Int
+            isUnmergeable = entry?["state"] as? String == "UNMERGEABLE"
+            let rollup = (entry?["headCommit"] as? [String: Any])?["statusCheckRollup"] as? [String: Any]
+            checks =
+                switch rollup?["state"] as? String {
+                case "SUCCESS": .passing
+                case "FAILURE", "ERROR": .failing
+                case nil: nil
+                default: .running
+                }
+        }
+
+        static let query = """
+            query($url: URI!) { resource(url: $url) { ... on PullRequest {
+              isInMergeQueue
+              mergeQueueEntry { position state headCommit { statusCheckRollup { state } } }
+            } } }
+            """
+    }
+
     public var number: Int
     public var title: String
     public var url: String
@@ -20,6 +57,8 @@ public struct PullRequest: Equatable, Sendable {
     public var isDraft = false
     /// Nil when it has no checks.
     public var checks: Checks?
+    /// Nil when it is not in a merge queue, or that could not be found out.
+    public var queue: QueueEntry?
     /// GitHub's word on the reviews: `APPROVED`, `CHANGES_REQUESTED`,
     /// `REVIEW_REQUIRED`, or nil when no review is asked for.
     public var review: String?
@@ -122,8 +161,22 @@ public struct PullRequest: Equatable, Sendable {
     }
 
     private static func view(_ target: String, in directory: String, with cli: GitHubCLI) -> PullRequest? {
-        guard let ran = cli.run(["pr", "view", target, "--json", fields], in: directory), ran.status == 0 else { return nil }
-        return PullRequest(json: ran.output)
+        guard let ran = cli.run(["pr", "view", target, "--json", fields], in: directory), ran.status == 0,
+            var pull = PullRequest(json: ran.output)
+        else { return nil }
+        // A draft cannot be in a queue.
+        if pull.state == .open, !pull.isDraft { pull.queue = queueEntry(of: pull.url, in: directory, with: cli) }
+        return pull
+    }
+
+    /// Asked apart from the rest: `gh pr view` does not know the merge queue.
+    private static func queueEntry(of url: String, in directory: String, with cli: GitHubCLI) -> QueueEntry? {
+        guard let host = URL(string: url)?.host(),
+            let ran = cli.run(
+                ["api", "graphql", "--hostname", host, "-f", "url=\(url)", "-f", "query=\(QueueEntry.query)"], in: directory),
+            ran.status == 0
+        else { return nil }
+        return QueueEntry(json: ran.output)
     }
 }
 
