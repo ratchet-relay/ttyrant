@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+@testable import TTYrantKit
+@testable import TTYrantUI
+
+@MainActor @Suite struct SubagentModelTests {
+    private func wait(until done: () -> Bool) async throws {
+        // Counted, not timed: other tests can hold the main thread past any deadline.
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    private let asked = #"{"type":"user","isSidechain":true,"message":{"role":"user","content":"Find the parser"}}"#
+
+    private func said(_ id: String, _ block: String) -> String {
+        #"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-22T23:09:57.701Z","message":{"id":"\#(id)","model":"claude-haiku-5-5","content":[\#(block)],"usage":{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":1000}}}"#
+    }
+
+    @Test func followsARunningSubagentAndComesBackAsItWasSaved() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-subagent-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appendingPathComponent("s/subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let transcript = folder.appendingPathComponent("agent-a.jsonl")
+        func write(_ lines: [String]) throws {
+            try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: transcript)
+        }
+
+        let store = AgentStore()
+        func apply(_ name: String, tool: String? = nil) {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.sessionID = "s"
+            event.subagentID = name == "UserPromptSubmit" ? nil : "a"
+            event.subagentType = "Explore"
+            event.toolName = tool
+            event.transcriptPath = dir.appendingPathComponent("s.jsonl").path
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart")
+        apply("PreToolUse", tool: "Grep")
+
+        let agent = try #require(store.roster["p"])
+        let model = SubagentModel(
+            agentPane: "p", subagent: try #require(agent.subagent("a")), agentTitle: "repo",
+            sessionTranscript: agent.sessionTranscript(ofSubagent: "a"), store: store, pace: .milliseconds(20))
+        defer { model.stop() }
+
+        // No transcript yet: what the hooks gave is all there is.
+        try await wait { model.hasLooked }
+        #expect(model.activity == nil)
+        #expect(model.subagent.isRunning)
+        #expect(model.subagent.tools.map(\.name) == ["Grep"])
+
+        let call = said("m1", #"{"type":"tool_use","id":"t1","name":"Grep","input":{"pattern":"parse"}}"#)
+        try write([asked, call])
+        try await wait { model.activity?.calls.count == 1 }
+        #expect(model.activity?.prompt == "Find the parser")
+        #expect(model.activity?.tokens?.total.output == 10)
+        #expect(model.activity?.report == nil)
+
+        // Its report is written as it stops: the model reads again once it has.
+        apply("SubagentStop")
+        try write([asked, call, said("m2", #"{"type":"text","text":"It is in a.swift."}"#)])
+        try await wait { model.activity?.report != nil }
+        #expect(!model.subagent.isRunning)
+        #expect(model.activity?.report == "It is in a.swift.")
+        #expect(model.activity?.tokens?.replies.count == 2)
+
+        let saved = try JSONDecoder().decode(SubagentModel.Saved.self, from: JSONEncoder().encode(model.saved))
+        let again = SubagentModel(saved: saved, store: nil, pace: .milliseconds(20))
+        defer { again.stop() }
+        #expect(again.subagent == model.subagent)
+        try await wait { again.activity != nil }
+        #expect(again.activity == model.activity)
+    }
+
+    @Test func oneSavedWhileItRanComesBackOver() throws {
+        var subagent = Agent.Subagent(id: "a", type: "Explore", started: Date(timeIntervalSince1970: 10))
+        subagent.tools = [Agent.ToolCall(id: 1, name: "Grep", detail: nil, date: Date(timeIntervalSince1970: 15), isSubagent: true)]
+        let model = SubagentModel(
+            saved: .init(agentPane: "p", agentTitle: "repo", subagent: subagent, sessionTranscript: nil), store: nil)
+        defer { model.stop() }
+        #expect(model.subagent.ended == Date(timeIntervalSince1970: 15))
+    }
+}

@@ -126,7 +126,7 @@ public struct AgentEvent: Equatable, Sendable {
     private static let finishedStatuses: Set<String> = ["completed", "failed", "killed", "stopped"]
 
     /// One line out of a tool's input.
-    private static func detail(_ input: [String: Any]) -> String? {
+    static func detail(_ input: [String: Any]) -> String? {
         // AskUserQuestion: the first question asked.
         if let questions = input["questions"] as? [[String: Any]],
             let question = questions.first?["question"] as? String, !question.isEmpty
@@ -655,6 +655,18 @@ public struct Agent: Equatable, Identifiable, Sendable {
             let index = turns[turn].subagents.firstIndex(where: { $0.id == id })
         else { return }
         body(&turns[turn].subagents[index])
+    }
+
+    /// A subagent by its id, from the latest turn that has it.
+    public func subagent(_ id: String) -> Subagent? {
+        turns.last { $0.subagents.contains { $0.id == id } }?.subagents.first { $0.id == id }
+    }
+
+    /// The transcript of the session a subagent was started in, which its
+    /// own sits beside: a `/clear` since then began another.
+    public func sessionTranscript(ofSubagent id: String) -> String? {
+        let session = turns.last { $0.subagents.contains { $0.id == id } }?.sessionID
+        return session.flatMap { transcripts[$0] } ?? transcriptPath
     }
 
     mutating func start(subagent event: AgentEvent, at date: Date) {

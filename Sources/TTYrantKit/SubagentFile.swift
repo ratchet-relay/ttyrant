@@ -15,23 +15,27 @@ public struct SubagentFile: Equatable, Sendable {
     /// Finds and reads the file on a subagent of the session whose
     /// transcript is at `transcript`; nil when it cannot be read.
     public init?(subagent id: String, transcript: String) {
+        guard let file = Self.find("agent-\(id).meta.json", subagent: id, transcript: transcript),
+            let data = try? Data(contentsOf: file)
+        else { return nil }
+        self.init(data: data)
+    }
+
+    /// Where the subagent's own transcript is, which sits beside the file
+    /// on it; nil when there is none.
+    public static func transcript(subagent id: String, transcript: String) -> String? {
+        find("agent-\(id).jsonl", subagent: id, transcript: transcript)?.path
+    }
+
+    /// One of the files Claude keeps on a subagent, where it is.
+    private static func find(_ name: String, subagent id: String, transcript: String) -> URL? {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         guard !id.isEmpty, id.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
         let folder = URL(fileURLWithPath: transcript).deletingPathExtension().appendingPathComponent("subagents")
-        let name = "agent-\(id).meta.json"
-        if let data = try? Data(contentsOf: folder.appendingPathComponent(name)) {
-            self.init(data: data)
-            return
-        }
         let workflows = folder.appendingPathComponent("workflows")
         let runs = (try? FileManager.default.contentsOfDirectory(at: workflows, includingPropertiesForKeys: nil)) ?? []
-        for run in runs {
-            if let data = try? Data(contentsOf: run.appendingPathComponent(name)) {
-                self.init(data: data)
-                return
-            }
-        }
-        return nil
+        return ([folder] + runs).map { $0.appendingPathComponent(name) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public init?(data: Data) {

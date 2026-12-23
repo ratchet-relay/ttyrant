@@ -113,7 +113,8 @@ public struct TokenReader: Sendable {
         lines.lines(adding: data).forEach { note($0) }
     }
 
-    private mutating func note(_ line: Data) {
+    /// Takes in one line of a transcript.
+    mutating func note(_ line: Data) {
         // Most lines are not replies; skip them without parsing.
         guard line.range(of: Self.mark) != nil,
             let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
