@@ -187,6 +187,8 @@ private final class NoSecrets: SecretStore {
         let app = AppDelegate()
         let controller = TerminalWindowController(app: app)
         controller.queryPrompts = answers.prompts
+        // The terminal's shell may still be running its startup files.
+        controller.confirm = { _, _, _ in true }
         controller.newTab(directory: nil)
         let pane = controller.newQueryTab()
         try type("select 1", in: pane)
