@@ -42,6 +42,8 @@ import TTYrantKit
     /// A window with the docks closed, unless a left one is handed over.
     private func makeWindow(leftDock: Dock = Dock()) -> TerminalWindowController {
         let controller = TerminalWindowController(app: app, docks: [.left: leftDock])
+        // A shell still running its startup files counts as busy.
+        controller.confirm = { _, _, _ in true }
         controller.newTab(directory: nil)
         return controller
     }
@@ -176,6 +178,40 @@ import TTYrantKit
         #expect(controller.layout.workspaces.count == 1)
         #expect(controller.activePane === first)
         close(controller)
+    }
+
+    @Test func closingAsksAboutARunningProgram() async throws {
+        let controller = makeWindow()
+        controller.newWorkspace(directory: nil)
+        controller.newTab(directory: nil, startupCommand: "sleep 60")
+        let pane = try #require(controller.activePane)
+        let tab = try #require(controller.layout.selected)
+        let window = try #require(controller.window)
+        defer { close(controller) }
+        for _ in 0..<1000 where pane.busyWith != "sleep" { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(pane.busyWith == "sleep")
+
+        var asked: [String] = []
+        var details: [String] = []
+        var answer = false
+        controller.confirm = { question, detail, _ in
+            asked.append(question)
+            details.append(detail)
+            return answer
+        }
+        controller.closeActivePane()
+        controller.tabBar(controller.tabBar, close: tab.id)
+        controller.closeSelectedWorkspace()
+        #expect(!controller.windowShouldClose(window))
+        let workspace = try #require(controller.layout.workspace(controller.layout.selectedWorkspace))
+        #expect(asked == ["Close this pane?", "Close this tab?", "Close \(workspace.title)?", "Close this window?"])
+        #expect(details.allSatisfy { $0.contains("sleep") })
+        #expect(controller.activePane === pane && controller.layout.workspaces.count == 2)
+
+        answer = true
+        #expect(controller.windowShouldClose(window))
+        controller.closeActivePane()
+        #expect(controller.pane(tab.activePane) == nil)
     }
 
     @Test func theLeftDockTakesItsWidthFromTheCenter() throws {

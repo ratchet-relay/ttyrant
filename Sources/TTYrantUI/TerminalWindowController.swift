@@ -1108,7 +1108,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func closeActivePane() {
         guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
         if pane.isBusy,
-            !Confirm.ask("Close this pane?", detail: "Still running: \(pane.busyWith ?? "a command").", button: "Close")
+            !confirm("Close this pane?", "Still running: \(pane.busyWith ?? "a command").", "Close")
         {
             return
         }
@@ -1172,7 +1172,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func closeTab(_ id: TabID) {
         guard let tab = layout.tab(id) else { return }
         if let detail = Running.sentence(busyDescriptions(in: tab.panes)) {
-            guard Confirm.ask("Close this tab?", detail: detail, button: "Close") else { return }
+            guard confirm("Close this tab?", detail, "Close") else { return }
         }
         guard offerToSave(tab.panes) else { return }
         removeTab(id, remember: true)
@@ -1474,7 +1474,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         if let detail = Running.sentence(busyDescriptions(in: workspace.panes)) {
-            guard Confirm.ask("Close \(workspace.title)?", detail: detail, button: "Close") else { return }
+            guard confirm("Close \(workspace.title)?", detail, "Close") else { return }
         }
         // Asking may show a tab of a workspace out of view; the user goes back to theirs.
         let shown = layout.selectedWorkspace
@@ -2735,7 +2735,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if let detail = Running.sentence(busyPanes) {
-            guard Confirm.ask("Close this window?", detail: detail, button: "Close") else { return false }
+            guard confirm("Close this window?", detail, "Close") else { return false }
         }
         return offerToSave(layout.panes)
     }
