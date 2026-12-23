@@ -81,7 +81,8 @@ public struct PostgresDriver: DatabaseDriver {
             typesWithDecimals: ["numeric"],
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
-            hasTriggerComments: true, triggersRunFunctions: true)
+            hasTriggerComments: true, triggersRunFunctions: true,
+            duplicateParts: [.foreignKeys, .triggers, .rowSecurity])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

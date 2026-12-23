@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TTYrantKit
 
 @testable import DatabaseDriver
 @testable import MySQLDriver
@@ -852,6 +853,109 @@ struct MySQLDriverTests {
         }
         await copy.close()
         await original.close()
+    }
+
+    // MARK: Duplicates
+
+    private static let toDuplicate = #"""
+        set sql_mode = 'NO_AUTO_VALUE_ON_ZERO', foreign_key_checks = 0;
+        create table makers (id int primary key);
+        create table `Order Lines` (
+          id int auto_increment primary key, parent int, maker int, day date default '0000-00-00', hidden int invisible,
+          price int comment 'AUTO_INCREMENT=77', twice int as (price * 2) stored, touched int default 0,
+          key cheap (price), constraint positive check (price > 0),
+          constraint up foreign key (parent) references `Order Lines` (id),
+          constraint made foreign key (maker) references makers (id) on delete cascade) comment 'it''s';
+        insert into `Order Lines` (id, parent, maker, price, hidden) values (0, 7, 1, 3, 11), (1, 0, 1, 4, 12), (9, 0, 1, 5, 13);
+        delete from `Order Lines` where id = 9;
+        create trigger touching before insert on `Order Lines` for each row begin set new.touched = new.touched + 1; end;
+        create trigger touching_copy before update on makers for each row set new.id = new.id;
+        set sql_mode = 'ANSI_QUOTES';
+        create trigger touching_again before insert on `Order Lines` for each row set new."touched" = new."touched" * 10;
+        set sql_mode = default, foreign_key_checks = 1
+        """#
+
+    @Test func aTableIsDuplicatedWithItsRows() async throws {
+        let connection = try await freshDatabase("duplicate_rows")
+        _ = try await connection.run(Self.toDuplicate, rowLimit: 1)
+        let original = CatalogObject(kind: .table, name: "Order Lines")
+        let copy = CatalogObject(kind: .table, name: "Copy `1")
+        let ddl = try await connection.ddl(for: original)
+        let wanted = try await connection.run("select *, hidden from `Order Lines` order by id", rowLimit: 9).last?.rows
+        #expect(wanted?.count == 2)
+
+        let script = try await connection.script(
+            duplicating: original, as: .init(name: copy.name, includesRows: true, parts: [.foreignKeys, .triggers]))
+        for sql in [script.setup, script.create, script.finish] {
+            do { _ = try await connection.run(sql, rowLimit: 1) } catch { Issue.record("\(error)\n\(sql)") }
+        }
+        #expect(try await connection.run("select *, hidden from `Copy ``1` order by id", rowLimit: 9).last?.rows == wanted)
+        #expect(try await connection.ddl(for: original) == ddl)
+
+        let new = try await connection.describe(copy)
+        #expect(new.comment == "it's" && new.checks.count == 1 && new.indexes.contains { $0.name == "cheap" })
+        #expect(new.foreignKeys.map(\.columns).sorted { $0[0] < $1[0] } == [["maker"], ["parent"]])
+        #expect(new.foreignKeys.first { $0.columns == ["parent"] }?.referencedTable == copy.name)
+        #expect(new.foreignKeys.first { $0.columns == ["maker"] }?.onDelete == "CASCADE")
+        // In the same order, with names nothing else has.
+        #expect(new.triggers.map(\.name) == ["touching_copy_2", "touching_again_copy"])
+        // Past the row that was deleted, and through both triggers.
+        _ = try await connection.run("insert into `Copy ``1` (price) values (6)", rowLimit: 1)
+        #expect(
+            try await connection.run("select id, touched from `Copy ``1` order by id desc limit 1", rowLimit: 1).last?.rows
+                == [["10", "10"]])
+
+        _ = try await connection.run(script.undo, rowLimit: 1)
+        #expect(try await Set(connection.catalog().map(\.name)) == ["Order Lines", "makers"])
+        await connection.close()
+    }
+
+    @Test func aTableIsDuplicatedWithoutItsRowsOrWhatWasNotAskedFor() async throws {
+        let connection = try await freshDatabase("duplicate_bare")
+        _ = try await connection.run(Self.toDuplicate, rowLimit: 1)
+        let script = try await connection.script(
+            duplicating: CatalogObject(kind: .table, name: "Order Lines"), as: .init(name: "bare", includesRows: false))
+        #expect(script.finish.isEmpty)
+        _ = try await connection.run(script.setup + script.create, rowLimit: 1)
+        let new = try await connection.describe(CatalogObject(kind: .table, name: "bare"))
+        #expect(new.foreignKeys.isEmpty && new.triggers.isEmpty && new.checks.count == 1)
+        _ = try await connection.run("insert into bare (price) values (6)", rowLimit: 1)
+        #expect(try await connection.run("select id from bare", rowLimit: 9).last?.rows == [["1"]])
+        await connection.close()
+    }
+
+    private final class Password: SecretStore {
+        func secret(_ account: String) -> String? { TestServer.shared?.password }
+        func setSecret(_ value: String?, for account: String) {}
+    }
+
+    /// Stopped in the middle of the rows, it leaves nothing behind.
+    @MainActor @Test func aDuplicateThatIsStoppedIsTakenAway() async throws {
+        let connection = try await freshDatabase("duplicate_stopped")
+        try await numbers(on: connection)
+        // Each row's hash takes a while, so the copy is still at it when it is stopped.
+        _ = try await connection.run(
+            """
+            create table slow (n int primary key, long_one char(128) as (sha2(repeat(n, 9000000), 512)) stored);
+            insert into slow (n) select n from numbers where n <= 40
+            """, rowLimit: 1)
+
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: Password(), fileURL: nil)
+        var values = try #require(TestServer.shared).settings.values
+        values["database"] = "duplicate_stopped"
+        store.save(SavedConnection(id: "s", name: "S", driver: driver.id, values: values))
+        let table = CatalogObject(kind: .table, name: "slow")
+        let copying = Task {
+            try await store.duplicate("s", database: nil, table: table, as: .init(name: "slow_copy", includesRows: true))
+        }
+        let isCopying = "select count(*) from information_schema.PROCESSLIST where INFO like 'INSERT INTO `slow_copy`%'"
+        for _ in 0..<1000 where try await value(isCopying, on: connection) == "0" { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await value(isCopying, on: connection) == "1")
+        copying.cancel()
+        let error = await #expect(throws: DatabaseError.self) { try await copying.value }
+        #expect(error?.kind == .canceled)
+        #expect(try await Set(connection.catalog().map(\.name)) == ["numbers", "slow"])
+        await connection.close()
     }
 
     @Test func aTablesDDLMakesItAgain() async throws {
