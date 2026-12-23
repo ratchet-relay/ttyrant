@@ -3,7 +3,7 @@ import SwiftUI
 import TTYrantKit
 
 /// Everything known about one agent: the right dock's panel. It follows
-/// the active pane, and shows the agent clicked last when that pane has none.
+/// the tab on show, and says so when that has none.
 struct AgentDetailView: View {
     let model: AgentsPanelModel
 
@@ -41,7 +41,7 @@ struct AgentDetailView: View {
                         .help(Self.about(agent))
                     PanelHeaderButton(
                         icon: model.isPinned ? .pinFilled : .pin,
-                        help: model.isPinned ? "Unpin: follow the active pane" : "Pin to this agent",
+                        help: model.isPinned ? "Unpin: follow the tab" : "Pin to this agent",
                         // Tilted while loose, upright once stuck in.
                         angle: model.isPinned ? .zero : .degrees(45),
                         action: model.togglePin)
@@ -100,10 +100,19 @@ struct AgentDetailView: View {
                     }
                 }
             } else {
-                Text("No agent to show.")
-                    .font(font)
-                    .foregroundStyle(Color.ink(0.5))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 6) {
+                    if model.isTabSilent {
+                        Text("Claude is running here but not reporting to TTYrant.").foregroundStyle(Color.ink(0.88))
+                        Text(SilentClaudeNote.reason)
+                    } else {
+                        Text("No agent in this tab.")
+                    }
+                }
+                .font(font)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Color.ink(0.5))
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
