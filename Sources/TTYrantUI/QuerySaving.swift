@@ -22,7 +22,7 @@ final class SavedQueryStore {
     /// What was found in each place a panel has shown.
     private var listed: [Place: [SavedQuery]] = [:]
 
-    /// Moves a folder to the Trash; tests put it elsewhere.
+    /// Moves a file or a folder to the Trash; tests put it elsewhere.
     @ObservationIgnored var moveToTrash: (URL) throws -> Void = {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }
@@ -74,6 +74,33 @@ final class SavedQueryStore {
         guard let files else { throw NoFolder() }
         try files.save(text, as: query, schema: schema)
         load(connection: query.connection, database: query.database)
+    }
+
+    func rename(_ query: SavedQuery, to name: String) throws -> SavedQuery {
+        try change(query) { try $0.rename(query, to: name) }
+    }
+
+    func duplicate(_ query: SavedQuery) throws -> SavedQuery {
+        try change(query) { try $0.duplicate(query) }
+    }
+
+    /// Moves its file to the Trash.
+    func trash(_ query: SavedQuery) throws {
+        try change(query) { try moveToTrash($0.url(query)) }
+    }
+
+    /// Lists its folder again after the change, and after one that failed:
+    /// the file may be gone.
+    private func change<Result>(_ query: SavedQuery, _ change: (SavedQueryFiles) throws -> Result) throws -> Result {
+        guard let files else { throw NoFolder() }
+        defer { load(connection: query.connection, database: query.database) }
+        return try change(files)
+    }
+
+    /// Why a query cannot be renamed to this, or nil when it can.
+    func problem(renaming query: SavedQuery, to name: String) -> String? {
+        if let problem = SavedQuery.problem(withName: name) { return problem }
+        return files?.isTaken(name, besides: query) == true ? "Another query here has that name." : nil
     }
 }
 

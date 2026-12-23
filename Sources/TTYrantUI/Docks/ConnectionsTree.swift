@@ -158,6 +158,38 @@ extension ConnectionsPanelModel {
         for query in saved { rows.append(row("\(folder.id)/\(query.name)", in: folder.id, depth + 1, .query(query))) }
     }
 
+    /// Selects a saved query's row, opening its folder.
+    func select(_ query: SavedQuery) {
+        let database = "\(query.connection)/\(query.database)"
+        show(Self.path(of: query), under: [database, "\(database)//Queries"])
+    }
+
+    static func path(of query: SavedQuery) -> String {
+        "\(query.connection)/\(query.database)//Queries/\(query.name)"
+    }
+
+    /// Turns the name in a saved query's row into a field.
+    func beginRenaming(_ query: SavedQuery) {
+        select(query)
+        renamings += 1
+        renaming = Renaming(id: renamings, query: query, name: query.name)
+    }
+
+    /// How the field was left.
+    enum RenameEnd { case `return`, escape, leaving }
+
+    func finishRenaming(_ id: Int, _ end: RenameEnd) {
+        guard let typed = renaming, typed.id == id else { return }
+        let query = typed.query
+        // First: what follows can take the keyboard from the field, which ends here too.
+        renaming = nil
+        let name = typed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDone = end == .escape || name.isEmpty || name == query.name || onRenameSavedQuery(query, name)
+        if end == .leaving { return }
+        // Return on a name it cannot have goes back to typing.
+        if isDone { onTakeKeyboard() } else { renaming = typed }
+    }
+
     /// The selected row, while it is on show.
     var selectedRow: ConnectionsRow? { rows.first { $0.id == selected && $0.name != nil } }
 

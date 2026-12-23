@@ -31,6 +31,37 @@ import Testing
         #expect(files.schema(of: query) == nil)
     }
 
+    @Test func renamingKeepsTheTextAndTheSchemaAndReplacesNothing() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = SavedQueryFiles(root: root)
+        let orders = SavedQuery(connection: "c", database: "app", name: "orders")
+        try files.save("select 1", as: orders, schema: "shop")
+        try files.save("keep me", as: SavedQuery(connection: "c", database: "app", name: "other"))
+        #expect(files.isTaken("other", besides: orders) && !files.isTaken("free", besides: orders))
+        #expect(throws: (any Error).self) { try files.rename(orders, to: "other") }
+        #expect(files.queries(connection: "c", database: "app").map(\.name) == ["orders", "other"])
+
+        let late = try files.rename(orders, to: "late")
+        #expect(try files.text(of: late) == "select 1")
+        #expect(files.schema(of: late) == "shop" && !files.exists(orders))
+        // Its own name in capitals is the same file on most disks.
+        #expect(!files.isTaken("Late", besides: late))
+        _ = try files.rename(late, to: "Late")
+        #expect(files.queries(connection: "c", database: "app").map(\.name) == ["Late", "other"])
+    }
+
+    @Test func aDuplicateTakesTheFirstFreeName() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = SavedQueryFiles(root: root)
+        let orders = SavedQuery(connection: "c", database: "app", name: "orders")
+        try files.save("select 1", as: orders, schema: "shop")
+        #expect(try files.duplicate(orders).name == "orders copy")
+        let second = try files.duplicate(orders)
+        #expect(second.name == "orders copy 2")
+        #expect(try files.text(of: second) == "select 1")
+        #expect(files.schema(of: second) == "shop")
+    }
+
     @Test func aDatabaseListsItsOwnQueriesOnly() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let files = SavedQueryFiles(root: root)

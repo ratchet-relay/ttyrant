@@ -66,7 +66,16 @@ extension ConnectionsPanelModel {
             case .queries(let queries): [[newQuery(row)], queriesInFinder(row, queries), [refresh(row)]]
             case .query(let query):
                 [
-                    [.init("Open Query") { self.onOpenSavedQuery(query) }, newQuery(row)],
+                    [
+                        .init("Open Query") { self.onOpenSavedQuery(query) },
+                        .init("Run Query") { self.onRunSavedQuery(query) },
+                        newQuery(row),
+                    ],
+                    [
+                        .init("Rename") { self.beginRenaming(query) },
+                        .init("Duplicate") { self.onDuplicateSavedQuery(query) },
+                    ],
+                    [.init("Delete…") { self.onDeleteSavedQuery(query) }],
                     [copyName(row)] + queryInFinder(query),
                     [refresh(row)],
                 ]
