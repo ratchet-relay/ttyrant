@@ -42,6 +42,64 @@ import Testing
         #expect(PullRequest.checks([going, failed, passed]) == .failing)
     }
 
+    private func entry(_ pull: String) -> PullRequest.QueueEntry? {
+        PullRequest.QueueEntry(json: Data(#"{"data":{"resource":\#(pull)}}"#.utf8))
+    }
+
+    @Test func readsAPlaceInTheMergeQueue() throws {
+        let waiting = try #require(entry("""
+            {"isInMergeQueue":true,"mergeQueueEntry":{"position":2,"state":"AWAITING_CHECKS",
+             "headCommit":{"statusCheckRollup":{"state":"PENDING"}}}}
+            """))
+        #expect(waiting.position == 2)
+        #expect(!waiting.isUnmergeable)
+        #expect(waiting.checks == .running)
+
+        let refused = try #require(entry("""
+            {"isInMergeQueue":true,"mergeQueueEntry":{"position":1,"state":"UNMERGEABLE",
+             "headCommit":{"statusCheckRollup":{"state":"FAILURE"}}}}
+            """))
+        #expect(refused.isUnmergeable)
+        #expect(refused.checks == .failing)
+
+        // Just joined: the queue has not made its commit yet.
+        let new = try #require(entry(
+            #"{"isInMergeQueue":true,"mergeQueueEntry":{"position":3,"state":"QUEUED","headCommit":null}}"#))
+        #expect(new.checks == nil)
+
+        #expect(entry(#"{"isInMergeQueue":false,"mergeQueueEntry":null}"#) == nil)
+        #expect(entry("null") == nil)
+        #expect(PullRequest.QueueEntry(json: Data(#"{"errors":[{"message":"no"}]}"#.utf8)) == nil)
+    }
+
+    /// Looks a pull request up with a `gh` that answers `pull` about it and
+    /// runs `queue` when asked about the merge queue.
+    private func find(_ pull: String, queue: String) throws -> PullRequest? {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-queue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("gh")
+        try "#!/bin/sh\nif [ \"$1\" = api ]; then\n\(queue)\nelse\necho '\(pull)'\nfi\n"
+            .write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        return PullRequest.find(url: "https://github.com/o/r/pull/7", with: GitHubCLI(places: [folder.path]))
+    }
+
+    @Test func onlyAnOpenPullRequestIsLookedForInTheQueue() throws {
+        let queued = #"""
+            [ "$2 $3 $4" = "graphql --hostname github.com" ] || exit 1
+            echo '{"data":{"resource":{"isInMergeQueue":true,"mergeQueueEntry":{"position":1,"state":"QUEUED"}}}}'
+            """#
+        func pull(_ state: String, isDraft: Bool = false) -> String {
+            #"{"number":7,"state":"\#(state)","isDraft":\#(isDraft),"url":"https://github.com/o/r/pull/7"}"#
+        }
+        #expect(try find(pull("OPEN"), queue: queued)?.queue?.position == 1)
+        #expect(try #require(try find(pull("OPEN", isDraft: true), queue: queued)).queue == nil)
+        #expect(try #require(try find(pull("MERGED"), queue: queued)).queue == nil)
+        // An answer that fails takes nothing else away.
+        #expect(try #require(try find(pull("OPEN"), queue: "exit 1")).queue == nil)
+    }
+
     @Test func aBranchIsMeasuredAgainstTheRemotesDefault() throws {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-progress-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
