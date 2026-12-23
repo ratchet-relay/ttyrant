@@ -47,6 +47,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
     var isBusy: Bool { hasForegroundJob }
     var busyWith: String? { process?.foregroundJobName }
+    /// Whether a Claude the user can talk to holds the terminal.
+    var runsClaude: Bool { process?.foregroundArguments.map(ClaudeCommand.isSession) ?? false }
     /// The host the shell's `ssh` connects to, when its arguments name one.
     var sshHost: String? { process?.foregroundSSHHost }
     var savedKind: String? { nil }

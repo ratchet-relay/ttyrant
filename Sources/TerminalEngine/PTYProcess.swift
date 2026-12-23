@@ -255,6 +255,10 @@ public final class PTYProcess: @unchecked Sendable {
         return String(cString: name)
     }
 
+    /// The arguments of the program in the foreground, its own name first,
+    /// when it is not the program started here (the shell).
+    public var foregroundArguments: [String]? { foregroundGroup.flatMap(Self.arguments) }
+
     /// The host the program in the foreground connects to, when it is `ssh`
     /// and its arguments name one.
     public var foregroundSSHHost: String? {
