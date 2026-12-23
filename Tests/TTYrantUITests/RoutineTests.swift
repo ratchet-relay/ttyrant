@@ -1,0 +1,260 @@
+import AppKit
+import DatabaseDriver
+import Foundation
+import os
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+private struct ServerDriver: DatabaseDriver {
+    struct State {
+        /// Definitions by signature.
+        var routines = ["a int": "CREATE FUNCTION shop.sum(a int) one"]
+        var warnings: [String] = []
+        var ran: [String] = []
+        var prepared = 0
+        var refusal: DatabaseError?
+        var failure: DatabaseError?
+        /// What running does.
+        var next: [String: String]?
+        var open = 0
+    }
+    let id = "server"
+    let name = "Server"
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields: [ConnectionField] = []
+    let databaseField: String? = "db"
+    var isAtomic = true
+    var capabilities: DriverCapabilities {
+        DriverCapabilities(hasTransactionalDDL: isAtomic, canEditRoutines: true, hasOverloads: isAtomic)
+    }
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        state.withLock { $0.open += 1 }
+        return Connection(state: state)
+    }
+
+    struct Connection: DatabaseConnection {
+        let summary = "Server"
+        let state: OSAllocatedUnfairLock<State>
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            try state.withLock {
+                $0.ran.append(sql)
+                if let failure = $0.failure { throw failure }
+                if let next = $0.next { $0.routines = next }
+                return []
+            }
+        }
+        func cancel() {}
+        func catalog() async throws -> [CatalogNode] {
+            let signatures = state.withLock { $0.routines.keys.sorted() }
+            return [CatalogNode(name: "shop", kind: "schema", children: signatures.map {
+                CatalogNode(name: "sum", kind: "function", signature: $0)
+            })]
+        }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { try await routine(object).sql }
+        func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
+            try state.withLock {
+                guard let sql = $0.routines[object.signature ?? ""] else {
+                    throw DatabaseError(kind: .query, message: "There is no function.")
+                }
+                return RoutineDefinition(sql: sql, warnings: $0.warnings)
+            }
+        }
+        func prepare(
+            changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
+        ) async throws {
+            try state.withLock {
+                $0.prepared += 1
+                if let refusal = $0.refusal { throw refusal }
+            }
+        }
+        func close() async { state.withLock { $0.open -= 1 } }
+    }
+}
+
+@MainActor
+@Suite final class RoutineTests {
+    private var kept: [ConnectionStore] = []
+    private static let place = RoutinePlace(
+        connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "a int"))
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(condition())
+    }
+
+    private func store(_ driver: ServerDriver) -> ConnectionStore {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "server", values: [:]))
+        kept.append(store)
+        return store
+    }
+
+    private func loaded(_ driver: ServerDriver) async -> RoutineModel {
+        let model = RoutineModel(place: Self.place, store: store(driver))
+        model.loadIfNeeded()
+        await waitFor { model.phase == .ready }
+        #expect(!model.isEdited)
+        return model
+    }
+
+    private func review(_ model: RoutineModel) throws -> TableDesignReview {
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        return try #require(shown)
+    }
+
+    @Test func savingShowsTheSQLAndRunsItOnlyWhenTold() async throws {
+        let driver = ServerDriver()
+        driver.state.withLock { $0.warnings = ["careful"] }
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(a int) two;\n"
+        #expect(model.isEdited)
+        let review = try review(model)
+        #expect(review.script.sql == "BEGIN;\nCREATE FUNCTION shop.sum(a int) two;\nCOMMIT;\n")
+        #expect(review.warnings == ["careful"] && review.noun == "function")
+        #expect(driver.state.withLock { $0.ran.isEmpty && $0.prepared == 0 })
+        driver.state.withLock { $0.next = ["a int": "CREATE FUNCTION shop.sum(a int) TWO"] }
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice == .init(text: "The function was saved to the database."))
+        #expect(model.text == "CREATE FUNCTION shop.sum(a int) TWO" && !model.isEdited)
+        #expect(driver.state.withLock { $0.prepared } == 1)
+        await waitFor { driver.state.withLock { $0.open } == 0 }
+        model.text += " "
+        #expect(model.notice == nil)
+    }
+
+    @Test func anotherNameOrKindIsRefused() async {
+        let model = await loaded(ServerDriver())
+        model.onReview = { _ in Issue.record("shown") }
+        for text in ["CREATE FUNCTION shop.total(a int) x", "CREATE PROCEDURE shop.sum(a int) x", "CREATE FUNCTION other.sum(a int) x", ""] {
+            model.text = text
+            #expect(model.problem == nil)
+            model.review()
+            #expect(model.problem != nil, "\(text)")
+        }
+    }
+
+    @Test func oneChangedMeanwhileIsNotWrittenOver() async throws {
+        let driver = ServerDriver()
+        let model = await loaded(driver)
+        model.text += " mine"
+        let review = try review(model)
+        driver.state.withLock { $0.routines["a int"] = "theirs" }
+        review.run()
+        await waitFor { review.failure != nil }
+        #expect(review.failure?.contains("The function was changed") == true)
+        #expect(driver.state.withLock { $0.ran.isEmpty } && model.isEdited)
+    }
+
+    @Test func otherArgumentsMakeAnotherFunction() async throws {
+        let driver = ServerDriver()
+        let model = await loaded(driver)
+        model.text = "CREATE FUNCTION shop.sum(a text) two"
+        driver.state.withLock { $0.next = $0.routines.merging(["a text": "CREATE FUNCTION shop.sum(a text) two"]) { $1 } }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == true && model.notice?.text.contains("sum(a int), is still there") == true)
+        #expect(model.place.routine.signature == "a text" && !model.isEdited)
+
+        // The arguments of one there is: that one was changed, not this.
+        model.text = "CREATE FUNCTION shop.sum(a int) three"
+        driver.state.withLock { $0.next?["a int"] = "CREATE FUNCTION shop.sum(a int) three" }
+        try review(model).run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice?.isWarning == true && model.notice?.text.contains("reads as it did before") == true)
+    }
+
+    /// Where it is dropped and made again: what the server would not take is
+    /// refused first, and a text that did not make it is not lost.
+    @Test func aFailureNeverLosesTheText() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let model = await loaded(driver)
+        let mine = "CREATE FUNCTION shop.sum(a int) mine"
+        model.text = mine
+        driver.state.withLock { $0.refusal = DatabaseError(kind: .query, message: "bad") }
+        var review = try review(model)
+        review.run()
+        await waitFor { review.failure == "bad" }
+        #expect(review.phase == .asking && !model.isHalfApplied && driver.state.withLock { $0.ran.isEmpty })
+
+        driver.state.withLock {
+            $0.refusal = nil
+            $0.failure = DatabaseError(kind: .query, message: "bad", resultsBefore: [QueryResult()])
+        }
+        review.run()
+        await waitFor { review.phase == .halfApplied }
+        #expect(model.isHalfApplied && model.text == mine && model.isEdited)
+        var asked = 0
+        model.confirm = { _, _ in asked += 1; return false }
+        model.reload()
+        #expect(asked == 1 && model.text == mine)
+
+        // It is gone from the database, and is made from the text all the same.
+        driver.state.withLock {
+            $0.failure = nil
+            $0.routines = [:]
+            $0.next = ["a int": mine]
+        }
+        review = try self.review(model)
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(!model.isHalfApplied && !model.isEdited && model.notice?.isWarning == false)
+    }
+
+    @Test func aWindowKeepsOneTabForAFunction() throws {
+        let app = AppDelegate()
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let sum = Self.place.routine
+        controller.connectionsModel.onEditRoutine("gone", "app", sum)
+        controller.newTab(directory: nil)
+        controller.connectionsModel.onEditRoutine("gone", "app", sum)
+        #expect(controller.layout.tabs.count == 3)
+        var other = sum
+        other.signature = "a text"
+        controller.connectionsModel.onEditRoutine("gone", "app", other)
+        #expect(controller.layout.tabs.count == 4)
+        let pane = try #require(controller.activePane as? RoutinePane)
+        #expect(pane.title == "sum" && !pane.hasUnappliedEdits)
+        #expect(controller.databasePanes(on: "gone", database: "app").count == 2)
+
+        let saved = try #require(controller.snapshot(logging: false))
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(saved))
+        #expect((copy.activePane as? RoutinePane)?.model.place == pane.model.place)
+        #expect(RoutinePane(settings: ["connection": "s", "name": "t", "kind": "table"], connections: nil, appearance: Appearance()) == nil)
+    }
+
+    /// The text is there to type in as soon as it is read, and typing is an edit.
+    @Test func theTextTakesTheKeyboard() async throws {
+        let store = store(ServerDriver())
+        let pane = RoutinePane(place: Self.place, connections: store, appearance: Appearance())
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 400), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        window.makeFirstResponder(pane.keyView)
+        pane.viewDidAttach()
+        await waitFor { window.firstResponder is QueryTextView }
+        let editor = try #require(window.firstResponder as? QueryTextView)
+        #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
+        editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+        #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
+    }
+}

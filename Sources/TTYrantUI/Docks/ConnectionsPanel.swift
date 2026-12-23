@@ -73,7 +73,19 @@ final class ConnectionsPanelModel {
             && canChangeTables(database: database, schema: table.schema, on: id)
     }
 
-    /// Whether Truncate and Drop are offered: not in a schema or a database
+    /// Whether a function or a procedure can be opened in an editor.
+    func canEdit(_ object: CatalogObject, database: String?, on id: String) -> Bool {
+        object.kind.isRoutine && driver(of: id)?.capabilities.canEditRoutines == true
+            && canChangeTables(database: database, schema: object.schema, on: id)
+    }
+
+    /// A call of a function or a procedure to fill in; nil where it has none.
+    func call(_ node: CatalogNode, schema: String?, on id: String) -> String? {
+        guard let driver = driver(of: id), CatalogObject(node)?.kind.isRoutine == true else { return nil }
+        return driver.call(node, named: QueryText.qualified(node.name, schema: schema, in: driver.dialect))
+    }
+
+    /// Whether Truncate and Drop are offered, on functions too: not in a schema or a database
     /// that is the server's own.
     func canChangeTables(database: String?, schema: String?, on id: String) -> Bool {
         guard let driver = driver(of: id) else { return false }
@@ -137,10 +149,15 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onCopyDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table or view, and what of it to export.
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
-    /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
+    /// A connection's id, its database, the table or function, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// The same, of the function or procedure to edit.
+    @ObservationIgnored var onEditRoutine: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// A connection's id, its database, the schema if it has them, and the
+    /// call to put in a query tab.
+    @ObservationIgnored var onExecute: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the schema if it has them, and what to create.
     @ObservationIgnored var onCreate: (String, String?, String?, CatalogObject.Kind) -> Void = { _, _, _, _ in }
     @ObservationIgnored var onHide: () -> Void = {}

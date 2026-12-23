@@ -233,6 +233,19 @@ private struct ServerDriver: DatabaseDriver {
         await #expect(throws: DatabaseError.self) { try await store.ddl("gone", database: nil, for: orders) }
     }
 
+    @Test func aFunctionIsDroppedByItsWholeSignature() {
+        let sum = CatalogObject(kind: .function, schema: "shop", name: "Sum", signature: "a integer, b text[]")
+        let (postgres, mysql) = (PostgresDriver(), MySQLDriver())
+        #expect(TableChange.drop.sql(sum, options: [.cascade], driver: postgres)
+            == #"DROP FUNCTION shop."Sum"(a integer, b text[]) CASCADE"#)
+        let tidy = CatalogObject(kind: .procedure, name: "tidy", signature: "a int")
+        #expect(TableChange.drop.sql(tidy, options: [], driver: mysql) == "DROP PROCEDURE tidy")
+        let model = TableChangeModel(change: .drop, table: sum, place: "", driver: postgres)
+        #expect(model.title == "Sum(a integer, b text[])" && model.noun == "function")
+        model.typedName = "Sum"
+        #expect(model.canRun)
+    }
+
     @Test func theServersOwnTablesAreNotOffered() {
         let store = ConnectionStore(registry: DriverRegistry([PostgresDriver(), MySQLDriver()]), secrets: NoSecrets(), fileURL: nil)
         store.save(SavedConnection(id: "p", name: "P", driver: "postgres", values: [:]))

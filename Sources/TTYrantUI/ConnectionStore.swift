@@ -305,17 +305,24 @@ final class ConnectionStore {
         }
     }
 
-    /// The statements that make an object, read on a connection of its own.
-    func ddl(_ id: String, database: String?, for object: CatalogObject) async throws -> String {
+    /// Asks a database something on a connection of its own.
+    func withConnection<T: Sendable>(
+        _ id: String, database: String?, _ ask: @MainActor (any DatabaseConnection) async throws -> T
+    ) async throws -> T {
         let opened = try await open(id, database: database)
         do {
-            let ddl = try await opened.ddl(for: object)
+            let answer = try await ask(opened)
             await opened.close()
-            return ddl
+            return answer
         } catch {
             await opened.close()
             throw error
         }
+    }
+
+    /// The statements that make an object, read on a connection of its own.
+    func ddl(_ id: String, database: String?, for object: CatalogObject) async throws -> String {
+        try await withConnection(id, database: database) { try await $0.ddl(for: object) }
     }
 
     /// What a table is made of, and what its server has to make columns

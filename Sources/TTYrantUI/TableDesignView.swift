@@ -138,20 +138,35 @@ struct TableDesignView: View {
 
     @ViewBuilder private var notice: some View {
         if model.isHalfApplied {
-            line("Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange)
+            NoticeLine(
+                "Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange, font: model.font)
         } else if let problem = model.problem {
-            line(problem, .error, .red).textSelection(.enabled)
+            NoticeLine(problem, .error, .red, font: model.font).textSelection(.enabled)
         } else if let applied = model.applied {
-            line(applied, .checkmarkCircle, .green)
+            NoticeLine(applied, .checkmarkCircle, .green, font: model.font)
         }
     }
+}
 
-    /// A line under the toolbar. Its icon is centered on the capitals of the
-    /// first line, whatever the size of the app's font: a label sets it by a
-    /// fixed share of its own height, which sits low beside larger text.
-    private func line(_ text: String, _ icon: Icon, _ color: Color) -> some View {
+/// A line under the toolbar. Its icon is centered on the capitals of the
+/// first line, whatever the size of the app's font: a label sets it by a
+/// fixed share of its own height, which sits low beside larger text.
+struct NoticeLine: View {
+    private let text: String
+    private let icon: Icon
+    private let color: Color
+    private let font: NSFont
+
+    init(_ text: String, _ icon: Icon, _ color: Color, font: NSFont) {
+        self.text = text
+        self.icon = icon
+        self.color = color
+        self.font = font
+    }
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            IconView(icon).alignmentGuide(.firstTextBaseline) { $0.height / 2 + model.font.capHeight / 2 }
+            IconView(icon).alignmentGuide(.firstTextBaseline) { [height = font.capHeight] in $0.height / 2 + height / 2 }
             Text(text).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(color)
@@ -397,8 +412,8 @@ private struct DesignPreview: View {
     }
 }
 
-/// An icon in the designer's toolbar, with a patch behind it under the pointer.
-private struct ToolButton: View {
+/// An icon in the toolbar of a designer or an editor, with a patch behind it under the pointer.
+struct ToolButton: View {
     let icon: Icon
     let help: String
     var color: Color?
@@ -456,8 +471,9 @@ private struct SQLPreview: NSViewRepresentable {
     }
 }
 
-/// SQL to write, colored as in a query tab: a trigger's statement.
-private struct SQLEditor: NSViewRepresentable {
+/// SQL to write, colored as in a query tab: the statement of a trigger or a
+/// function.
+struct SQLEditor: NSViewRepresentable {
     @Binding var text: String
     let label: String
     let isEditable: Bool
@@ -466,9 +482,11 @@ private struct SQLEditor: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let background: NSColor
+    /// The view to write in, for an owner that has to reach it.
+    var view: QueryTextView?
 
     func makeNSView(context: Context) -> NSScrollView {
-        let view = QueryTextView()
+        let view = view ?? QueryTextView()
         let scroll = NSScrollView()
         view.fill(scroll)
         view.textContainerInset = NSSize(width: 6, height: 4)

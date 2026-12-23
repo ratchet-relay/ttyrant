@@ -220,6 +220,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
+        connectionsModel.onEditRoutine = { [weak self] in self?.openRoutine($0, database: $1, $2) }
+        connectionsModel.onExecute = { [weak self] in self?.newQueryTab(connection: $0, database: $1, schema: $2, text: $3) }
         connectionsModel.onDesignTable = { [weak self] in self?.openDesign($0, database: $1, of: $2) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
         agentsModel.onNew = { [weak self] in self?.newAgent() }
@@ -529,9 +531,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
-    /// Save in a designer tab shows what it would run.
+    /// Save in a designer or an editor tab shows what it would run.
     func saveActiveQuery(asNew: Bool = false) {
-        if !asNew, let design = activePane as? TableDesignPane { return design.model.review() }
+        if !asNew, let edited = activePane as? any ReviewedPane { return edited.review() }
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
     }
@@ -544,11 +546,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// the user calls it off.
     func offerToSave(_ ids: [PaneID]) -> Bool {
         for id in ids {
-            let (query, design) = (panes[id] as? QueryPane, panes[id] as? TableDesignPane)
-            guard query?.isEdited == true || design?.model.isEdited == true else { continue }
+            let (query, edited) = (panes[id] as? QueryPane, panes[id] as? any ReviewedPane)
+            guard query?.isEdited == true || edited?.hasUnappliedEdits == true else { continue }
             show(id)
             if let query, !query.offerToSave(queryPrompts) { return false }
-            if let design, !queryPrompts.discardDesign(design.model.name) { return false }
+            if let edited, !queryPrompts.discardDesign(edited.editedName) { return false }
         }
         return true
     }
@@ -564,13 +566,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let window, window.isVisible, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
     }
 
-    /// The query and designer panes here on a saved connection, or on one of
+    /// The query, designer and editor panes here on a saved connection, or on one of
     /// its databases, in the order of their tabs.
     func databasePanes(on connection: String, database: String?) -> [(id: PaneID, pane: any Pane)] {
         layout.panes.compactMap { id in
             switch panes[id] {
             case let query as QueryPane where query.runs(on: connection, database: database): (id, query)
-            case let design as TableDesignPane where design.model.isOn(connection, database: database): (id, design)
+            case let edited as any ReviewedPane where edited.isOn(connection, database: database): (id, edited)
             default: nil
             }
         }
@@ -596,9 +598,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let database { connectionsModel.closeDatabase(id, database) } else { connectionsModel.disconnect(id) }
     }
 
-    /// The tables with changes nobody applied, which quitting would lose.
+    /// The tables and functions with changes nobody applied, which quitting would lose.
     var unappliedDesigns: [String] {
-        layout.panes.compactMap { panes[$0] as? TableDesignPane }.filter(\.model.isEdited).map(\.model.name)
+        layout.panes.compactMap { panes[$0] as? any ReviewedPane }.filter { $0.hasUnappliedEdits }.map { $0.editedName }
     }
 
     // MARK: Designing tables
@@ -627,6 +629,25 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
     }
 
+    /// Opens a function or a procedure in an editor tab, or brings forward the
+    /// one it is in, in whatever window.
+    func openRoutine(_ connection: String, database: String?, _ routine: CatalogObject) {
+        let place = RoutinePlace(connection: connection, database: database, routine: routine)
+        if reveal(routine: place) || app?.reveal(routine: place) == true { return }
+        let id = PaneID()
+        let pane = RoutinePane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        panes[id] = pane
+        wire(pane, id)
+        layout.insert(Tab(pane: id))
+        refresh()
+    }
+
+    /// Brings forward the tab a function is edited in, if this window has it.
+    func reveal(routine place: RoutinePlace) -> Bool {
+        guard let id = panes.first(where: { ($0.value as? RoutinePane)?.model.place == place })?.key else { return false }
+        return reveal(id)
+    }
+
     /// New in the Connections panel: a designer for a table, a statement
     /// to fill in for anything else.
     private func create(_ connection: String, database: String?, schema: String?, kind: CatalogObject.Kind) {
@@ -639,7 +660,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private var designReviewSheet: NSWindow?
-    /// The designer pane whose statements the sheet shows.
+    /// The designer or editor pane whose statements the sheet shows.
     private(set) var reviewedDesign: PaneID?
 
     private func show(_ review: TableDesignReview, of id: PaneID) {
@@ -772,8 +793,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
             query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
         }
-        if let design = pane as? TableDesignPane {
-            design.model.onReview = { [weak self] in self?.show($0, of: id) }
+        if let edited = pane as? any ReviewedPane {
+            edited.onReview = { [weak self] in self?.show($0, of: id) }
         }
         if let review = pane as? ReviewPane {
             let agentPane = review.model.agentPane
@@ -1177,6 +1198,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
         {
             return design
+        }
+        if was?.kind == RoutinePane.kind,
+            let routine = RoutinePane(
+                settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        {
+            return routine
         }
         if was?.kind == DDLPane.kind,
             let ddl = DDLPane(
@@ -1914,6 +1941,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if app?.agents.roster[tab.activePane.rawValue.uuidString] != nil { return .agent }
         if panes[tab.activePane] is ReviewPane { return .review }
         if panes[tab.activePane] is TableDesignPane { return .design }
+        if panes[tab.activePane] is RoutinePane { return .routine }
         if panes[tab.activePane] is DDLPane { return .ddl }
         if panes[tab.activePane] is SubagentPane { return .subagent }
         return panes[tab.activePane] is QueryPane ? .query : .terminal
@@ -2099,7 +2127,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private var tableChangeSheet: NSWindow?
 
-    /// Asks for a table's name before truncating or dropping it.
+    /// Asks for the name of a table, a function or a procedure before
+    /// truncating or dropping it.
     func showTableChangeSheet(_ id: String, database: String?, table: CatalogObject, change: TableChange) {
         guard let window, window.attachedSheet == nil, let store = app?.connections,
             let connection = store.saved.connection(id), let driver = store.driver(of: connection)

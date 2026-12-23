@@ -90,7 +90,8 @@ public struct MySQLDriver: DatabaseDriver {
             // InnoDB refuses SET DEFAULT.
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"],
             // InnoDB makes a hash index a btree one, and says nothing.
-            indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true)
+            indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true,
+            canEditRoutines: true)
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -116,6 +117,31 @@ public struct MySQLDriver: DatabaseDriver {
 
             """
         }
+    }
+
+    /// MySQL can only drop a routine and make it again. `prepare` has seen by
+    /// then that the server takes the new one.
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+        let name = MySQLConnection.qualified(routine.schema, routine.name)
+        return TableScript(
+            statements: ["DROP \(routine.kind.rawValue.uppercased()) IF EXISTS \(name)", definition.withoutLastSemicolon],
+            isAtomic: false)
+    }
+
+    /// What a procedure gives back goes in variables, which are shown after it.
+    public func call(_ routine: CatalogNode, named name: String) -> String? {
+        let parameters = routine.parameters ?? []
+        func variable(_ parameter: RoutineParameter) -> String { "@" + dialect.identifier(parameter.name ?? "value") }
+        let arguments = parameters.map { parameter in
+            CallArgument(
+                parameter.mode == nil ? "NULL" : variable(parameter),
+                note: [parameter.mode, parameter.name, parameter.type].compactMap { $0 }.joined(separator: " "))
+        }
+        guard routine.kind == "procedure" else { return CallArgument.call("SELECT \(name)", arguments) }
+        let given = parameters.filter { $0.mode == "INOUT" }.map { "SET \(variable($0)) = NULL;\n" }.joined()
+        let back = parameters.filter { $0.mode != nil }.map(variable)
+        return given + CallArgument.call("CALL \(name)", arguments)
+            + (back.isEmpty ? "" : "SELECT \(back.joined(separator: ", "));\n")
     }
 
     /// As mysqldump does: times in UTC, a zero in an `AUTO_INCREMENT` column

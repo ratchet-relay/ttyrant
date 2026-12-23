@@ -81,7 +81,7 @@ public struct PostgresDriver: DatabaseDriver {
             typesWithDecimals: ["numeric"],
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
-            hasTriggerComments: true, triggersRunFunctions: true)
+            hasTriggerComments: true, triggersRunFunctions: true, canEditRoutines: true, hasOverloads: true)
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -113,6 +113,26 @@ public struct PostgresDriver: DatabaseDriver {
 
             """
         }
+    }
+
+    /// Each value has its type with it: without one the server could not tell
+    /// which of several functions of a name is meant, and a default need not
+    /// be of its argument's own type.
+    public func call(_ routine: CatalogNode, named name: String) -> String? {
+        // Only a trigger can run one of these.
+        if ["trigger", "event_trigger"].contains(routine.detail) { return nil }
+        let arguments = (routine.parameters ?? []).map { parameter in
+            // Such as `anyelement`, which stands for a type and is none.
+            let isPseudo = parameter.type.hasPrefix("any") || parameter.type == "\"any\"" || parameter.type == "record"
+            var value = parameter.defaultValue ?? "NULL"
+            // The server gives a default of several terms in parentheses.
+            if !isPseudo { value += "::\(parameter.type)" }
+            let note = [parameter.name, isPseudo ? parameter.type : nil, parameter.mode, parameter.isOptional ? "(optional)" : nil]
+            return CallArgument(
+                parameter.isVariadic ? "VARIADIC \(value)" : value,
+                note: note.compactMap { $0 }.joined(separator: " "))
+        }
+        return CallArgument.call((routine.kind == "procedure" ? "CALL " : "SELECT ") + name, arguments)
     }
 
     public func insertSession(copyingTable: Bool) -> InsertSession {

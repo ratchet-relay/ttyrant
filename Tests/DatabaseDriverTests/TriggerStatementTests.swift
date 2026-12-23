@@ -32,4 +32,26 @@ import Testing
             backticks.triggerStatement("CREATE TRIGGER `shop`.`old` BEFORE INSERT ON t FOR EACH ROW SET @a = 1", named: "plain")
                 == "CREATE TRIGGER `shop`.plain BEFORE INSERT ON t FOR EACH ROW SET @a = 1")
     }
+
+    @Test func aRoutineIsNamedByItsStatement() {
+        func made(_ sql: String, _ dialect: SQLDialect) -> String? {
+            dialect.routineCreated(by: sql).map { "\($0.kind.rawValue) \($0.schema ?? "-") \($0.name)" }
+        }
+        #expect(made("CREATE OR REPLACE FUNCTION shop.\"Add It\"(a int)", folding) == "function shop Add It")
+        #expect(made("-- the function old\n/* procedure x */ create procedure Tidy()", folding) == "procedure - tidy")
+        #expect(made("CREATE DEFINER=`function`@`%` FUNCTION `a``b`() RETURNS int", backticks) == "function - a`b")
+        #expect(made("CREATE PROCEDURE p() COMMENT 'function f' SELECT 1", backticks) == "procedure - p")
+        #expect(made("CREATE DEFINER=\"a\"@\"%\" FUNCTION \"twice\"()", backticks) == "function - twice")
+        #expect(made("select 1", folding) == nil && made("CREATE FUNCTION ", folding) == nil)
+        #expect(backticks.routineStatement("CREATE FUNCTION `shop`.`f`(f int) RETURNS int RETURN f", named: "New One")
+            == "CREATE FUNCTION `New One`(f int) RETURNS int RETURN f")
+        #expect(backticks.routineStatement("SELECT 1", named: "x") == nil)
+    }
+
+    @Test func aCallHasAnArgumentToALine() {
+        #expect(CallArgument.call("SELECT f", []) == "SELECT f();\n")
+        #expect(CallArgument.call("CALL p", [.init("NULL", note: "a\nb"), .init("1", note: "")])
+            == "CALL p(\n    NULL, -- a b\n    1\n);\n")
+        #expect("a; \n;\n".withoutLastSemicolon == "a" && ";".withoutLastSemicolon == "")
+    }
 }

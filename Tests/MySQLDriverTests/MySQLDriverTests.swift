@@ -63,7 +63,7 @@ private final class TestServer: Sendable {
 
         let setup = """
             CREATE USER 'tester'@'%' IDENTIFIED BY '\(password)';
-            GRANT ALL ON *.* TO 'tester'@'%';
+            GRANT ALL ON *.* TO 'tester'@'%' WITH GRANT OPTION;
             CREATE DATABASE \(database);
             """
         var ready = false
@@ -888,6 +888,95 @@ struct MySQLDriverTests {
         #expect(made.map(\.kind) == kinds.map(\.rawValue))
         #expect(!driver.hasSchemas && driver.template(creating: .table, named: "t") == nil)
         #expect(driver.template(creating: .materializedView, named: "t") == nil)
+        await connection.close()
+    }
+
+    // MARK: Changing a routine
+
+    private func change(
+        _ routine: CatalogObject, to sql: String, on connection: any DatabaseConnection
+    ) async throws -> RoutineDefinition {
+        let original = try await connection.routine(routine)
+        try await connection.prepare(changing: routine, from: original, to: sql)
+        _ = try await connection.run(driver.script(changing: routine, to: sql).sql, rowLimit: 1)
+        return try await connection.routine(routine)
+    }
+
+    @Test func aRoutineIsChangedAndABadChangeLeavesItAlone() async throws {
+        let connection = try await freshDatabase("routine_edit")
+        _ = try await connection.run(
+            """
+            set sql_mode = 'ANSI_QUOTES';
+            create function twice(a int) returns int deterministic begin return a * 2; end;
+            create procedure twice(in a int, inout b int) begin set b = a * 2; end;
+            set sql_mode = default
+            """, rowLimit: 1)
+        let function = CatalogObject(kind: .function, name: "twice", signature: "a int")
+        let before = try await connection.routine(function)
+        #expect(before.settings == ["SET sql_mode = 'ANSI_QUOTES'"] && before.warnings.isEmpty)
+
+        let changed = try await change(
+            function, to: before.sql.replacingOccurrences(of: "a * 2", with: "a * 3"), on: connection)
+        #expect(changed.sql.contains("a * 3") && changed.settings == before.settings)
+
+        // Refused under its other name, before the old one is dropped.
+        for bad in ["return nonsense(;", "return a; end loop x;"] {
+            await #expect(throws: DatabaseError.self) {
+                try await connection.prepare(
+                    changing: function, from: changed,
+                    to: changed.sql.replacingOccurrences(of: "return a * 3;", with: bad))
+            }
+        }
+        #expect(try await connection.routine(function) == changed)
+        let names = try await connection.catalog().map { "\($0.kind) \($0.name)" }
+        #expect(names == ["function twice", "procedure twice"])
+
+        let procedure = CatalogObject(kind: .procedure, name: "twice")
+        let text = try await connection.routine(procedure).sql.replacingOccurrences(of: "a * 2", with: "a * 5")
+        #expect(try await change(procedure, to: text, on: connection).sql.contains("a * 5"))
+        #expect(try await connection.routine(function) == changed)
+        await connection.close()
+    }
+
+    @Test func rightsThatWouldBeLostAreNamed() async throws {
+        let connection = try await freshDatabase("routine_rights")
+        _ = try await connection.run(
+            """
+            create function f() returns int deterministic return 1;
+            create user if not exists 'routine_reader'@'localhost';
+            grant execute on function routine_rights.f to 'routine_reader'@'localhost'
+            """, rowLimit: 1)
+        let read = try await connection.routine(CatalogObject(kind: .function, name: "f"))
+        #expect(read.warnings == ["Rights given on this function alone are lost: routine_reader@localhost."])
+        _ = try await connection.run("drop user 'routine_reader'@'localhost'", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aCallRunsAsItIs() async throws {
+        let connection = try await freshDatabase("routine_calls")
+        _ = try await connection.run(
+            """
+            create function plain(a int, b varchar(40)) returns int deterministic return a;
+            create procedure back(in a int, inout b int, out `c d` text) begin set b = 7; set `c d` = 'x'; end;
+            create procedure tidy() begin end
+            """, rowLimit: 1)
+        for node in try await connection.catalog() {
+            let sql = try #require(driver.call(node, named: "`\(node.name)`"))
+            let results = try await connection.run(sql, rowLimit: 10)
+            if node.name == "back" {
+                #expect(sql == """
+                    SET @b = NULL;
+                    CALL `back`(
+                        NULL, -- a int
+                        @b, -- INOUT b int
+                        @`c d` -- OUT c d text
+                    );
+                    SELECT @b, @`c d`;
+
+                    """)
+                #expect(results.last?.rows == [["7", "x"]])
+            }
+        }
         await connection.close()
     }
 

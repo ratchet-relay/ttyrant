@@ -336,6 +336,11 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Whether a trigger runs a function made apart from it, and has no body
     /// of its own.
     public var triggersRunFunctions: Bool
+    /// Whether a function or a procedure can be edited, with
+    /// `DatabaseDriver.script(changing:to:)`.
+    public var canEditRoutines: Bool
+    /// Whether functions can share a name, told apart by their arguments.
+    public var hasOverloads: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -345,7 +350,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         typeAliases: [String: String] = [:], typesWithLength: [Set<String>] = [], typesWithDecimals: Set<String> = [],
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
-        triggersRunFunctions: Bool = false
+        triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, hasOverloads: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -368,6 +373,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.canDisableTriggers = canDisableTriggers
         self.hasTriggerComments = hasTriggerComments
         self.triggersRunFunctions = triggersRunFunctions
+        self.canEditRoutines = canEditRoutines
+        self.hasOverloads = hasOverloads
     }
 }
 

@@ -226,7 +226,13 @@ extension ConnectionsPanelModel {
         case .schema, .folder, .queries:
             open(row)
         case .object(let node):
-            guard CatalogObject(node)?.kind.isRoutine == false else { return }
+            guard let object = CatalogObject(node, schema: row.schema) else { return }
+            guard !object.kind.isRoutine else {
+                if canEdit(object, database: row.database, on: row.connection) {
+                    onEditRoutine(row.connection, row.database, object)
+                }
+                return
+            }
             onOpenTable(row.connection, row.database, row.schema, node.name)
         case .query(let query):
             onOpenSavedQuery(query)

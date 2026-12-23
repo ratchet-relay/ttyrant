@@ -56,6 +56,15 @@ public protocol DatabaseDriver: Sendable {
     /// something: what the database itself refuses is for it to say.
     func script(for draft: TableDraft) throws -> TableScript
 
+    /// The statements that put an edited definition in the place of a function
+    /// or a procedure there is.
+    func script(changing routine: CatalogObject, to definition: String) -> TableScript
+
+    /// A statement that calls a function or a procedure of the catalog, with
+    /// something in the place of each argument for the user to write over.
+    /// `name` is SQL, as for `template`. Nil for one that cannot be called.
+    func call(_ routine: CatalogNode, named name: String) -> String?
+
     /// What goes around exported INSERT statements. `copyingTable` is for a
     /// whole table's rows, which may refer to each other in any order.
     func insertSession(copyingTable: Bool) -> InsertSession
@@ -88,6 +97,11 @@ extension DatabaseDriver {
     public func script(for draft: TableDraft) throws -> TableScript {
         throw DatabaseError(kind: .query, message: "\(name) tables cannot be designed here.")
     }
+
+    public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
+        TableScript(statements: [definition.withoutLastSemicolon], isAtomic: capabilities.hasTransactionalDDL)
+    }
+    public func call(_ routine: CatalogNode, named name: String) -> String? { nil }
 
     /// Drops the secret fields. A driver whose other fields can carry a
     /// password, as a URL can, takes it out of them as well.
@@ -136,6 +150,14 @@ public protocol DatabaseConnection: Sendable {
     /// semicolon: for a table, its indexes, constraints, triggers and
     /// comments as well.
     func ddl(for object: CatalogObject) async throws -> String
+
+    /// A function or a procedure, to be edited.
+    func routine(_ object: CatalogObject) async throws -> RoutineDefinition
+
+    /// Called before `DatabaseDriver.script(changing:to:)` is run on this
+    /// connection. Throws when the server would not take the definition, where
+    /// finding out later would be too late. Leaves the database as it was.
+    func prepare(changing routine: CatalogObject, from original: RoutineDefinition, to definition: String) async throws
 
     /// A table's DDL in two, for its rows to go between. A partitioned table
     /// comes with its partitions, which its rows need somewhere to go.
@@ -193,6 +215,12 @@ extension DatabaseConnection {
     public func currentSchema() async -> String? { nil }
     public func schemas() async throws -> [String] { [] }
     public func columnChoices() async throws -> ColumnChoices { ColumnChoices() }
+    public func routine(_ object: CatalogObject) async throws -> RoutineDefinition {
+        RoutineDefinition(sql: try await ddl(for: object))
+    }
+    public func prepare(
+        changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
+    ) async throws {}
     public func setSchema(_ name: String) async throws {}
     public func currentDatabase() async -> String? { database }
 

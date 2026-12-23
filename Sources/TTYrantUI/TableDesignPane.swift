@@ -1000,7 +1000,7 @@ extension TableDescription.Column.Generation {
 /// A tab that designs one table: its columns, indexes, keys, constraints,
 /// triggers, comment and options.
 @MainActor
-final class TableDesignPane: NSObject, Pane {
+final class TableDesignPane: NSObject, ReviewedPane {
     static let kind = "design"
 
     let model: TableDesignModel
@@ -1050,6 +1050,15 @@ final class TableDesignPane: NSObject, Pane {
         settings["table"] = model.place.table
         return settings
     }
+
+    var editedName: String { model.name }
+    var hasUnappliedEdits: Bool { model.isEdited }
+    var onReview: (TableDesignReview) -> Void {
+        get { model.onReview }
+        set { model.onReview = newValue }
+    }
+    func review() { model.review() }
+    func isOn(_ connection: String, database: String?) -> Bool { model.isOn(connection, database: database) }
 
     func apply(_ appearance: Appearance) {
         padded.edgeColor = appearance.backgroundColor

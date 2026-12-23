@@ -1,0 +1,378 @@
+import AppKit
+import DatabaseDriver
+import Observation
+import SwiftUI
+import TTYrantKit
+
+/// A function or a procedure being edited, and where it is.
+struct RoutinePlace: Equatable {
+    var connection: String
+    /// Nil for a driver without databases to choose from.
+    var database: String?
+    var routine: CatalogObject
+}
+
+/// The definition of a function or a procedure, edited as SQL. It holds no
+/// connection: each thing it asks the database is asked on one of its own.
+@MainActor
+@Observable
+final class RoutineModel {
+    enum Phase: Equatable {
+        /// Not read yet: a tab reads it when it is first looked at.
+        case waiting
+        case loading
+        case failed(String)
+        case ready
+    }
+
+    private(set) var place: RoutinePlace
+    private(set) var phase = Phase.waiting
+    var text = "" {
+        didSet {
+            guard text != oldValue else { return }
+            problem = nil
+            notice = nil
+            onChange()
+        }
+    }
+    /// What the database has.
+    private(set) var original = RoutineDefinition(sql: "")
+    /// The old one was dropped and the new one not made: the text here is
+    /// all there is of it.
+    private(set) var isHalfApplied = false
+    /// Why the review could not be shown, until something is edited.
+    private(set) var problem: String?
+
+    struct Notice: Equatable {
+        var text: String
+        var isWarning = false
+    }
+    /// How running the statements went, until something is edited.
+    private(set) var notice: Notice?
+
+    var font = NSFont.systemFont(ofSize: 13)
+    var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    var textColor = NSColor.textColor
+    var background = NSColor.black
+    var sqlColors = SQLColors(Appearance())
+
+    @ObservationIgnored private weak var store: ConnectionStore?
+    /// The title may have changed.
+    @ObservationIgnored var onChange: () -> Void = {}
+    @ObservationIgnored var onReview: (TableDesignReview) -> Void = { _ in }
+    /// Asks before edits are thrown away: the question, and the button.
+    @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = {
+        Confirm.ask($0, detail: "The changes you made here are lost. The database stays as it is.", button: $1)
+    }
+
+    init(place: RoutinePlace, store: ConnectionStore?) {
+        self.place = place
+        self.store = store
+    }
+
+    var driver: (any DatabaseDriver)? {
+        store.flatMap { store in store.saved.connection(place.connection).flatMap(store.driver) }
+    }
+    var name: String { place.routine.name }
+    /// `function` or `procedure`.
+    var kind: String { place.routine.kind.rawValue }
+    var isEdited: Bool { phase == .ready && (isHalfApplied || text != original.sql) }
+
+    func isOn(_ connection: String, database: String?) -> Bool {
+        place.connection == connection
+            && (database == nil || (place.database ?? store?.ownDatabase(of: connection)) == database)
+    }
+
+    /// Such as `In app.public on Production`.
+    var whereItIs: String {
+        let container = [place.database, place.routine.schema].compactMap { $0 }.joined(separator: ".")
+        let connection = store?.saved.connection(place.connection)?.name ?? "a connection that is gone"
+        return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
+    }
+
+    // MARK: Reading
+
+    func loadIfNeeded() {
+        if phase == .waiting { load() }
+    }
+
+    /// Reads it as it is now; what was edited is forgotten.
+    func load(saying notice: Notice? = nil) {
+        guard phase != .loading else { return }
+        phase = .loading
+        let (place, store) = (place, store)
+        Task { [weak self] in
+            do {
+                guard let store else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
+                let read = try await store.withConnection(place.connection, database: place.database) {
+                    try await $0.routine(place.routine)
+                }
+                guard let self else { return }
+                var notice = notice
+                // Said to be saved, but not here.
+                if notice == saved, driver?.capabilities.hasOverloads == true, read.sql == original.sql {
+                    notice = Notice(
+                        text: "The statements ran, but this \(kind) reads as it did before. If they had the arguments of "
+                            + "another \(kind) of this name, that one was changed.", isWarning: true)
+                }
+                original = read
+                text = read.sql
+                isHalfApplied = false
+                problem = nil
+                phase = .ready
+                self.notice = notice
+            } catch {
+                self?.phase = .failed(ConnectionStore.describe(error))
+            }
+            self?.onChange()
+        }
+    }
+
+    /// Back to what the database has, once the user agrees to lose the edits.
+    func reload() {
+        guard phase != .loading else { return }
+        if isHalfApplied {
+            guard confirm("The \(kind) “\(name)” is only here now. Discard it?", "Discard") else { return }
+        } else if isEdited {
+            guard confirm("Discard the changes to “\(name)”?", "Discard") else { return }
+        }
+        load()
+    }
+
+    // MARK: Applying
+
+    /// Why the text cannot take the place of what the database has: under
+    /// another name it would be another function, and the one there is could
+    /// be dropped for it.
+    private func mismatch(_ dialect: SQLDialect, hasSchemas: Bool) -> String? {
+        guard let made = dialect.routineCreated(by: text) else {
+            return "This has to be the CREATE \(kind.uppercased()) statement of “\(name)”."
+        }
+        let home = hasSchemas ? place.routine.schema : place.database
+        let isElsewhere = made.schema != nil && home != nil && made.schema != home
+        guard made.kind != place.routine.kind || made.name != name || isElsewhere else { return nil }
+        let other = [made.schema, made.name].compactMap { $0 }.joined(separator: ".")
+        return "This makes the \(made.kind.rawValue) “\(other)”, and this tab changes the \(kind) “\(name)”. "
+            + "To make another, run the statement in a query tab."
+    }
+
+    /// Shows the statements. Nothing runs until the user says so there.
+    func review() {
+        guard isEdited, let driver, let store else { return NSSound.beep() }
+        problem = mismatch(driver.dialect, hasSchemas: driver.hasSchemas)
+        guard problem == nil else { return }
+        let (place, original, text, wasGone) = (place, original, text, isHalfApplied)
+        let review = TableDesignReview(
+            name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
+            warnings: wasGone ? [] : original.warnings, noun: kind)
+        let hasOverloads = driver.capabilities.hasOverloads
+        /// The arguments of every one of this name, before and after.
+        var before: Set<String> = []
+        review.perform = { willSend in
+            try await store.change(
+                place.connection, database: place.database, sql: review.script.sql, willSend: willSend,
+                check: { connection in
+                    if !wasGone, try await connection.routine(place.routine).sql != original.sql {
+                        throw TableDesignReview.Outdated()
+                    }
+                    if hasOverloads { before = try await Self.signatures(of: place.routine, on: connection) }
+                    try await connection.prepare(changing: place.routine, from: original, to: text)
+                })
+        }
+        review.onApplied = { [weak self] in
+            guard let self else { return }
+            guard hasOverloads else { return load(saying: saved) }
+            Task { await self.follow(from: before) }
+        }
+        review.onHalfApplied = { [weak self] in
+            self?.isHalfApplied = true
+            self?.onChange()
+        }
+        onReview(review)
+    }
+
+    private var saved: Notice { Notice(text: "The \(kind) was saved to the database.") }
+
+    /// With other arguments, what was made is another function beside the old
+    /// one, or, where they only got names, the same one under another
+    /// signature. The database says neither, so its catalog is compared.
+    private func follow(from before: Set<String>) async {
+        let place = place
+        let after = try? await store?.withConnection(place.connection, database: place.database) {
+            try await Self.signatures(of: place.routine, on: $0)
+        }
+        guard let after, let signature = place.routine.signature else { return load(saying: saved) }
+        let made = after.subtracting(before)
+        guard let new = made.first, made.count == 1 else { return load(saying: saved) }
+        self.place.routine.signature = new
+        guard after.contains(signature) else { return load(saying: saved) }
+        load(
+            saying: Notice(
+                text: "With other arguments, this is another \(kind). The old one, \(name)(\(signature)), is still there: "
+                    + "drop it from the Connections panel if it is not needed.",
+                isWarning: true))
+    }
+
+    private static func signatures(
+        of routine: CatalogObject, on connection: any DatabaseConnection
+    ) async throws -> Set<String> {
+        let schemas = try await connection.catalog()
+        let nodes = schemas.first { $0.kind == "schema" && $0.name == routine.schema }?.children ?? []
+        return Set(nodes.filter { $0.kind == routine.kind.rawValue && $0.name == routine.name }.compactMap(\.signature))
+    }
+}
+
+/// A tab that edits one function or procedure.
+@MainActor
+final class RoutinePane: NSObject, ReviewedPane {
+    static let kind = "routine"
+
+    let model: RoutineModel
+    private let padded = PaddedView()
+    private let hosting: NSHostingView<RoutineView>
+    private let editor = QueryTextView()
+
+    var onTitleChange: (() -> Void)?
+    var onDirectoryChange: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    init(place: RoutinePlace, connections: ConnectionStore?, appearance: Appearance) {
+        model = RoutineModel(place: place, store: connections)
+        hosting = NSHostingView(rootView: RoutineView(model: model, editor: editor))
+        hosting.sizingOptions = []
+        super.init()
+        model.onChange = { [weak self] in self?.changed() }
+        padded.contentInset = 0
+        padded.content = hosting
+        apply(appearance)
+    }
+
+    /// A tab as it was saved. Edits are not: it reads its function again.
+    convenience init?(settings: [String: String], connections: ConnectionStore?, appearance: Appearance) {
+        guard let connection = settings["connection"], let name = settings["name"],
+            let kind = settings["kind"].flatMap(CatalogObject.Kind.init), kind.isRoutine
+        else { return nil }
+        let routine = CatalogObject(kind: kind, schema: settings["schema"], name: name, signature: settings["signature"])
+        self.init(
+            place: RoutinePlace(connection: connection, database: settings["database"], routine: routine),
+            connections: connections, appearance: appearance)
+    }
+
+    /// The text takes the keyboard once there is any, if this tab has it.
+    private func changed() {
+        onTitleChange?()
+        guard model.phase == .ready else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = editor.window, window.firstResponder === hosting else { return }
+            window.makeFirstResponder(editor)
+        }
+    }
+
+    var view: NSView { padded }
+    var keyView: NSView { model.phase == .ready && editor.window != nil ? editor : hosting }
+    var showsFocus: Bool {
+        get { padded.showsFocus }
+        set { padded.showsFocus = newValue }
+    }
+    var title: String { (model.isEdited ? "• " : "") + model.name }
+    var currentDirectory: String? { nil }
+    var isBusy: Bool { false }
+    var busyWith: String? { nil }
+    var savedKind: String? { Self.kind }
+    var savedSettings: [String: String]? {
+        let routine = model.place.routine
+        var settings = ["connection": model.place.connection, "kind": routine.kind.rawValue, "name": routine.name]
+        settings["database"] = model.place.database
+        settings["schema"] = routine.schema
+        settings["signature"] = routine.signature
+        return settings
+    }
+
+    var editedName: String { model.name }
+    var hasUnappliedEdits: Bool { model.isEdited }
+    var onReview: (TableDesignReview) -> Void {
+        get { model.onReview }
+        set { model.onReview = newValue }
+    }
+    func review() { model.review() }
+    func isOn(_ connection: String, database: String?) -> Bool { model.isOn(connection, database: database) }
+
+    func apply(_ appearance: Appearance) {
+        padded.edgeColor = appearance.backgroundColor
+        model.font = appearance.appFont
+        model.codeFont = appearance.font
+        model.textColor = NSColor(hex: appearance.textHex) ?? .textColor
+        model.background = appearance.backgroundColor
+        model.sqlColors = SQLColors(appearance)
+    }
+
+    func viewDidAttach() { model.loadIfNeeded() }
+    func terminate() {}
+    func releaseOwner() {
+        onTitleChange = nil
+        onDirectoryChange = nil
+        onClose = nil
+    }
+}
+
+struct RoutineView: View {
+    @Bindable var model: RoutineModel
+    let editor: QueryTextView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            notice
+            Divider()
+            switch model.phase {
+            case .waiting, .loading:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let reason):
+                VStack(spacing: 12) {
+                    Label(reason, icon: .error).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Try Again") { model.load() }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .ready:
+                SQLEditor(
+                    text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
+                    colors: model.sqlColors, font: model.codeFont, textColor: model.textColor,
+                    background: model.background, view: editor)
+            }
+        }
+        .font(Font(model.font as CTFont))
+        .foregroundStyle(Color(nsColor: model.textColor))
+        .background(Color(nsColor: model.background))
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 4) {
+            ToolButton(icon: .save, help: "Show the SQL, then run it (⌘S)") { model.review() }
+                .disabled(!model.isEdited)
+            Divider().frame(height: 18).padding(.horizontal, 4)
+            Text(model.name + (model.place.routine.signature.map { "(\($0))" } ?? ""))
+                .fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+            Text(model.whereItIs).opacity(0.55).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            ToolButton(icon: .refresh, help: "Read the \(model.kind) again, without your changes") { model.reload() }
+                .disabled(model.phase == .loading)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var notice: some View {
+        if let problem = model.problem {
+            NoticeLine(problem, .error, .red, font: model.font).textSelection(.enabled)
+        } else if model.isHalfApplied {
+            NoticeLine(
+                "The \(model.kind) may be gone from the database: the old one was dropped, and making the new one failed. "
+                    + "Its text is still here. Save it again to make it.", .warning, .orange, font: model.font)
+        } else if let notice = model.notice {
+            NoticeLine(
+                notice.text, notice.isWarning ? .warning : .checkmarkCircle, notice.isWarning ? .orange : .green,
+                font: model.font)
+        }
+    }
+}

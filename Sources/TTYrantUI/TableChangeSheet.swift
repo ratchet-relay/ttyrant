@@ -5,6 +5,7 @@ import SwiftUI
 import TTYrantKit
 
 /// What the Connections panel can do to a whole table that cannot be undone.
+/// A function or a procedure can only be dropped.
 enum TableChange: String, CaseIterable {
     case truncate = "Truncate"
     case drop = "Drop"
@@ -22,7 +23,9 @@ enum TableChange: String, CaseIterable {
     func sql(
         _ table: CatalogObject, options chosen: Set<DriverCapabilities.Option>, driver: any DatabaseDriver
     ) -> String {
-        let name = QueryText.qualified(table.name, schema: table.schema, in: driver.dialect)
+        var name = QueryText.qualified(table.name, schema: table.schema, in: driver.dialect)
+        // Which of those that share the name.
+        if driver.capabilities.hasOverloads, let signature = table.signature { name += "(\(signature))" }
         let verb =
             switch self {
             case .truncate: "TRUNCATE TABLE"
@@ -32,24 +35,26 @@ enum TableChange: String, CaseIterable {
     }
 
     /// What an option does here, for its checkbox.
-    func label(_ option: DriverCapabilities.Option) -> String {
+    func label(_ option: DriverCapabilities.Option, for kind: CatalogObject.Kind) -> String {
         switch (option, self) {
         case (.restartIdentity, _): "Restart the counters of its identity columns"
         case (.cascade, .truncate): "Truncate the tables whose foreign keys point to it too"
+        case (.cascade, .drop) where kind.isRoutine: "Drop what depends on it too, such as triggers and views"
         case (.cascade, .drop): "Drop what depends on it too, such as views and foreign keys"
         }
     }
 
-    var warning: String {
+    func warning(for kind: CatalogObject.Kind) -> String {
         switch self {
         case .truncate: "Every row in it is deleted. This cannot be undone."
+        case .drop where kind.isRoutine: "The \(kind.rawValue) is deleted. This cannot be undone."
         case .drop: "The table and every row in it are deleted. This cannot be undone."
         }
     }
 }
 
-/// The question asked before a table is truncated or dropped. Nothing runs
-/// until the table's name is typed.
+/// The question asked before a table is truncated, or a table, a function or
+/// a procedure is dropped. Nothing runs until its name is typed.
 @MainActor
 @Observable
 final class TableChangeModel {
@@ -84,6 +89,13 @@ final class TableChangeModel {
         self.driver = driver
     }
 
+    /// What it is called in the sheet.
+    var noun: String { table.kind.isRoutine ? table.kind.rawValue : "table" }
+    /// The name, with the arguments where others may share it.
+    var title: String {
+        guard driver.capabilities.hasOverloads, let signature = table.signature else { return table.name }
+        return "\(table.name)(\(signature))"
+    }
     var options: [DriverCapabilities.Option] { change.options(of: driver) }
     var sql: String { change.sql(table, options: chosen, driver: driver) }
     var canRun: Bool { phase == .asking && typedName == table.name }
@@ -140,31 +152,31 @@ struct TableChangeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(model.change.rawValue) “\(model.table.name)”?")
+                Text("\(model.change.rawValue) “\(model.title)”?")
                     .font(.headline)
                 Text(model.place)
                     .foregroundStyle(.secondary)
             }
-            Text(model.change.warning)
+            Text(model.change.warning(for: model.table.kind))
 
             VStack(alignment: .leading, spacing: 14) {
                 if !model.options.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(model.options, id: \.self) { option in
                             Toggle(isOn: model.binding(option)) {
-                                Text("\(model.change.label(option)) (\(option.rawValue))")
+                                Text("\(model.change.label(option, for: model.table.kind)) (\(option.rawValue))")
                             }
                         }
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Type the table's name to confirm:")
+                    Text("Type the \(model.noun)'s name to confirm:")
                     TextField("", text: $model.typedName, prompt: Text(verbatim: model.table.name))
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .focused($nameHasFocus)
-                        .accessibilityLabel("Table name")
+                        .accessibilityLabel("\(model.noun.capitalized) name")
                 }
             }
             .disabled(model.phase != .asking)
