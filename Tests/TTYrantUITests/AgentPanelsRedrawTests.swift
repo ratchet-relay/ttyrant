@@ -67,6 +67,18 @@ import TTYrantKit
         }
     }
 
+    /// Changing tabs shows another agent's turns: the cards out of view are
+    /// not waited for.
+    @Test func aLongSessionBuildsOnlyTheCardsNearTheView() async throws {
+        let model = try model(turns: 60)
+        MarkdownPreview.built = []
+        let window = show(AgentDetailView.hosted(model))
+        defer { window.close() }
+        #expect(try await previewsAreBuilt())
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(built < 30)
+    }
+
     @Test func aNewMessageAndANewFontBuildPreviews() async throws {
         let model = try model()
         for (index, panel) in panels(model).enumerated() {
