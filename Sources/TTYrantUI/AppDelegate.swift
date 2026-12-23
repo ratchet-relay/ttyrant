@@ -386,24 +386,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        let transcript = session.transcript
-        Task {
-            let found = await Task.detached { TranscriptStart.directory(transcript: transcript) }.value
-            var isFolder: ObjCBool = false
-            guard let found, FileManager.default.fileExists(atPath: found, isDirectory: &isFolder), isFolder.boolValue else {
-                let place = found.map { "It was started in \(TerminalWindowController.fromHome($0)), which is gone." }
-                Confirm.tell(
-                    "“\(session.record.title)” can't be resumed.",
-                    detail: place ?? "The folder it was started in is not known.")
-                return
-            }
-            let controller = activeController ?? makeWindow(topLeft: nil)
-            controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
-            if let pane = controller.activePaneName {
-                _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
-                if let turn { controller.show(turn, in: pane) }
-            }
+        Task { await start(session, at: turn) }
+    }
+
+    /// Resumes the session of a turn under review. False when it can't be,
+    /// which the user is told.
+    func resume(session id: String) async -> Bool {
+        guard let session = await agents.pastSession(id: id) else {
+            Confirm.tell("This session can't be resumed.", detail: "Claude no longer has its transcript.")
+            return false
         }
+        return await start(session, at: nil)
+    }
+
+    @discardableResult
+    private func start(_ session: AgentStore.PastSession, at turn: PastTurn?) async -> Bool {
+        let transcript = session.transcript
+        let found = await Task.detached { TranscriptStart.directory(transcript: transcript) }.value
+        var isFolder: ObjCBool = false
+        guard let found, FileManager.default.fileExists(atPath: found, isDirectory: &isFolder), isFolder.boolValue else {
+            let place = found.map { "It was started in \(TerminalWindowController.fromHome($0)), which is gone." }
+            Confirm.tell(
+                "“\(session.record.title)” can't be resumed.",
+                detail: place ?? "The folder it was started in is not known.")
+            return false
+        }
+        let controller = activeController ?? makeWindow(topLeft: nil)
+        controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+        if let pane = controller.activePaneName {
+            _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
+            if let turn { controller.show(turn, in: pane) }
+        }
+        return true
     }
 
     /// Brings the tab a saved query is open in to the front, in whatever
@@ -675,6 +689,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.engine.performFind(action)
             return
         }
+        // Not through the chain: its own text fields would answer first.
+        let pane = controllers.first { $0.window === NSApp.keyWindow }?.paneWithKeyboard
+        if let review = pane as? ReviewPane, review.performFind(action) { return }
         let item = NSMenuItem()
         item.tag = action.rawValue
         NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)

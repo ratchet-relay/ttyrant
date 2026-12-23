@@ -196,7 +196,8 @@ enum FoundWords {
 
     static func mark(_ text: String, _ query: SearchQuery?) -> AttributedString { mark(AttributedString(text), query) }
 
-    static func mark(_ text: AttributedString, _ query: SearchQuery?) -> AttributedString {
+    /// `current` marks them as the match Find is at, apart from the others.
+    static func mark(_ text: AttributedString, _ query: SearchQuery?, current: Bool = false) -> AttributedString {
         guard let query else { return text }
         var marked = text
         let plain = String(text.characters)
@@ -204,7 +205,7 @@ enum FoundWords {
             let start = marked.index(
                 marked.startIndex, offsetByCharacters: plain.distance(from: plain.startIndex, to: range.lowerBound))
             let end = marked.index(start, offsetByCharacters: plain.distance(from: range.lowerBound, to: range.upperBound))
-            marked[start..<end].backgroundColor = Color(nsColor: .findHighlightColor)
+            marked[start..<end].backgroundColor = current ? .orange : Color(nsColor: .findHighlightColor)
             marked[start..<end].foregroundColor = .black
         }
         return marked

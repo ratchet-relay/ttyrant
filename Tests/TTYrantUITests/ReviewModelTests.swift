@@ -95,4 +95,150 @@ import Testing
         #expect(closed == [turns[0].id])
         _ = models
     }
+
+    /// A review of a turn that changed two long files, in a repository of its own.
+    private func reviewed(_ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(await git(["init", "--quiet"], in: repo.path) != nil)
+        let before = try #require(GitSnapshot.take(in: repo.path))
+        func lines(_ name: String) -> String { (1...150).map { $0 == 120 ? "the Needle of \(name)" : "line \($0)" }.joined(separator: "\n") }
+        for name in ["a.txt", "b.txt"] {
+            try lines(name).write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let after = try #require(GitSnapshot.take(in: repo.path))
+        var turn = Agent.Turn(id: 1, prompt: "add files", sessionID: "s", started: Date(timeIntervalSince1970: 1))
+        turn.ended = Date(timeIntervalSince1970: 2)
+        turn.end = .finished
+        turn.message = "Both files are there."
+        var part = Agent.Turn.Part(root: repo.path, before: before)
+        part.after = after
+        part.files = ["a.txt", "b.txt"].map { GitSnapshot.File(path: $0, added: 150, deleted: 0) }
+        turn.snapshots = [part]
+        turn.touched = [repo.path]
+        let model = ReviewModel(agentPane: "p", turn: turn, agentTitle: "repo", store: nil)
+        try await wait { model.diffs.count == 2 }
+        try await body(model, repo.path)
+    }
+
+    @Test func findGoesThroughTheTurnInTheOrderShown() async throws {
+        try await reviewed { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            @MainActor func line(_ key: String) throws -> ReviewModel.Place {
+                .line(key, try #require(model.diffs[key]?.lines.first { $0.text.contains("Needle") }).id)
+            }
+            model.startFinding()
+            model.findText = "needle OF"
+            #expect(model.matches == [try line(a), try line(b)])
+            #expect(model.match == (try line(a)))
+            // A folded file opens for its match, and the last leads to the first.
+            model.toggleAllFolded()
+            model.stepMatch(1)
+            #expect(model.match == (try line(b)))
+            #expect(model.folded == [a])
+            model.stepMatch(1)
+            #expect(model.match == (try line(a)))
+            model.stepMatch(-1)
+            #expect(model.match == (try line(b)))
+
+            let first = try #require(model.diffs[a]?.lines.first { $0.kind == .added })
+            model.startComment(root: root, path: "a.txt", on: first)
+            model.draftText = "why not b.txt"
+            model.saveDraft()
+            let comment = try #require(model.comments.first)
+            model.findText = "B.txt"
+            #expect(model.matches == [.comment(a, comment.id), .path(b), try line(b)])
+            model.findText = "files"
+            #expect(model.matches == [.prompt, .message])
+            model.findText = "nowhere"
+            #expect(model.matches.isEmpty && model.match == nil)
+            model.stepMatch(1)
+            #expect(model.match == nil)
+            model.stopFinding()
+            #expect(model.found == nil)
+        }
+    }
+
+    /// The match is brought on screen and marked, in a file whose lines the
+    /// view has not made yet.
+    @Test func findScrollsToAMatchFarBelow() async throws {
+        try await reviewed { model, _ in
+            let pane = ReviewPane(model: model, appearance: Appearance())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = pane.view
+            window.orderFront(nil)
+            defer { window.close() }
+            @MainActor func orange() throws -> Int {
+                pane.view.layoutSubtreeIfNeeded()
+                let image = try #require(pane.view.bitmapImageRepForCachingDisplay(in: pane.view.bounds))
+                pane.view.cacheDisplay(in: pane.view.bounds, to: image)
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                var count = 0
+                for x in stride(from: 0, to: image.pixelsWide, by: 2) {
+                    for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                        if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                            color.redComponent > 0.9, (0.45...0.7).contains(color.greenComponent), color.blueComponent < 0.35 { count += 1 }
+                    }
+                }
+                return count
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(try orange() == 0)
+            #expect(pane.performFind(.showFindInterface))
+            for text in ["needle of b", "needle of a"] {
+                model.findText = text
+                var seen = 0
+                for _ in 0..<30 where seen == 0 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    seen = try orange()
+                }
+                #expect(seen > 0, "\(text)")
+            }
+        }
+    }
+
+    /// Closed, the turn's session can be resumed; the pane that does takes the
+    /// turn over, whatever Claude ran in the old pane since.
+    @Test func aClosedSessionIsResumedAndItsPaneTakesTheTurnOver() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let turn = Agent.Turn(id: 1, prompt: "mine", sessionID: "s", started: Date(timeIntervalSince1970: 1))
+        try TurnArchive(sessionID: "s", transcriptPath: nil, turns: [turn]).save(in: dir)
+        let store = AgentStore(archive: dir)
+        func apply(_ pane: String, _ name: String, _ session: String, prompt: String? = nil) {
+            var event = AgentEvent(paneID: pane, name: name)
+            event.sessionID = session
+            event.prompt = prompt
+            event.reason = name == "SessionStart" ? "resume" : nil
+            store.apply(event)
+        }
+        let model = ReviewModel(agentPane: "p", turn: turn, agentTitle: "repo", store: store)
+        // Another Claude in the old pane has a turn of the same number.
+        apply("p", "SessionStart", "other")
+        apply("p", "UserPromptSubmit", "other", prompt: "not mine")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.turn.prompt == "mine")
+
+        #expect(model.canResume)
+        var asked: [String] = []
+        model.resume = { asked.append($0); return true }
+        model.resumeSession()
+        model.resumeSession()
+        try await wait { !asked.isEmpty }
+        #expect(asked == ["s"] && model.isResuming)
+
+        apply("q", "SessionStart", "s")
+        try await wait { model.agentPane == "q" && !model.isResuming }
+        #expect(model.agentPane == "q" && !model.canResume && !model.isResuming)
+        model.toggleReviewed()
+        #expect(store.roster["q"]?.turns.first?.reviewed == true)
+
+        apply("q", "SessionEnd", "s")
+        #expect(model.canResume)
+    }
 }

@@ -863,6 +863,18 @@ final class AgentStore {
         return sessions
     }
 
+    /// A saved session by its id; nil when Claude can't resume it.
+    func pastSession(id: String) async -> PastSession? {
+        guard let archive else { return nil }
+        let name = transcriptNames[id]
+        return await withCheckedContinuation { done in
+            Self.archiveQueue.async {
+                let saved = TurnArchive.load(sessionID: id, from: archive)
+                done.resume(returning: saved.flatMap { Self.pastSession($0, name: name) })
+            }
+        }
+    }
+
     /// A saved session as the search lists it; nil when Claude can't resume it.
     private nonisolated static func pastSession(_ saved: TurnArchive, name: String?) -> PastSession? {
         guard UUID(uuidString: saved.sessionID) != nil, let transcript = saved.transcriptPath,

@@ -677,10 +677,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             design.model.onReview = { [weak self] in self?.show($0, of: id) }
         }
         if let review = pane as? ReviewPane {
-            let agentPane = review.model.agentPane
-            review.model.send = { [weak self] text, submits in
-                self?.app?.paste(text, intoPane: agentPane, submitting: submits) ?? false
+            review.model.send = { [weak self, weak review] text, submits in
+                guard let pane = review?.model.agentPane else { return false }
+                return self?.app?.paste(text, intoPane: pane, submitting: submits) ?? false
             }
+            review.model.resume = { [weak self] in await self?.app?.resume(session: $0) ?? false }
         }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
