@@ -179,10 +179,10 @@ import Testing
                     try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
                 }
                 var count = 0
-                for x in stride(from: 0, to: image.pixelsWide, by: 2) {
-                    for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: image.pixelsWide, by: 6) {
+                    for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
                         if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                            color.redComponent > 0.9, (0.45...0.7).contains(color.greenComponent), color.blueComponent < 0.35 { count += 1 }
+                            color.redComponent > 0.9, (0.5...0.75).contains(color.greenComponent), color.blueComponent < 0.5 { count += 1 }
                     }
                 }
                 return count

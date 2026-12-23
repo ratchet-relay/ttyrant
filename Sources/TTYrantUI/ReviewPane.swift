@@ -860,6 +860,7 @@ struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
     @FocusState private var isFindFocused: Bool
+    @State private var spot = MatchSpot()
 
     private var font: Font { Font(model.font as CTFont) }
     private var codeFont: Font { Font(model.codeFont as CTFont) }
@@ -898,12 +899,19 @@ struct ReviewView: View {
                                     .textSelection(.enabled)
                             }
                             .padding(.top, 8)
+                            .background { spot.mark(.message, of: model) }
                             .id(ReviewModel.Place.message)
                         }
                     }
                     .padding(20)
                     .frame(maxWidth: 1100, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .coordinateSpace(name: MatchSpot.space)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
+                    }
                 }
                 .onChange(of: model.scrollTarget) { _, target in
                     guard let target else { return }
@@ -950,18 +958,22 @@ struct ReviewView: View {
         }
     }
 
-    /// Brings a match into view. Its file first: a file out of sight has no
-    /// rows to go to until it is on screen.
+    /// Brings a match into view. A file out of sight has no rows to go to
+    /// until it is on screen, and a scroll is sometimes lost, so it goes on
+    /// until the match is seen, or for two seconds.
     private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
-        switch match {
-        case .path(let key): return reader.scrollTo(key, anchor: .top)
-        case .prompt: return reader.scrollTo(match, anchor: .top)
-        case .message: reader.scrollTo(match, anchor: .top)
-        case .line(let key, _), .comment(let key, _):
-            reader.scrollTo(model.madeFiles.contains(key) ? AnyHashable(match) : AnyHashable(key), anchor: .center)
+        // A file's name is pinned to the top while any of it shows.
+        if case .path(let key) = match { return reader.scrollTo(key, anchor: .top) }
+        for _ in 0..<40 {
+            if spot.shows(match) { return }
+            // Its row, or its file until that has rows.
+            if let file = match.file, !model.madeFiles.contains(file) {
+                reader.scrollTo(file, anchor: .center)
+            } else {
+                reader.scrollTo(match, anchor: .center)
+            }
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
         }
-        guard (try? await Task.sleep(for: .milliseconds(60))) != nil else { return }
-        if match == .message { reader.scrollTo(FoundWords.id, anchor: .center) } else { reader.scrollTo(match, anchor: .center) }
     }
 
     private func stopFinding() {
@@ -1045,6 +1057,7 @@ struct ReviewView: View {
             }
         }
         .padding(.bottom, 4)
+        .background { spot.mark(.prompt, of: model) }
         .id(ReviewModel.Place.prompt)
     }
 
@@ -1198,17 +1211,18 @@ struct ReviewView: View {
             }
             ForEach(diff.lines) { line in
                 let on = line.kind == .hunk ? [] : comments.filter { $0.isOn(line: line.new, old: line.old) }
-                ReviewLineRow(model: model, root: part.root, path: file.path, line: line, comments: on) {
+                ReviewLineRow(model: model, root: part.root, path: file.path, line: line, comments: on, spot: spot) {
                     DiffLineRow(
                         line: line, tokens: tokens?[line.id], colors: model.codeColors, numberWidth: numberWidth, wraps: true,
                         found: model.found, isCurrent: model.match == .line(key, line.id))
                 }
+                .background { spot.mark(.line(key, line.id), of: model) }
                 .id(ReviewModel.Place.line(key, line.id))
             }
             if !stray.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     caption("On lines no longer in this diff")
-                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil) }
+                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil, spot: spot) }
                 }
                 .padding(10)
             }
@@ -1284,6 +1298,39 @@ struct ReviewView: View {
     }
 }
 
+/// Where the match Find is at has been drawn. Not observed, so scrolling
+/// draws nothing again.
+@MainActor
+private final class MatchSpot {
+    static let space = "review"
+    var place: ReviewModel.Place?
+    /// Its place in the scroll view, whose height is `height`.
+    var frame: CGRect?
+    var height: CGFloat = 0
+
+    /// Whether a match is on screen, clear of the pinned file name. One
+    /// taller than the screen only has to reach into it.
+    func shows(_ match: ReviewModel.Place) -> Bool {
+        guard place == match, let frame else { return false }
+        let top: CGFloat = 40
+        return frame.height > height - top ? frame.maxY > top && frame.minY < height : frame.minY >= top && frame.maxY <= height
+    }
+
+    /// Behind the view of a place: keeps its frame while Find is at it.
+    @ViewBuilder func mark(_ place: ReviewModel.Place, of model: ReviewModel) -> some View {
+        if model.match == place {
+            GeometryReader { geometry in
+                Color.clear
+                    .onChange(of: geometry.frame(in: .named(Self.space)), initial: true) { _, frame in
+                        self.place = place
+                        self.frame = frame
+                    }
+                    .onDisappear { if self.place == place { self.place = nil } }
+            }
+        }
+    }
+}
+
 extension ReviewView {
     /// Copy and Send for the comments not yet sent; nothing when there are none.
     @ViewBuilder fileprivate var sendButtons: some View {
@@ -1346,6 +1393,7 @@ private struct ReviewLineRow<Row: View>: View {
     let path: String
     let line: GitDiff.Line
     let comments: [ReviewComment]
+    let spot: MatchSpot
     @ViewBuilder let row: () -> Row
     @State private var isHovered = false
 
@@ -1373,7 +1421,7 @@ private struct ReviewLineRow<Row: View>: View {
                 .onHover { isHovered = $0 }
             if !comments.isEmpty || isDrafting {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(comments) { CommentCard(model: model, comment: $0, line: line) }
+                    ForEach(comments) { CommentCard(model: model, comment: $0, line: line, spot: spot) }
                     if isDrafting { CommentComposer(model: model) }
                 }
                 .padding(.horizontal, 10)
@@ -1389,6 +1437,7 @@ private struct CommentCard: View {
     let comment: ReviewComment
     /// The diff line it sits on; nil when the diff no longer shows it.
     let line: GitDiff.Line?
+    let spot: MatchSpot
 
     private var place: ReviewModel.Place { .comment(ReviewModel.key(root: comment.root, path: comment.path), comment.id) }
 
@@ -1437,6 +1486,7 @@ private struct CommentCard: View {
                 Rectangle().fill(Color.accentColor.opacity(comment.sent == nil ? 0.8 : 0.3)).frame(width: 2)
             }
             .opacity(comment.sent == nil ? 1 : 0.6)
+            .background { spot.mark(place, of: model) }
             .id(place)
         }
     }
