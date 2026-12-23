@@ -71,8 +71,8 @@ let package = Package(
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
-        .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver"]),
-        .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver"]),
+        .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI"]),
+        .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI"]),
     ],
     swiftLanguageModes: [.v6]
 )

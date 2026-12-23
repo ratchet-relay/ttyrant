@@ -7,12 +7,14 @@ enum ResultExport: String, CaseIterable {
     case csv
     case json
     case excel
+    case sql
 
     var title: String {
         switch self {
         case .csv: "CSV"
         case .json: "JSON"
         case .excel: "Excel"
+        case .sql: "SQL INSERT"
         }
     }
 
@@ -21,6 +23,7 @@ enum ResultExport: String, CaseIterable {
         case .csv: "csv"
         case .json: "json"
         case .excel: "xlsx"
+        case .sql: "sql"
         }
     }
 
@@ -29,6 +32,7 @@ enum ResultExport: String, CaseIterable {
         case .csv: .commaSeparatedText
         case .json: .json
         case .excel: UTType(filenameExtension: "xlsx") ?? .data
+        case .sql: UTType(filenameExtension: "sql") ?? .plainText
         }
     }
 
@@ -140,6 +144,29 @@ enum ResultExport: String, CaseIterable {
     }
 }
 
+/// How rows are written as INSERT statements.
+struct InsertStyle {
+    /// The table's name as SQL, quoted and qualified as need be.
+    var table: String
+    /// The most rows one statement adds.
+    var rowsPerStatement = 100
+    /// Whether an identity column that refuses values has to take these.
+    var overridesIdentity = false
+    var driver: any DatabaseDriver
+
+    /// Where a statement ends whatever its rows: servers refuse one too long.
+    static let sizeLimit = 1 << 20
+
+    func head(_ columns: [QueryResult.Column]) -> String {
+        let names = columns.map { driver.dialect.identifier($0.name) }.joined(separator: ", ")
+        return "INSERT INTO \(table) (\(names))\(overridesIdentity ? " OVERRIDING SYSTEM VALUE" : "") VALUES\n"
+    }
+
+    func values(_ row: [String?], columns: [QueryResult.Column]) -> String {
+        "(" + zip(row, columns).map { driver.literal($0, type: $1.typeName) }.joined(separator: ", ") + ")"
+    }
+}
+
 /// Writes an export to a file as its rows arrive. The rows go to a hidden
 /// file beside the one asked for, which takes its place only once all are
 /// written, so a stopped or failed export leaves nothing behind.
@@ -153,9 +180,15 @@ final class ExportWriter {
     private var keys: [String] = []
     private var crc = CRC32()
     private var size: UInt64 = 0
+    /// Needed for `.sql`, and known by the time the first rows come.
+    var inserts: InsertStyle?
+    /// The rows and the size of the INSERT being written; no rows when none is open.
+    private var statement = (rows: 0, size: 0)
+    private var hasText = false
 
-    init(format: ResultExport, to destination: URL) throws {
+    init(format: ResultExport, to destination: URL, inserts: InsertStyle? = nil) throws {
         self.format = format
+        self.inserts = inserts
         self.destination = destination
         partial = destination.deletingLastPathComponent()
             .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString.prefix(8)).partial")
@@ -167,6 +200,36 @@ final class ExportWriter {
 
     deinit { discard() }
 
+    /// Writes SQL of its own between the rows' statements, for `.sql`.
+    func write(script: String) throws {
+        guard !script.isEmpty else { return }
+        try endStatement()
+        try append((hasText ? "\n" : "") + script)
+        hasText = true
+    }
+
+    private func endStatement() throws {
+        guard statement.rows > 0 else { return }
+        statement = (0, 0)
+        try append(";\n")
+    }
+
+    private func insert(_ row: [String?], columns: [QueryResult.Column], style: InsertStyle) -> String {
+        let values = style.values(row, columns: columns)
+        var text = ""
+        if statement.rows > 0 {
+            let isFull = statement.rows >= style.rowsPerStatement
+                || statement.size + values.utf8.count > InsertStyle.sizeLimit
+            text = isFull ? ";\n" : ",\n"
+            if isFull { statement = (0, 0) }
+        }
+        if statement.rows == 0 { text += (hasText ? "\n" : "") + style.head(columns) }
+        hasText = true
+        statement.rows += 1
+        statement.size += values.utf8.count
+        return text + values
+    }
+
     /// Writes rows, and the header before the first of them.
     func write(columns: [QueryResult.Column], rows: [[String?]]) throws {
         var text = ""
@@ -177,6 +240,13 @@ final class ExportWriter {
             case .csv: text = ResultExport.csvLine(columns.map(\.name))
             case .json: text = "["
             case .excel: text = XLSX.sheetStart + ResultExport.xlsxRow(columns.map(\.name), columns: columns, isHeader: true)
+            case .sql:
+                guard inserts != nil else { throw ExportFailure(message: "There is no table to write INSERT statements for.") }
+                var seen: Set<String> = []
+                if let twice = columns.first(where: { !seen.insert($0.name.lowercased()).inserted }) {
+                    throw ExportFailure(
+                        message: "More than one column is named “\(twice.name)”, and an INSERT names each once. Give them names of their own in the query.")
+                }
             }
         }
         if format == .excel, rowsWritten + rows.count > ResultExport.excelRowLimit {
@@ -188,6 +258,7 @@ final class ExportWriter {
             case .csv: text += ResultExport.csvLine(row)
             case .json: text += (rowsWritten == 0 ? "\n" : ",\n") + ResultExport.jsonObject(row, keys: keys, columns: columns)
             case .excel: text += ResultExport.xlsxRow(row, columns: columns)
+            case .sql: if let inserts { text += insert(row, columns: columns, style: inserts) }
             }
             rowsWritten += 1
         }
@@ -196,9 +267,10 @@ final class ExportWriter {
 
     /// Ends the file and puts it where it was asked for, replacing what was there.
     func finish() throws {
-        if columns == nil { try write(columns: [], rows: []) }
+        if columns == nil, format != .sql { try write(columns: [], rows: []) }
         switch format {
         case .csv: break
+        case .sql: try endStatement()
         case .json: try append(rowsWritten == 0 ? "]\n" : "\n]\n")
         case .excel: try append(XLSX.sheetEnd)
         }

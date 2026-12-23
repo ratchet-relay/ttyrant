@@ -118,6 +118,42 @@ public struct MySQLDriver: DatabaseDriver {
         }
     }
 
+    /// As mysqldump does: times in UTC, a zero in an `AUTO_INCREMENT` column
+    /// kept, dates of zeros let in, and backslashes in strings meaning what
+    /// they do here. The session is put back as it was.
+    public func insertSession(copyingTable: Bool) -> InsertSession {
+        let mode = "SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO'"
+        let zone = "SET time_zone = '+00:00'"
+        var opening = ["SET @ttyrant_sql_mode = @@sql_mode, @ttyrant_time_zone = @@time_zone", mode, zone]
+        var closing = ["SET sql_mode = @ttyrant_sql_mode, time_zone = @ttyrant_time_zone"]
+        if copyingTable {
+            opening += ["SET @ttyrant_foreign_keys = @@foreign_key_checks", "SET foreign_key_checks = 0"]
+            closing.append("SET foreign_key_checks = @ttyrant_foreign_keys")
+        }
+        func script(_ statements: [String]) -> String { statements.map { $0 + ";\n" }.joined() }
+        return InsertSession(reading: [mode, zone], opening: script(opening), closing: script(closing))
+    }
+
+    public func literal(_ value: String?, type: String) -> String {
+        guard let value else { return "NULL" }
+        let word = type.prefix { $0.isLetter }
+        switch word {
+        case "tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "year":
+            if isPlainNumber(value) { return value }
+        case "binary", "varbinary", "blob", "bit", "geometry", "vector":
+            // As the connection gives bytes. With no digits it would be a name.
+            if value == "0x" { return "''" }
+            if value.hasPrefix("0x") { return value }
+        default: break
+        }
+        return MySQLConnection.string(value)
+    }
+
+    /// A float is printed with six digits, and as a double with all it has.
+    public func wholeValue(of column: String, type: String) -> String {
+        type.lowercased().hasPrefix("float") ? "\(column) + 0e0" : column
+    }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = withoutSecrets(settings)
         if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }

@@ -3,6 +3,7 @@ import Testing
 
 @testable import DatabaseDriver
 @testable import MySQLDriver
+@testable import TTYrantUI
 
 /// A MySQL server of the tests' own: a new data directory in the temporary
 /// folder, reached over TCP on 127.0.0.1 and over a socket there, with a
@@ -89,6 +90,30 @@ private final class TestServer: Sendable {
 /// For the exit handler, which can hold nothing itself.
 nonisolated(unsafe) private var serverProcess: Process?
 nonisolated(unsafe) private var cleanupDirectory: String?
+
+/// Takes the export wizard through its steps to the end; returns the file's text.
+@MainActor
+private func exported(
+    _ export: TableExport, _ object: CatalogObject, format: ResultExport = .sql, rowsPerStatement: Int = 2,
+    driver: any DatabaseDriver, connect: @escaping () async throws -> any DatabaseConnection
+) async throws -> String {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = export.wizard(object, database: "db", connection: "Test", driver: driver, connect: connect)
+    model.folder = folder
+    model.format = format
+    model.rowsPerStatementText = String(rowsPerStatement)
+    while model.step != .progress {
+        try #require(model.canGoNext)
+        model.next()
+    }
+    while model.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+    guard case .finished(let url) = model.outcome else {
+        throw DatabaseError(kind: .query, message: "The export did not finish: \(String(describing: model.outcome))")
+    }
+    return String(decoding: try Data(contentsOf: url), as: UTF8.self)
+}
 
 /// CI sets `TTYRANT_TEST_MYSQL_REQUIRED`, so a server that fails to start
 /// there fails the run instead of quietly skipping every test below.
@@ -740,6 +765,59 @@ struct MySQLDriverTests {
                 .init(id: "collation", label: "Collation", value: "utf8mb4_bin"),
             ])
         await connection.close()
+    }
+
+    // MARK: Exports
+
+    @Test func aTableComesBackFromItsExportWithTheSameRows() async throws {
+        let original = try await freshDatabase("export_rows")
+        _ = try await original.run(
+            #"""
+            set time_zone = '+00:00', sql_mode = 'NO_AUTO_VALUE_ON_ZERO', foreign_key_checks = 0;
+            create table `Order Lines` (
+              id int auto_increment primary key, parent int, `select` text, price decimal(10, 2), small float, big double,
+              raw varbinary(20), fixed binary(3), doc json, bits bit(10), place point, kind enum('a', 'b'), at timestamp null,
+              day datetime(6), clock time, y year, hidden int invisible, zero int(5) zerofill,
+              twice decimal(12, 2) as (price * 2) stored, touched int default 0,
+              foreign key (parent) references `Order Lines` (id));
+            insert into `Order Lines` (id, parent, `select`, price, small, big, raw, fixed, doc, bits, place, kind, at, day, clock, y, hidden, zero) values
+              (0, 7, 'it''s; -- "x"', 1.50, 0.1, 0.1e0 + 0.2e0, x'00ff27', 'ab', '{"a": "\\\\ \'"}', b'1000000001', point(1, 2), 'b',
+               '2026-11-01 05:30:00', '2026-01-02 03:04:05.678901', '-12:00:01', 1999, 11, 42),
+              (3, 0, 'back\\slash\nnul\0 é 😀', -3, 16777217, -0e0, '', null, 'null', 0, null, null, null, '0000-00-00', null, null, 12, null),
+              (7, null, '', 0, 3.4e38, 1e300, null, null, null, null, null, 'a', null, null, null, null, null, null);
+            create trigger touching before insert on `Order Lines` for each row begin set new.touched = 1; end
+            """#, rowLimit: 1)
+        let table = CatalogObject(kind: .table, name: "Order Lines")
+        let rows = """
+            set time_zone = '+00:00';
+            select *, hidden, small + 0e0, hex(raw), hex(`select`), st_astext(place) from `Order Lines` order by id
+            """
+        let wanted = try await original.run(rows, rowLimit: 100).last?.rows
+        #expect(wanted?.count == 3)
+        func open() async throws -> any DatabaseConnection { try await connect { $0["database"] = "export_rows" } }
+
+        let whole = try await exported(.structureAndData, table, driver: driver, connect: open)
+        let copy = try await freshDatabase("export_rows_copy")
+        // Loaded in another time zone, and in a mode that would refuse or misread it.
+        let session = "set time_zone = '-05:00', sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,NO_BACKSLASH_ESCAPES'; "
+        do { _ = try await copy.run(session + whole, rowLimit: 1) } catch { Issue.record("\(error)\n\(whole)") }
+        #expect(
+            try await copy.run("select @@time_zone, @@foreign_key_checks, @@sql_mode like '%STRICT_ALL_TABLES%'", rowLimit: 1).last?.rows
+                == [["-05:00", "1", "1"]])
+        #expect(try await copy.run(rows, rowLimit: 100).last?.rows == wanted)
+        #expect(try await copy.describe(table).triggers.count == 1)
+
+        let data = try await exported(.data, table, driver: driver, connect: open)
+        #expect(!data.contains("CREATE") && !data.contains("twice"))
+        _ = try await copy.run("drop trigger touching; truncate table `Order Lines`; " + data, rowLimit: 1)
+        #expect(try await copy.run(rows, rowLimit: 100).last?.rows == wanted)
+
+        for format in [ResultExport.csv, .json, .excel] {
+            let text = try await exported(.data, table, format: format, driver: driver, connect: open)
+            #expect(text.contains("slash"), "\(format)")
+        }
+        await copy.close()
+        await original.close()
     }
 
     @Test func aTablesDDLMakesItAgain() async throws {

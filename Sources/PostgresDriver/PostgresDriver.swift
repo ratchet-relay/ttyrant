@@ -115,6 +115,19 @@ public struct PostgresDriver: DatabaseDriver {
         }
     }
 
+    public func insertSession(copyingTable: Bool) -> InsertSession {
+        // Dates and intervals the server reads whatever its own style is, and every digit of a float.
+        InsertSession(reading: ["set datestyle = 'ISO'", "set intervalstyle = 'postgres'", "set extra_float_digits = 3"])
+    }
+
+    public func literal(_ value: String?, type: String) -> String {
+        guard let value else { return "NULL" }
+        let numbers: Set = ["smallint", "integer", "bigint", "numeric", "real", "double precision"]
+        if numbers.contains(type), isPlainNumber(value) { return value }
+        if type == "boolean" { return value == "t" ? "true" : "false" }
+        return PostgresConnection.commentLiteral(value)
+    }
+
     public func savable(_ settings: ConnectionSettings) -> ConnectionSettings {
         var kept = withoutSecrets(settings)
         if let url = settings.values["url"] { kept.values["url"] = Self.withoutPassword(url) }
@@ -302,7 +315,11 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
             order by n.nspname, c.relname, a.attnum
             """
         let (rows, routines) = try await onQueue {
-            (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+            let status = self.transactionStatus
+            // Never again in a transaction the error ended: every statement is refused there.
+            return try Self.readingAgain(if: { self.transactionStatus == status }) {
+                (try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [], try self.routines())
+            }
         }
         let kinds = ["r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"]
         var schemas: [CatalogNode] = []
