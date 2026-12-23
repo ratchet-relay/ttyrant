@@ -665,4 +665,12 @@ private func waitFor(_ condition: () -> Bool) async {
         controller.connectionsModel.selected = "c"
         #expect(controller.newQueryTabHere().savedConnectionID == "b")
     }
+
+    @Test func whatAFunctionReturnsIsSaidOnlyWhereItIsCalledThat() {
+        let audit = CatalogNode(name: "audit", kind: "function", detail: "trigger", signature: "")
+        #expect(audit.note == nil && audit.help == "audit()\nReturns trigger")
+        let email = CatalogNode(name: "email", kind: "column", detail: "text")
+        #expect(email.note == "text" && email.help == "email: text")
+        #expect(CatalogNode(name: "tidy", kind: "procedure", signature: "").help == "procedure tidy()")
+    }
 }

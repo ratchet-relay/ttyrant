@@ -312,6 +312,16 @@ extension CatalogNode {
 
     /// Its name as it reads: a function's or procedure's with its arguments.
     var title: String { name + (signature.map { "(\($0))" } ?? "") }
+
+    /// What is beside the title. Not what a function returns: on its own,
+    /// `trigger` reads as what the function is.
+    var note: String? { kind == "function" ? nil : detail }
+
+    /// What the pointer resting on it says.
+    var help: String {
+        guard let detail else { return "\(kind) \(title)" }
+        return kind == "function" ? "\(title)\nReturns \(detail)" : "\(title): \(detail)"
+    }
 }
 
 /// The arrow that folds a row, and the only thing a click folds it by. A row
@@ -898,8 +908,8 @@ private struct CatalogRow: View {
                 HStack(spacing: 4) {
                     icon
                     RowTitle(text: node.title, isSelected: model.selected == row.id)
-                    if let detail = node.detail {
-                        Text(detail)
+                    if let note = node.note {
+                        Text(note)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundStyle(Color.ink(0.5))
@@ -912,7 +922,7 @@ private struct CatalogRow: View {
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
-        .help(node.detail.map { "\(node.title): \($0)" } ?? "\(node.kind) \(node.title)")
+        .help(node.help)
     }
 
     private var icon: some View {
