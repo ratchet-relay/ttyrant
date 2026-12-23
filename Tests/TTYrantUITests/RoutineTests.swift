@@ -56,6 +56,8 @@ private struct ServerDriver: DatabaseDriver {
             }
         }
         func cancel() {}
+        func databases() async throws -> [String] { ["app"] }
+        func currentSchema() async -> String? { "home" }
         func catalog() async throws -> [CatalogNode] {
             let signatures = state.withLock { $0.routines.keys.sorted() }
             return [CatalogNode(name: "shop", kind: "schema", children: signatures.map {
@@ -439,5 +441,31 @@ private struct ServerDriver: DatabaseDriver {
         editor.undoManager?.undo()
         editor.undoManager?.redo()
         #expect(texts == ["a", "", "a"])
+    }
+
+    @Test func theEditorCompletesFromWhatThePanelHasRead() async throws {
+        let pane = newOne(ServerDriver())
+        let (model, store) = (pane.model, try #require(kept.last))
+        var asked: [String] = []
+        model.onNeedsNames = { asked.append("\($0) \($1 ?? "-")") }
+        #expect(model.assistance == EditorAssistance(Appearance()) && model.assistance.usesNames)
+        #expect(model.completionNames.catalog.isEmpty)
+        // Only an edit has the database read, and only the first.
+        #expect(asked.isEmpty)
+        model.text += "-- a"
+        model.text += "b"
+        #expect(asked == ["s app"])
+        store.connect("s")
+        await waitFor { if case .connected = store.state("s") { true } else { false } }
+        store.loadCatalog("s", database: "app")
+        await waitFor { !model.completionNames.catalog.isEmpty && model.completionNames.schema != nil }
+        // Where the body's own names are looked for, not where the function is.
+        #expect(model.completionNames.schema == "home" && model.completionNames.catalog.map(\.name) == ["shop"])
+
+        var off = Appearance()
+        off.databaseCompletesObjects = false
+        off.databaseHintsParameters = false
+        pane.apply(off)
+        #expect(!model.assistance.usesNames)
     }
 }

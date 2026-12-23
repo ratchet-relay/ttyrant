@@ -118,7 +118,7 @@ struct RoutineFields: View {
                     ToolButton(icon: .subtract, help: "Remove") { model.edit { $0.arguments.removeAll { $0.id == argument.id } } }
                 }
             }
-            Button("Add Argument") { model.addArgument() }
+            ToolButton(icon: .addCircle, help: "Add an argument", color: .green) { model.addArgument() }
         }
     }
 

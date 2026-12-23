@@ -508,6 +508,8 @@ struct SQLEditor: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let background: NSColor
+    /// It knows the words, not the tables, unless an owner gives the names of those.
+    var assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
     /// The view to write in, for an owner that has to reach it.
     var view: QueryTextView?
 
@@ -516,8 +518,6 @@ struct SQLEditor: NSViewRepresentable {
         let scroll = NSScrollView()
         view.fill(scroll)
         view.textContainerInset = NSSize(width: 6, height: 4)
-        // It knows the words, not the tables: nothing here reads the database for it.
-        view.assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
         view.setAccessibilityLabel(label)
         return scroll
     }
@@ -540,6 +540,7 @@ struct SQLEditor: NSViewRepresentable {
             binding.wrappedValue = view.string
         }
         view.isEditable = isEditable
+        if view.assistance != assistance { view.assistance = assistance }
         view.backgroundColor = background
         scroll.backgroundColor = background
         // Only what changed: coloring it again closes the list of completions.

@@ -36,6 +36,7 @@ final class RoutineModel {
             problem = nil
             notice = nil
             if isNew, !isWritingField { readFields() }
+            if phase == .ready { readNames() }
             onChange()
         }
     }
@@ -70,6 +71,8 @@ final class RoutineModel {
     var textColor = NSColor.textColor
     var background = NSColor.black
     var sqlColors = SQLColors(Appearance())
+    /// How the editor helps, as in a query tab.
+    var assistance = EditorAssistance(Appearance())
 
     /// How much of the height the text has; what changed has the rest.
     @ObservationIgnored var textShare: CGFloat = 0.62
@@ -80,6 +83,12 @@ final class RoutineModel {
     /// The title may have changed.
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored var onReview: (TableDesignReview) -> Void = { _ in }
+    /// The Connections panel is to open on this connection and database, and
+    /// read what is in it.
+    @ObservationIgnored var onNeedsNames: (String, String?) -> Void = { _, _ in }
+    /// Where names without a schema land, once it was asked.
+    @ObservationIgnored private var currentSchema: String?
+    @ObservationIgnored private var hasAskedForNames = false
     /// Asks before edits are thrown away: the question, and the button.
     @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = {
         Confirm.ask($0, detail: "The changes you made here are lost. The database stays as it is.", button: $1)
@@ -118,6 +127,43 @@ final class RoutineModel {
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
     }
 
+    // MARK: Names to complete from
+
+    private var database: String? {
+        driver?.databaseField == nil ? nil : place.database ?? store?.ownDatabase(of: place.connection)
+    }
+
+    /// What the Connections panel has read of the database, as in a query tab.
+    var completionNames: SQLCompletion.Names {
+        guard let driver else { return .init() }
+        var names = SQLCompletion.Names(
+            hasSchemas: driver.hasSchemas, schema: currentSchema, database: database, isSystemSchema: driver.isSystemSchema)
+        if case .loaded(let nodes)? = store?.catalog(place.connection, database: database) { names.catalog = nodes }
+        return names
+    }
+
+    /// Once the user edits, has the names read where the panel does not have
+    /// them. Not the schema of the routine but the session's is where a name
+    /// in its body is looked for.
+    private func readNames() {
+        guard assistance.usesNames, !hasAskedForNames, let driver, let store else { return }
+        hasAskedForNames = true
+        if store.catalog(place.connection, database: database) == nil {
+            if driver.databaseField != nil, database == nil {
+                store.connect(place.connection)
+            } else {
+                onNeedsNames(place.connection, database)
+            }
+        }
+        guard driver.hasSchemas else { return }
+        let place = place
+        Task { [weak self] in
+            self?.currentSchema = try? await store.withConnection(place.connection, database: place.database) {
+                await $0.currentSchema()
+            }
+        }
+    }
+
     // MARK: Reading
 
     func loadIfNeeded() {
@@ -139,9 +185,11 @@ final class RoutineModel {
             return onChange()
         }
         self.template = template
-        phase = .ready
+        // Not an edit, which would have the database read.
+        phase = .loading
         text = template
         readFields()
+        phase = .ready
         problem = nil
         onChange()
     }
@@ -421,6 +469,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         hosting.sizingOptions = []
         super.init()
         editor.ownUndoManager = UndoManager()
+        editor.names = { [weak self] in self?.model.completionNames ?? .init() }
         model.onChange = { [weak self] in self?.changed() }
         model.rewrite = { [weak self] text in
             guard let self, editor.window != nil, editor.string == model.text else { return false }
@@ -499,6 +548,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         model.textColor = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
         model.sqlColors = SQLColors(appearance)
+        model.assistance = EditorAssistance(appearance)
     }
 
     func viewDidAttach() { model.loadIfNeeded() }
@@ -587,7 +637,7 @@ private struct RoutineText: View {
         SQLEditor(
             text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
             colors: model.sqlColors, font: model.codeFont, textColor: model.textColor, background: model.background,
-            view: editor)
+            assistance: model.assistance, view: editor)
     }
 }
 

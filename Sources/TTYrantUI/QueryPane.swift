@@ -1637,6 +1637,8 @@ final class QueryTextView: NSTextView {
         isRichText = false
         allowsUndo = true
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            // Once, for a view put in another scroll view.
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: nil)
         }
         usesFindBar = true
