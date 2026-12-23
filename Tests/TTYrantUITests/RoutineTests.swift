@@ -86,6 +86,18 @@ private struct ServerDriver: DatabaseDriver {
     }
 }
 
+/// Remembers which fields got the keyboard, by their text. SwiftUI has one field editor for
+/// all windows, so another test's window can take it away again at once.
+private final class FieldWindow: NSWindow {
+    private(set) var fields: [String] = []
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let isDone = super.makeFirstResponder(responder)
+        if isDone, let field = responder as? NSTextField { fields.append(field.stringValue) }
+        return isDone
+    }
+}
+
 @MainActor
 @Suite final class RoutineTests {
     private var kept: [ConnectionStore] = []
@@ -330,14 +342,14 @@ private struct ServerDriver: DatabaseDriver {
     }
 
     /// One for a real driver, shown in a window as undo needs one.
-    private func shown() -> (RoutinePane, NSWindow) {
+    private func shown() -> (RoutinePane, FieldWindow) {
         let store = ConnectionStore(registry: DriverRegistry([PostgresDriver()]), secrets: NoSecrets(), fileURL: nil)
         store.save(SavedConnection(id: "s", name: "Local", driver: "postgres", values: [:]))
         kept.append(store)
         let place = RoutinePlace(
             connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: ""))
         let pane = RoutinePane(place: place, connections: store, appearance: Appearance())
-        let window = NSWindow(
+        let window = FieldWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
@@ -423,8 +435,7 @@ private struct ServerDriver: DatabaseDriver {
         let (pane, window) = shown()
         defer { window.close() }
         window.makeFirstResponder(pane.keyView)
-        await waitFor { (window.firstResponder as? NSTextView)?.string == "new_function" }
-        #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+        await waitFor { window.fields == ["new_function"] }
     }
 
     /// On a slow machine the template is there before the fields are.
@@ -437,7 +448,7 @@ private struct ServerDriver: DatabaseDriver {
             connections: store, appearance: Appearance())
         pane.viewDidAttach()
         try await Task.sleep(for: .milliseconds(30))
-        let window = NSWindow(
+        let window = FieldWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
@@ -445,7 +456,7 @@ private struct ServerDriver: DatabaseDriver {
         window.contentView = pane.view
         window.makeFirstResponder(pane.keyView)
         window.orderFrontRegardless()
-        await waitFor { (window.firstResponder as? NSTextView)?.string == "new_function" }
+        await waitFor { window.fields == ["new_function"] }
     }
 
     /// Or Save would run what is no longer shown.
