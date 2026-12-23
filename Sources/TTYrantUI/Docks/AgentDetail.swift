@@ -70,6 +70,7 @@ struct AgentDetailView: View {
                             dismissGitHubNote: { model.store.dismissGitHubNote() },
                             dueClear: model.dueClear(agent), meter: model.clearProgress(agent),
                             meterLabel: model.meterLabel(agent), usageColors: model.usageColors,
+                            hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
@@ -153,6 +154,8 @@ private struct AgentDetailBody: View {
     var meter: Double?
     var meterLabel = ""
     var usageColors = Appearance.defaultAgentUsageColors
+    /// Takes the pull requests from before a `/clear` off the list.
+    var hideEarlierPulls: () -> Void = {}
     /// Asks GitHub again how the pull requests stand, when it has not lately.
     var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
@@ -221,10 +224,25 @@ private struct AgentDetailBody: View {
                 block("Pull Requests") {
                     pullRows(pulls)
                     if !earlierPulls.isEmpty {
-                        Text("Before /clear")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.ink(0.4))
-                            .padding(.top, pulls.isEmpty ? 0 : 4)
+                        HStack(spacing: 6) {
+                            Text("Before /clear")
+                                .foregroundStyle(Color.ink(0.4))
+                            Spacer(minLength: 0)
+                            Button(action: hideEarlierPulls) {
+                                Text("Clear")
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
+                                    .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.ink(0.65))
+                            .textSelection(.disabled)
+                            .help("Take these off the list. Search still finds them.")
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.top, pulls.isEmpty ? 0 : 4)
                         pullRows(earlierPulls)
                     }
                 }

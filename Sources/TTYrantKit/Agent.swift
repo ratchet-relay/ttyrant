@@ -365,8 +365,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// with the turns, to be saved with them.
     public internal(set) var sessionPullRequests: [String: [String]] = [:]
     /// The pull requests of the agent's other sessions, those before a
-    /// `/clear`, without any the current one has too: the session prompted
-    /// last comes last, and each session's are oldest first.
+    /// `/clear`, without any the current one has too or the user has hidden:
+    /// the session prompted last comes last, and each session's are oldest
+    /// first.
     public var earlierPullRequests: [String] {
         var prompted: [String: Date] = [:]
         for turn in turns {
@@ -377,13 +378,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
             (prompted[$0] ?? .distantPast, $0) < (prompted[$1] ?? .distantPast, $1)
         }
         var found: [String] = []
-        for url in sessions.flatMap({ sessionPullRequests[$0] ?? [] })
+        for url in sessions.flatMap({ session in
+            let hidden = sessionDetails[session]?.hiddenPullRequests ?? []
+            return (sessionPullRequests[session] ?? []).filter { !hidden.contains($0) }
+        })
         where !found.contains(url) && !pullRequests.contains(url) {
             found.append(url)
         }
         return found
     }
-    /// What else a session is searched by.
+    /// What else a session is searched by, and what of it is hidden.
     public struct SessionDetails: Equatable, Sendable {
         public var name: String?
         /// The branches its turns worked on, the default branch left out.
@@ -394,6 +398,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
         /// only worked on its branch. One not here was saved before this was
         /// kept: nobody knows.
         public var openedPullRequests: [String: Bool] = [:]
+        /// The URLs of its pull requests the user has cleared from those
+        /// before a `/clear`. The session keeps them, and is found by them.
+        public var hiddenPullRequests: Set<String> = []
 
         /// Adds what was found to what was saved. A session may have opened a
         /// pull request without its file saying so, and then come across it
@@ -565,6 +572,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
         details.pullRequestTitles.merge(archive.pullRequestTitles ?? [:]) { found, _ in found }
         details.openedPullRequests = SessionDetails.opened(
             saved: archive.openedPullRequests ?? [:], of: archive.pullRequests ?? [], found: details.openedPullRequests)
+        details.hiddenPullRequests.formUnion(archive.hiddenPullRequests ?? [])
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
@@ -599,6 +607,19 @@ public struct Agent: Equatable, Identifiable, Sendable {
     private struct TurnKey: Hashable {
         var session: String?
         var started: Date
+    }
+
+    /// Takes the pull requests of the sessions before a `/clear` off the
+    /// list. Their titles are kept, as GitHub is no longer asked for them.
+    mutating func hideEarlierPullRequests(titles: [String: String]) {
+        for (session, urls) in sessionPullRequests where session != sessionID ?? "" {
+            var details = sessionDetails[session] ?? SessionDetails()
+            details.hiddenPullRequests.formUnion(urls)
+            for url in urls {
+                if let title = titles[url], !title.isEmpty { details.pullRequestTitles[url] = title }
+            }
+            sessionDetails[session] = details
+        }
     }
 
     mutating func note(pullRequests urls: [String], opened: Bool) {
@@ -920,6 +941,13 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].note(pullRequests: urls, opened: false)
     }
 
+    /// The user has cleared the pull requests from before a `/clear`; titles
+    /// are those known now, by URL.
+    public mutating func hideEarlierPullRequests(titles: [String: String], paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[agent].hideEarlierPullRequests(titles: titles)
+    }
+
     /// GitHub has these pull requests at other URLs now, by their old ones,
     /// as when their repository was moved: the new take the old ones' place
     /// in every session, those before a `/clear` too.
@@ -932,7 +960,8 @@ public struct AgentRoster: Equatable, Sendable {
                 let was = agents[agent].sessionDetails[session] ?? Agent.SessionDetails()
                 var details = was
                 PullRequest.follow(
-                    moves, in: &urls, titles: &details.pullRequestTitles, opened: &details.openedPullRequests)
+                    moves, in: &urls, titles: &details.pullRequestTitles, opened: &details.openedPullRequests,
+                    hidden: &details.hiddenPullRequests)
                 agents[agent].sessionPullRequests[session] = urls
                 if details != was { agents[agent].sessionDetails[session] = details }
             }

@@ -685,6 +685,12 @@ final class AgentStore {
         change { $0.markAllReviewed(paneID: paneID) }
     }
 
+    /// The user has cleared the pull requests from before a `/clear`.
+    func hideEarlierPullRequests(paneID: String) {
+        let titles = pulls.mapValues(\.title)
+        change { $0.hideEarlierPullRequests(titles: titles, paneID: paneID) }
+    }
+
     /// The user is looking at a pane.
     func seen(pane: String) {
         guard roster[pane]?.needsAttention == true else { return }
@@ -803,7 +809,8 @@ final class AgentStore {
                 pullRequests: agent.sessionPullRequests[session], name: details?.name,
                 branches: details.flatMap { $0.branches.isEmpty ? nil : $0.branches },
                 pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles },
-                openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests })
+                openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests },
+                hiddenPullRequests: details.flatMap { $0.hiddenPullRequests.isEmpty ? nil : $0.hiddenPullRequests.sorted() })
         }
     }
 

@@ -92,7 +92,8 @@ public struct PullRequest: Equatable, Sendable {
     /// in a session's list and in what is kept by URL. One listed under both
     /// is listed once, where the first of the two was.
     static func follow(
-        _ moves: [String: String], in urls: inout [String], titles: inout [String: String], opened: inout [String: Bool]
+        _ moves: [String: String], in urls: inout [String], titles: inout [String: String], opened: inout [String: Bool],
+        hidden: inout Set<String>
     ) {
         for (old, new) in moves where old != new && urls.contains(old) {
             let both = urls.contains(new) ? [opened[old], opened[new]] : [opened[old]]
@@ -101,6 +102,7 @@ public struct PullRequest: Equatable, Sendable {
             opened[old] = nil
             titles[new] = titles[new] ?? titles[old]
             titles[old] = nil
+            if hidden.remove(old) != nil { hidden.insert(new) }
             var followed: [String] = []
             for url in urls.map({ $0 == old ? new : $0 }) where !followed.contains(url) { followed.append(url) }
             urls = followed

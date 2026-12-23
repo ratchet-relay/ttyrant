@@ -108,6 +108,35 @@ import Testing
         #expect(roster["p"]?.earlierPullRequests == [])
     }
 
+    /// Hidden ones leave the list and nothing else: the sessions keep them,
+    /// search finds them, and a later `/clear` adds only its own session's.
+    @Test func thoseBeforeAClearCanBeHidden() throws {
+        let url = "https://github.com/o/r/pull/"
+        var roster = AgentRoster()
+        for (reason, session, pull) in [("startup", "s1", "1"), ("clear", "s2", "2")] {
+            roster.apply(try start(reason, session: session))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#))
+            roster.note(pullRequests: [url + pull], paneID: "p")
+        }
+        roster.hideEarlierPullRequests(titles: [url + "1": "First"], paneID: "p")
+        var agent = try #require(roster["p"])
+        #expect(agent.earlierPullRequests == [])
+        #expect(agent.pullRequests == [url + "2"])
+        #expect(agent.sessionPullRequests["s1"] == [url + "1"])
+        let found = SessionRecord(agent).pulls.first { $0.url == url + "1" }
+        #expect(found?.title == "First")
+
+        roster.apply(try start("clear", session: "s3"))
+        #expect(roster["p"]?.earlierPullRequests == [url + "2"])
+
+        // Resumed, the session has its own again; cleared, they stay hidden.
+        roster.apply(try start("resume", session: "s1"))
+        agent = try #require(roster["p"])
+        #expect(agent.pullRequests == [url + "1"])
+        roster.apply(try start("clear", session: "s4"))
+        #expect(roster["p"]?.earlierPullRequests == [url + "2"])
+    }
+
     @Test func resumingAClearedSessionShowsItsListAgain() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
