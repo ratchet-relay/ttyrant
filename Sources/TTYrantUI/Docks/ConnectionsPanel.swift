@@ -23,14 +23,19 @@ final class ConnectionsPanelModel {
     /// Connections turned on from the panel whose own database is still to
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
-    /// The saved query whose name is being typed in its row, and the text so far.
+    /// The row whose name is being typed in it, and the text so far.
     var renaming: Renaming?
     @ObservationIgnored var renamings = 0
     struct Renaming {
-        /// Tells one renaming from the next, of the same query too.
+        /// Tells one renaming from the next, of the same row too.
         let id: Int
-        let query: SavedQuery
+        /// The row's.
+        let path: String
+        let oldName: String
         var name: String
+        /// Takes the name typed. False when it cannot have that one, once the
+        /// user has been told why.
+        let rename: @MainActor (String) -> Bool
     }
     /// Bumped when a key or the search selects a row, for the tree to scroll to it.
     var keyMoves = 0
@@ -151,6 +156,9 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table or function, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, the table and the new name for it.
+    /// False when it kept the old one, once the user has been told why.
+    @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// The same, of the function or procedure to edit.
@@ -772,12 +780,8 @@ private struct SavedQueryRow: View {
             HStack(spacing: 4) {
                 IconView(.document)
                     .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
-                if let renaming = model.renaming, renaming.query == query {
-                    RenameField(model: model, renaming: renaming)
-                        .id(renaming.id)
-                        .padding(.horizontal, 2)
-                        .background(RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.accentColor))
+                if let renaming = model.renaming, renaming.path == row.id {
+                    RenameBox(model: model, renaming: renaming)
                 } else {
                     HStack(spacing: 0) {
                         RowTitle(text: query.name, isSelected: model.selected == row.id)
@@ -793,7 +797,21 @@ private struct SavedQueryRow: View {
     }
 }
 
-/// A saved query's name while it is changed, all of it selected at first.
+/// The field a row's name turns into, with its frame.
+private struct RenameBox: View {
+    let model: ConnectionsPanelModel
+    let renaming: ConnectionsPanelModel.Renaming
+
+    var body: some View {
+        RenameField(model: model, renaming: renaming)
+            .id(renaming.id)
+            .padding(.horizontal, 2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.accentColor))
+    }
+}
+
+/// A row's name while it is changed, all of it selected at first.
 /// Return and a click elsewhere take what was typed; Escape leaves the name as
 /// it was. AppKit's own field: SwiftUI's does not hear of the tree taking the
 /// keyboard from it.
@@ -871,26 +889,37 @@ private struct CatalogRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Chevron(model: model, row: row)
-            HStack(spacing: 4) {
-                let style = CatalogIcon.style(node)
-                IconView(style.icon)
-                    .foregroundStyle(Color(nsColor: style.color))
-                    .help(CatalogIcon.meaning(node))
-                RowTitle(text: node.title, isSelected: model.selected == row.id)
-                if let detail = node.detail {
-                    Text(detail)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(Color.ink(0.5))
+            if let renaming = model.renaming, renaming.path == row.id {
+                HStack(spacing: 4) {
+                    icon
+                    RenameBox(model: model, renaming: renaming)
                 }
-                Spacer(minLength: 0)
+            } else {
+                HStack(spacing: 4) {
+                    icon
+                    RowTitle(text: node.title, isSelected: model.selected == row.id)
+                    if let detail = node.detail {
+                        Text(detail)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(Color.ink(0.5))
+                    }
+                    Spacer(minLength: 0)
+                }
+                // A double click opens a table in a query tab; only the chevron folds.
+                .opens(row, in: model)
             }
-            // A double click opens a table in a query tab; only the chevron folds.
-            .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(node.detail.map { "\(node.title): \($0)" } ?? "\(node.kind) \(node.title)")
+    }
+
+    private var icon: some View {
+        let style = CatalogIcon.style(node)
+        return IconView(style.icon)
+            .foregroundStyle(Color(nsColor: style.color))
+            .help(CatalogIcon.meaning(node))
     }
 }
 

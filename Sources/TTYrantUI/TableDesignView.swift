@@ -140,7 +140,10 @@ struct TableDesignView: View {
     }
 
     @ViewBuilder private var notice: some View {
-        if model.isHalfApplied {
+        if model.wasRenamedInEdit {
+            NoticeLine(
+                "The table was renamed during these changes. Reload to go on with it.", .warning, .orange, font: model.font)
+        } else if model.isHalfApplied {
             NoticeLine(
                 "Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange, font: model.font)
         } else if let problem = model.problem {

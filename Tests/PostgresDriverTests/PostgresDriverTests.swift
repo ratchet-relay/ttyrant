@@ -1844,6 +1844,13 @@ struct PostgresDriverTests {
         }
     }
 
+    @Test func aLongNewNameIsRefusedAndNotCutShort() throws {
+        let table = CatalogObject(kind: .foreignTable, schema: "shop", name: "Far")
+        #expect(try driver.statement(renaming: table, to: "near by") == #"ALTER FOREIGN TABLE shop."Far" RENAME TO "near by""#)
+        _ = try driver.statement(renaming: table, to: String(repeating: "a", count: 63))
+        #expect(throws: DatabaseError.self) { try driver.statement(renaming: table, to: String(repeating: "é", count: 32)) }
+    }
+
     @Test func itSaysWhatItsStatementsCanDo() {
         #expect(driver.capabilities.truncateOptions == [.restartIdentity, .cascade])
         #expect(driver.capabilities.dropOptions == [.cascade])
@@ -1955,5 +1962,32 @@ private struct Shape: Equatable {
 
     @Test func aFailedTransactionIsNotReadInAgain() {
         #expect(read(failing: 1, code: "XX000", canRead: false).reads == 1)
+    }
+}
+
+/// Renaming a table on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct PostgresRenameTests {
+    @Test func aTableIsRenamedWhereItIsOrKeepsItsName() async throws {
+        let driver = PostgresDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        let schema: String? = "rename_here"
+        func run(_ sql: String) async throws { _ = try await connection.run(sql, rowLimit: 1) }
+        for sql in [
+            "drop schema if exists rename_here cascade", "create schema rename_here",
+            #"create table rename_here."Old Name" (a int)"#, "create table rename_here.taken (a int)",
+        ] { try await run(sql) }
+        func isThere(_ name: String) async throws -> Bool {
+            try await !connection.describe(CatalogObject(kind: .table, schema: schema, name: name)).columns.isEmpty
+        }
+        let old = CatalogObject(kind: .table, schema: schema, name: "Old Name")
+        try await run(try driver.statement(renaming: old, to: "New \"Name"))
+        #expect(try await isThere("New \"Name"))
+        let renamed = CatalogObject(kind: .table, schema: schema, name: "New \"Name")
+        let taken = try driver.statement(renaming: renamed, to: "taken")
+        await #expect(throws: DatabaseError.self) { try await run(taken) }
+        #expect(try await isThere("New \"Name"))
+        for sql in ["drop schema rename_here cascade"] { try await run(sql) }
+        await connection.close()
     }
 }

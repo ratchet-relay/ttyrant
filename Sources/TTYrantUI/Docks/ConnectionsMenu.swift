@@ -167,13 +167,14 @@ extension ConnectionsPanelModel {
         }
         first.append(newQuery(row))
 
-        let changes: [TableChange] =
-            if !canChangeTables(database: database, schema: row.schema, on: id) { [] }
-            else if isTable { TableChange.allCases }
-            else { object.kind.isRoutine ? [.drop] : [] }
+        let canChange = canChangeTables(database: database, schema: row.schema, on: id)
+        let changes: [TableChange] = !canChange ? [] : isTable ? TableChange.allCases : object.kind.isRoutine ? [.drop] : []
         return [
             first,
-            changes.map { change in .init("\(change.rawValue) \(isTable ? "Table" : noun)…") { self.onChangeTable(id, database, object, change) } },
+            isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
+            changes.map { change in
+                .init("\(change.rawValue) \(isTable ? "Table" : noun)…") { self.onChangeTable(id, database, object, change) }
+            },
             object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)],
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],
             [refresh(row)],

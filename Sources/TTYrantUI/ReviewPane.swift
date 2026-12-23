@@ -10,8 +10,9 @@ import TTYrantKit
 @Observable
 final class ReviewModel {
     /// The agent's pane, as the hooks name it, and the turn's number there.
-    let agentPane: String
-    let turnID: Int
+    /// Another pane that resumes the session takes the turn over.
+    private(set) var agentPane: String
+    private(set) var turnID: Int
     /// The turn as last known: from the agent while there is one, else as saved.
     private(set) var turn: Agent.Turn
     /// The agent's name when the tab opened.
@@ -79,8 +80,23 @@ final class ReviewModel {
         turn.parts.flatMap { part in (part.files ?? []).map { (part, $0) } }
     }
 
-    private var live: Agent.Turn? {
-        store?.roster[agentPane]?.turns.first { $0.id == turnID }
+    /// The pane that holds the turn and the turn as it is there: told by its
+    /// session and start, as a new Claude numbers its turns from one again.
+    private var held: (pane: String, turn: Agent.Turn)? {
+        guard let store else { return nil }
+        func find(_ agent: Agent) -> (String, Agent.Turn)? {
+            agent.turns.first { $0.sessionID == turn.sessionID && Self.isSame($0.started, turn.started) }
+                .map { (agent.paneID, $0) }
+        }
+        return store.roster[agentPane].flatMap(find)
+            ?? (turn.sessionID == nil ? nil : store.roster.agents.lazy.compactMap(find).first)
+    }
+    private var live: Agent.Turn? { held?.turn }
+
+    /// Whether two starts are one turn's: a saved turn keeps whole seconds.
+    private static func isSame(_ a: Date, _ b: Date) -> Bool {
+        let (a, b) = (a.timeIntervalSince1970, b.timeIntervalSince1970)
+        return a == b || a.rounded(.down) == b.rounded(.down) && (a == a.rounded(.down) || b == b.rounded(.down))
     }
 
     private var isRemoved: Bool {
@@ -103,8 +119,13 @@ final class ReviewModel {
     }
 
     private func sync() {
-        guard let live, live != turn else { return }
-        turn = live
+        if isSessionOpen { isResuming = false }
+        guard let held else { return }
+        if agentPane != held.pane { agentPane = held.pane }
+        if turnID != held.turn.id { turnID = held.turn.id }
+        guard held.turn != turn else { return }
+        turn = held.turn
+        refreshMatches()
         load()
         refreshReverts()
     }
@@ -118,6 +139,129 @@ final class ReviewModel {
             // Its agent is gone: the turn is marked where it is saved.
             store?.markSaved(session: session, turn: turn.started, reviewed: reviewed)
         }
+    }
+
+    // MARK: Resuming
+
+    /// Resumes the turn's session in a new tab; false when it can't be.
+    @ObservationIgnored var resume: (_ session: String) async -> Bool = { _ in false }
+    /// Set from a click on Resume until Claude has the session, so a second
+    /// click does not start another on it.
+    private(set) var isResuming = false
+
+    /// Whether a pane's Claude is in the turn's session now.
+    private var isSessionOpen: Bool {
+        store?.roster.agents.contains { $0.sessionID == turn.sessionID } == true
+    }
+
+    /// Whether the turn's session is closed, and known, so it can be resumed.
+    var canResume: Bool { turn.sessionID != nil && store != nil && !isSessionOpen }
+
+    func resumeSession() {
+        guard canResume, !isResuming, let session = turn.sessionID else { return }
+        isResuming = true
+        Task {
+            // Claude may still fail to start: then it can be tried again.
+            if await resume(session) { try? await Task.sleep(for: .seconds(20)) }
+            isResuming = false
+        }
+    }
+
+    // MARK: Finding
+
+    /// Somewhere text can be found; also the id of its view.
+    enum Place: Hashable {
+        case prompt
+        case message
+        /// A file's path, by its key.
+        case path(String)
+        /// A line of a file's diff, by the file's key and the line's id.
+        case line(String, Int)
+        /// A comment, with its file's key.
+        case comment(String, UUID)
+
+        /// The file it is in, by key.
+        var file: String? {
+            switch self {
+            case .prompt, .message: nil
+            case .path(let key), .line(let key, _), .comment(let key, _): key
+            }
+        }
+    }
+
+    private(set) var isFinding = false
+    /// Goes up each time Find is asked for, to give its field the keyboard.
+    private(set) var findCount = 0
+    var findText = "" {
+        didSet {
+            guard findText != oldValue else { return }
+            match = nil
+            refreshMatches()
+            if !matches.isEmpty { go(to: 0) }
+        }
+    }
+    /// Where the text is, in the order shown.
+    private(set) var matches: [Place] = []
+    /// The match Find is at, and a count that goes up with each move to one.
+    private(set) var match: Place?
+    private(set) var matchCount = 0
+    /// The files whose lines the view has made, by key: only these can be
+    /// scrolled within.
+    @ObservationIgnored var madeFiles: Set<String> = []
+
+    /// What is marked: nil while nothing is looked for.
+    var found: SearchQuery? { isFinding && !findText.isEmpty ? SearchQuery(phrase: findText) : nil }
+
+    func startFinding() {
+        isFinding = true
+        findCount += 1
+        refreshMatches()
+    }
+
+    func stopFinding() {
+        isFinding = false
+        match = nil
+        matches = []
+    }
+
+    /// Goes to the next match or the one before, round from end to end.
+    func stepMatch(_ offset: Int) {
+        guard isFinding else { return startFinding() }
+        guard !matches.isEmpty else { return }
+        let at = match.flatMap(matches.firstIndex)
+        go(to: at.map { ($0 + offset + matches.count) % matches.count } ?? (offset > 0 ? 0 : matches.count - 1))
+    }
+
+    private func go(to index: Int) {
+        let place = matches[index]
+        // A folded file's name shows; the rest of it does not.
+        if let file = place.file, place != .path(file) { folded.remove(file) }
+        match = place
+        matchCount += 1
+    }
+
+    /// Looks through the turn anew: the files' rows are made only as they
+    /// come into view, so the views cannot be asked.
+    private func refreshMatches() {
+        guard let found else { return matches = [] }
+        var places: [Place] = []
+        if found.isIn(turn.prompt) { places.append(.prompt) }
+        for (part, file) in files {
+            let key = Self.key(root: part.root, path: file.path)
+            if found.isIn(file.path) { places.append(.path(key)) }
+            var left = comments(root: part.root, path: file.path)
+            for line in diffs[key]?.lines ?? [] where line.kind != .hunk {
+                if line.kind != .note, found.isIn(line.text) { places.append(.line(key, line.id)) }
+                guard !left.isEmpty else { continue }
+                let on = left.filter { $0.isOn(line: line.new, old: line.old) }
+                places += on.filter { found.isIn($0.text) }.map { .comment(key, $0.id) }
+                left.removeAll { comment in on.contains { $0.id == comment.id } }
+            }
+            places += left.filter { found.isIn($0.text) }.map { .comment(key, $0.id) }
+        }
+        if let message = turn.message, found.isIn(message) { places.append(.message) }
+        matches = places
+        if let match, !places.contains(match) { self.match = nil }
     }
 
     // MARK: Comments
@@ -240,6 +384,7 @@ final class ReviewModel {
 
     private func update(_ changed: [ReviewComment]) {
         turn.comments = changed.isEmpty ? nil : changed
+        refreshMatches()
         if live != nil {
             store?.set(comments: changed, turn: turnID, paneID: agentPane)
         } else if let session = turn.sessionID {
@@ -326,6 +471,7 @@ final class ReviewModel {
             if diffs[key] != diff { diffs[key] = diff }
             self.tokens[key] = tokens
         }
+        refreshMatches()
     }
 
     // MARK: Reverting
@@ -689,6 +835,18 @@ final class ReviewPane: NSObject, Pane {
         model.submitsComments = appearance.agentSubmitsReview
     }
 
+    /// Find, from the menu or its keys. False for what a review does not do.
+    func performFind(_ action: NSTextFinder.Action) -> Bool {
+        switch action {
+        case .showFindInterface: model.startFinding()
+        case .nextMatch: model.stepMatch(1)
+        case .previousMatch: model.stepMatch(-1)
+        case .hideFindInterface: model.stopFinding()
+        default: return false
+        }
+        return true
+    }
+
     func viewDidAttach() {}
     func terminate() {}
     func releaseOwner() {
@@ -701,6 +859,8 @@ final class ReviewPane: NSObject, Pane {
 struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
+    @FocusState private var isFindFocused: Bool
+    @State private var spot = MatchSpot()
 
     private var font: Font { Font(model.font as CTFont) }
     private var codeFont: Font { Font(model.codeFont as CTFont) }
@@ -708,6 +868,7 @@ struct ReviewView: View {
     var body: some View {
         let turn = model.turn
         VStack(spacing: 0) {
+            if model.isFinding { findBar }
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
@@ -732,20 +893,34 @@ struct ReviewView: View {
                         if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 caption("Claude said")
-                                MarkdownView(text: message, font: model.font, codeFont: model.codeFont)
+                                MarkdownView(
+                                    text: message, font: model.font, codeFont: model.codeFont, found: model.found,
+                                    isTarget: model.match == .message)
                                     .textSelection(.enabled)
                             }
                             .padding(.top, 8)
+                            .background { spot.mark(.message, of: model) }
+                            .id(ReviewModel.Place.message)
                         }
                     }
                     .padding(20)
                     .frame(maxWidth: 1100, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .coordinateSpace(name: MatchSpot.space)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
+                    }
+                }
                 .onChange(of: model.scrollTarget) { _, target in
                     guard let target else { return }
                     withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(target, anchor: .top) }
                     model.scrollTarget = nil
+                }
+                .task(id: model.matchCount) {
+                    guard let match = model.match else { return }
+                    await scroll(reader, to: match)
                 }
                 .onAppear {
                     if let target = model.scrollTarget {
@@ -765,16 +940,81 @@ struct ReviewView: View {
             focused = true
             model.refreshReverts()
         }
+        .onChange(of: model.findCount) { isFindFocused = true }
+        .onKeyPress(.escape) {
+            guard model.isFinding, model.draft == nil else { return .ignored }
+            stopFinding()
+            return .handled
+        }
         .onKeyPress("]") {
-            guard model.draft == nil else { return .ignored }
+            guard model.draft == nil, !isFindFocused else { return .ignored }
             model.step(1)
             return .handled
         }
         .onKeyPress("[") {
-            guard model.draft == nil else { return .ignored }
+            guard model.draft == nil, !isFindFocused else { return .ignored }
             model.step(-1)
             return .handled
         }
+    }
+
+    /// Brings a match into view. A file out of sight has no rows to go to
+    /// until it is on screen, and a scroll is sometimes lost, so it goes on
+    /// until the match is seen, or for two seconds.
+    private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
+        // A file's name is pinned to the top while any of it shows.
+        if case .path(let key) = match { return reader.scrollTo(key, anchor: .top) }
+        for _ in 0..<40 {
+            if spot.shows(match) { return }
+            // Its row, or its file until that has rows.
+            if let file = match.file, !model.madeFiles.contains(file) {
+                reader.scrollTo(file, anchor: .center)
+            } else {
+                reader.scrollTo(match, anchor: .center)
+            }
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+        }
+    }
+
+    private func stopFinding() {
+        model.stopFinding()
+        focused = true
+    }
+
+    private var findBar: some View {
+        @Bindable var model = model
+        return HStack(spacing: 8) {
+            IconView(.search, size: 14).foregroundStyle(Color.ink(0.5))
+            TextField("Find in this review", text: $model.findText)
+                .textFieldStyle(.plain)
+                .focused($isFindFocused)
+                .onAppear { isFindFocused = true }
+                .onSubmit {
+                    model.stepMatch(NSEvent.modifierFlags.contains(.shift) ? -1 : 1)
+                    isFindFocused = true
+                }
+            if !model.findText.isEmpty {
+                let count = model.matches.count
+                let at = model.match.flatMap(model.matches.firstIndex)
+                Text(count == 0 ? "Not found" : at.map { "\($0 + 1) of \(count)" } ?? "\(count)")
+                    .monospacedDigit()
+                    .foregroundStyle(Color.ink(0.5))
+            }
+            Button { model.stepMatch(-1) } label: { IconView(.arrowUp, size: 14) }
+                .disabled(model.matches.isEmpty)
+                .help("Previous Match (Shift-Return)")
+            Button { model.stepMatch(1) } label: { IconView(.arrowDown, size: 14) }
+                .disabled(model.matches.isEmpty)
+                .help("Next Match (Return)")
+            Button(action: stopFinding) { IconView(.dismiss, size: 14) }
+                .help("Close (Escape)")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.ink(0.75))
+        .padding(.horizontal, 16)
+        .frame(height: 36)
+        .background(Color.ink(1, opacity: 0.04))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
     }
 
     private func caption(_ text: String) -> some View {
@@ -793,7 +1033,7 @@ struct ReviewView: View {
                         .foregroundStyle(DiffColors.added)
                 }
             }
-            Text(turn.prompt.isEmpty ? "(no text)" : turn.prompt)
+            Text(marked(turn.prompt.isEmpty ? "(no text)" : turn.prompt, .prompt))
                 .font(Font(NSFont.systemFont(ofSize: model.font.pointSize + 2, weight: .medium) as CTFont))
                 .foregroundStyle(Color.ink(0.95))
                 .textSelection(.enabled)
@@ -817,6 +1057,12 @@ struct ReviewView: View {
             }
         }
         .padding(.bottom, 4)
+        .background { spot.mark(.prompt, of: model) }
+        .id(ReviewModel.Place.prompt)
+    }
+
+    private func marked(_ text: String, _ place: ReviewModel.Place) -> AttributedString {
+        FoundWords.mark(AttributedString(text), model.found, current: model.match == place)
     }
 
     private func fileSection(_ part: Agent.Turn.Part, _ file: GitSnapshot.File) -> some View {
@@ -849,7 +1095,7 @@ struct ReviewView: View {
                             .frame(width: 12)
                             .foregroundStyle(Color.ink(0.5))
                             .help(isFolded ? "Show Changes" : "Hide Changes")
-                        Text(file.path)
+                        Text(marked(file.path, .path(key)))
                             .fontWeight(.medium)
                             .foregroundStyle(Color.ink(isReverted(key) ? 0.5 : 0.9))
                             .strikethrough(isReverted(key), color: Color.ink(0.4))
@@ -965,20 +1211,26 @@ struct ReviewView: View {
             }
             ForEach(diff.lines) { line in
                 let on = line.kind == .hunk ? [] : comments.filter { $0.isOn(line: line.new, old: line.old) }
-                ReviewLineRow(model: model, root: part.root, path: file.path, line: line, comments: on) {
-                    DiffLineRow(line: line, tokens: tokens?[line.id], colors: model.codeColors, numberWidth: numberWidth, wraps: true)
+                ReviewLineRow(model: model, root: part.root, path: file.path, line: line, comments: on, spot: spot) {
+                    DiffLineRow(
+                        line: line, tokens: tokens?[line.id], colors: model.codeColors, numberWidth: numberWidth, wraps: true,
+                        found: model.found, isCurrent: model.match == .line(key, line.id))
                 }
+                .background { spot.mark(.line(key, line.id), of: model) }
+                .id(ReviewModel.Place.line(key, line.id))
             }
             if !stray.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     caption("On lines no longer in this diff")
-                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil) }
+                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil, spot: spot) }
                 }
                 .padding(10)
             }
         }
         .font(codeFont)
         .textSelection(.enabled)
+        .onAppear { model.madeFiles.insert(key) }
+        .onDisappear { model.madeFiles.remove(key) }
         .padding(.vertical, 4)
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ink(1, opacity: 0.06)))
     }
@@ -1019,6 +1271,13 @@ struct ReviewView: View {
                     .help("Put the picked files back as they were before the turn")
                 }
                 sendButtons
+                if model.canResume {
+                    Button { model.resumeSession() } label: { Label(model.isResuming ? "Resuming…" : "Resume", icon: .play) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .disabled(model.isResuming)
+                        .help("Resume this turn's Claude session in a new tab")
+                }
                 Button { model.toggleReviewed() } label: {
                     Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", icon: turn.reviewed ? .checkmarkCircleFilled : .checkmark)
                 }
@@ -1036,6 +1295,39 @@ struct ReviewView: View {
         .frame(height: 40)
         .background(Color.ink(1, opacity: 0.04))
         .overlay(alignment: .top) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
+    }
+}
+
+/// Where the match Find is at has been drawn. Not observed, so scrolling
+/// draws nothing again.
+@MainActor
+private final class MatchSpot {
+    static let space = "review"
+    var place: ReviewModel.Place?
+    /// Its place in the scroll view, whose height is `height`.
+    var frame: CGRect?
+    var height: CGFloat = 0
+
+    /// Whether a match is on screen, clear of the pinned file name. One
+    /// taller than the screen only has to reach into it.
+    func shows(_ match: ReviewModel.Place) -> Bool {
+        guard place == match, let frame else { return false }
+        let top: CGFloat = 40
+        return frame.height > height - top ? frame.maxY > top && frame.minY < height : frame.minY >= top && frame.maxY <= height
+    }
+
+    /// Behind the view of a place: keeps its frame while Find is at it.
+    @ViewBuilder func mark(_ place: ReviewModel.Place, of model: ReviewModel) -> some View {
+        if model.match == place {
+            GeometryReader { geometry in
+                Color.clear
+                    .onChange(of: geometry.frame(in: .named(Self.space)), initial: true) { _, frame in
+                        self.place = place
+                        self.frame = frame
+                    }
+                    .onDisappear { if self.place == place { self.place = nil } }
+            }
+        }
     }
 }
 
@@ -1087,7 +1379,7 @@ extension ReviewView {
             model.submitsComments
                 ? "Send the comments to Claude as one prompt"
                 : "Type the comments into Claude's prompt as one message, for you to send"
-        case .gone: "Claude is no longer running in the agent's pane: copy the comments instead"
+        case .gone: "Claude is no longer running in the agent's pane: resume the session, or copy the comments"
         case .busy: "Claude is busy: send them once it is done, or copy them"
         }
     }
@@ -1101,6 +1393,7 @@ private struct ReviewLineRow<Row: View>: View {
     let path: String
     let line: GitDiff.Line
     let comments: [ReviewComment]
+    let spot: MatchSpot
     @ViewBuilder let row: () -> Row
     @State private var isHovered = false
 
@@ -1128,7 +1421,7 @@ private struct ReviewLineRow<Row: View>: View {
                 .onHover { isHovered = $0 }
             if !comments.isEmpty || isDrafting {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(comments) { CommentCard(model: model, comment: $0, line: line) }
+                    ForEach(comments) { CommentCard(model: model, comment: $0, line: line, spot: spot) }
                     if isDrafting { CommentComposer(model: model) }
                 }
                 .padding(.horizontal, 10)
@@ -1144,6 +1437,9 @@ private struct CommentCard: View {
     let comment: ReviewComment
     /// The diff line it sits on; nil when the diff no longer shows it.
     let line: GitDiff.Line?
+    let spot: MatchSpot
+
+    private var place: ReviewModel.Place { .comment(ReviewModel.key(root: comment.root, path: comment.path), comment.id) }
 
     var body: some View {
         if model.draft?.editing == comment.id {
@@ -1177,7 +1473,7 @@ private struct CommentCard: View {
                         .help("Remove the comment")
                 }
                 .foregroundStyle(Color.ink(0.55))
-                Text(comment.text)
+                Text(FoundWords.mark(AttributedString(comment.text), model.found, current: model.match == place))
                     .font(Font(model.font as CTFont))
                     .foregroundStyle(Color.ink(0.9))
                     .textSelection(.enabled)
@@ -1190,6 +1486,8 @@ private struct CommentCard: View {
                 Rectangle().fill(Color.accentColor.opacity(comment.sent == nil ? 0.8 : 0.3)).frame(width: 2)
             }
             .opacity(comment.sent == nil ? 1 : 0.6)
+            .background { spot.mark(place, of: model) }
+            .id(place)
         }
     }
 }

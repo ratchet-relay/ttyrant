@@ -209,7 +209,8 @@ import TTYrantKit
 
         let store = AgentStore(archive: archive)
         var resumed: String?
-        func source() -> PastSessionSearchSource { PastSessionSearchSource(store: store) { resumed = $0.id } }
+        var at: PastTurn?
+        func source() -> PastSessionSearchSource { PastSessionSearchSource(store: store) { (resumed, at) = ($0.id, $1) } }
         let past = source()
         #expect(past.results(for: SearchQuery("166")).isEmpty)
         let late = await past.slowResults(for: SearchQuery("166"))
@@ -217,9 +218,13 @@ import TTYrantKit
         #expect(late.first?.score.rank == .pullRequest)
         #expect(past.results(for: SearchQuery("166")).count == 1)
         #expect(past.results(for: SearchQuery("")).isEmpty)
-        #expect(await past.slowResults(for: SearchQuery("popover")).count == 1)
+        let asked = await past.slowResults(for: SearchQuery("popover"))
+        #expect(asked.count == 1)
+        asked.first?.open()
+        #expect(at == PastTurn(session: session, started: turn.started, query: SearchQuery("popover")))
+        // Found by its pull request: only resumed.
         late.first?.open()
-        #expect(resumed == session)
+        #expect(resumed == session && at == nil)
 
         store.apply(try #require(AgentEvent(
             paneID: "p", payload: Data(#"{"hook_event_name":"SessionStart","source":"resume","session_id":"\#(session)"}"#.utf8))))
@@ -235,6 +240,40 @@ import TTYrantKit
         #expect(shown == FoundTurn(pane: "p", turn: 1, query: SearchQuery("popover")))
         agents.results(for: SearchQuery("166")).first?.open()
         #expect(revealed == "p" && shown == nil)
+    }
+
+    /// The turn found in a past session is shown once the pane that resumes
+    /// it has its turns, whatever their numbers there, and only once.
+    @Test(arguments: [true, false]) func aPastTurnIsAwaited(staying: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = UUID().uuidString.lowercased()
+        let turn = Agent.Turn(id: 1, prompt: "drop the popover", sessionID: session, started: Date(timeIntervalSince1970: 1))
+        try TurnArchive(sessionID: session, transcriptPath: nil, turns: [turn]).save(in: dir)
+        let store = AgentStore(archive: dir)
+        let model = AgentsPanelModel(store: store)
+        let query = SearchQuery("popover")
+        model.activePane = "p"
+        model.wait(for: PastTurn(session: session, started: turn.started, query: query), in: "p")
+        #expect(model.takeAwaited() == nil)
+
+        func apply(_ fields: [String: Any]) throws {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        // A turn asked before the saved ones are back takes the number.
+        try apply(["hook_event_name": "SessionStart", "source": "resume", "session_id": session])
+        try apply(["hook_event_name": "UserPromptSubmit", "prompt": "go on", "session_id": session])
+        #expect(store.roster["p"]?.turns.map(\.id) == [1])
+        #expect(model.takeAwaited() == nil)
+        try await wait { store.roster["p"]?.turns.count == 2 }
+        let id = try #require(store.roster["p"]?.turns.first).id
+        #expect(id != 1)
+
+        if !staying { model.activePane = "elsewhere" }
+        #expect(model.takeAwaited() == (staying ? FoundTurn(pane: "p", turn: id, query: query) : nil))
+        model.activePane = "p"
+        #expect(model.takeAwaited() == nil)
     }
 
     /// Its finished turns removed and then a `/clear`: the session is still
@@ -264,7 +303,7 @@ import TTYrantKit
         store.saveNow(synchronously: true)
 
         #expect(AgentSearchSource(store: store) { _, _ in }.results(for: SearchQuery("166")).isEmpty)
-        let past = PastSessionSearchSource(store: store) { _ in }
+        let past = PastSessionSearchSource(store: store) { _, _ in }
         let found = await past.slowResults(for: SearchQuery("166"))
         #expect(found.map(\.id) == ["session:" + session])
         #expect(found.first?.title == "Build the panel")

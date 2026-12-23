@@ -171,8 +171,36 @@ extension ConnectionsPanelModel {
     /// Turns the name in a saved query's row into a field.
     func beginRenaming(_ query: SavedQuery) {
         select(query)
+        beginRenaming(Self.path(of: query), named: query.name) { self.onRenameSavedQuery(query, $0) }
+    }
+
+    /// The same for a table. The field is gone while the server is asked, and
+    /// the row has its old name until that is done.
+    func beginRenaming(_ row: ConnectionsRow, _ table: CatalogObject) {
+        guard case .object(let node) = row.content, let parent = row.parent else { return }
+        selected = row.id
+        beginRenaming(row.id, named: table.name) { name in
+            Task {
+                guard await self.onRenameTable(row.connection, row.database, table, name) else { return }
+                self.follow(row.id, to: "\(parent)/\(name)", columns: node.children.map(\.name))
+            }
+            return true
+        }
+    }
+
+    private func beginRenaming(_ path: String, named name: String, rename: @escaping @MainActor (String) -> Bool) {
         renamings += 1
-        renaming = Renaming(id: renamings, query: query, name: query.name)
+        renaming = Renaming(id: renamings, path: path, oldName: name, name: name, rename: rename)
+    }
+
+    /// A table's row has another path now: it stays open, and selected.
+    private func follow(_ old: String, to new: String, columns: [String]) {
+        if expanded.remove(old) != nil { expanded.insert(new) }
+        if selected == old {
+            selected = new
+        } else if let column = columns.first(where: { selected == "\(old)/\($0)" }) {
+            selected = "\(new)/\(column)"
+        }
     }
 
     /// How the field was left.
@@ -180,11 +208,10 @@ extension ConnectionsPanelModel {
 
     func finishRenaming(_ id: Int, _ end: RenameEnd) {
         guard let typed = renaming, typed.id == id else { return }
-        let query = typed.query
         // First: what follows can take the keyboard from the field, which ends here too.
         renaming = nil
         let name = typed.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isDone = end == .escape || name.isEmpty || name == query.name || onRenameSavedQuery(query, name)
+        let isDone = end == .escape || name.isEmpty || name == typed.oldName || typed.rename(name)
         if end == .leaving { return }
         // Return on a name it cannot have goes back to typing.
         if isDone { onTakeKeyboard() } else { renaming = typed }

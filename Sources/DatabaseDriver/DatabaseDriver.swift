@@ -56,6 +56,10 @@ public protocol DatabaseDriver: Sendable {
     /// something: what the database itself refuses is for it to say.
     func script(for draft: TableDraft) throws -> TableScript
 
+    /// The statement that gives a table another name, where it is. Throws for
+    /// a name the server would not refuse but change.
+    func statement(renaming table: CatalogObject, to name: String) throws -> String
+
     /// The statements that put an edited definition in the place of a function
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
@@ -96,6 +100,9 @@ extension DatabaseDriver {
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? { nil }
     public func script(for draft: TableDraft) throws -> TableScript {
         throw DatabaseError(kind: .query, message: "\(name) tables cannot be designed here.")
+    }
+    public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+        dialect.statement(renaming: table, to: name)
     }
 
     public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
@@ -472,6 +479,12 @@ public struct SQLDialect: Equatable, Sendable {
         self.blockCommentsNest = blockCommentsNest
         self.lineCommentStarts = lineCommentStarts
         self.foldsBareNames = foldsBareNames
+    }
+
+    /// The statement that gives a table another name, where it is.
+    public func statement(renaming table: CatalogObject, to name: String) -> String {
+        let old = [table.schema, table.name].compactMap { $0 }.map(identifier).joined(separator: ".")
+        return "ALTER \(table.kind.rawValue.uppercased()) \(old) RENAME TO \(identifier(name))"
     }
 
     /// An identifier as it is written: bare when it is a plain lower-case

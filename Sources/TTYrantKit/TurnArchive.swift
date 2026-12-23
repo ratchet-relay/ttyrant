@@ -54,6 +54,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
                 guard let turns = body["turns"] as? [[String: Any]] else { return }
                 body["turns"] = turns.map { $0.merging(["subagents": [Any]()]) { saved, _ in saved } }
             },
+            // 5 to 6: a turn may hold `openedPullRequests`. Nothing else changes.
+            { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.
@@ -132,6 +134,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         var titles = pullRequestTitles ?? [:]
         var opened = openedPullRequests ?? [:]
         PullRequest.follow(moves, in: &urls, titles: &titles, opened: &opened)
+        for turn in turns.indices { turns[turn].follow(movedPullRequests: moves) }
         pullRequests = urls.isEmpty ? nil : urls
         pullRequestTitles = titles.isEmpty ? nil : titles
         openedPullRequests = opened.isEmpty ? nil : opened

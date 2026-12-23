@@ -373,6 +373,30 @@ final class ConnectionStore {
         reread(id, database: database) { opened }
     }
 
+    /// Gives a table another name. The tree has it at once, before the
+    /// catalog is read again. `check` is as for `change`.
+    func rename(
+        _ id: String, database: String?, table: CatalogObject, to name: String,
+        check: @MainActor (any DatabaseConnection) async throws -> Void = { _ in }
+    ) async throws {
+        guard let driver = saved.connection(id).flatMap(driver) else {
+            throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
+        }
+        try await change(id, database: database, sql: try driver.statement(renaming: table, to: name), check: check)
+        guard case .loaded(var nodes)? = catalog(id, database: database) else { return }
+        func rename(in nodes: inout [CatalogNode]) {
+            for place in nodes.indices where nodes[place].kind == table.kind.rawValue && nodes[place].name == table.name {
+                nodes[place].name = name
+            }
+        }
+        if let schema = table.schema {
+            for place in nodes.indices where nodes[place].name == schema { rename(in: &nodes[place].children) }
+        } else {
+            rename(in: &nodes)
+        }
+        catalogs[id]?[database ?? Self.onlyDatabase] = .loaded(nodes)
+    }
+
     /// Reads a database's catalog again, on a connection of its own. The tree
     /// keeps what it shows until the new one is there.
     func reread(_ id: String, database: String?) {

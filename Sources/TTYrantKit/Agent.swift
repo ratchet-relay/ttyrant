@@ -106,9 +106,9 @@ public struct AgentEvent: Equatable, Sendable {
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
             // Only what it opened: other commands print pull requests it
-            // merely looked at.
+            // merely looked at, or name the command without running it.
             if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,
-                command.contains("gh pr create"), let output = response["stdout"] as? String
+                ShellText.opensPullRequest(command), let output = response["stdout"] as? String
             {
                 pullRequestURLs = PullRequest.urls(in: output)
             }
@@ -484,6 +484,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
         /// in turns saved before there were comments.
         public var comments: [ReviewComment]?
 
+        /// The URLs of the pull requests opened in it, oldest first. Nil when
+        /// none were, and in turns saved before they were kept: one found by
+        /// its branch is the session's alone.
+        public var openedPullRequests: [String]?
+
         /// Whether the turn is over, changed files, and is not yet reviewed.
         public var needsReview: Bool {
             !isRunning && !reviewed && parts.contains { $0.files?.isEmpty == false }
@@ -602,6 +607,17 @@ public struct Agent: Equatable, Identifiable, Sendable {
             if isNew { pullRequests.append(url) }
             if isNew || opened, let sessionID { sessionDetails[sessionID, default: .init()].openedPullRequests[url] = opened }
         }
+    }
+
+    /// Keeps the pull requests a call opened with its turn: a subagent's own,
+    /// which need not be the latest, else the one its prompt began.
+    mutating func note(opened urls: [String], by event: AgentEvent) {
+        guard !urls.isEmpty else { return }
+        let owner = event.subagentID.flatMap { id in turns.lastIndex { $0.subagents.contains { $0.id == id } } }
+            ?? event.promptID.flatMap { prompt in turns.lastIndex { $0.promptID == prompt } } ?? turns.indices.last
+        guard let owner else { return }
+        let known = turns[owner].openedPullRequests ?? []
+        turns[owner].openedPullRequests = known + urls.filter { !known.contains($0) }
     }
 
     /// The working trees whose branches are the current session's work: the
@@ -910,6 +926,7 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func follow(movedPullRequests moves: [String: String]) {
         guard !moves.isEmpty else { return }
         for agent in agents.indices {
+            for turn in agents[agent].turns.indices { agents[agent].turns[turn].follow(movedPullRequests: moves) }
             for (session, listed) in agents[agent].sessionPullRequests {
                 var urls = listed
                 let was = agents[agent].sessionDetails[session] ?? Agent.SessionDetails()
@@ -1209,6 +1226,7 @@ public struct AgentRoster: Equatable, Sendable {
             }
             // One a subagent opened is the session's as well.
             agent.note(pullRequests: event.pullRequestURLs, opened: true)
+            agent.note(opened: event.pullRequestURLs, by: event)
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil

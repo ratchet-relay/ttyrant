@@ -38,6 +38,41 @@ import Testing
         #expect(viewed.pullRequestURLs.isEmpty)
     }
 
+    /// A command that only names `gh pr create` opened nothing, whatever
+    /// pull requests it prints.
+    @Test func onlyACommandThatRunsGhPrCreateOpensOne() {
+        let runs = [
+            "gh pr create --fill",
+            "cd repo && git push -q -u origin HEAD && gh pr create --base main",
+            "git push; gh pr create",
+            "URL=$(gh pr create --fill)\necho \"$URL\"",
+            "echo \"opened $(gh pr create --fill)\"",
+            "GH_TOKEN=\"$T\" /opt/homebrew/bin/gh pr create",
+            "gh -R o/r pr create --title 'x'",
+            "gh pr \\\n  create --fill",
+            "if true; then gh pr create; fi",
+            "(cd repo && gh pr create)",
+            "timeout 60 gh pr new --fill",
+            "git commit -qam \"Don't stop\" && gh pr create --body \"$(cat <<'EOF'\nIt's \"done\"\nEOF\n)\"",
+            "cat > pr.md <<'E'\nDon't (yet\nE\ngh pr create --body-file pr.md",
+            "# open it\ngh pr create",
+        ]
+        for command in runs { #expect(ShellText.opensPullRequest(command), "\(command)") }
+        let names = [
+            "git log -3 -S'gh pr create' -- Agent.swift",
+            "grep -rn \"gh pr create\" Sources",
+            "echo gh pr create",
+            "python3 - <<'E'\nif 'x' in l:\n  gh pr create\nE",
+            "python3 - \"$T\" <<'E'\nfor c in l:\ngh pr create\nE\ngh pr list",
+            "ls # then\nls # && gh pr create",
+            "gh pr view 84",
+            "gh pr list --search create",
+            "gh issue create",
+            "git commit -m \"Run it\ngh pr create\"",
+        ]
+        for command in names { #expect(!ShellText.opensPullRequest(command), "\(command)") }
+    }
+
     @Test func theListLastsTheSessionAndAClearStartsItOver() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
@@ -144,5 +179,40 @@ import Testing
 
         roster.apply(try start("startup", session: "s2"))
         #expect(roster["p"]?.sessionRoots == [])
+    }
+
+    /// A pull request is kept with the turn that opened it, not one found by
+    /// its branch, follows it to a new URL and leads a search to the turn.
+    @Test func theTurnThatOpenedAPullRequestKeepsIt() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        for (prompt, opens) in [("one", false), ("open it", true), ("three", false)] {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"\#(prompt)"}"#))
+            if opens {
+                roster.apply(try event(created))
+                roster.apply(try event(created))
+            }
+            roster.apply(try event(#"{"hook_event_name":"Stop","session_id":"s1"}"#))
+        }
+        roster.note(pullRequests: ["https://github.com/o/r/pull/81"], paneID: "p")
+        let agent = try #require(roster["p"])
+        #expect(agent.turns.map(\.openedPullRequests) == [nil, [url], nil])
+
+        let titles = [url: "Search it all"]
+        let record = SessionRecord(agent, titles: titles)
+        for query in ["80", "pr 80", url, "search it"] {
+            #expect(record.matchNames(SearchQuery(query))?.turn == agent.turns[1].id, "\(query)")
+        }
+        let other = record.matchNames(SearchQuery("81"))
+        #expect(other != nil && other?.turn == nil)
+
+        let moved = "https://github.com/new/r/pull/80"
+        roster.follow(movedPullRequests: [url: moved])
+        #expect(roster["p"]?.turns[1].openedPullRequests == [moved])
+        var archive = TurnArchive(sessionID: "s1", transcriptPath: nil, turns: agent.turns, pullRequests: [url])
+        archive.follow(movedPullRequests: [url: moved])
+        #expect(archive.turns[1].openedPullRequests == [moved])
+        #expect(SessionRecord(archive).matchNames(SearchQuery("80"))?.turn == agent.turns[1].id)
     }
 }
