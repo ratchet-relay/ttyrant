@@ -2,9 +2,12 @@ import SwiftUI
 
 /// Says that Claude runs in panes the agent list knows nothing about, and why.
 struct SilentClaudeNote: View {
+    static let reason = "It may be waiting for an answer before it starts. If not, its hooks may be turned off, by its settings or your organization's."
+
     /// How many such panes there are.
     let count: Int
-    var show: () -> Void = {}
+    /// Shows the tab of one; nil when there is none but in the tab on show.
+    var goToTab: (() -> Void)?
     var dismiss: () -> Void = {}
 
     var body: some View {
@@ -18,12 +21,14 @@ struct SilentClaudeNote: View {
                 Spacer(minLength: 0)
                 PanelHeaderButton(icon: .dismiss, help: "Dismiss", action: dismiss)
             }
-            Text("It may be waiting for an answer before it starts. If not, its hooks may be turned off, by its settings or your organization's.")
+            Text(Self.reason)
                 .foregroundStyle(Color.ink(0.6))
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Show Pane", action: show)
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+            if let goToTab {
+                Button("Go to Tab", action: goToTab)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+            }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.ink(1, opacity: 0.06)))

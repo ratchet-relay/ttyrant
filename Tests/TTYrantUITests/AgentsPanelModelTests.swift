@@ -11,6 +11,39 @@ import TTYrantKit
         return AgentsPanelModel(store: store)
     }
 
+    @Test func theDetailIsOfTheTabOnShow() {
+        let model = model(agents: ["one", "two"])
+        #expect(model.detailed == nil)
+        model.activePane = "two"
+        model.tabPanes = ["two"]
+        #expect(model.detailed?.paneID == "two")
+        // A shell beside an agent, in the same tab.
+        model.activePane = "shell"
+        model.tabPanes = ["shell", "one"]
+        #expect(model.detailed?.paneID == "one")
+        // A tab with none does not show one from elsewhere.
+        model.tabPanes = ["shell"]
+        #expect(model.detailed == nil)
+        // A review is about its agent.
+        model.activePane = "review"
+        model.tabPanes = ["review"]
+        model.subjectPane = "two"
+        #expect(model.detailed?.paneID == "two")
+    }
+
+    @Test func aSilentClaudeIsSaidToBeInItsTab() {
+        let model = model(agents: ["one"])
+        let start = Date(timeIntervalSince1970: 1000)
+        for wait in [0.0, 30] { model.store.look(atPanesRunningClaude: ["one", "quiet"], at: start + wait) }
+        #expect(model.store.silentPanes == ["quiet"])
+        model.activePane = "one"
+        model.tabPanes = ["one"]
+        #expect(!model.isTabSilent && model.silentPaneElsewhere == "quiet")
+        model.activePane = "quiet"
+        model.tabPanes = ["quiet"]
+        #expect(model.detailed == nil && model.isTabSilent && model.silentPaneElsewhere == nil)
+    }
+
     @Test func aPinHoldsTheDetailUntilUnpinned() {
         let model = model(agents: ["one", "two"])
         model.activePane = "two"
