@@ -689,9 +689,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.engine.performFind(action)
             return
         }
-        // Not through the chain: its own text fields would answer first.
-        let pane = controllers.first { $0.window === NSApp.keyWindow }?.paneWithKeyboard
-        if let review = pane as? ReviewPane, review.performFind(action) { return }
+        // A review and a subagent's tab find for themselves. Their fields, once
+        // one has the keyboard, would take the action and do nothing with it.
+        if let controller = controllers.first(where: { $0.window === NSApp.keyWindow }),
+            controller.paneWithKeyboard != nil || controller.window?.firstResponder === controller.window
+        {
+            if let pane = controller.activePane as? SubagentPane {
+                pane.model.find(action)
+                return
+            }
+            if let review = controller.activePane as? ReviewPane, review.performFind(action) { return }
+        }
         let item = NSMenuItem()
         item.tag = action.rawValue
         NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)

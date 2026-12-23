@@ -14,7 +14,21 @@ struct MarkdownView: View {
     var isTarget = false
 
     var body: some View {
-        MarkdownBlocksView(blocks: MarkdownBlock.parse(text), font: font, codeFont: codeFont, found: found, isTarget: isTarget)
+        ParsedMarkdownView(blocks: MarkdownBlock.parse(text), font: font, codeFont: codeFont, found: found, isTarget: isTarget)
+    }
+}
+
+/// Markdown already parsed, drawn as `MarkdownView` draws it: for a view
+/// that needs the blocks themselves, to go from one to the next.
+struct ParsedMarkdownView: View {
+    let blocks: [MarkdownBlock]
+    let font: NSFont
+    let codeFont: NSFont
+    var found: SearchQuery?
+    var isTarget = false
+
+    var body: some View {
+        MarkdownBlocksView(blocks: blocks, font: font, codeFont: codeFont, found: found, isTarget: isTarget)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -25,10 +39,20 @@ private struct MarkdownBlocksView: View {
     let codeFont: NSFont
     var found: SearchQuery?
     var isTarget = false
+    /// The room between blocks: less inside a list's item, whose blocks
+    /// belong together.
+    var spacing: CGFloat = 12
+
+    /// The room between the lines of one block. Without it wrapped lines sit
+    /// as close as a list's items, and the shading of code runs together.
+    private static let lineSpacing: CGFloat = 4
+    /// The room between a list's items: more than between an item's lines,
+    /// so that each item reads as one.
+    private static let itemSpacing: CGFloat = 9
 
     var body: some View {
         let target = isTarget ? found?.best(of: blocks.map(\.words)) : nil
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 if index == target, !block.hasBlocks {
                     view(block, isTarget: true).id(FoundWords.id)
@@ -48,15 +72,16 @@ private struct MarkdownBlocksView: View {
                 .foregroundStyle(Color.ink(0.95))
                 .padding(.top, 4)
         case .paragraph(let runs):
-            text(runs).foregroundStyle(Color.ink(0.85))
+            text(runs).lineSpacing(Self.lineSpacing).foregroundStyle(Color.ink(0.85))
         case .list(let items, let start):
             let target = isTarget ? found?.best(of: items.map { $0.blocks.map(\.words).joined(separator: "\n") }) : nil
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Self.itemSpacing) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         marker(item, number: start.map { $0 + index })
                         MarkdownBlocksView(
-                            blocks: item.blocks, font: font, codeFont: codeFont, found: found, isTarget: index == target)
+                            blocks: item.blocks, font: font, codeFont: codeFont, found: found, isTarget: index == target,
+                            spacing: Self.itemSpacing)
                     }
                 }
             }
@@ -64,6 +89,7 @@ private struct MarkdownBlocksView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(FoundWords.mark(code, found))
                     .font(Font(codeFont as CTFont))
+                    .lineSpacing(2)
                     .foregroundStyle(Color.ink(0.85))
                     .fixedSize()
                     .padding(10)
@@ -220,7 +246,9 @@ private extension MarkdownBlock {
         default: false
         }
     }
+}
 
+extension MarkdownBlock {
     /// Its text as it is shown.
     var words: String {
         func text(_ runs: [MarkdownRun]) -> String { runs.map(\.text).joined() }

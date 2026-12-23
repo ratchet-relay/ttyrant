@@ -126,20 +126,36 @@ public struct AgentEvent: Equatable, Sendable {
     private static let finishedStatuses: Set<String> = ["completed", "failed", "killed", "stopped"]
 
     /// One line out of a tool's input.
-    private static func detail(_ input: [String: Any]) -> String? {
+    static func detail(_ input: [String: Any]) -> String? {
         // AskUserQuestion: the first question asked.
         if let questions = input["questions"] as? [[String: Any]],
             let question = questions.first?["question"] as? String, !question.isEmpty
         {
             return String(question.prefix(300))
         }
-        for key in ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"] {
+        for key in detailKeys {
             if let value = input[key] as? String, !value.isEmpty {
                 let line = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first
                 return line.map { String($0.prefix(200)) }
             }
         }
         return nil
+    }
+
+    /// What a tool's input is known by, the likeliest first.
+    private static let detailKeys = ["command", "file_path", "pattern", "url", "query", "description", "prompt", "skill"]
+
+    /// The whole of what `detail` gives a line of, to copy: the command with
+    /// every line, the path, the pattern. Input known by nothing is given
+    /// as JSON.
+    static func text(_ input: [String: Any]) -> String? {
+        for key in detailKeys {
+            if let value = input[key] as? String, !value.isEmpty { return String(value.prefix(100_000)) }
+        }
+        guard !input.isEmpty,
+            let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(String(decoding: data, as: UTF8.self).prefix(100_000))
     }
 }
 
@@ -671,6 +687,18 @@ public struct Agent: Equatable, Identifiable, Sendable {
             let index = turns[turn].subagents.firstIndex(where: { $0.id == id })
         else { return }
         body(&turns[turn].subagents[index])
+    }
+
+    /// A subagent by its id, from the latest turn that has it.
+    public func subagent(_ id: String) -> Subagent? {
+        turns.last { $0.subagents.contains { $0.id == id } }?.subagents.first { $0.id == id }
+    }
+
+    /// The transcript of the session a subagent was started in, which its
+    /// own sits beside: a `/clear` since then began another.
+    public func sessionTranscript(ofSubagent id: String) -> String? {
+        let session = turns.last { $0.subagents.contains { $0.id == id } }?.sessionID
+        return session.flatMap { transcripts[$0] } ?? transcriptPath
     }
 
     mutating func start(subagent event: AgentEvent, at date: Date) {

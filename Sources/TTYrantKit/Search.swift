@@ -21,7 +21,7 @@ public struct SearchQuery: Equatable, Sendable {
         words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
-    /// Text to be found as it is typed, spaces and all, as Find does.
+    /// What Find looks for in one text: the words as typed, as one.
     public init(phrase: String) {
         text = phrase
         words = phrase.isEmpty ? [] : [phrase.lowercased()]
