@@ -397,12 +397,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Brings the tab a saved query is open in to the front, in whatever
-    /// window. False when none has it open.
-    func reveal(query: SavedQuery) -> Bool {
-        controllers.contains { $0.reveal(query: query) }
-    }
-
     /// Brings the tab a table is designed in to the front, in whatever
     /// window. False when none has it open.
     func reveal(design place: TablePlace) -> Bool {

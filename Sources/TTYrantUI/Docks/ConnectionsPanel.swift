@@ -23,6 +23,15 @@ final class ConnectionsPanelModel {
     /// Connections turned on from the panel whose own database is still to
     /// be opened, once it is listed.
     @ObservationIgnored private var toOpen: Set<String> = []
+    /// The saved query whose name is being typed in its row, and the text so far.
+    var renaming: Renaming?
+    @ObservationIgnored var renamings = 0
+    struct Renaming {
+        /// Tells one renaming from the next, of the same query too.
+        let id: Int
+        let query: SavedQuery
+        var name: String
+    }
     /// Bumped when a key or the search selects a row, for the tree to scroll to it.
     var keyMoves = 0
     /// The `keyMoves` the tree last scrolled for: behind when a row was
@@ -114,6 +123,12 @@ final class ConnectionsPanelModel {
     /// and the schema when the row is one or in one.
     @ObservationIgnored var onOpenQuery: (String, String?, String?) -> Void = { _, _, _ in }
     @ObservationIgnored var onOpenSavedQuery: (SavedQuery) -> Void = { _ in }
+    @ObservationIgnored var onRunSavedQuery: (SavedQuery) -> Void = { _ in }
+    /// The query and the name typed for it. False when it cannot have that
+    /// one, once the user has been told why.
+    @ObservationIgnored var onRenameSavedQuery: (SavedQuery, String) -> Bool = { _, _ in true }
+    @ObservationIgnored var onDuplicateSavedQuery: (SavedQuery) -> Void = { _ in }
+    @ObservationIgnored var onDeleteSavedQuery: (SavedQuery) -> Void = { _ in }
     /// A connection's id, its database, the schema if the table has one, and the table.
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the object whose DDL to show.
@@ -740,14 +755,93 @@ private struct SavedQueryRow: View {
             HStack(spacing: 4) {
                 IconView(.document)
                     .foregroundStyle(Color(nsColor: CatalogIcon.queryColor))
-                RowTitle(text: query.name, isSelected: model.selected == row.id)
-                Spacer(minLength: 0)
+                if let renaming = model.renaming, renaming.query == query {
+                    RenameField(model: model, renaming: renaming)
+                        .id(renaming.id)
+                        .padding(.horizontal, 2)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: .textBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.accentColor))
+                } else {
+                    HStack(spacing: 0) {
+                        RowTitle(text: query.name, isSelected: model.selected == row.id)
+                        Spacer(minLength: 0)
+                    }
+                    .opens(row, in: model)
+                }
             }
-            .opens(row, in: model)
         }
         .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help("Saved query \(query.name)")
+    }
+}
+
+/// A saved query's name while it is changed, all of it selected at first.
+/// Return and a click elsewhere take what was typed; Escape leaves the name as
+/// it was. AppKit's own field: SwiftUI's does not hear of the tree taking the
+/// keyboard from it.
+private struct RenameField: NSViewRepresentable {
+    let model: ConnectionsPanelModel
+    let renaming: ConnectionsPanelModel.Renaming
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field(string: renaming.name)
+        field.isBordered = false
+        field.focusRingType = .none
+        field.drawsBackground = false
+        field.cell?.isScrollable = true
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityLabel("Name")
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        field.font = model.font
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, id: renaming.id) }
+
+    final class Field: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Not while the row is being laid out.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window, currentEditor() == nil else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        private let model: ConnectionsPanelModel
+        private let id: Int
+
+        init(model: ConnectionsPanelModel, id: Int) {
+            self.model = model
+            self.id = id
+        }
+
+        func controlTextDidChange(_ note: Notification) {
+            guard model.renaming?.id == id, let field = note.object as? NSTextField else { return }
+            model.renaming?.name = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.insertNewline): model.finishRenaming(id, .return)
+            case #selector(NSResponder.cancelOperation): model.finishRenaming(id, .escape)
+            default: return false
+            }
+            return true
+        }
+
+        func controlTextDidEndEditing(_ note: Notification) {
+            // Later: it may put up an alert, and the window is changing its first responder.
+            Task { [model, id] in model.finishRenaming(id, .leaving) }
+        }
     }
 }
 

@@ -82,16 +82,16 @@ private func waitFor(_ condition: () -> Bool) async {
 
 @MainActor
 @Suite struct ConnectionsTreeTests {
-    private func model(_ driver: TreeDriver = TreeDriver()) -> ConnectionsPanelModel {
-        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+    private func model(_ driver: TreeDriver = TreeDriver(), fileURL: URL? = nil) -> ConnectionsPanelModel {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: fileURL)
         store.save(SavedConnection(id: "a", name: "Alpha", driver: driver.id, values: ["db": "app"]))
         store.save(SavedConnection(id: "b", name: "Beta", driver: driver.id, values: ["db": "app"]))
         return ConnectionsPanelModel(store: store)
     }
 
     /// With `app` read and everything in it open down to the tables.
-    private func openModel(_ driver: TreeDriver = TreeDriver()) async -> ConnectionsPanelModel {
-        let model = model(driver)
+    private func openModel(_ driver: TreeDriver = TreeDriver(), fileURL: URL? = nil) async -> ConnectionsPanelModel {
+        let model = model(driver, fileURL: fileURL)
         model.connect("a")
         await waitFor { if case .connected = model.store.state("a") { true } else { false } }
         model.openDatabase("a", "app")
@@ -352,6 +352,19 @@ private func waitFor(_ condition: () -> Bool) async {
             "New Function…, New Query", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu("a/app//Queries", in: model) == ["New Query", "Refresh ⌘R"])
+    }
+
+    @Test func aSavedQueryHasItsMenu() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = await openModel(TreeDriver(), fileURL: folder.appendingPathComponent("connections.json"))
+        let query = SavedQuery(connection: "a", database: "app", name: "late")
+        try model.store.queries.save("select 1", as: query)
+        model.select(query)
+        #expect(model.selectedRow?.name == "late")
+        #expect(try menu("a/app//Queries/late", in: model) == [
+            "Open Query, Run Query, New Query", "Rename, Duplicate", "Delete…", "Copy Name, Show in Finder", "Refresh ⌘R",
+        ])
     }
 
     @Test func aDatabaseWithoutSchemasMakesTablesItself() async throws {

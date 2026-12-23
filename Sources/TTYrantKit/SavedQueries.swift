@@ -91,6 +91,42 @@ public struct SavedQueryFiles: Sendable {
         }
     }
 
+    /// Whether another query has the name, as the disk compares names. The
+    /// query's own in other capitals is not taken.
+    public func isTaken(_ name: String, besides query: SavedQuery) -> Bool {
+        var other = query
+        other.name = name
+        guard let found = fileNumber(other) else { return false }
+        return found != fileNumber(query)
+    }
+
+    private func fileNumber(_ query: SavedQuery) -> Int? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url(query).path)
+        return attributes?[.systemFileNumber] as? Int
+    }
+
+    /// Gives it another name in its place. Throws when that is taken.
+    public func rename(_ query: SavedQuery, to name: String) throws -> SavedQuery {
+        var renamed = query
+        renamed.name = name
+        if isTaken(name, besides: query) { throw CocoaError(.fileWriteFileExists) }
+        try FileManager.default.moveItem(at: url(query), to: url(renamed))
+        return renamed
+    }
+
+    /// Copies its file, schema and all, to the first free name after its own.
+    public func duplicate(_ query: SavedQuery) throws -> SavedQuery {
+        var copy = query
+        copy.name = "\(query.name) copy"
+        var number = 2
+        while exists(copy) {
+            copy.name = "\(query.name) copy \(number)"
+            number += 1
+        }
+        try FileManager.default.copyItem(at: url(query), to: url(copy))
+        return copy
+    }
+
     /// How many a connection has, in all of its databases.
     public func count(connection: String) -> Int {
         let folder = root.appendingPathComponent(Self.component(connection), isDirectory: true)

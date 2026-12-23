@@ -176,6 +176,53 @@ private struct OneTableDriver: DatabaseDriver {
         #expect(model.selected == "s/app//Queries/late orders")
     }
 
+    /// The field takes the keyboard with the whole name selected, so typing
+    /// replaces it; Return and Escape give the keyboard back to the tree.
+    @Test func aSavedQueryIsRenamedInItsRow() async throws {
+        let queries = model.store.queries
+        defer { queries.files.map { try? FileManager.default.removeItem(at: $0.root.deletingLastPathComponent()) } }
+        var renamed: [String] = []
+        model.onRenameSavedQuery = { renamed.append("\($0.name) \($1)"); return $1 != "taken" }
+        let query = SavedQuery(connection: "s", database: "app", name: "late")
+        model.expanded = ["s/app"]
+        try queries.save("select 1", as: query)
+        func editor() -> NSTextView? { window.firstResponder as? NSTextView }
+        func press(_ key: String, _ code: UInt16) throws {
+            window.sendEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)))
+        }
+
+        for (key, code) in [("\u{1b}", UInt16(53)), ("\r", 36)] {
+            model.beginRenaming(query)
+            await wait { editor()?.string == "late" && editor()?.selectedRange().length == 4 }
+            editor()?.insertText("soon", replacementRange: NSRange(location: 0, length: 4))
+            await wait { model.renaming?.name == "soon" }
+            try press(key, code)
+            await wait { model.renaming == nil && window.firstResponder === window.contentView }
+        }
+        #expect(renamed == ["late soon"])
+        renamed = []
+
+        // Refused, it stays, with what was typed.
+        model.beginRenaming(query)
+        await wait { editor()?.string == "late" }
+        editor()?.insertText("taken", replacementRange: NSRange(location: 0, length: 4))
+        try press("\r", 36)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(renamed == ["late taken"] && model.renaming?.name == "taken" && editor()?.string == "taken")
+        try press("\u{1b}", 53)
+        await wait { model.renaming == nil }
+
+        model.beginRenaming(query)
+        await wait { editor()?.string == "late" }
+        editor()?.insertText("gone", replacementRange: NSRange(location: 0, length: 4))
+        await wait { model.renaming?.name == "gone" }
+        click(NSPoint(x: 100, y: Row.connection))
+        await wait { model.renaming == nil }
+        #expect(renamed == ["late taken", "late gone"])
+    }
+
     /// Two quick clicks on an arrow fold and unfold; they open nothing.
     @Test func aDoubleClickOnAnArrowOpensNothing() async {
         var opened = 0

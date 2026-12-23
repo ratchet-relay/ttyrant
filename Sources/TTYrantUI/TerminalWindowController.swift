@@ -210,6 +210,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onDisconnect = { [weak self] id, database in Task { await self?.disconnect(id, database: database) } }
         connectionsModel.onOpenQuery = { [weak self] in self?.newQueryTab(connection: $0, database: $1, schema: $2) }
         connectionsModel.onOpenSavedQuery = { [weak self] in self?.openSavedQuery($0) }
+        connectionsModel.onRunSavedQuery = { [weak self] in self?.runSavedQuery($0) }
+        connectionsModel.onRenameSavedQuery = { [weak self] in self?.renameSavedQuery($0, to: $1) ?? true }
+        connectionsModel.onDuplicateSavedQuery = { [weak self] in self?.duplicateSavedQuery($0) }
+        connectionsModel.onDeleteSavedQuery = { [weak self] in self?.deleteSavedQuery($0) }
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onCopyDDL = { [weak self] in self?.copyDDL($0, database: $1, of: $2) }
@@ -420,26 +424,99 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     var confirm: @MainActor (String, String, String) -> Bool = { Confirm.ask($0, detail: $1, button: $2) }
 
     /// Opens a saved query in a tab on its connection and database, or brings
-    /// forward the tab that has it.
-    func openSavedQuery(_ query: SavedQuery) {
-        guard let store = app?.connections else { return }
-        if reveal(query: query) || app?.reveal(query: query) == true { return }
+    /// forward the tab that has it, in whatever window. Nil when it cannot
+    /// be opened.
+    @discardableResult
+    func openSavedQuery(_ query: SavedQuery) -> QueryPane? {
+        guard let app else { return nil }
+        let store = app.connections
+        for window in app.allWindows(first: self) {
+            if let pane = window.reveal(query: query) { return pane }
+        }
         do {
             let text = try store.queries.text(of: query)
             var settings = ["connection": query.connection, "text": text, QueryPane.uneditedKey: "true"]
             if !query.database.isEmpty { settings["database"] = query.database }
             settings["schema"] = store.queries.schema(of: query)
-            _ = openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
+            return openQueryTab(settings.merging(QueryPane.settings(for: query)) { $1 })
         } catch {
             queryPrompts.failed("“\(query.name)” could not be opened.", error.localizedDescription)
             store.queries.reload()
+            return nil
         }
     }
 
     /// Brings forward the tab a saved query is open in, if this window has it.
-    func reveal(query: SavedQuery) -> Bool {
-        guard let id = panes.first(where: { ($0.value as? QueryPane)?.file == query })?.key else { return false }
-        return reveal(id)
+    private func reveal(query: SavedQuery) -> QueryPane? {
+        for (id, pane) in panes {
+            if let pane = pane as? QueryPane, pane.file == query, reveal(id) { return pane }
+        }
+        return nil
+    }
+
+    /// Opens a saved query and runs all of it, with the changes its tab has.
+    func runSavedQuery(_ query: SavedQuery) {
+        guard let pane = openSavedQuery(query) else { return }
+        // The tab may have been pointed at another server since.
+        if !pane.runs(on: query.connection, database: query.database.isEmpty ? nil : query.database) {
+            guard confirm(
+                "Run “\(query.name)” somewhere else?",
+                "Its tab is no longer on the connection and database it is saved with. It runs where the tab is now.", "Run")
+            else { return }
+        }
+        pane.runAll()
+    }
+
+    /// Gives a saved query another name, which the tabs it is open in take
+    /// too. False when it cannot have that one, once the user has been told.
+    func renameSavedQuery(_ query: SavedQuery, to name: String) -> Bool {
+        guard let app else { return true }
+        let queries = app.connections.queries
+        let failed = "“\(query.name)” could not be renamed."
+        if let problem = queries.problem(renaming: query, to: name) {
+            queryPrompts.failed(failed, problem)
+            return false
+        }
+        do {
+            let renamed = try queries.rename(query, to: name)
+            for pane in app.allWindows(first: self).flatMap({ $0.queryPanes(of: query) }) { pane.fileWasRenamed(to: renamed) }
+            // Not when a click on another row ended the typing.
+            if connectionsModel.selected == ConnectionsPanelModel.path(of: query) { connectionsModel.select(renamed) }
+            return true
+        } catch {
+            queryPrompts.failed(failed, error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Copies a saved query's file. Changes in a tab that are not saved are
+    /// not in the copy.
+    func duplicateSavedQuery(_ query: SavedQuery) {
+        guard let queries = app?.connections.queries else { return }
+        do {
+            connectionsModel.select(try queries.duplicate(query))
+        } catch {
+            queryPrompts.failed("“\(query.name)” could not be duplicated.", error.localizedDescription)
+        }
+    }
+
+    /// Moves a saved query to the Trash once the user agrees. A tab that has
+    /// it open is left with text of its own.
+    func deleteSavedQuery(_ query: SavedQuery) {
+        guard let app else { return }
+        let panes = app.allWindows(first: self).flatMap { $0.queryPanes(of: query) }
+        let detail = "Its file is moved to the Trash." + (panes.isEmpty ? "" : " The tab it is open in keeps the text.")
+        guard confirm("Delete “\(query.name)”?", detail, "Delete") else { return }
+        do {
+            try app.connections.queries.trash(query)
+            for pane in panes { pane.forgetFile() }
+        } catch {
+            queryPrompts.failed("“\(query.name)” could not be deleted.", error.localizedDescription)
+        }
+    }
+
+    private func queryPanes(of query: SavedQuery) -> [QueryPane] {
+        panes.values.compactMap { $0 as? QueryPane }.filter { $0.file == query }
     }
 
     /// Brings a pane of this window forward, and the window with it.

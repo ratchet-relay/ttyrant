@@ -371,7 +371,12 @@ final class QueryPane: NSObject, Pane {
         if running != nil { cancel() } else { run() }
     }
 
-    func run() {
+    func run() { run(editor.selectedRange()) }
+
+    /// Runs the whole text, whatever is selected in it.
+    func runAll() { run(NSRange()) }
+
+    private func run(_ selection: NSRange) {
         guard running == nil else { return NSSound.beep() }
         guard hasPlace else {
             say(Self.choosing)
@@ -379,7 +384,7 @@ final class QueryPane: NSObject, Pane {
         }
         followConnectionLine()
         guard let driver else { return NSSound.beep() }
-        guard let (sql, offset) = QueryText.toRun(editor.string, selection: editor.selectedRange()) else {
+        guard let (sql, offset) = QueryText.toRun(editor.string, selection: selection) else {
             return NSSound.beep()
         }
         // The last run's error says nothing about this one.
@@ -1047,6 +1052,12 @@ final class QueryPane: NSObject, Pane {
         var reason: String?
         for await answer in answers { reason = answer }
         return reason.map { "“\(title)” \($0.hasPrefix("in ") ? "is " : "")\($0)." }
+    }
+
+    /// Its file has another name now.
+    func fileWasRenamed(to query: SavedQuery) {
+        file = query
+        onTitleChange?()
     }
 
     /// Its file is gone for good: the text is the tab's own again.
