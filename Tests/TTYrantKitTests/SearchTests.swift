@@ -109,9 +109,13 @@ import Testing
     @Test func aSavedSessionIsNamedByItsFirstPromptWithoutAName() {
         var saved = TurnArchive(sessionID: "s", transcriptPath: nil, turns: [turn("one\ntwo")], pullRequests: [pull.url])
         #expect(SessionRecord(saved).title == "one")
+        // Found by that title, it is found in the turn that asked it.
+        #expect(SessionRecord(saved).matchNames(SearchQuery("one"))?.turn == saved.turns[0].id)
+        #expect(SessionRecord(saved).matchNames(SearchQuery("166"))?.turn == nil)
         saved.name = "Named"
         saved.pullRequestTitles = [pull.url: "Search it all"]
         #expect(SessionRecord(saved).title == "Named")
+        #expect(SessionRecord(saved).matchNames(SearchQuery("named"))?.turn == nil)
         #expect(SessionRecord(saved).pulls == [pull])
     }
 

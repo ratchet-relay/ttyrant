@@ -193,6 +193,8 @@ public struct SessionRecord: Equatable, Sendable {
     }
 
     public var title: String
+    /// The turn whose prompt the title is, for a session with no name of its own.
+    private var titleTurn: Int?
     public var branches: [String]
     /// The folder it works in.
     public var directory: String?
@@ -243,7 +245,8 @@ public struct SessionRecord: Equatable, Sendable {
         let missing = query.words.filter { query.range(of: $0, in: title) == nil }
         func count(_ name: String) -> Int { missing.count { query.range(of: $0, in: name) != nil } }
         let detail = missing.isEmpty ? nil : otherNames.max { count($0.searched) < count($1.searched) }?.shown
-        return Match(score: score, detail: detail)
+        // A title that is a prompt was asked: a word in it is in that turn.
+        return Match(score: score, detail: detail, turn: missing.count < query.words.count ? titleTurn : nil)
     }
 
     /// Looks through what was asked, said and changed: slower, so not for
@@ -292,15 +295,16 @@ public struct SessionRecord: Equatable, Sendable {
 extension SessionRecord {
     /// A past session, from its saved turns.
     public init(_ saved: TurnArchive) {
-        let asked = saved.turns.lazy.map(\.prompt).first { !$0.isEmpty }
+        let asked = saved.turns.first { !$0.prompt.isEmpty }
         let root = saved.turns.last { !$0.parts.isEmpty }?.parts.last?.root
         self.init(
-            title: saved.name ?? asked.map { String($0.prefix { !$0.isNewline }) } ?? "Claude",
+            title: saved.name ?? asked.map { String($0.prompt.prefix { !$0.isNewline }) } ?? "Claude",
             branches: saved.branches ?? [], directory: root,
             pulls: (saved.pullRequests ?? []).map {
                 Pull(url: $0, title: saved.pullRequestTitles?[$0], opened: saved.openedPullRequests?[$0])
             },
             turns: saved.turns)
+        if saved.name == nil { titleTurn = asked?.id }
     }
 
     /// A pane's agent: its session, and those before a `/clear` it still holds.
