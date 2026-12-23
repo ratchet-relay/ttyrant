@@ -59,6 +59,17 @@ System Settings, Privacy & Security, and click "Open Anyway", or run:
 xattr -dr com.apple.quarantine /Applications/TTYrant.app
 ```
 
+## Claude Code versions
+
+TTYrant follows your Claude Code sessions through Claude Code's hooks, so the
+Agents panel, permission prompts and bringing sessions back depend on them.
+Claude Code 2.1.335 or later is recommended. On older versions, an interrupted
+turn may not show as interrupted right away.
+
+Claude Code updates often, and a new version can change how these features
+behave. If something breaks, tell us which version you have
+(`claude --version`).
+
 ## Build from source
 
 You need Xcode 27.3 or later (CI pins 27.3).
