@@ -81,6 +81,9 @@ final class AgentsPanelModel {
     /// if any, to review the turn.
     @ObservationIgnored var onReview: (String, Int, String?) -> Void = { _, _, _ in }
 
+    /// Called with an agent's pane and one of its subagents, to open it in a tab.
+    @ObservationIgnored var onOpenSubagent: (String, String) -> Void = { _, _ in }
+
     /// Called by the header's button that shows or hides the detail.
     @ObservationIgnored var onToggleDetail: () -> Void = {}
 

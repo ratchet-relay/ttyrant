@@ -242,6 +242,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
+        agentsModel.onOpenSubagent = { [weak self] in self?.openSubagent(of: $0, subagent: $1) }
         git.onChange = { [weak self] in self?.showGitStatus() }
 
         keepWindowButtonsCentered()
@@ -600,6 +601,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         if let file, let part = pane.model.turn.parts.first(where: { $0.files?.contains { $0.path == file } == true }) {
             pane.model.show(ReviewModel.key(root: part.root, path: file))
+        }
+        refresh()
+    }
+
+    /// Opens a subagent of an agent's in a tab of its own, beside the
+    /// selected tab, or brings forward the one already open on it.
+    func openSubagent(of agentPane: String, subagent id: String) {
+        let existing = panes.first { ($0.value as? SubagentPane).map { $0.model.agentPane == agentPane && $0.model.subagent.id == id } == true }
+        if let tab = existing.flatMap({ layout.tab(containing: $0.key) }) {
+            layout.select(tab.id)
+        } else {
+            guard let agent = app?.agents.roster[agentPane], let subagent = agent.subagent(id) else { return }
+            let paneID = PaneID()
+            let pane = SubagentPane(
+                model: SubagentModel(
+                    agentPane: agentPane, subagent: subagent, agentTitle: agent.title,
+                    sessionTranscript: agent.sessionTranscript(ofSubagent: id), store: app?.agents),
+                appearance: app?.appearance ?? Appearance())
+            panes[paneID] = pane
+            wire(pane, paneID)
+            layout.insert(Tab(pane: paneID))
         }
         refresh()
     }
@@ -1061,6 +1083,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 settings: was?.settings ?? [:], store: app?.agents, appearance: app?.appearance ?? Appearance())
         {
             return review
+        }
+        if was?.kind == SubagentPane.kind,
+            let subagent = SubagentPane(
+                settings: was?.settings ?? [:], store: app?.agents, appearance: app?.appearance ?? Appearance())
+        {
+            return subagent
         }
         if was?.kind == QueryPane.kind {
             return QueryPane(
@@ -1810,6 +1838,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if panes[tab.activePane] is ReviewPane { return .review }
         if panes[tab.activePane] is TableDesignPane { return .design }
         if panes[tab.activePane] is DDLPane { return .ddl }
+        if panes[tab.activePane] is SubagentPane { return .subagent }
         return panes[tab.activePane] is QueryPane ? .query : .terminal
     }
 

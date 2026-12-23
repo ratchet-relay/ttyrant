@@ -2,15 +2,18 @@ import AppKit
 import SwiftUI
 import TTYrantKit
 
-/// One turn of an agent's: the prompt, how it went, the files it changed
-/// and the commands that failed. A click reviews the turn in a tab of its
-/// own; a click on a file goes straight to that file's change there.
+/// One turn of an agent's: the prompt, how it went, the subagents it
+/// started, the files it changed and the commands that failed. A click
+/// reviews the turn in a tab of its own; a click on a file goes straight to
+/// that file's change there, and one on a subagent opens that in a tab.
 struct TurnCard: View {
     let turn: Agent.Turn
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
     /// Reviews the turn, at a file when one was clicked.
     var review: (String?) -> Void = { _ in }
+    /// Opens one of the turn's subagents, by its id, in a tab of its own.
+    var openSubagent: (String) -> Void = { _ in }
     /// Marks the turn reviewed, or not, without opening its review.
     var markReviewed: (Bool) -> Void = { _ in }
     /// Removes the turn from the panel and from where it is saved.
@@ -22,8 +25,11 @@ struct TurnCard: View {
 
     /// How many files a card lists before it folds the rest away.
     static let shownFiles = 8
+    /// How many subagents a card lists before it folds the rest away.
+    static let shownSubagents = 5
 
     @State private var showsAllFiles = false
+    @State private var showsAllSubagents = false
     @State private var isHovered = false
 
     var body: some View {
@@ -46,6 +52,7 @@ struct TurnCard: View {
                     .foregroundStyle(Color.ink(0.6))
                     .help(call.line)
             }
+            subagents
             files
             failures
             if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
@@ -202,6 +209,29 @@ struct TurnCard: View {
         }
     }
 
+    /// The subagents the turn started, running or done, oldest first. The
+    /// latest show when there are many: those are the ones still at work.
+    @ViewBuilder
+    private var subagents: some View {
+        if !turn.subagents.isEmpty {
+            let all = turn.subagents
+            let shown = showsAllSubagents ? all : Array(all.suffix(Self.shownSubagents))
+            VStack(alignment: .leading, spacing: 1) {
+                if all.count > Self.shownSubagents {
+                    Button(showsAllSubagents ? "Show fewer" : "\(all.count - Self.shownSubagents) earlier subagents") {
+                        showsAllSubagents.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.ink(0.55))
+                    .padding(.bottom, 2)
+                }
+                ForEach(shown) { subagent in
+                    SubagentRow(subagent: subagent, isCompact: true) { openSubagent(subagent.id) }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var failures: some View {
         let failed = turn.failedCommands
@@ -325,6 +355,51 @@ private struct TurnFileRow: View {
         .textSelection(.disabled)
         .onHover { isHovered = $0 }
         .help("Review this turn at \(file.path)")
+    }
+}
+
+/// A subagent, running or done: what it is and how long it ran. A click
+/// opens it in a tab of its own.
+struct SubagentRow: View {
+    let subagent: Agent.Subagent
+    /// On one line, as a turn's card lists it.
+    var isCompact = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        // A button, not a tap on text: see `TurnFileRow`.
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if isCompact {
+                    IconView(.stack, size: 12)
+                        .foregroundStyle(subagent.isRunning ? Agent.State.working.color : Color.ink(0.45))
+                    Text(subagent.title).foregroundStyle(Color.ink(0.88)).underline(isHovered).lineLimit(1).layoutPriority(1)
+                    if let subtitle = subagent.subtitle {
+                        Text(subtitle).foregroundStyle(Color.ink(0.4)).lineLimit(1)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(subagent.title).foregroundStyle(Color.ink(0.85)).underline(isHovered).lineLimit(2)
+                        if let subtitle = subagent.subtitle {
+                            Text(subtitle).foregroundStyle(Color.ink(0.5)).lineLimit(1)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+                ElapsedTime(since: subagent.started, until: subagent.ended)
+                    .foregroundStyle(Color.ink(0.5))
+                    .fixedSize()
+            }
+            .padding(.vertical, 2)
+            .padding(.horizontal, isCompact ? 4 : 0)
+            .background(RoundedRectangle(cornerRadius: 4).fill(isHovered && isCompact ? Color.ink(1, opacity: 0.08) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textSelection(.disabled)
+        .onHover { isHovered = $0 }
+        .help(subagent.isRunning ? "Open this subagent: it is still running" : "Open this subagent")
     }
 }
 

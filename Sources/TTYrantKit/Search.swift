@@ -21,6 +21,14 @@ public struct SearchQuery: Equatable, Sendable {
         words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
+    /// What Find looks for in one text: the words as typed, as one.
+    public init(phrase: String) {
+        text = phrase
+        words = phrase.isEmpty ? [] : [phrase.lowercased()]
+        pullRequestURL = nil
+        pullRequestNumber = nil
+    }
+
     public var isEmpty: Bool { words.isEmpty }
 
     /// Where a text holds a word, whatever the case. A URL is not found in

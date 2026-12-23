@@ -73,6 +73,7 @@ struct AgentDetailView: View {
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
+                            openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
                             markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
                             markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
                             remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
@@ -157,6 +158,8 @@ private struct AgentDetailBody: View {
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
+    /// Opens a subagent, by its id, in a tab of its own.
+    var openSubagent: (String) -> Void = { _ in }
     /// Marks a turn, by its number, reviewed or not.
     var markReviewed: (Int, Bool) -> Void = { _, _ in }
     /// Marks every turn that waits for review reviewed.
@@ -200,17 +203,7 @@ private struct AgentDetailBody: View {
             if !agent.subagents.isEmpty {
                 block("Subagents") {
                     ForEach(agent.subagents) { subagent in
-                        HStack(alignment: .firstTextBaseline) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(subagent.title).foregroundStyle(Color.ink(0.85)).lineLimit(2)
-                                if let subtitle = subagent.subtitle {
-                                    Text(subtitle).foregroundStyle(Color.ink(0.5)).lineLimit(1)
-                                }
-                            }
-                            Spacer()
-                            ElapsedTime(since: subagent.started)
-                                .foregroundStyle(Color.ink(0.5))
-                        }
+                        SubagentRow(subagent: subagent) { openSubagent(subagent.id) }
                     }
                 }
             }
@@ -285,7 +278,7 @@ private struct AgentDetailBody: View {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(
-                                turn: turn, font: font, review: { review(turn.id, $0) },
+                                turn: turn, font: font, review: { review(turn.id, $0) }, openSubagent: openSubagent,
                                 markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
                                 found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
                             // The turn below was asked in a session `/clear` ended.
