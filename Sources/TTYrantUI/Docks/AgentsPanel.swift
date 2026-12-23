@@ -11,17 +11,25 @@ final class AgentsPanelModel {
     let store: AgentStore
     /// The id of this window's active pane.
     var activePane: String? {
-        didSet { if activePane != found?.pane { found = nil } }
+        didSet {
+            guard activePane != foundPane else { return }
+            found = nil
+            foundPane = nil
+        }
     }
     /// The turn the search led to, unfolded in the detail with the words
     /// marked, until another pane is active.
     private(set) var found: FoundTurn?
+    /// The pane of the turn the search led to, until another is active: kept
+    /// when the turn is folded again, so that its cards stay where they are.
+    private(set) var foundPane: String?
     /// Goes up each time, so the same turn is scrolled to again.
     private(set) var foundCount = 0
 
     func show(_ turn: FoundTurn) {
         awaited = nil
         found = turn
+        foundPane = turn.pane
         foundCount += 1
     }
 
