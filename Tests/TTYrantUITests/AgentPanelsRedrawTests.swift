@@ -17,7 +17,9 @@ import TTYrantKit
         let store = AgentStore()
         try send(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#, to: store)
         for turn in 0..<turns { try finishTurn(turn, in: store) }
-        return AgentsPanelModel(store: store)
+        let model = AgentsPanelModel(store: store)
+        model.activePane = "p"
+        return model
     }
 
     private func finishTurn(_ turn: Int, in store: AgentStore) throws {

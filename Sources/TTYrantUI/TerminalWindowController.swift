@@ -2065,6 +2065,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.show(directory: directory)
         showCommandStatus()
         agentsModel.activePane = activePaneName
+        agentsModel.tabPanes = layout.selected?.panes.map(\.rawValue.uuidString) ?? []
+        agentsModel.subjectPane = (activePane as? ReviewPane)?.model.agentPane ?? (activePane as? SubagentPane)?.model.agentPane
         showAgentStatus()
         markActivePaneSeen()
         // Git is asked in the background about wherever the active pane works.

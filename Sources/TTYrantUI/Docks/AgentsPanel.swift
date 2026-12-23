@@ -17,6 +17,10 @@ final class AgentsPanelModel {
             foundPane = nil
         }
     }
+    /// The panes of the tab on show, the active one with them.
+    var tabPanes: [String] = []
+    /// The pane of the agent that the active pane is about, when it is a review or a subagent's tab.
+    var subjectPane: String?
     /// The turn the search led to, unfolded in the detail with the words
     /// marked, until another pane is active.
     private(set) var found: FoundTurn?
@@ -61,21 +65,27 @@ final class AgentsPanelModel {
     var activityLines = Appearance.defaultAgentActivityLines
     /// Whether a row says how many of its turns are left to review.
     var showsReviewCount = true
-    /// The agent clicked last: the one the detail shows when the active
-    /// pane has none.
-    var selectedPane: String?
     /// The agent the detail stays on, whichever pane is active, until it
     /// is unpinned.
     private(set) var pinnedPane: String?
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
-    /// The agent the detail is about.
+    /// The agent the detail is about: the one of the tab on show, unless another is pinned or
+    /// was searched for. Nil when the tab has none, rather than one of another tab.
     var detailed: Agent? {
         let roster = store.roster
-        return found.flatMap { roster[$0.pane] } ?? pinnedPane.flatMap { roster[$0] } ?? activePane.flatMap { roster[$0] }
-            ?? selectedPane.flatMap { roster[$0] } ?? roster.agents.first
+        let panes = [found?.pane, pinnedPane, subjectPane, activePane].compactMap { $0 } + tabPanes
+        return panes.lazy.compactMap { roster[$0] }.first
     }
+
+    /// Whether Claude runs in the tab on show and does not report.
+    var isTabSilent: Bool { store.silentPanes.contains(where: isInTab) }
+
+    /// A pane of another tab where Claude runs and does not report.
+    var silentPaneElsewhere: String? { store.silentPanes.first { !isInTab($0) } }
+
+    private func isInTab(_ pane: String) -> Bool { pane == activePane || tabPanes.contains(pane) }
 
     /// Whether the detail is pinned to an agent that is still there.
     var isPinned: Bool { pinnedPane.flatMap { store.roster[$0] } != nil }
@@ -318,9 +328,10 @@ struct AgentsPanelView: View {
             .frame(height: 40)
 
             let silent = model.store.silentPanes
-            if let pane = silent.first, !model.store.isSilenceDismissed {
+            if !silent.isEmpty, !model.store.isSilenceDismissed {
                 SilentClaudeNote(
-                    count: silent.count, show: { model.onSelect(pane) }, dismiss: { model.store.dismissSilence() })
+                    count: silent.count, goToTab: model.silentPaneElsewhere.map { pane in { model.onSelect(pane) } },
+                    dismiss: { model.store.dismissSilence() })
                     .font(font)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 8)
@@ -390,7 +401,6 @@ struct AgentsPanelView: View {
             activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
             textFont: model.font,
             select: {
-                model.selectedPane = agent.paneID
                 model.onSelect(agent.paneID)
             },
             answer: { model.store.answer(approval: $0, allow: $1) },
