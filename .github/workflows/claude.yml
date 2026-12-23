@@ -5,6 +5,11 @@ name: Claude Code
 # each hook the app relies on to report. It fails when Claude opens a dialog about our
 # settings, or when a hook stops coming or changes shape.
 #
+# `hooks` checks the branch it runs on. GitHub runs a schedule from `main` only, so `release`
+# starts this workflow on the newest release/X.Y as well, which is what people have installed,
+# and fails when that run does. The release branch's code runs there and not here: a run on
+# `main` can write the caches that `main` reads, which only code merged into it should.
+#
 # It runs the newest version and the oldest one we support. The oldest is pinned in OLDEST:
 # raise it when we stop supporting it, and say so in the README.
 #
@@ -23,8 +28,9 @@ on:
 permissions:
   contents: read
 
+# By branch: the run on `main` waits for the one it starts on the release branch.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -67,3 +73,36 @@ jobs:
             [ "$result" = passed ] || echo "::error::TTYrant's hooks do not work with Claude Code $version"
           done
           [ -z "$failed" ]
+
+  release:
+    name: release
+    if: ${{ !startsWith(github.ref_name, 'release/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Run the check on the newest release branch
+        env:
+          ASKED: ${{ inputs.version }}
+        run: |
+          set -o pipefail
+          branch=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/heads/release/" --jq '.[].ref' \
+            | sed -nE 's#^refs/heads/(release/[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -1)
+          if [ -z "$branch" ]; then
+            echo "There is no release branch."
+            exit 0
+          fi
+          # A branch last patched before the check was written.
+          if ! gh api "repos/$GH_REPO/contents/.github/workflows/claude.yml?ref=$branch" --silent; then
+            echo "::warning::$branch does not have this workflow, so it was not checked"
+            echo "- $branch: not checked, it does not have this workflow" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          url=$(gh workflow run claude.yml --ref "$branch" -f version="$ASKED" | grep -oE 'https://[^ ]+/actions/runs/[0-9]+')
+          echo "- $branch: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh run watch "${url##*/}" --exit-status --interval 30 > /dev/null
