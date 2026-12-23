@@ -18,7 +18,9 @@ fi
 # build to the next and stops asking for its passwords after each install. Not notarized:
 # that is Tools/release.sh, for a copy to give to someone else.
 identity=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
-set -- CODE_SIGN_IDENTITY=-
+# Without one the app and Sparkle are signed ad hoc and have no team, and under the hardened
+# runtime the app would refuse to load Sparkle and crash at launch, so it is built without it.
+set -- CODE_SIGN_IDENTITY=- ENABLE_HARDENED_RUNTIME=NO
 if [ -n "$identity" ]; then
     set -- CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" \
         DEVELOPMENT_TEAM="$(printf '%s\n' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
