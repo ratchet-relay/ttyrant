@@ -69,10 +69,12 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "14.0", "-Xlinker", sdkVersion])]),
         .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI"]),
+        // Linked into the tests that show windows, to keep them out of the user's sight.
+        .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "HiddenWindows"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
-        .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI"]),
-        .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI"]),
+        .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
+        .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),
     ],
     swiftLanguageModes: [.v6]
 )
