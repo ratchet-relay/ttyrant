@@ -213,6 +213,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
+        connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
         connectionsModel.onDesignTable = { [weak self] in self?.openDesign($0, database: $1, of: $2) }
         agentsModel.onSelect = { [weak self] in self?.app?.reveal(pane: $0) }
@@ -2003,6 +2004,53 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tableChangeSheet = nil
         window?.endSheet(sheet)
         if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    private var exportSheet: NSWindow?
+
+    /// Export Table, or Export View, in the Connections panel.
+    func export(_ id: String, database: String?, _ object: CatalogObject, _ export: TableExport) {
+        guard let window, window.attachedSheet == nil, let store = app?.connections,
+            let connection = store.saved.connection(id), let driver = store.driver(of: connection)
+        else { return NSSound.beep() }
+        if export == .structure { return exportStructure(id, database: database, object) }
+        let model = export.wizard(
+            object, database: database ?? store.ownDatabase(of: id), connection: connection.name, driver: driver
+        ) {
+            try await store.open(id, database: database)
+        }
+        let sheet = ExportWizard.window(model)
+        exportSheet = sheet
+        model.onClose = { [weak self] in
+            guard let self, let sheet = exportSheet else { return }
+            exportSheet = nil
+            self.window?.endSheet(sheet)
+            if sheet.isVisible { sheet.orderOut(nil) }
+        }
+        window.beginSheet(sheet)
+    }
+
+    /// Asks where the file goes once its text is there to be written.
+    private func exportStructure(_ id: String, database: String?, _ table: CatalogObject) {
+        guard let store = app?.connections, let connection = store.saved.connection(id),
+            let driver = store.driver(of: connection)
+        else { return }
+        let name = TableExport.fileName(table, database: database ?? store.ownDatabase(of: id), driver: driver)
+        Task { [weak self] in
+            do {
+                let ddl = try await store.ddl(id, database: database, for: table)
+                guard let window = self?.window, window.attachedSheet == nil else { return NSSound.beep() }
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [ResultExport.sql.contentType]
+                panel.nameFieldStringValue = "\(name).sql"
+                panel.canCreateDirectories = true
+                guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+                try Data(ddl.utf8).write(to: url, options: .atomic)
+            } catch {
+                Confirm.tell("Could not export the structure of “\(table.name)”.",
+                    detail: error is DatabaseError ? ConnectionStore.describe(error) : error.localizedDescription)
+            }
+        }
     }
 
     func removeConnection(_ id: String) async {

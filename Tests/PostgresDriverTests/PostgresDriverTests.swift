@@ -2,6 +2,7 @@
 import Foundation
 @testable import PostgresDriver
 import Testing
+@testable import TTYrantUI
 
 /// A PostgreSQL server of the tests' own: a new data directory in the
 /// temporary folder, reached over a socket there, and over TLS on
@@ -74,6 +75,30 @@ private final class TestServer: Sendable {
 /// For the exit handler, which can hold nothing itself.
 nonisolated(unsafe) private var stopCommand: [String]?
 nonisolated(unsafe) private var cleanupDirectory: String?
+
+/// Takes the export wizard through its steps to the end; returns the file's text.
+@MainActor
+private func exported(
+    _ export: TableExport, _ object: CatalogObject, format: ResultExport = .sql, rowsPerStatement: Int = 2,
+    driver: any DatabaseDriver, connect: @escaping () async throws -> any DatabaseConnection
+) async throws -> String {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = export.wizard(object, database: "db", connection: "Test", driver: driver, connect: connect)
+    model.folder = folder
+    model.format = format
+    model.rowsPerStatementText = String(rowsPerStatement)
+    while model.step != .progress {
+        try #require(model.canGoNext)
+        model.next()
+    }
+    while model.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+    guard case .finished(let url) = model.outcome else {
+        throw DatabaseError(kind: .query, message: "The export did not finish: \(String(describing: model.outcome))")
+    }
+    return String(decoding: try Data(contentsOf: url), as: UTF8.self)
+}
 
 /// CI sets `TTYRANT_TEST_POSTGRES_REQUIRED`, so a server that fails to start
 /// there fails the run instead of quietly skipping every test below.
@@ -742,6 +767,112 @@ struct PostgresDriverTests {
         #expect(try await connection.describe(table("watchers")).foreignKeys.count == 1)
         try await expectSame(table("watchers"), on: connection, in: "ddl_partitions_copy", needs: parents)
         await connection.close()
+    }
+
+    // MARK: Exports
+
+    private func settings(_ database: String) throws -> ConnectionSettings {
+        var settings = try #require(TestServer.shared).settings
+        settings["dbname"] = database
+        return settings
+    }
+
+    @Test func aTableComesBackFromItsExportWithTheSameRows() async throws {
+        let original = try await freshDatabase("export_rows")
+        _ = try await original.run(
+            #"""
+            create schema shop;
+            create table shop."Order Lines" (
+              id bigint generated always as identity primary key, code serial, parent bigint references shop."Order Lines",
+              "Select" text, price numeric(10, 2), small real, big double precision, ok boolean, raw bytea, doc jsonb,
+              tags text[], at timestamptz, span interval, day date, bits bit(3),
+              twice numeric generated always as (price * 2) stored, touched int default 0);
+            insert into shop."Order Lines" (parent, "Select", price, small, big, ok, raw, doc, tags, at, span, day, bits) values
+              (3, 'it''s; -- "x"', 1.50, 0.1, 0.1::float8 + 0.2, true, '\x00ff27', '{"a": "\\ ''"}', '{a,"b,c",null}',
+               '2026-11-01 01:30:00.123456-05', '-1 day 02:03:04', '0044-03-15 BC', '101'),
+              (1, E'back\\slash\nline ''\u0301 é', 'NaN', '-0', 'Infinity', false, '', 'null', '{}', 'infinity', '1 year', 'infinity', null),
+              (null, '', -3, 3.4028235e38, 5e-324, null, null, null, null, null, null, null, '000'),
+              (5, null, 0, 1, -1e300, true, null, '1', null, null, null, '2026-01-02', null),
+              (5, 'last', 0, 1, 1, true, null, '1', null, null, null, '2026-01-02', null);
+            create function shop.touch() returns trigger language plpgsql as $$ begin new.touched := 1; return new; end $$;
+            create trigger touching before insert on shop."Order Lines" for each row execute function shop.touch();
+            alter table shop."Order Lines" enable row level security, force row level security;
+            alter table shop."Order Lines" add constraint later check (price <> 0) not valid;
+            select setval(pg_get_serial_sequence('shop."Order Lines"', 'id'), 41);
+            alter database export_rows set datestyle = 'SQL, DMY'; alter database export_rows set intervalstyle = 'sql_standard'
+            """#, rowLimit: 1)
+        let table = CatalogObject(kind: .table, schema: "shop", name: "Order Lines")
+        let rows = #"set extra_float_digits = 3; select * from shop."Order Lines" order by id"#
+        let wanted = try await original.run(rows, rowLimit: 100).last?.rows
+        #expect(wanted?.count == 5)
+        let settings = try settings("export_rows")
+
+        let whole = try await exported(.structureAndData, table, driver: driver) { try await driver.connect(settings) }
+        let copy = try await freshDatabase("export_rows_copy")
+        _ = try await copy.run("create schema shop", rowLimit: 1)
+        do { _ = try await copy.run(whole, rowLimit: 1) } catch { Issue.record("\(error)\n\(whole)") }
+        #expect(try await copy.run(rows, rowLimit: 100).last?.rows == wanted)
+        #expect(try await copy.ddl(for: table) == original.ddl(for: table))
+        #expect(whole.components(separatedBy: "INSERT INTO").count == 4)
+        // The counters go on, and the trigger runs again.
+        let next = #"insert into shop."Order Lines" (price) values (9) returning id, code, touched"#
+        #expect(try await copy.run(next, rowLimit: 1).last?.rows == [["42", "6", "1"]])
+
+        let data = try await exported(.data, table, rowsPerStatement: 100, driver: driver) { try await driver.connect(settings) }
+        #expect(!data.contains("CREATE") && !data.contains("twice"))
+        _ = try await copy.run(
+            #"truncate shop."Order Lines"; alter table shop."Order Lines" disable trigger user, drop constraint later; "# + data,
+            rowLimit: 1)
+        #expect(try await copy.run(rows, rowLimit: 100).last?.rows == wanted)
+
+        for format in [ResultExport.csv, .json, .excel] {
+            let text = try await exported(.data, table, format: format, driver: driver) { try await driver.connect(settings) }
+            #expect(text.contains("last"), "\(format)")
+        }
+        await copy.close()
+        await original.close()
+    }
+
+    @Test func aPartitionedTableIsExportedWithItsPartitions() async throws {
+        let original = try await freshDatabase("export_parts")
+        _ = try await original.run(
+            """
+            create table kinds (kind text primary key); insert into kinds values ('a'), ('b');
+            create table events (id int generated by default as identity, at date not null, kind text references kinds, primary key (id, at))
+              partition by range (at);
+            create index on events (kind);
+            create table events_2026 partition of events for values from ('2026-01-01') to ('2027-01-01') partition by range (at);
+            create table events_h1 partition of events_2026 for values from ('2026-01-01') to ('2026-07-01');
+            create table events_rest partition of events default;
+            create function noted() returns trigger language plpgsql as $$ begin return new; end $$;
+            create trigger noting after insert on events for each row execute function noted();
+            insert into events (at, kind) values ('2026-02-03', 'a'), ('2030-01-01', 'b'), ('2026-03-01', null)
+            """, rowLimit: 1)
+        let table = CatalogObject(kind: .table, schema: "public", name: "events")
+        let settings = try settings("export_parts")
+        let whole = try await exported(.structureAndData, table, driver: driver) { try await driver.connect(settings) }
+        let copy = try await freshDatabase("export_parts_copy")
+        _ = try await copy.run("create table kinds (kind text primary key); insert into kinds values ('a'), ('b')", rowLimit: 1)
+        do { _ = try await copy.run(whole, rowLimit: 1) } catch { Issue.record("\(error)\n\(whole)") }
+        let rows = "select tableoid::regclass, * from events order by id"
+        #expect(try await copy.run(rows, rowLimit: 10).last?.rows == original.run(rows, rowLimit: 10).last?.rows)
+        for name in ["events", "events_2026", "events_h1", "events_rest"] {
+            let part = CatalogObject(kind: .table, schema: "public", name: name)
+            #expect(try await copy.ddl(for: part) == original.ddl(for: part))
+        }
+        await copy.close()
+        await original.close()
+    }
+
+    @Test func aViewIsExportedAsRowsAndAForeignTableNeverWithItsStructure() async throws {
+        let original = try await freshDatabase("export_view")
+        _ = try await original.run("create view answers as select 42 as n, 'x' as \"T\"", rowLimit: 1)
+        let settings = try settings("export_view")
+        let view = CatalogObject(kind: .view, schema: "public", name: "answers")
+        let text = try await exported(.data, view, driver: driver) { try await driver.connect(settings) }
+        #expect(text == "INSERT INTO public.answers (n, \"T\") VALUES\n(42, 'x');\n")
+        #expect(TableExport.choices(for: .foreignTable) == [.structure, .data])
+        await original.close()
     }
 
     @Test func viewsRoutinesAndForeignTablesAreMadeAgain() async throws {

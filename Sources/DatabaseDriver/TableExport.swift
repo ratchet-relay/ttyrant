@@ -1,0 +1,70 @@
+import Foundation
+
+/// What goes around the INSERT statements of an export, so that the rows
+/// come back as they were whatever the session that loads them is set to.
+public struct InsertSession: Equatable, Sendable {
+    /// Run on the connection that reads the rows, before it does.
+    public var reading: [String]
+    /// Written before the first statement of the file and after the last
+    /// INSERT, each ended with a semicolon; empty when nothing is needed.
+    public var opening: String
+    public var closing: String
+
+    public init(reading: [String] = [], opening: String = "", closing: String = "") {
+        self.reading = reading
+        self.opening = opening
+        self.closing = closing
+    }
+}
+
+/// A table's DDL in two, for its rows to go between: what would change the
+/// rows, or refuse them for the order they come in, is made after them.
+public struct TableScriptAroundRows: Equatable, Sendable {
+    public var before: String
+    public var after: String
+
+    public init(before: String, after: String = "") {
+        self.before = before
+        self.after = after
+    }
+}
+
+extension DatabaseDriver {
+    public func insertSession(copyingTable: Bool) -> InsertSession { InsertSession() }
+    public func literal(_ value: String?, type: String) -> String { Self.standardLiteral(value) }
+    public func wholeValue(of column: String, type: String) -> String { column }
+
+    /// A string as standard SQL has it.
+    public static func standardLiteral(_ value: String?) -> String {
+        value.map { "'" + $0.escaping(["'": "''"]) + "'" } ?? "NULL"
+    }
+}
+
+extension DatabaseConnection {
+    public func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
+        TableScriptAroundRows(before: try await ddl(for: table))
+    }
+    public func counters(of table: CatalogObject) async throws -> String { "" }
+}
+
+/// Whether a number as a database prints it can stand in SQL without quotes:
+/// not `NaN` or `Infinity`, nor `-0`, which would lose its sign.
+public func isPlainNumber(_ text: String) -> Bool {
+    !text.isEmpty && !text.hasPrefix("-0")
+        && text.utf8.allSatisfy { (0x30...0x39).contains($0) || "+-.eE".utf8.contains($0) }
+}
+
+extension String {
+    /// Each of these ASCII characters replaced, byte by byte: a quote with an
+    /// accent combined onto it is one `Character`, and not equal to a quote.
+    public func escaping(_ replacements: [Unicode.Scalar: String]) -> String {
+        let table = Dictionary(uniqueKeysWithValues: replacements.map { (UInt8(ascii: $0.key), Array($0.value.utf8)) })
+        guard utf8.contains(where: { table[$0] != nil }) else { return self }
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count + 16)
+        for byte in utf8 {
+            if let replacement = table[byte] { out += replacement } else { out.append(byte) }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}

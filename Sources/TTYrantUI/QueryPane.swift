@@ -607,6 +607,9 @@ final class QueryPane: NSObject, Pane {
             name: QueryText.exportFileName(
                 database: target.database ?? connection?.database, schema: shownSchema, sql: shownSQL,
                 dialect: driver.dialect),
+            driver: driver,
+            insertTable: QueryText.firstTable(in: shownSQL, dialect: driver.dialect)
+                .map { QueryText.qualified($0.table, schema: $0.schema, in: driver.dialect) } ?? "results",
             connect: { [weak self] in
                 guard let self else { throw CancellationError() }
                 return try await Self.open(driver, try connectionSettings(driver, target).0, schema: target.schema)

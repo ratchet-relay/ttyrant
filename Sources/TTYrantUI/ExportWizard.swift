@@ -6,6 +6,7 @@ import SwiftUI
 /// Exporting a query's rows to a file, in steps: the query, its limits,
 /// where the file goes, a last look, then the export itself. The query
 /// runs again on a connection of its own, its rows fetched 500 at a time.
+/// A table with its structure has no query to look at or limit.
 @MainActor
 @Observable
 final class ExportWizardModel {
@@ -29,21 +30,38 @@ final class ExportWizardModel {
         case failed(String)
     }
 
+    /// A table exported from the Connections panel.
+    struct Table {
+        var object: CatalogObject
+        /// Whether the statements that make it are written too.
+        var includesStructure = false
+    }
+
     static let batchSize = 500
+    static let rowsPerStatementRange = 1...10_000
     private static let formatKey = "ResultExportFormat"
     private static let folderKey = "ResultExportFolder"
+    private static let rowsPerStatementKey = "ResultExportRowsPerStatement"
 
     let query: ExportQuery
     /// What the query runs on, in a line.
     let source: String
+    let title: String
+    let driver: any DatabaseDriver
+    /// Nil for the rows of a query or a view.
+    let table: Table?
+    let steps: [Step]
     private let connect: () async throws -> any DatabaseConnection
 
-    var step = Step.query
+    var step: Step
     var keepsLimit = true
     var limitText = ""
     var format: ResultExport {
         didSet { UserDefaults.standard.set(format.rawValue, forKey: Self.formatKey) }
     }
+    /// The table the INSERT statements name, as SQL.
+    var insertTable: String
+    var rowsPerStatementText: String
     var fileName: String
     var folder: URL {
         didSet { UserDefaults.standard.set(folder.path, forKey: Self.folderKey) }
@@ -55,14 +73,29 @@ final class ExportWizardModel {
     private(set) var elapsed: Duration = .zero
     private var task: Task<Void, Never>?
     private var writer: ExportWriter?
+    /// What the file ends in, once the rows are written.
+    private var afterRows = ""
 
     var onClose: (() -> Void)?
 
-    init(query: ExportQuery, source: String, name: String, connect: @escaping () async throws -> any DatabaseConnection) {
+    init(
+        query: ExportQuery, source: String, name: String, title: String = "Export Results", driver: any DatabaseDriver,
+        table: Table? = nil, insertTable: String, connect: @escaping () async throws -> any DatabaseConnection
+    ) {
         self.query = query
         self.source = source
+        self.title = title
+        self.driver = driver
+        self.table = table
+        self.insertTable = insertTable
         self.connect = connect
-        format = ResultExport(rawValue: UserDefaults.standard.string(forKey: Self.formatKey) ?? "") ?? .csv
+        let includesStructure = table?.includesStructure ?? false
+        steps = includesStructure ? [.destination, .confirm, .progress] : Step.allCases
+        step = steps[0]
+        format = includesStructure
+            ? .sql : ResultExport(rawValue: UserDefaults.standard.string(forKey: Self.formatKey) ?? "") ?? .csv
+        let rows = UserDefaults.standard.integer(forKey: Self.rowsPerStatementKey)
+        rowsPerStatementText = String(rows == 0 ? 100 : Self.clamped(rows))
         let saved = UserDefaults.standard.string(forKey: Self.folderKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
         folder = saved.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -71,6 +104,20 @@ final class ExportWizardModel {
     }
 
     // MARK: What will run
+
+    var includesStructure: Bool { table?.includesStructure ?? false }
+
+    private static func clamped(_ rows: Int) -> Int {
+        min(max(rows, rowsPerStatementRange.lowerBound), rowsPerStatementRange.upperBound)
+    }
+
+    /// What was typed, brought into the range; 100 for what is no number.
+    var rowsPerStatement: Int { Self.clamped(Int(rowsPerStatementText.trimmingCharacters(in: .whitespaces)) ?? 100) }
+
+    func settleRowsPerStatement() {
+        rowsPerStatementText = String(rowsPerStatement)
+        UserDefaults.standard.set(rowsPerStatement, forKey: Self.rowsPerStatementKey)
+    }
 
     var hasLimitClause: Bool { query.limitClause != nil }
     /// The query's own LIMIT and OFFSET stay.
@@ -109,24 +156,27 @@ final class ExportWizardModel {
         switch step {
         case .query: !query.hasSeveralStatements && !query.sql.isEmpty
         case .limits: limitIsValid
-        case .destination: !fileName.trimmingCharacters(in: .whitespaces).isEmpty
+        case .destination:
+            !fileName.trimmingCharacters(in: .whitespaces).isEmpty
+                && (format != .sql || !insertTable.trimmingCharacters(in: .whitespaces).isEmpty)
         case .confirm: true
         case .progress: false
         }
     }
 
-    var canGoBack: Bool { step != .query && !isRunning }
+    var canGoBack: Bool { step != steps[0] && !isRunning }
     var canClose: Bool { !isRunning }
 
     func next() {
-        guard canGoNext, let following = Step(rawValue: step.rawValue + 1) else { return }
-        step = following
+        guard canGoNext, let index = steps.firstIndex(of: step), index + 1 < steps.count else { return }
+        if step == .destination, format == .sql { settleRowsPerStatement() }
+        step = steps[index + 1]
         if step == .progress { start() }
     }
 
     func previous() {
-        guard canGoBack, let before = Step(rawValue: step.rawValue - 1) else { return }
-        step = before
+        guard canGoBack, let index = steps.firstIndex(of: step), index > 0 else { return }
+        step = steps[index - 1]
         outcome = nil
     }
 
@@ -168,6 +218,7 @@ final class ExportWizardModel {
                 writer = try ExportWriter(format: format, to: destination)
                 let opened = try await self.connect()
                 connection = opened
+                let sql = format == .sql ? try await self.beginScript(on: opened) ?? sql : sql
                 try await opened.fetch(sql, batchSize: Self.batchSize, limit: limit) { [weak self] columns, rows in
                     try await MainActor.run {
                         guard let self, let writer = self.writer else { throw CancellationError() }
@@ -177,6 +228,8 @@ final class ExportWizardModel {
                     }
                     return true
                 }
+                try Task.checkCancellation()
+                if format == .sql { try await self.endScript(on: opened) }
                 try Task.checkCancellation()
                 try writer?.finish()
                 outcome = .finished(destination)
@@ -198,6 +251,49 @@ final class ExportWizardModel {
             isRunning = false
             task = nil
         }
+    }
+
+    /// Writes what comes before the INSERT statements and sets up what
+    /// writes those. Returns the query for a table's rows: every column that
+    /// can be given a value, by name, as `*` leaves out hidden ones.
+    private func beginScript(on connection: any DatabaseConnection) async throws -> String? {
+        let session = driver.insertSession(copyingTable: table != nil)
+        for statement in session.reading { _ = try await connection.run(statement, rowLimit: 1) }
+        var style = InsertStyle(
+            table: insertTable.trimmingCharacters(in: .whitespacesAndNewlines), rowsPerStatement: rowsPerStatement,
+            driver: driver)
+        var rows: String?
+        if let table {
+            let columns = try await connection.describe(table.object).columns.filter {
+                if case .expression? = $0.generation { false } else { true }
+            }
+            guard !columns.isEmpty else {
+                throw ExportFailure(message: "“\(table.object.name)” has no column an INSERT can give a value.")
+            }
+            style.overridesIdentity = columns.contains { $0.generation == .identity(always: true) }
+            let selected = columns.map { column in
+                let name = driver.dialect.identifier(column.name)
+                let value = driver.wholeValue(of: name, type: column.type)
+                return value == name ? name : "\(value) AS \(name)"
+            }
+            rows = "SELECT \(selected.joined(separator: ", ")) FROM "
+                + QueryText.qualified(table.object.name, schema: table.object.schema, in: driver.dialect)
+        }
+        writer?.inserts = style
+        try writer?.write(script: session.opening)
+        if let table, table.includesStructure {
+            let script = try await connection.ddlAroundRows(of: table.object)
+            try writer?.write(script: script.before)
+            afterRows = script.after
+        }
+        return rows
+    }
+
+    private func endScript(on connection: any DatabaseConnection) async throws {
+        try writer?.write(script: driver.insertSession(copyingTable: table != nil).closing)
+        guard let table, table.includesStructure else { return }
+        try writer?.write(script: afterRows)
+        try writer?.write(script: try await connection.counters(of: table.object))
     }
 
     func stop() {
@@ -243,10 +339,11 @@ struct ExportWizard: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text("Export Results").font(.headline)
+            Text(model.title).font(.headline).lineLimit(1).truncationMode(.middle)
             Spacer()
-            ForEach(ExportWizardModel.Step.allCases, id: \.self) { step in
-                Text("\(step.rawValue + 1). \(step.title)")
+            ForEach(Array(model.steps.enumerated()), id: \.element) { index, step in
+                Text("\(index + 1). \(step.title)")
+                    .fixedSize()
                     .font(.caption)
                     .foregroundStyle(step == model.step ? .primary : .secondary)
                     .fontWeight(step == model.step ? .semibold : .regular)
@@ -307,18 +404,20 @@ struct ExportWizard: View {
 
     private var destinationStep: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 12) {
-            GridRow {
-                Text("Format").gridColumnAlignment(.trailing)
-                Picker("", selection: $model.format) {
-                    ForEach(ResultExport.allCases, id: \.self) { Text($0.title).tag($0) }
+            if !model.includesStructure {
+                GridRow {
+                    Text("Format")
+                    Picker("", selection: $model.format) {
+                        ForEach(ResultExport.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 340)
+                    .gridCellAnchor(.leading)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 240)
-                .gridCellAnchor(.leading)
             }
             GridRow {
-                Text("Name")
+                Text("Name").gridColumnAlignment(.trailing)
                 HStack(spacing: 4) {
                     TextField("", text: $model.fileName)
                     Text(".\(model.format.fileExtension)").foregroundStyle(.secondary)
@@ -334,6 +433,26 @@ struct ExportWizard: View {
                     Button("Choose…") { model.chooseFile(for: NSApp.keyWindow) }
                 }
             }
+            if model.format == .sql {
+                if !model.includesStructure {
+                    GridRow {
+                        Text("Insert into")
+                        TextField("Table", text: $model.insertTable)
+                            .font(.system(.body, design: .monospaced))
+                            .autocorrectionDisabled()
+                    }
+                }
+                GridRow {
+                    Text("Rows per statement")
+                    HStack {
+                        TextField("100", text: $model.rowsPerStatementText)
+                            .frame(width: 80)
+                            .onSubmit { model.settleRowsPerStatement() }
+                        Text("1 to 10,000. Fewer where the rows are large.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if model.format == .excel {
                 GridRow {
                     Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
@@ -347,8 +466,9 @@ struct ExportWizard: View {
     private var confirmStep: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                Text("Query").gridColumnAlignment(.trailing).foregroundStyle(.secondary)
-                Text(model.sql).font(.system(.body, design: .monospaced)).lineLimit(4).truncationMode(.tail)
+                Text(model.includesStructure ? "Table" : "Query").gridColumnAlignment(.trailing).foregroundStyle(.secondary)
+                Text(model.includesStructure ? model.insertTable : model.sql)
+                    .font(.system(.body, design: .monospaced)).lineLimit(4).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             GridRow {
@@ -361,7 +481,7 @@ struct ExportWizard: View {
             }
             GridRow {
                 Text("Format").foregroundStyle(.secondary)
-                Text(model.format.title)
+                Text(formatSummary)
             }
             GridRow {
                 Text("File").foregroundStyle(.secondary)
@@ -375,11 +495,27 @@ struct ExportWizard: View {
             }
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                Text("The query runs in a read-only transaction on a new connection, so it does not see this tab's temporary tables or SET values.")
+                Text(note)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var formatSummary: String {
+        guard model.format == .sql else { return model.format.title }
+        let rows = model.rowsPerStatement
+        let inserts = "INSERT statements of \(rows == 1 ? "one row" : "up to \(rows.formatted()) rows")"
+        return model.includesStructure ? "The table's DDL, and \(inserts)" : inserts
+    }
+
+    private var note: String {
+        if model.table == nil, model.title == "Export Results" {
+            return "The query runs in a read-only transaction on a new connection, so it does not see this tab's temporary tables or SET values."
+        }
+        let reading = "The rows are read in a read-only transaction on a new connection."
+        guard model.table != nil, model.format == .sql else { return reading }
+        return reading + " Computed columns are left out of the INSERT statements: the database fills them in."
     }
 
     private var progressStep: some View {

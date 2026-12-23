@@ -118,6 +118,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onOpenTable: (String, String?, String?, String) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the object whose DDL to show.
     @ObservationIgnored var onViewDDL: (String, String?, CatalogObject) -> Void = { _, _, _ in }
+    /// A connection's id, its database, the table or view, and what of it to export.
+    @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
@@ -906,6 +908,18 @@ private struct CatalogRow: View {
             CopyNameButton(name: node.name)
             if let name = model.qualifiedName(of: row) {
                 Button("Copy Qualified Name") { ConnectionsPanelModel.copy(name) }
+            }
+            if let object, !object.kind.isRoutine {
+                Divider()
+                if table != nil {
+                    Menu("Export Table") {
+                        ForEach(TableExport.choices(for: object.kind), id: \.self) { export in
+                            Button("\(export.rawValue)…") { model.onExport(row.connection, row.database, object, export) }
+                        }
+                    }
+                } else {
+                    Button("Export View…") { model.onExport(row.connection, row.database, object, .data) }
+                }
             }
             if let table, model.canChangeTables(database: row.database, schema: row.schema, on: row.connection) {
                 Divider()

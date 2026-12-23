@@ -35,6 +35,15 @@ extension MySQLConnection {
         }
     }
 
+    /// The triggers after the rows, which they would change.
+    func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows {
+        try await reading {
+            let made = try self.created("TABLE", Self.qualified(table.schema, table.name))
+            let triggers = try self.triggers(of: table).map(\.definition)
+            return TableScriptAroundRows(before: made + ";\n", after: triggers.map { $0 + ";\n" }.joined(separator: "\n"))
+        }
+    }
+
     /// The functions and procedures of the database it is on.
     func routines() throws -> [CatalogNode] {
         let parameters = try records(
@@ -222,7 +231,7 @@ extension MySQLConnection {
 
     /// A string in quotes, for where hexadecimal will not do.
     static func string(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + text.escaping(["\\": "\\\\", "'": "''", "\0": "\\0"]) + "'"
     }
 
     /// An expression as SQL: MySQL keeps it with its quotes and backslashes

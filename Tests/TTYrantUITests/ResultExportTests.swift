@@ -1,5 +1,7 @@
 import DatabaseDriver
 import Foundation
+import MySQLDriver
+import PostgresDriver
 import Testing
 @testable import TTYrantUI
 
@@ -87,6 +89,49 @@ import Testing
         try writer.write(columns: columns, rows: rows)
         writer.discard()
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    private func inserts(
+        _ columns: [QueryResult.Column], _ batches: [[[String?]]], rows: Int, driver: any DatabaseDriver = PostgresDriver()
+    ) throws -> String {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("out.sql")
+        let writer = try ExportWriter(
+            format: .sql, to: url, inserts: InsertStyle(table: "t", rowsPerStatement: rows, driver: driver))
+        try writer.write(script: "BEFORE;\n")
+        for batch in batches { try writer.write(columns: columns, rows: batch) }
+        try writer.write(script: "AFTER;\n")
+        try writer.finish()
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    @Test func writesInsertsOfSoManyRowsQuotedForTheDriver() throws {
+        let columns: [QueryResult.Column] = [.init(name: "id", typeName: "integer"), .init(name: "Note", typeName: "text")]
+        // A statement goes on over the batches the rows come in.
+        #expect(try inserts(columns, [[["1", "a"], ["2", nil]], [["3", "it's"], ["4", "1"]]], rows: 3) == """
+            BEFORE;
+
+            INSERT INTO t (id, "Note") VALUES
+            (1, 'a'),
+            (2, NULL),
+            (3, 'it''s');
+
+            INSERT INTO t (id, "Note") VALUES
+            (4, '1');
+
+            AFTER;
+
+            """)
+        #expect(try inserts(columns, [[]], rows: 3) == "BEFORE;\n\nAFTER;\n")
+        // Large rows end a statement early.
+        let large = String(repeating: "x", count: 700_000)
+        #expect(try inserts(columns, [[["1", large], ["2", large]]], rows: 100).components(separatedBy: "INSERT").count == 3)
+        let bytes: [QueryResult.Column] = [.init(name: "Id", typeName: "blob"), .init(name: "b", typeName: "varchar")]
+        let text = try inserts(bytes, [[["0x", "0x41"], ["0xFF", #"a\'"#]]], rows: 5, driver: MySQLDriver())
+        #expect(text.contains("INSERT INTO t (`Id`, b) VALUES\n('', '0x41'),\n(0xFF, 'a\\\\''');"))
+        #expect(throws: ExportFailure.self) { try self.inserts([columns[0], columns[0]], [[["1", "2"]]], rows: 5) }
     }
 
     @Test func checksumsLikeZip() {

@@ -474,7 +474,7 @@ final class ConnectionStore {
     }
 
     /// A new connection to one of a saved connection's databases.
-    private func open(_ id: String, database: String?) async throws -> any DatabaseConnection {
+    func open(_ id: String, database: String?) async throws -> any DatabaseConnection {
         guard let connection = saved.connection(id), let driver = driver(of: connection), var settings = settings(for: id)
         else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
         if let field = driver.databaseField, let database { settings[field] = database }
