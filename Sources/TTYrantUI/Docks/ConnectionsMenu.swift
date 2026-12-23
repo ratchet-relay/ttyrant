@@ -160,9 +160,11 @@ extension ConnectionsPanelModel {
         if creatable.contains(kind) { first.append(new(kind, row)) }
         first.append(newQuery(row))
 
-        let changes = isTable && canChangeTables(database: database, schema: row.schema, on: id) ? TableChange.allCases : []
+        let canChange = isTable && canChangeTables(database: database, schema: row.schema, on: id)
+        let changes = canChange ? TableChange.allCases : []
         return [
             first,
+            canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
             changes.map { change in .init("\(change.rawValue) Table…") { self.onChangeTable(id, database, object, change) } },
             object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)],
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],

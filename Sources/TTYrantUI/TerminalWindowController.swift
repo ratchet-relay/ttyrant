@@ -217,6 +217,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.onOpenTable = { [weak self] in self?.openTable($0, database: $1, schema: $2, table: $3) }
         connectionsModel.onViewDDL = { [weak self] in self?.openDDL($0, database: $1, of: $2) }
         connectionsModel.onCopyDDL = { [weak self] in self?.copyDDL($0, database: $1, of: $2) }
+        connectionsModel.onRenameTable = { [weak self] in
+            await self?.renameTable($0, database: $1, table: $2, to: $3) ?? false
+        }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
         connectionsModel.onCreate = { [weak self] in self?.create($0, database: $1, schema: $2, kind: $3) }
@@ -615,6 +618,33 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func reveal(design place: TablePlace) -> Bool {
         guard let id = panes.first(where: { ($0.value as? TableDesignPane)?.model.place == place })?.key else { return false }
         return reveal(id)
+    }
+
+    /// Gives a table another name, which the designer tabs on it take too.
+    /// Not while one has changes that are not applied. False when it kept
+    /// its name, once the user has been told why.
+    func renameTable(_ connection: String, database: String?, table: CatalogObject, to name: String) async -> Bool {
+        guard let app else { return false }
+        let place = TablePlace(connection: connection, database: database, schema: table.schema, table: table.name)
+        func designs() -> [TableDesignModel] {
+            app.allWindows(first: self).flatMap(\.panes.values).compactMap { ($0 as? TableDesignPane)?.model }
+                .filter { $0.place == place }
+        }
+        func checkDesigns() throws {
+            guard designs().contains(where: \.isEdited) else { return }
+            throw DatabaseError(
+                kind: .query, message: "It has changes in a designer tab that are not applied. Apply or discard them first.")
+        }
+        do {
+            try checkDesigns()
+            // Again once connected: that can take a while.
+            try await app.connections.rename(connection, database: database, table: table, to: name) { _ in try checkDesigns() }
+            for design in designs() { design.tableWasRenamed(to: name) }
+            return true
+        } catch {
+            queryPrompts.failed("“\(table.name)” could not be renamed.", ConnectionStore.describe(error))
+            return false
+        }
     }
 
     /// Opens a new designer tab, whether or not the table is in another.

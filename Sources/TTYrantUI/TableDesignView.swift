@@ -137,7 +137,9 @@ struct TableDesignView: View {
     }
 
     @ViewBuilder private var notice: some View {
-        if model.isHalfApplied {
+        if model.wasRenamedInEdit {
+            line("The table was renamed during these changes. Reload to go on with it.", .warning, .orange)
+        } else if model.isHalfApplied {
             line("Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange)
         } else if let problem = model.problem {
             line(problem, .error, .red).textSelection(.enabled)

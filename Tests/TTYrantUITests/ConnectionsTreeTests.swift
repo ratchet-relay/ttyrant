@@ -340,7 +340,7 @@ private func waitFor(_ condition: () -> Bool) async {
         ])
         #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
         #expect(try menu(place + "/Tables/order", in: model) == [
-            "Open Table, Design Table… ⌘E, New Table…, New Query", "Truncate Table…, Drop Table…",
+            "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table…",
             "Export Table [Structure Only…, Structure and Data…, Data Only…]",
             "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
