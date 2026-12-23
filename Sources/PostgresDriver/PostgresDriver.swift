@@ -147,7 +147,7 @@ public struct PostgresDriver: DatabaseDriver {
             "LANGUAGE", "TRANSFORM", "WINDOW", "IMMUTABLE", "STABLE", "VOLATILE", "NOT", "LEAKPROOF", "CALLED", "RETURNS",
             "STRICT", "EXTERNAL", "SECURITY", "PARALLEL", "COST", "ROWS", "SUPPORT", "SET", "AS",
         ],
-        bodyStarts: ["BEGIN", "RETURN"])
+        bodyStarts: ["BEGIN", "RETURN"], declaresInSections: true)
 
     /// Each value has its type with it: without one the server could not tell
     /// which of several functions of a name is meant, and a default need not

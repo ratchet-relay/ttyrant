@@ -117,6 +117,9 @@ private struct Outline {
     /// Empty, and where it would go, for a name not typed yet.
     var name: NSRange
     var arguments: [NSRange] = []
+    /// Those that have a name, then the columns of `RETURNS TABLE`, which a
+    /// body uses as it does arguments.
+    var named: [RoutineLocal] = []
     /// Between the parentheses.
     var inside: NSRange
     /// After the closing one.
@@ -125,6 +128,8 @@ private struct Outline {
     var language: NSRange?
     var options: [NSRange?]
     var body: NSRange?
+    /// Also where the body is still to be closed.
+    var bodyStart: Int?
 
     /// After what it returns, or else the arguments.
     var afterType: Int { returns.map { NSMaxRange($0) } ?? closing }
@@ -155,26 +160,7 @@ private struct Outline {
         header = RoutineHeader(kind: isFunction ? .function : .procedure, name: plain)
 
         // The arguments, between commas that are in no other parentheses.
-        var depth = 0
-        var close: Int?
-        var parts: [Range<Int>] = []
-        var start = opening + 1
-        for place in opening..<pieces.count {
-            switch pieces[place].symbol {
-            case "(", "[": depth += 1
-            case ")", "]": depth -= 1
-            case "," where depth == 1:
-                parts.append(start..<place)
-                start = place + 1
-            default: break
-            }
-            if depth == 0 {
-                close = place
-                break
-            }
-        }
-        guard let close else { return nil }
-        if !parts.isEmpty || start < close { parts.append(start..<close) }
+        guard let (parts, close) = Self.parts(of: pieces, from: opening) else { return nil }
         let insideStart = NSMaxRange(pieces[opening].range)
         inside = NSRange(location: insideStart, length: pieces[close].range.location - insideStart)
         closing = NSMaxRange(pieces[close].range)
@@ -183,12 +169,14 @@ private struct Outline {
             let own = pieces[part]
             arguments.append(
                 own.isEmpty ? NSRange(location: NSMaxRange(pieces[part.lowerBound - 1].range), length: 0) : own.span)
-            header.arguments.append(Self.argument(own, all, dialect, syntax, modes))
+            let (argument, name) = Self.argument(own, all, dialect, syntax, modes)
+            header.arguments.append(argument)
+            if let name { named.append(RoutineLocal(.argument, name, type: argument.type, in: all, dialect)) }
         }
 
         // What follows, outside of any parentheses, up to the body.
         var rest: [Int] = []
-        depth = 0
+        var depth = 0
         var end = pieces.count
         for place in (close + 1)..<max(close + 1, pieces.count) {
             let piece = pieces[place]
@@ -229,6 +217,15 @@ private struct Outline {
             returns = pieces[rest[at]..<(rest[at] + 1 + returned.count)].span
             header.returnsSet = syntax.returnsSets && returned.first?.word == "SETOF"
             header.returns = all.text(of: header.returnsSet ? returned.dropFirst() : returned)
+            let opening = returned.startIndex + 1
+            if returned.first?.word == "TABLE", returned.indices.contains(opening), pieces[opening].symbol == "(",
+                let columns = Self.parts(of: pieces, from: opening)?.parts
+            {
+                for column in columns {
+                    guard let name = pieces[column].first, name.isName else { continue }
+                    named.append(RoutineLocal(.argument, name, type: all.text(of: pieces[column].dropFirst()), in: all, dialect))
+                }
+            }
         }
         if !syntax.languages.isEmpty, let at = rest.indices.first(where: { word($0) == "LANGUAGE" }), at + 1 < rest.count {
             let named = pieces[rest[at + 1]]
@@ -242,20 +239,45 @@ private struct Outline {
             if written.hasPrefix("$"), let tagEnd = written.dropFirst().firstIndex(of: "$") {
                 let tag = String(written[...tagEnd])
                 let size = tag.utf16.count
+                bodyStart = string.location + size
                 if string.length >= 2 * size, written.hasSuffix(tag) {
                     body = NSRange(location: string.location + size, length: string.length - 2 * size)
                 }
             }
         } else if end < pieces.count, pieces[end].symbol != ";" {
             let from = pieces[end].range.location
+            bodyStart = from
             body = NSRange(location: from, length: all.substring(from: from).withoutLastSemicolon.utf16.count)
         }
     }
 
+    /// What is between the commas in the parentheses that open at `opening`,
+    /// but in no others, and where they close.
+    private static func parts(of pieces: [Piece], from opening: Int) -> (parts: [Range<Int>], close: Int)? {
+        var depth = 0
+        var parts: [Range<Int>] = []
+        var start = opening + 1
+        for place in opening..<pieces.count {
+            switch pieces[place].symbol {
+            case "(", "[": depth += 1
+            case ")", "]": depth -= 1
+            case "," where depth == 1:
+                parts.append(start..<place)
+                start = place + 1
+            default: break
+            }
+            guard depth == 0 else { continue }
+            if !parts.isEmpty || start < place { parts.append(start..<place) }
+            return (parts, place)
+        }
+        return nil
+    }
+
     private static func argument(
         _ pieces: ArraySlice<Piece>, _ all: NSString, _ dialect: SQLDialect, _ syntax: RoutineSyntax, _ modes: [String]
-    ) -> RoutineHeader.Argument {
+    ) -> (RoutineHeader.Argument, name: Piece?) {
         var pieces = pieces
+        var name: Piece?
         var argument = RoutineHeader.Argument(name: "", type: "")
         if pieces.count > 1, let word = pieces.first?.word, modes.contains(word) {
             pieces.removeFirst()
@@ -271,10 +293,11 @@ private struct Outline {
         }
         if let first = pieces.first, first.isName, !syntax.argumentNamesAreOptional || hasName(pieces) {
             argument.name = dialect.plainName(all.substring(with: first.range), isQuoted: first.kind == .quoted)
+            name = first
             pieces.removeFirst()
         }
         argument.type = all.text(of: pieces)
-        return argument
+        return (argument, name)
     }
 
     /// The types of several words, by the first: what can come after it.
@@ -289,6 +312,122 @@ private struct Outline {
         guard let second = pieces.dropFirst().first, second.isName else { return false }
         guard let first = pieces.first?.word, let next = second.word else { return true }
         return longTypes[first]?.contains(next) != true
+    }
+}
+
+/// A name that only the body of a function, a procedure or a trigger knows.
+struct RoutineLocal: Equatable {
+    enum Kind: String {
+        case argument, variable
+    }
+
+    var kind: Kind
+    /// As the database has it.
+    var name: String
+    /// As it is declared, in its quotes if it has any.
+    var written: String
+    var isQuoted: Bool
+    var type: String
+
+    /// What a list shows.
+    var title: String { isQuoted ? name : written }
+
+    fileprivate init(_ kind: Kind, _ name: Piece, type: String, in all: NSString, _ dialect: SQLDialect) {
+        self.kind = kind
+        written = all.substring(with: name.range)
+        isQuoted = name.kind == .quoted
+        self.name = dialect.plainName(written, isQuoted: isQuoted)
+        self.type = type.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The arguments, then the variables declared before the cursor in the
+    /// blocks it is in. Nil when it is in no body.
+    static func known(at cursor: Int, in text: String, dialect: SQLDialect, syntax: RoutineSyntax) -> [RoutineLocal]? {
+        var found: [RoutineLocal] = []
+        var start = 0
+        if let outline = Outline(text, dialect, syntax) {
+            guard let bodyStart = outline.bodyStart, cursor >= bodyStart, cursor <= outline.body.map({ NSMaxRange($0) }) ?? cursor
+            else { return nil }
+            start = bodyStart
+            found = outline.named
+        } else if syntax.declaresInSections {
+            // There only a function has a body, not a trigger.
+            return nil
+        }
+        let before = (text as NSString).substring(with: NSRange(location: start, length: cursor - start))
+        found += declared(in: before, dialect, inSections: syntax.declaresInSections)
+        // One of an inner block hides the others of its name.
+        var seen: Set<String> = []
+        return found.reversed().filter { seen.insert($0.name.lowercased()).inserted }.reversed()
+    }
+
+    private static func declared(in body: String, _ dialect: SQLDialect, inSections: Bool) -> [RoutineLocal] {
+        let all = body as NSString
+        let pieces = Piece.pieces(of: body, dialect)
+        var blocks: [[RoutineLocal]] = [[]]
+        /// In a section, whose block has yet to begin.
+        var isDeclaring = false
+        var place = 0
+        /// Reads the declaration from `start`, unless it is still being typed.
+        func declare(from start: Int) -> Bool {
+            guard let end = pieces[start...].firstIndex(where: { $0.symbol == ";" || (inSections && $0.word == "BEGIN") }) else {
+                return false
+            }
+            blocks[blocks.count - 1] += variables(pieces[start..<end], all, dialect)
+            place = pieces[end].symbol == ";" ? end + 1 : end
+            return true
+        }
+        while place < pieces.count {
+            let word = pieces[place].word
+            let next = place + 1 < pieces.count ? pieces[place + 1].word : nil
+            if isDeclaring, word != "BEGIN", word != "DECLARE" {
+                guard declare(from: place) else { break }
+                continue
+            }
+            switch word {
+            case "DECLARE" where inSections:
+                if !isDeclaring { blocks.append([]) }
+                isDeclaring = true
+            case "DECLARE":
+                // A handler has statements in it, and no name.
+                let isHandler = place + 2 < pieces.count && pieces[place + 2].word == "HANDLER"
+                if !isHandler {
+                    guard declare(from: place + 1) else { return blocks.flatMap { $0 } }
+                    continue
+                }
+            case "BEGIN":
+                if !isDeclaring { blocks.append([]) }
+                isDeclaring = false
+            case "CASE" where place == 0 || pieces[place - 1].word != "END":
+                blocks.append([])
+            case "END" where !["IF", "LOOP", "WHILE", "REPEAT"].contains(next):
+                if blocks.count > 1 { blocks.removeLast() }
+            default:
+                break
+            }
+            place += 1
+        }
+        return blocks.flatMap { $0 }
+    }
+
+    /// What one declaration names: `a, b INT DEFAULT 0` or `a CONSTANT integer := 0`.
+    private static func variables(_ pieces: ArraySlice<Piece>, _ all: NSString, _ dialect: SQLDialect) -> [RoutineLocal] {
+        guard let first = pieces.first, first.isName else { return [] }
+        var names = [first]
+        var rest = pieces.dropFirst()
+        while rest.first?.symbol == ",", let next = rest.dropFirst().first, next.isName {
+            names.append(next)
+            rest = rest.dropFirst(2)
+        }
+        if rest.first?.word == "CONSTANT" { rest.removeFirst() }
+        // An error by another name, and no value.
+        if rest.first?.word == "CONDITION" { return [] }
+        let end = rest.firstIndex {
+            ["DEFAULT", "NOT", "COLLATE"].contains($0.word) || $0.symbol == ":" || $0.symbol == "="
+        }
+        let isCursor = ["CURSOR", "SCROLL"].contains(rest.first?.word) || rest.prefix(2).map(\.word) == ["NO", "SCROLL"]
+        let type = isCursor ? "cursor" : all.text(of: rest[..<(end ?? rest.endIndex)])
+        return names.map { RoutineLocal(.variable, $0, type: type, in: all, dialect) }
     }
 }
 

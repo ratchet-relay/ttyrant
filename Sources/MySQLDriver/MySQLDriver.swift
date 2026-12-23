@@ -139,7 +139,7 @@ public struct MySQLDriver: DatabaseDriver {
             "BEGIN", "RETURN", "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "SET", "CALL", "IF", "CASE", "LOOP", "REPEAT",
             "WHILE", "WITH", "TRUNCATE", "CREATE", "ALTER", "DROP", "SIGNAL", "PREPARE", "EXECUTE", "START", "COMMIT", "ROLLBACK",
             "DO", "LOAD", "LOCK", "ANALYZE", "OPTIMIZE", "SHOW", "TABLE", "VALUES",
-        ])
+        ], declaresInSections: false)
 
     /// MySQL can only drop a routine and make it again. `prepare` has seen by
     /// then that the server takes the new one.

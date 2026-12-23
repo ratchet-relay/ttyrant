@@ -36,7 +36,7 @@ final class RoutineModel {
             problem = nil
             notice = nil
             if isNew, !isWritingField { readFields() }
-            if phase == .ready { readNames() }
+            if phase == .ready { names.read(for: assistance) }
             onChange()
         }
     }
@@ -83,12 +83,8 @@ final class RoutineModel {
     /// The title may have changed.
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored var onReview: (TableDesignReview) -> Void = { _ in }
-    /// The Connections panel is to open on this connection and database, and
-    /// read what is in it.
-    @ObservationIgnored var onNeedsNames: (String, String?) -> Void = { _, _ in }
-    /// Where names without a schema land, once it was asked.
-    @ObservationIgnored private var currentSchema: String?
-    @ObservationIgnored private var hasAskedForNames = false
+    /// What the text is completed from.
+    @ObservationIgnored let names: EditorNames
     /// Asks before edits are thrown away: the question, and the button.
     @ObservationIgnored var confirm: @MainActor (String, String) -> Bool = {
         Confirm.ask($0, detail: "The changes you made here are lost. The database stays as it is.", button: $1)
@@ -97,6 +93,7 @@ final class RoutineModel {
     init(place: RoutinePlace, store: ConnectionStore?) {
         self.place = place
         self.store = store
+        names = EditorNames(connection: place.connection, database: place.database, store: store)
     }
 
     var driver: (any DatabaseDriver)? {
@@ -125,43 +122,6 @@ final class RoutineModel {
         let container = [place.database, place.routine.schema].compactMap { $0 }.joined(separator: ".")
         let connection = store?.saved.connection(place.connection)?.name ?? "a connection that is gone"
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
-    }
-
-    // MARK: Names to complete from
-
-    private var database: String? {
-        driver?.databaseField == nil ? nil : place.database ?? store?.ownDatabase(of: place.connection)
-    }
-
-    /// What the Connections panel has read of the database, as in a query tab.
-    var completionNames: SQLCompletion.Names {
-        guard let driver else { return .init() }
-        var names = SQLCompletion.Names(
-            hasSchemas: driver.hasSchemas, schema: currentSchema, database: database, isSystemSchema: driver.isSystemSchema)
-        if case .loaded(let nodes)? = store?.catalog(place.connection, database: database) { names.catalog = nodes }
-        return names
-    }
-
-    /// Once the user edits, has the names read where the panel does not have
-    /// them. Not the schema of the routine but the session's is where a name
-    /// in its body is looked for.
-    private func readNames() {
-        guard assistance.usesNames, !hasAskedForNames, let driver, let store else { return }
-        hasAskedForNames = true
-        if store.catalog(place.connection, database: database) == nil {
-            if driver.databaseField != nil, database == nil {
-                store.connect(place.connection)
-            } else {
-                onNeedsNames(place.connection, database)
-            }
-        }
-        guard driver.hasSchemas else { return }
-        let place = place
-        Task { [weak self] in
-            self?.currentSchema = try? await store.withConnection(place.connection, database: place.database) {
-                await $0.currentSchema()
-            }
-        }
     }
 
     // MARK: Reading
@@ -469,7 +429,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         hosting.sizingOptions = []
         super.init()
         editor.ownUndoManager = UndoManager()
-        editor.names = { [weak self] in self?.model.completionNames ?? .init() }
+        editor.names = { [weak self] in self?.model.names.known ?? .init() }
         model.onChange = { [weak self] in self?.changed() }
         model.rewrite = { [weak self] text in
             guard let self, editor.window != nil, editor.string == model.text else { return false }

@@ -12,7 +12,8 @@ struct SQLCompletion: Equatable {
             case type
             /// One the database comes with.
             case function
-            /// A schema, a table, a view, a column or a routine.
+            /// A schema, a table, a view, a column or a routine, or an
+            /// argument or a variable of the routine being written.
             case object(CatalogNode)
         }
 
@@ -38,6 +39,11 @@ struct SQLCompletion: Equatable {
         var schema: String?
         var database: String?
         var isSystemSchema: (String) -> Bool = { _ in false }
+        /// For an editor of a routine or a trigger: how to read the arguments
+        /// and variables that its body can use from its text.
+        var routineSyntax: RoutineSyntax?
+        /// What `NEW` and `OLD` have in the trigger being written.
+        var triggerColumns: [CatalogNode] = []
 
         /// The schemas, the one unqualified names land in first and the server's own last.
         var schemas: [CatalogNode] {
@@ -123,6 +129,7 @@ struct SQLCompletion: Equatable {
         let after = (SQLWords.words(in: Array(units[rest...]), dialect: dialect) ?? []).prefix { !$0.isMark(";") }
         let place = SQLPlace(before: before, after: Array(after), dialect: dialect)
         var finder = Finder(typed: typed, isQuoted: isQuoted, dialect: dialect, names: names, place: place)
+        finder.locals = names.routineSyntax.flatMap { RoutineLocal.known(at: cursor, in: text, dialect: dialect, syntax: $0) }
         finder.hasParenthesis = rest < units.count && units[rest] == 40
         finder.find(after: qualifiers, before: before)
         let items = finder.ranked()
@@ -268,6 +275,9 @@ private struct SQLPlace {
         var lastScope = 0
         var expectsTable = false
         var isRead = false
+        /// In `create trigger`, until the `on` before its table.
+        var isBeforeTriggerTable = false
+        var isTriggerTable = false
         var scope: [Int] = []
         var found: [Table] = []
 
@@ -302,7 +312,9 @@ private struct SQLPlace {
                 if word(index) == "as", name(index + 1) != nil { index += 1 }
                 let alias = name(index)
                 if alias != nil { index += 1 }
-                found.append(Table(names: names, alias: alias, scope: frames.map(\.scope)))
+                // No query in the trigger reads from its table by that.
+                if !isTriggerTable { found.append(Table(names: names, alias: alias, scope: frames.map(\.scope))) }
+                isTriggerTable = false
                 continue
             }
             expectsTable = false
@@ -338,6 +350,12 @@ private struct SQLPlace {
                 case "update":
                     // `for update`, `on update`, `do update`, `on duplicate key update`.
                     expectsTable = !["for", "on", "do", "key", "no", "or", "before", "after"].contains(word(index - 1))
+                case "trigger":
+                    isBeforeTriggerTable = word(0) == "create" && word(index - 1) != "returns"
+                case "on" where isBeforeTriggerTable:
+                    isBeforeTriggerTable = false
+                    isTriggerTable = true
+                    expectsTable = true
                 case "table":
                     expectsTable = !["create", "temporary", "temp", "unlogged"].contains(word(index - 1))
                 case "using":
@@ -375,6 +393,10 @@ private struct Finder {
     let place: SQLPlace
     /// The cursor is right before one, so a call needs none of its own.
     var hasParenthesis = false
+    /// The arguments and variables known here; nil outside of a body.
+    var locals: [RoutineLocal]?
+    /// After `execute function`, where only a trigger's can stand.
+    private var takesTriggerFunction = false
 
     /// How well a name answers what was typed, best first.
     private enum Match: Int {
@@ -400,8 +422,13 @@ private struct Finder {
     }
 
     mutating func find(after qualifiers: [String], before: [SQLWord]) {
+        takesTriggerFunction = ["function", "procedure"].contains(before.last?.word) && before.dropLast().last?.word == "execute"
         guard qualifiers.isEmpty else { return addMembers(of: qualifiers, isCall: before.last?.word == "call") }
         if place.takesTable {
+            // `select ... into` sets variables in a body, `insert into` does not.
+            if locals != nil, before.last?.word == "into", !Self.beforeIntoTable.contains(before.dropLast().last?.word ?? "") {
+                return addLocals()
+            }
             addTables()
             if takesTableFunction {
                 addRoutines(.function)
@@ -409,8 +436,13 @@ private struct Finder {
             }
             return
         }
-        guard let last = before.last else { return addKeywords() }
+        guard let last = before.last else {
+            addKeywords()
+            // `total := 1`.
+            return addLocals()
+        }
         if last.word == "call" { return addRoutines(.procedure) }
+        if takesTriggerFunction { return addRoutines(.function) }
 
         let first = before.first?.word
         let definesTable = first == "create" || first == "alter"
@@ -430,6 +462,7 @@ private struct Finder {
             return addKeywords()
         }
         addColumns()
+        addLocals()
         for table in place.tables {
             guard let node = node(of: table) else { continue }
             add(node, title: table.alias ?? node.name, detail: table.alias == nil ? node.kind : node.name)
@@ -442,6 +475,10 @@ private struct Finder {
         addKeywords(except: dialect.functions)
     }
 
+    private static let beforeIntoTable: Set<String> = [
+        "insert", "ignore", "low_priority", "high_priority", "delayed", "replace", "merge",
+    ]
+
     /// Whether a value or a name is complete before the cursor, so that only
     /// a keyword or an alias can follow.
     private func endsValue(_ last: SQLWord, before: [SQLWord]) -> Bool {
@@ -449,6 +486,8 @@ private struct Finder {
         case .other: return true
         case .name(_, let quoted, _):
             guard !quoted, let word = last.word else { return true }
+            // Such as `loop`, which is a plain name outside of a body.
+            if locals != nil, dialect.bodyLanguages.contains(where: { $0.keywords.contains(word) }) { return false }
             return !dialect.keywords.contains(word) && !dialect.unreservedKeywords.contains(word)
         case .mark(")"), .mark("]"): return true
         case .mark("*"):
@@ -523,6 +562,18 @@ private struct Finder {
         found.append((.init(kind: .object(node), title: name, detail: detail, text: prefix + written(name)), match))
     }
 
+    /// Written as they were declared.
+    private mutating func addLocals() {
+        for local in locals ?? [] {
+            guard let match = match(local.name) else { continue }
+            let node = CatalogNode(name: local.name, kind: local.kind.rawValue, detail: local.type)
+            found.append((
+                .init(
+                    kind: .object(node), title: local.title, detail: local.type.isEmpty ? nil : local.type,
+                    text: isQuoted ? written(local.name) : local.written), match))
+        }
+    }
+
     /// What is in the table, alias or schema before a dot.
     private mutating func addMembers(of qualifiers: [String], isCall: Bool) {
         if qualifiers.count == 1, !place.takesTable {
@@ -536,11 +587,15 @@ private struct Finder {
                 return
             }
         }
+        if qualifiers.count == 1, !place.takesTable, !names.triggerColumns.isEmpty, ["new", "old"].contains(qualifiers[0].lowercased()) {
+            for column in names.triggerColumns { add(column, detail: column.detail) }
+            return
+        }
         if qualifiers.count == 1 {
             let isDatabase = names.database?.caseInsensitiveCompare(qualifiers[0]) == .orderedSame
             let inside = names.hasSchemas ? named(qualifiers[0], in: names.catalog)?.children : isDatabase ? names.catalog : nil
             if let inside {
-                if !isCall { for table in tables(in: inside) { add(table, detail: table.kind) } }
+                if !isCall, !takesTriggerFunction { for table in tables(in: inside) { add(table, detail: table.kind) } }
                 if !place.takesTable || takesTableFunction { for routine in routines(isCall ? .procedure : .function, in: inside) { add(routine: routine) } }
                 return
             }
@@ -611,9 +666,9 @@ private struct Finder {
         }
     }
 
-    /// Without those only a trigger can call.
+    /// Without those only a trigger can call, or only those where one does.
     private func routines(_ kind: CatalogObject.Kind, in nodes: [CatalogNode]) -> [CatalogNode] {
-        nodes.filter { $0.kind == kind.rawValue && $0.detail != "trigger" }
+        nodes.filter { $0.kind == kind.rawValue && ($0.detail == "trigger") == takesTriggerFunction }
     }
 
     private mutating func add(routine: CatalogNode, owner: String? = nil) {
