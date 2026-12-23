@@ -664,6 +664,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func openRoutine(_ connection: String, database: String?, _ routine: CatalogObject) {
         let place = RoutinePlace(connection: connection, database: database, routine: routine)
         if reveal(routine: place) || app?.reveal(routine: place) == true { return }
+        openRoutine(place)
+    }
+
+    /// Opens a new editor tab, whether or not the function is in another.
+    private func openRoutine(_ place: RoutinePlace) {
         let id = PaneID()
         let pane = RoutinePane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
@@ -678,15 +683,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return reveal(id)
     }
 
-    /// New in the Connections panel: a designer for a table, a statement
-    /// to fill in for anything else.
+    /// New in the Connections panel: a designer for a table, an editor for a
+    /// function or a procedure, a statement to fill in for anything else.
     private func create(_ connection: String, database: String?, schema: String?, kind: CatalogObject.Kind) {
         let store = app?.connections
-        let driver = store?.saved.connection(connection).flatMap { store?.driver(of: $0) }
-        guard kind == .table, driver?.capabilities.canDesignTables == true else {
-            return openTemplate(connection, database: database, schema: schema, creating: kind)
+        let capabilities = store?.saved.connection(connection).flatMap { store?.driver(of: $0) }?.capabilities
+        switch kind {
+        case .table where capabilities?.canDesignTables == true:
+            openDesign(TablePlace(connection: connection, database: database, schema: schema))
+        case .function where capabilities?.canEditRoutines == true, .procedure where capabilities?.canEditRoutines == true:
+            openRoutine(
+                RoutinePlace(
+                    connection: connection, database: database, routine: CatalogObject(kind: kind, schema: schema, name: "")))
+        default:
+            openTemplate(connection, database: database, schema: schema, creating: kind)
         }
-        openDesign(TablePlace(connection: connection, database: database, schema: schema))
     }
 
     private var designReviewSheet: NSWindow?

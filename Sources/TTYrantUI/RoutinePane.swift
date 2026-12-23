@@ -4,12 +4,15 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
-/// A function or a procedure being edited, and where it is.
+/// A function or a procedure being edited, and where it is. One still to be
+/// made has no name: its statement says that.
 struct RoutinePlace: Equatable {
     var connection: String
     /// Nil for a driver without databases to choose from.
     var database: String?
     var routine: CatalogObject
+
+    var isNew: Bool { routine.name.isEmpty }
 }
 
 /// The definition of a function or a procedure, edited as SQL. It holds no
@@ -35,6 +38,8 @@ final class RoutineModel {
             onChange()
         }
     }
+    /// What a new one started from: closing it unchanged loses nothing.
+    private(set) var template = ""
     /// What the database has.
     private(set) var original = RoutineDefinition(sql: "")
     /// The old one was dropped and the new one not made: the text here is
@@ -76,13 +81,18 @@ final class RoutineModel {
     var driver: (any DatabaseDriver)? {
         store.flatMap { store in store.saved.connection(place.connection).flatMap(store.driver) }
     }
-    var name: String { place.routine.name }
+    var isNew: Bool { place.isNew }
+    /// A new one goes by the name in its statement, once that was touched.
+    var name: String {
+        guard isNew else { return place.routine.name }
+        let made = isEdited ? driver?.dialect.routineCreated(by: text)?.name : nil
+        return made ?? "New \(kind)"
+    }
     /// `function` or `procedure`.
     var kind: String { place.routine.kind.rawValue }
-    var isEdited: Bool { phase == .ready && (isHalfApplied || text != original.sql) }
-
-    /// The text against what the database has.
-    var changes: GitDiff { GitDiff(from: original.sql, to: text) }
+    var isEdited: Bool { phase == .ready && (isHalfApplied || text != (isNew ? template : original.sql)) }
+    /// A template can be saved as it is.
+    var canReview: Bool { phase == .ready && (isNew || isEdited) }
 
     func isOn(_ connection: String, database: String?) -> Bool {
         place.connection == connection
@@ -99,7 +109,28 @@ final class RoutineModel {
     // MARK: Reading
 
     func loadIfNeeded() {
-        if phase == .waiting { load() }
+        guard phase == .waiting else { return }
+        if isNew { startOver() } else { load() }
+    }
+
+    /// A new one begins as the driver's template, with nothing to read.
+    private func startOver() {
+        let name = driver.map {
+            QueryText.qualified("new_\(kind)", schema: place.routine.schema, in: $0.dialect)
+        }
+        guard let name, let template = driver?.template(creating: place.routine.kind, named: name) else {
+            phase = .failed("The connection is no longer there.")
+            return onChange()
+        }
+        self.template = template
+        phase = .ready
+        text = template
+        problem = nil
+        onChange()
+    }
+
+    func retry() {
+        if isNew { startOver() } else { load() }
     }
 
     /// Reads it as it is now; what was edited is forgotten.
@@ -142,31 +173,82 @@ final class RoutineModel {
         } else if isEdited {
             guard confirm("Discard the changes to “\(name)”?", "Discard") else { return }
         }
-        load()
+        if isNew { startOver() } else { load() }
     }
 
     // MARK: Applying
 
-    /// Why the text cannot take the place of what the database has: under
-    /// another name it would be another function, and the one there is could
-    /// be dropped for it.
-    private func mismatch(_ dialect: SQLDialect, hasSchemas: Bool) -> String? {
-        guard let made = dialect.routineCreated(by: text) else {
-            return "This has to be the CREATE \(kind.uppercased()) statement of “\(name)”."
+    /// Why the text cannot be saved from this tab. Under another name an
+    /// edited one would be another function, and the one there is could be
+    /// dropped for it. A new one is what its statement says, on this database.
+    private func mismatch(_ made: CatalogObject?, hasSchemas: Bool) -> String? {
+        guard let made else {
+            return isNew
+                ? "This has to be a CREATE FUNCTION or CREATE PROCEDURE statement."
+                : "This has to be the CREATE \(kind.uppercased()) statement of “\(name)”."
         }
         let home = hasSchemas ? place.routine.schema : place.database
         let isElsewhere = made.schema != nil && home != nil && made.schema != home
-        guard made.kind != place.routine.kind || made.name != name || isElsewhere else { return nil }
         let other = [made.schema, made.name].compactMap { $0 }.joined(separator: ".")
+        if isNew {
+            return isElsewhere && !hasSchemas ? "This makes “\(other)”, in another database than this tab is on." : nil
+        }
+        guard made.kind != place.routine.kind || made.name != name || isElsewhere else { return nil }
         return "This makes the \(made.kind.rawValue) “\(other)”, and this tab changes the \(kind) “\(name)”. "
-            + "To make another, run the statement in a query tab."
+            + "To make another, use New \(made.kind.rawValue.capitalized)… in the Connections panel."
     }
 
     /// Shows the statements. Nothing runs until the user says so there.
     func review() {
-        guard isEdited, let driver, let store else { return NSSound.beep() }
-        problem = mismatch(driver.dialect, hasSchemas: driver.hasSchemas)
-        guard problem == nil else { return }
+        guard canReview, let driver, let store else { return NSSound.beep() }
+        let made = driver.dialect.routineCreated(by: text)
+        problem = mismatch(made, hasSchemas: driver.hasSchemas)
+        guard problem == nil, let made else { return }
+        if isNew { create(made, driver, store) } else { change(driver, store) }
+    }
+
+    private func create(_ made: CatalogObject, _ driver: any DatabaseDriver, _ store: ConnectionStore) {
+        let place = place
+        var routine = made
+        if !driver.hasSchemas { routine.schema = nil }
+        let review = TableDesignReview(
+            name: made.name, place: whereItIs, isNew: true,
+            script: TableScript(
+                statements: [text.withoutLastSemicolon], isAtomic: driver.capabilities.hasTransactionalDDL),
+            warnings: [], noun: made.kind.rawValue)
+        /// The arguments of those that had the name already.
+        var before: Set<String> = []
+        review.perform = { willSend in
+            try await store.change(
+                place.connection, database: place.database, sql: review.script.sql, willSend: willSend,
+                check: { connection in
+                    if driver.hasSchemas, routine.schema == nil { routine.schema = await connection.currentSchema() }
+                    before = try await Self.signatures(of: routine, on: connection)
+                })
+        }
+        review.onApplied = { [weak self] in
+            // Not to be made a second time while it is looked up.
+            self?.phase = .loading
+            Task { await self?.becomeEditor(of: routine, before: before) }
+        }
+        onReview(review)
+    }
+
+    /// The tab goes on as the editor of what it made. The database knows its
+    /// arguments as it writes them, which the statement need not.
+    private func becomeEditor(of made: CatalogObject, before: Set<String>) async {
+        var routine = made
+        let after = try? await store?.withConnection(place.connection, database: place.database) {
+            try await Self.signatures(of: made, on: $0)
+        }
+        let new = (after ?? []).subtracting(before)
+        routine.signature = new.count == 1 ? new.first : after?.count == 1 ? after?.first : nil
+        place.routine = routine
+        phase = .waiting
+        load(saying: Notice(text: "The \(kind) was created."))
+    }
+
+    private func change(_ driver: any DatabaseDriver, _ store: ConnectionStore) {
         let (place, original, text, wasGone) = (place, original, text, isHalfApplied)
         let review = TableDesignReview(
             name: name, place: whereItIs, isNew: false, script: driver.script(changing: place.routine, to: text),
@@ -222,8 +304,10 @@ final class RoutineModel {
     private static func signatures(
         of routine: CatalogObject, on connection: any DatabaseConnection
     ) async throws -> Set<String> {
-        let schemas = try await connection.catalog()
-        let nodes = schemas.first { $0.kind == "schema" && $0.name == routine.schema }?.children ?? []
+        let all = try await connection.catalog()
+        let nodes = routine.schema.map { schema in
+            all.first { $0.kind == "schema" && $0.name == schema }?.children ?? []
+        } ?? all
         return Set(nodes.filter { $0.kind == routine.kind.rawValue && $0.name == routine.name }.compactMap(\.signature))
     }
 }
@@ -253,12 +337,12 @@ final class RoutinePane: NSObject, ReviewedPane {
         apply(appearance)
     }
 
-    /// A tab as it was saved. Edits are not: it reads its function again.
+    /// A tab as it was saved. Edits are not: it reads its function again, or
+    /// starts a new one over.
     convenience init?(settings: [String: String], connections: ConnectionStore?, appearance: Appearance) {
-        guard let connection = settings["connection"], let name = settings["name"],
-            let kind = settings["kind"].flatMap(CatalogObject.Kind.init), kind.isRoutine
+        guard let connection = settings["connection"], let kind = settings["kind"].flatMap(CatalogObject.Kind.init), kind.isRoutine
         else { return nil }
-        let routine = CatalogObject(kind: kind, schema: settings["schema"], name: name, signature: settings["signature"])
+        let routine = CatalogObject(kind: kind, schema: settings["schema"], name: settings["name"] ?? "", signature: settings["signature"])
         self.init(
             place: RoutinePlace(connection: connection, database: settings["database"], routine: routine),
             connections: connections, appearance: appearance)
@@ -287,7 +371,8 @@ final class RoutinePane: NSObject, ReviewedPane {
     var savedKind: String? { Self.kind }
     var savedSettings: [String: String]? {
         let routine = model.place.routine
-        var settings = ["connection": model.place.connection, "kind": routine.kind.rawValue, "name": routine.name]
+        var settings = ["connection": model.place.connection, "kind": routine.kind.rawValue]
+        settings["name"] = model.isNew ? nil : routine.name
         settings["database"] = model.place.database
         settings["schema"] = routine.schema
         settings["signature"] = routine.signature
@@ -336,14 +421,14 @@ struct RoutineView: View {
             case .failed(let reason):
                 VStack(spacing: 12) {
                     Label(reason, icon: .error).foregroundStyle(.red).textSelection(.enabled)
-                    Button("Try Again") { model.load() }
+                    Button("Try Again") { model.retry() }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
                 HalvesView(
                     share: Binding(get: { model.textShare }, set: { model.textShare = $0 }),
-                    top: RoutineText(model: model, editor: editor), bottom: RoutineChanges(model: model))
+                    top: RoutineText(model: model, editor: editor), bottom: RoutineChangesHalf(model: model))
             }
         }
         .font(Font(model.font as CTFont))
@@ -353,15 +438,15 @@ struct RoutineView: View {
 
     private var toolbar: some View {
         HStack(spacing: 4) {
-            ToolButton(icon: .save, help: "Show the SQL, then run it (⌘S)") { model.review() }
-                .disabled(!model.isEdited)
+            SaveButton { model.review() }
+                .disabled(!model.canReview)
             Divider().frame(height: 18).padding(.horizontal, 4)
             Text(model.name + (model.place.routine.signature.map { "(\($0))" } ?? ""))
                 .fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
             Text(model.whereItIs).opacity(0.55).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
-            ToolButton(icon: .refresh, help: "Read the \(model.kind) again, without your changes") { model.reload() }
-                .disabled(model.phase == .loading)
+            ToolButton(icon: .refresh, help: model.isNew ? "Start over" : "Read the \(model.kind) again, without your changes") { model.reload() }
+                .disabled(model.phase == .loading || (model.isNew && !model.isEdited))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -394,12 +479,33 @@ private struct RoutineText: View {
     }
 }
 
-/// What saving would change, as it is typed.
-struct RoutineChanges: View {
+/// Follows the model, as the halves are made once.
+private struct RoutineChangesHalf: View {
     let model: RoutineModel
 
     var body: some View {
-        let diff = model.changes
+        RoutineChanges(
+            original: model.isNew ? nil : model.original.sql, text: model.text, dialect: model.driver?.dialect,
+            font: model.font, codeFont: model.codeFont, textColor: model.textColor, background: model.background,
+            sqlColors: model.sqlColors)
+    }
+}
+
+/// What saving a definition would change, as it is typed.
+struct RoutineChanges: View {
+    /// What the database has; nil for what is not made yet, all of which is
+    /// then shown as added.
+    let original: String?
+    let text: String
+    let dialect: SQLDialect?
+    let font: NSFont
+    let codeFont: NSFont
+    let textColor: NSColor
+    let background: NSColor
+    let sqlColors: SQLColors
+
+    var body: some View {
+        let diff = GitDiff(from: original ?? "", to: text)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("Changes").fontWeight(.semibold)
@@ -411,22 +517,22 @@ struct RoutineChanges: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             if diff.lines.isEmpty {
-                Text("Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(original == nil ? "Nothing to create yet." : "Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 rows(diff)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .font(Font(model.font as CTFont))
-        .foregroundStyle(Color(nsColor: model.textColor))
-        .background(Color(nsColor: model.background))
+        .font(Font(font as CTFont))
+        .foregroundStyle(Color(nsColor: textColor))
+        .background(Color(nsColor: background))
     }
 
     private func rows(_ diff: GitDiff) -> some View {
         let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
-        let digit = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
-        let old = Self.tokens(model.original.sql, model.driver?.dialect)
-        let new = Self.tokens(model.text, model.driver?.dialect)
+        let digit = ("0" as NSString).size(withAttributes: [.font: codeFont]).width
+        let old = Self.tokens(original ?? "", dialect)
+        let new = Self.tokens(text, dialect)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(diff.lines) { line in
@@ -435,7 +541,7 @@ struct RoutineChanges: View {
                         colors: colors, numberWidth: CGFloat(max(2, String(largest).count)) * digit + 4, wraps: true)
                 }
             }
-            .font(Font(model.codeFont as CTFont))
+            .font(Font(codeFont as CTFont))
             .padding(.bottom, 10)
         }
     }
@@ -443,11 +549,11 @@ struct RoutineChanges: View {
     /// The editor's own, so that a line looks the same in both halves.
     private var colors: CodeColors {
         var colors = CodeColors(Appearance())
-        colors.keyword = Color(nsColor: model.sqlColors.keyword)
-        colors.typeName = Color(nsColor: model.sqlColors.typeName)
-        colors.string = Color(nsColor: model.sqlColors.string)
-        colors.number = Color(nsColor: model.sqlColors.number)
-        colors.comment = Color(nsColor: model.sqlColors.comment)
+        colors.keyword = Color(nsColor: sqlColors.keyword)
+        colors.typeName = Color(nsColor: sqlColors.typeName)
+        colors.string = Color(nsColor: sqlColors.string)
+        colors.number = Color(nsColor: sqlColors.number)
+        colors.comment = Color(nsColor: sqlColors.comment)
         return colors
     }
 

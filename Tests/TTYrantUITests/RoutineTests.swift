@@ -35,6 +35,9 @@ private struct ServerDriver: DatabaseDriver {
     }
     let state = OSAllocatedUnfairLock(initialState: State())
 
+    func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
+        "CREATE \(kind.rawValue.uppercased()) \(name)() x;\n"
+    }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.open += 1 }
         return Connection(state: state)
@@ -144,6 +147,57 @@ private struct ServerDriver: DatabaseDriver {
         #expect(tokens[3]?.last?.range == NSRange(location: 5, length: 6))
     }
 
+    private func newOne(_ driver: ServerDriver) -> RoutinePane {
+        let place = RoutinePlace(
+            connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: ""))
+        let pane = RoutinePane(place: place, connections: store(driver), appearance: Appearance())
+        pane.viewDidAttach()
+        return pane
+    }
+
+    @Test func aNewFunctionIsReviewedThenEdited() async throws {
+        let driver = ServerDriver()
+        let pane = newOne(driver)
+        let model = pane.model
+        #expect(model.text == "CREATE FUNCTION shop.new_function() x;\n" && pane.title == "New function")
+        #expect(model.canReview && !pane.hasUnappliedEdits && pane.savedSettings?["name"] == nil)
+        // Its name is the statement's, which may be that of others.
+        model.text = "CREATE FUNCTION shop.sum(b text) mine;"
+        #expect(pane.title == "• sum")
+        let review = try review(model)
+        #expect(review.isNew && review.name == "sum" && review.script.statements == ["CREATE FUNCTION shop.sum(b text) mine"])
+
+        driver.state.withLock { $0.failure = DatabaseError(kind: .query, message: "taken") }
+        review.run()
+        await waitFor { review.failure == "taken" }
+        #expect(model.isNew && pane.hasUnappliedEdits)
+
+        driver.state.withLock {
+            $0.failure = nil
+            $0.next = $0.routines.merging(["b text": "CREATE FUNCTION shop.sum(b text) MINE"]) { $1 }
+        }
+        review.run()
+        await waitFor { model.notice != nil }
+        #expect(model.notice == .init(text: "The function was created.") && !model.isNew && !model.isEdited)
+        #expect(model.place.routine == CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "b text"))
+        #expect(model.text == "CREATE FUNCTION shop.sum(b text) MINE" && pane.savedSettings?["name"] == "sum")
+    }
+
+    @Test func aNewFunctionComesBackAsATemplate() throws {
+        let pane = newOne(ServerDriver())
+        pane.model.text = "select 1"
+        pane.model.onReview = { _ in Issue.record("shown") }
+        pane.review()
+        #expect(pane.model.problem != nil && pane.title == "• New function")
+        pane.model.confirm = { _, _ in true }
+        pane.model.reload()
+        #expect(!pane.hasUnappliedEdits && pane.model.problem == nil)
+        let settings = try #require(pane.savedSettings)
+        let again = try #require(RoutinePane(settings: settings, connections: kept.last, appearance: Appearance()))
+        again.viewDidAttach()
+        #expect(again.model.isNew && again.model.text == pane.model.text)
+    }
+
     @Test func anotherNameOrKindIsRefused() async {
         let model = await loaded(ServerDriver())
         model.onReview = { _ in Issue.record("shown") }
@@ -240,6 +294,10 @@ private struct ServerDriver: DatabaseDriver {
         #expect(pane.title == "sum" && !pane.hasUnappliedEdits)
         #expect(controller.databasePanes(on: "gone", database: "app").count == 2)
 
+        // The connection is gone: there is no driver to make anything with.
+        controller.connectionsModel.onCreate("gone", "app", "shop", .function)
+        #expect(controller.layout.tabs.count == 4)
+
         let saved = try #require(controller.snapshot(logging: false))
         let copy = TerminalWindowController(app: app)
         defer { copy.window?.close() }
@@ -266,6 +324,5 @@ private struct ServerDriver: DatabaseDriver {
         #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
         editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
         #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
-        #expect(pane.model.changes.added == 1 && pane.model.changes.deleted == 1)
     }
 }

@@ -421,6 +421,23 @@ private struct DesignPreview: View {
     }
 }
 
+/// Save in the toolbar of an editor of SQL, in words: beside so much text, an
+/// icon alone is missed. Command-S does the same through the menu.
+struct SaveButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                IconView(.save, size: 14)
+                Text("Save…")
+            }
+        }
+        .buttonStyle(.bordered)
+        .help("Show the SQL, then run it (⌘S)")
+    }
+}
+
 /// An icon in the toolbar of a designer or an editor, with a patch behind it under the pointer.
 struct ToolButton: View {
     let icon: Icon
