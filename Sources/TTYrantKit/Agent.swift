@@ -106,9 +106,9 @@ public struct AgentEvent: Equatable, Sendable {
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
             // Only what it opened: other commands print pull requests it
-            // merely looked at.
+            // merely looked at, or name the command without running it.
             if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,
-                command.contains("gh pr create"), let output = response["stdout"] as? String
+                ShellText.opensPullRequest(command), let output = response["stdout"] as? String
             {
                 pullRequestURLs = PullRequest.urls(in: output)
             }
