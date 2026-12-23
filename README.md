@@ -36,7 +36,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   export to CSV, JSON, Excel or
   SQL INSERT statements, or a whole table with its structure. Create and change tables, with their indexes, foreign
   keys, unique and check constraints, triggers, comment and options, in a
-  designer tab that shows its SQL before it runs. Create and edit functions and procedures
+  designer tab that shows its SQL before it runs. Vacuum, analyze, reindex, optimize or check a table, as its
+  server can, and read what the server says. Create and edit functions and procedures
   the same way, call them from a query tab filled in for you, or drop them. MySQL tabs reach MariaDB servers too. A connection can go
   through an SSH tunnel, opened with your own `ssh` and its config.
 - **Plain-text config.** Settings, keybindings and themes live in

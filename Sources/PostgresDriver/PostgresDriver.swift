@@ -82,8 +82,29 @@ public struct PostgresDriver: DatabaseDriver {
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
             indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
             hasTriggerComments: true, triggersRunFunctions: true, canEditRoutines: true,
-            routineSyntax: Self.routineSyntax, hasOverloads: true, duplicateParts: [.foreignKeys, .triggers, .rowSecurity])
+            routineSyntax: Self.routineSyntax, hasOverloads: true, duplicateParts: [.foreignKeys, .triggers, .rowSecurity],
+            maintenance: Self.maintenance)
     }
+
+    /// All with VERBOSE, or the server has nothing to say.
+    private static let maintenance: [TableMaintenance] = {
+        let full = """
+            Nothing can read or write the table until it is done. The table is written anew, which needs room on the \
+            server's disk for a second copy.
+            """
+        return [
+            .init("Analyze", statement: "ANALYZE VERBOSE", takesForeignTables: true),
+            .init("Vacuum", variant: "Plain", statement: "VACUUM (VERBOSE)"),
+            .init("Vacuum", variant: "Full", statement: "VACUUM (FULL, VERBOSE)", warning: full),
+            .init("Vacuum", variant: "Freeze", statement: "VACUUM (FREEZE, VERBOSE)"),
+            .init("Vacuum", variant: "Plain Analyze", statement: "VACUUM (VERBOSE, ANALYZE)"),
+            .init("Vacuum", variant: "Full Analyze", statement: "VACUUM (FULL, VERBOSE, ANALYZE)", warning: full),
+            .init("Vacuum", variant: "Freeze Analyze", statement: "VACUUM (FREEZE, VERBOSE, ANALYZE)"),
+            .init(
+                "Reindex", statement: "REINDEX (VERBOSE) TABLE",
+                warning: "Nothing can write to the table until it is done, and most queries that read it have to wait too."),
+        ]
+    }()
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
         switch kind {
@@ -344,6 +365,16 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
+        try await withTaskCancellationHandler {
+            try await onQueue {
+                try self.receivingNotices(onMessage) { _ = try self.runBlocking(sql, rowLimit: 1) }
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
     func cancel() {
         sendCancel(byUser: true)
     }
@@ -523,6 +554,40 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { continuation.resume(with: Result { try body() }) }
         }
+    }
+
+    private final class NoticeHandler {
+        let handle: (ServerMessage) -> Void
+        init(_ handle: @escaping (ServerMessage) -> Void) { self.handle = handle }
+    }
+
+    /// Hands over the server's notices while `body` runs; at other times
+    /// libpq deals with them. libpq calls back on the thread that reads the
+    /// connection, which is this one.
+    private func receivingNotices(_ handle: @escaping (ServerMessage) -> Void, _ body: () throws -> Void) rethrows {
+        let handler = NoticeHandler(handle)
+        let before = PQsetNoticeReceiver(
+            connection,
+            { context, notice in
+                guard let context, let notice else { return }
+                Unmanaged<NoticeHandler>.fromOpaque(context).takeUnretainedValue()
+                    .handle(PostgresConnection.message(from: notice))
+            }, Unmanaged.passUnretained(handler).toOpaque())
+        defer { withExtendedLifetime(handler) { _ = PQsetNoticeReceiver(connection, before, nil) } }
+        try body()
+    }
+
+    private static func message(from notice: OpaquePointer) -> ServerMessage {
+        func field(_ code: Character) -> String? {
+            let text = text(PQresultErrorField(notice, Int32(code.asciiValue ?? 0)))
+            return text.isEmpty ? nil : text
+        }
+        // S is the severity in the server's language, V always in English.
+        let severity = field("S") ?? "INFO"
+        let first = "\(severity): \(field("M") ?? text(PQresultErrorMessage(notice)))"
+        return ServerMessage(
+            level: (field("V") ?? severity) == "WARNING" ? .warning : .info,
+            text: [first, field("D"), field("H")].compactMap { $0 }.joined(separator: "\n"))
     }
 
     var transactionStatus: PGTransactionStatusType { PQtransactionStatus(connection) }

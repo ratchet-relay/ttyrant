@@ -138,6 +138,11 @@ public protocol DatabaseConnection: Sendable {
     /// short and statements after it do not run.
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
 
+    /// Runs one maintenance statement, handing over what the server says as
+    /// it says it, from any thread. One it reports on in rows can end without
+    /// throwing and still have failed: a message then has the level `error`.
+    func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws
+
     /// Stops what is running, from any thread. The `run` in progress then
     /// throws an error whose `kind` is `canceled`. Does nothing when idle.
     func cancel()
@@ -224,6 +229,9 @@ public protocol DatabaseConnection: Sendable {
 }
 
 extension DatabaseConnection {
+    public func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
+        _ = try await run(sql, rowLimit: 1)
+    }
     public var database: String? { nil }
     public func databases() async throws -> [String] { [] }
     public func reasonToStayOpen() async -> String? { nil }

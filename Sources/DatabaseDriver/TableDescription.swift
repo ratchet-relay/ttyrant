@@ -345,6 +345,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var hasOverloads: Bool
     /// What a copy of a table can be asked to have; nil where none can be made.
     public var duplicateParts: [TableDuplicate.Part]?
+    /// What it can do to keep a table in shape, in the order it is offered.
+    public var maintenance: [TableMaintenance]
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], hasTransactionalDDL: Bool = false,
@@ -355,7 +357,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         foreignKeyActions: [String] = [], indexMethods: [String] = ["btree"],
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
-        hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil
+        hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
+        maintenance: [TableMaintenance] = []
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -382,6 +385,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.routineSyntax = routineSyntax
         self.hasOverloads = hasOverloads
         self.duplicateParts = duplicateParts
+        self.maintenance = maintenance
     }
 }
 

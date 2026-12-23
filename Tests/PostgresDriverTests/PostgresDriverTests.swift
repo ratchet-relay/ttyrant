@@ -1,6 +1,7 @@
 @testable import DatabaseDriver
 import Foundation
 @testable import PostgresDriver
+import os
 import Testing
 @testable import TTYrantUI
 
@@ -300,6 +301,51 @@ struct PostgresDriverTests {
         let small = try await connection.run("select generate_series(1, 3)", rowLimit: 1000)
         #expect(small[0].rows.count == 3)
         #expect(!small[0].isCutShort)
+        await connection.close()
+    }
+
+    @Test func everyMaintenanceStatementRunsAndSaysWhatItDid() async throws {
+        let connection = try await freshDatabase("maintained")
+        _ = try await connection.run(
+            #"create table "Order Lines" (id int primary key); insert into "Order Lines" select generate_series(1, 100)"#,
+            rowLimit: 1)
+        #expect(driver.capabilities.maintenance.count == 8)
+        for maintenance in driver.capabilities.maintenance {
+            let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+            try await connection.maintain(maintenance.sql(#"public."Order Lines""#)) { message in
+                messages.withLock { $0.append(message) }
+            }
+            let said = messages.withLock { $0 }
+            #expect(!said.isEmpty && said.allSatisfy { $0.level == .info }, "\(maintenance.statement)")
+            #expect(said.contains { $0.text.hasPrefix("INFO: ") && $0.text.contains("Order Lines") }, "\(maintenance.statement)")
+        }
+        await connection.close()
+    }
+
+    /// A table the user may not vacuum is skipped with a warning, and the statement succeeds.
+    @Test func maintenanceHandsOverWarningsAndErrorsAndCanBeStopped() async throws {
+        let connection = try await freshDatabase("maintained_not")
+        _ = try await connection.run(
+            "create table kept (id int); drop role if exists maintains_nothing; create role maintains_nothing; set role maintains_nothing",
+            rowLimit: 1)
+        let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+        try await connection.maintain("VACUUM (VERBOSE) kept") { message in messages.withLock { $0.append(message) } }
+        #expect(messages.withLock { $0 }.contains { $0.level == .warning && $0.text.contains("kept") })
+        _ = try await connection.run("reset role; drop role maintains_nothing", rowLimit: 1)
+
+        let refused = await #expect(throws: DatabaseError.self) { try await connection.maintain("VACUUM (VERBOSE) gone") { _ in } }
+        #expect(refused?.message.contains("gone") == true)
+
+        var settings = try #require(TestServer.shared).settings
+        settings["dbname"] = "maintained_not"
+        let blocker = try await driver.connect(settings)
+        _ = try await blocker.run("begin; lock table kept in access exclusive mode", rowLimit: 1)
+        let running = Task { try await connection.maintain("VACUUM (FULL, VERBOSE) kept") { _ in } }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let stopped = await #expect(throws: DatabaseError.self) { try await running.value }
+        #expect(stopped?.kind == .canceled)
+        await blocker.close()
         await connection.close()
     }
 

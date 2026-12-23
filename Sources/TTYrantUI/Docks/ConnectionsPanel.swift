@@ -90,6 +90,11 @@ final class ConnectionsPanelModel {
         return driver.call(node, named: QueryText.qualified(node.name, schema: schema, in: driver.dialect))
     }
 
+    /// What can be done to keep a table in shape.
+    func maintenance(of table: CatalogObject, on id: String) -> [TableMaintenance] {
+        (driver(of: id)?.capabilities.maintenance ?? []).filter { table.kind != .foreignTable || $0.takesForeignTables }
+    }
+
     /// Not a foreign table: a copy would be a table here, not one there.
     func canDuplicate(_ table: CatalogObject, database: String?, on id: String) -> Bool {
         table.kind == .table && driver(of: id)?.capabilities.duplicateParts != nil
@@ -167,6 +172,8 @@ final class ConnectionsPanelModel {
     @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
     /// A connection's id, its database, the table to copy, and whether with its rows.
     @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject, Bool) -> Void = { _, _, _, _ in }
+    /// A connection's id, its database, the table, and what to do to keep it in shape.
+    @ObservationIgnored var onMaintainTable: (String, String?, CatalogObject, TableMaintenance) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.
     @ObservationIgnored var onDesignTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// The same, of the function or procedure to edit.

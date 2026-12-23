@@ -91,7 +91,17 @@ public struct MySQLDriver: DatabaseDriver {
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"],
             // InnoDB makes a hash index a btree one, and says nothing.
             indexMethods: ["btree", "fulltext", "spatial"], uniqueIndexesAreConstraints: true,
-            canEditRoutines: true, routineSyntax: Self.routineSyntax, duplicateParts: [.foreignKeys, .triggers])
+            canEditRoutines: true, routineSyntax: Self.routineSyntax, duplicateParts: [.foreignKeys, .triggers],
+            maintenance: [
+                .init("Analyze", statement: "ANALYZE TABLE"),
+                .init(
+                    "Optimize", statement: "OPTIMIZE TABLE",
+                    warning: """
+                        Depending on its storage engine, the table may be locked until it is done. It may be built again, \
+                        which needs room on the server's disk for a second copy.
+                        """),
+                .init("Check", statement: "CHECK TABLE"),
+            ])
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -482,6 +492,26 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             try await onQueue { try self.runBlocking(sql, rowLimit: rowLimit) }
         } onCancel: {
             self.cancel()
+        }
+    }
+
+    /// The server answers in rows: the table, what was done, the kind of
+    /// message and its text. A table it could not work on is a row as well.
+    /// An engine that cannot do it gets a note and no status: a warning here,
+    /// as nothing was done.
+    func maintain(_ sql: String, onMessage: @escaping @Sendable (ServerMessage) -> Void) async throws {
+        let rows = try await run(sql, rowLimit: .max).flatMap(\.rows).filter { $0.count >= 4 }
+        let hasStatus = rows.contains { $0[2]?.lowercased() == "status" }
+        for row in rows {
+            let kind = row[2] ?? ""
+            let level: ServerMessage.Level =
+                switch kind.lowercased() {
+                case "error": .error
+                case "warning": .warning
+                case "note" where !hasStatus: .warning
+                default: .info
+                }
+            onMessage(ServerMessage(level: level, text: "\(kind): \(row[3] ?? "")"))
         }
     }
 
