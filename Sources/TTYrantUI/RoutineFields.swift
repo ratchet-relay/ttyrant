@@ -46,10 +46,7 @@ struct RoutineFields: View {
                 }
             }
             GridRow(alignment: .top) {
-                HStack(spacing: 2) {
-                    label("Arguments")
-                    ToolButton(icon: .addCircle, help: "Add an argument") { model.addArgument() }
-                }
+                label("Arguments").padding(.top, 5)
                 arguments(syntax, header)
             }
             if header.kind == .function {
@@ -98,7 +95,6 @@ struct RoutineFields: View {
     @ViewBuilder private func arguments(_ syntax: RoutineSyntax, _ header: RoutineHeader) -> some View {
         let modes = syntax.modes(of: header.kind)
         VStack(alignment: .leading, spacing: 6) {
-            if header.arguments.isEmpty { Text("None").opacity(0.55).frame(height: 26) }
             ForEach(header.arguments) { argument in
                 let place = header.arguments.firstIndex { $0.id == argument.id } ?? 0
                 HStack(spacing: 6) {
@@ -122,6 +118,8 @@ struct RoutineFields: View {
                     ToolButton(icon: .subtract, help: "Remove") { model.edit { $0.arguments.removeAll { $0.id == argument.id } } }
                 }
             }
+            // The sign itself in line with the fields, not the patch around it.
+            ToolButton(icon: .addCircle, help: "Add an argument") { model.addArgument() }.padding(.leading, -5)
         }
     }
 
