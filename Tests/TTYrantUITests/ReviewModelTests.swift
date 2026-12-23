@@ -156,6 +156,12 @@ import Testing
             #expect(model.matches.isEmpty && model.match == nil)
             model.stepMatch(1)
             #expect(model.match == nil)
+            model.findText = "NEEDLE of [ab]"
+            model.findOptions.isRegex = true
+            #expect(model.matches == [try line(a), try line(b)])
+            #expect(model.match == (try line(a)))
+            model.findOptions.isCaseSensitive = true
+            #expect(model.matches.isEmpty)
             model.stopFinding()
             #expect(model.found == nil)
         }

@@ -2,6 +2,20 @@ import Foundation
 
 /// What the user typed in the search panel.
 public struct SearchQuery: Equatable, Sendable {
+    /// How Find is to take the text: the find bar's checkboxes.
+    public struct Options: Equatable, Sendable {
+        public var isCaseSensitive: Bool
+        public var isRegex: Bool
+        /// Only where a space, ASCII punctuation or nothing is on each side.
+        public var isWholeWord: Bool
+
+        public init(isCaseSensitive: Bool = false, isRegex: Bool = false, isWholeWord: Bool = false) {
+            self.isCaseSensitive = isCaseSensitive
+            self.isRegex = isRegex
+            self.isWholeWord = isWholeWord
+        }
+    }
+
     public let text: String
     /// Its words in lower case: a result holds every one of them.
     public let words: [String]
@@ -9,6 +23,10 @@ public struct SearchQuery: Equatable, Sendable {
     public let pullRequestURL: String?
     /// The pull request it names by number alone, as `166` or `PR 166`.
     public let pullRequestNumber: Int?
+    private let options: Options
+    /// What to look for with options; nil without any, or for a pattern
+    /// that is not valid, which is found nowhere.
+    private let pattern: NSRegularExpression?
 
     public init(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,26 +37,37 @@ public struct SearchQuery: Equatable, Sendable {
         pullRequestNumber = lowered.wholeMatch(of: /(?:(?:pr|pull|pull request)\s*)?#?([0-9]+)/).flatMap { Int($0.output.1) }
         // What follows the number in a URL, such as `/files`, is not searched for.
         words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
+        options = Options()
+        pattern = nil
     }
 
     /// What Find looks for in one text: the words as typed, as one.
-    public init(phrase: String) {
+    public init(phrase: String, options: Options = Options()) {
         text = phrase
         words = phrase.isEmpty ? [] : [phrase.lowercased()]
         pullRequestURL = nil
         pullRequestNumber = nil
+        self.options = options
+        pattern = options == Options() ? nil : try? NSRegularExpression(
+            pattern: options.isRegex ? phrase : NSRegularExpression.escapedPattern(for: phrase),
+            options: options.isCaseSensitive ? [.anchorsMatchLines] : [.anchorsMatchLines, .caseInsensitive])
     }
 
     public var isEmpty: Bool { words.isEmpty }
 
-    /// Whether a text holds every word.
-    public func isIn(_ text: String) -> Bool {
-        !isEmpty && words.allSatisfy { range(of: $0, in: text) != nil }
+    /// Whether a text holds every word. Looks no longer than until a time:
+    /// a regular expression can take forever.
+    public func isIn(_ text: String, until end: Date = Date(timeIntervalSinceNow: 0.2)) -> Bool {
+        if options != Options() { return !optionRanges(in: text, until: end, first: true).isEmpty }
+        return !isEmpty && words.allSatisfy { range(of: $0, in: text) != nil }
     }
 
     /// Where a text holds a word, whatever the case. A URL is not found in
     /// the URL of a pull request whose number only begins the same.
     func range(of word: String, in text: String) -> Range<String.Index>? {
+        if options != Options() {
+            return optionRanges(in: text, until: Date(timeIntervalSinceNow: 0.2), first: true).first
+        }
         var start = text.startIndex
         while let found = text.range(of: word, options: .caseInsensitive, range: start..<text.endIndex) {
             guard pullRequestURL != nil, found.upperBound < text.endIndex, text[found.upperBound].isNumber else { return found }
@@ -76,7 +105,8 @@ public struct SearchQuery: Equatable, Sendable {
 
     /// Every place a text holds one of the words, to mark them.
     public func ranges(in text: String) -> [Range<String.Index>] {
-        words.flatMap { word in
+        if options != Options() { return optionRanges(in: text, until: Date(timeIntervalSinceNow: 0.2)) }
+        return words.flatMap { word in
             var found: [Range<String.Index>] = []
             var start = text.startIndex
             while let next = text.range(of: word, options: .caseInsensitive, range: start..<text.endIndex) {
@@ -85,6 +115,36 @@ public struct SearchQuery: Equatable, Sendable {
             }
             return found
         }
+    }
+
+    /// Where a text has what is looked for with options, as a terminal's
+    /// find bar takes them.
+    private func optionRanges(in text: String, until end: Date, first: Bool = false) -> [Range<String.Index>] {
+        guard let pattern, Date() < end else { return [] }
+        var found: [Range<String.Index>] = []
+        // Called with no match now and then, to be able to stop a long one.
+        pattern.enumerateMatches(in: text, options: .reportProgress, range: NSRange(text.startIndex..., in: text)) { match, _, stop in
+            guard let match else {
+                if Date() >= end { stop.pointee = true }
+                return
+            }
+            guard match.range.length > 0, let range = Range(match.range, in: text),
+                !options.isWholeWord || Self.isWholeWord(range, in: text)
+            else { return }
+            found.append(range)
+            if first { stop.pointee = true }
+        }
+        return found
+    }
+
+    /// The terminal's rule: nothing, a space or ASCII punctuation on each side.
+    private static func isWholeWord(_ range: Range<String.Index>, in text: String) -> Bool {
+        let scalars = text.unicodeScalars
+        func isEdge(_ scalar: Unicode.Scalar) -> Bool {
+            scalar.properties.isWhitespace || " ~!@#$%^&*()+`-=[]{}|\\;:\"',./<>?".unicodeScalars.contains(scalar)
+        }
+        return (range.lowerBound == scalars.startIndex || isEdge(scalars[scalars.index(before: range.lowerBound)]))
+            && (range.upperBound == scalars.endIndex || isEdge(scalars[range.upperBound]))
     }
 
     /// Which of some texts to go to: the first with every word, else the
