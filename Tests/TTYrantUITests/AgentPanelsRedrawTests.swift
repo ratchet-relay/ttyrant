@@ -69,6 +69,57 @@ import TTYrantKit
         }
     }
 
+    /// A tool call changes the running turn, and no finished one.
+    @Test func aToolCallDrawsOnlyTheRunningCardAgain() async throws {
+        let model = try model()
+        try send(#"{"hook_event_name":"UserPromptSubmit","prompt":"running","session_id":"s"}"#, to: model.store)
+        TurnCard.built = []
+        let window = show(AgentDetailView.hosted(model))
+        defer { window.close() }
+        #expect(try await cardsAreBuilt("ask 0"))
+        try await Task.sleep(for: .milliseconds(500))
+
+        // Another suite may change the theme meanwhile, which draws every
+        // card again: one call that draws only the running one will do.
+        var drewOnlyTheRunning = false
+        for call in 0..<8 where !drewOnlyTheRunning {
+            TurnCard.built = []
+            try send(
+                #"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls \#(call)"},"tool_use_id":"t\#(call)","session_id":"s"}"#,
+                to: model.store)
+            #expect(try await cardsAreBuilt("running"))
+            try await Task.sleep(for: .milliseconds(300))
+            drewOnlyTheRunning = !TurnCard.built.contains { $0.hasPrefix("ask") }
+        }
+        #expect(drewOnlyTheRunning)
+
+        // A finished one that did change is drawn again.
+        TurnCard.built = []
+        let first = try #require(model.store.roster["p"]?.turns.first)
+        model.show(FoundTurn(pane: "p", turn: first.id, query: SearchQuery("ask")))
+        #expect(try await cardsAreBuilt("ask 0"))
+    }
+
+    /// What a card shows, and the pane its buttons act on, tell cards apart.
+    @Test func cardsAreComparedByWhatTheyShowAndTheirPane() throws {
+        let turns = try #require(try model().store.roster["p"]?.turns)
+        let card = TurnCard(pane: "p", turn: turns[0])
+        #expect(card == TurnCard(pane: "p", turn: turns[0], remove: { Issue.record("not called") }))
+        #expect(card != TurnCard(pane: "q", turn: turns[0]))
+        #expect(card != TurnCard(pane: "p", turn: turns[1]))
+        #expect(card != TurnCard(pane: "p", turn: turns[0], font: .systemFont(ofSize: 20)))
+        #expect(card != TurnCard(pane: "p", turn: turns[0], found: SearchQuery("ask")))
+        var reviewed = turns[0]
+        reviewed.reviewed.toggle()
+        #expect(card != TurnCard(pane: "p", turn: reviewed))
+    }
+
+    /// Waits for the card with a prompt to be built, for up to five seconds.
+    private func cardsAreBuilt(_ prompt: String) async throws -> Bool {
+        for _ in 0..<250 where !TurnCard.built.contains(prompt) { try await Task.sleep(for: .milliseconds(20)) }
+        return TurnCard.built.contains(prompt)
+    }
+
     /// Changing tabs shows another agent's turns: the cards out of view are
     /// not waited for.
     @Test func aLongSessionBuildsOnlyTheCardsNearTheView() async throws {

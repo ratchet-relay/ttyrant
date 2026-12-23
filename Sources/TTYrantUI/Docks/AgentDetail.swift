@@ -321,9 +321,11 @@ private struct AgentDetailBody: View {
                         let turns = Array(agent.turns.reversed())
                         ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                             TurnCard(
-                                turn: turn, font: font, review: { review(turn.id, $0) }, openSubagent: openSubagent,
+                                pane: agent.paneID, turn: turn, font: font, review: { review(turn.id, $0) },
+                                openSubagent: openSubagent,
                                 markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
                                 found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
+                                .equatable()
                             // The turn below was asked in a session `/clear` ended.
                             if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
                                 SessionDivider()

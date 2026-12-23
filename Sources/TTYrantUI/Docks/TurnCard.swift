@@ -6,10 +6,17 @@ import TTYrantKit
 /// started, the files it changed and the commands that failed. A click
 /// reviews the turn in a tab of its own; a click on a file goes straight to
 /// that file's change there, and one on a subagent opens that in a tab.
-struct TurnCard: View {
+///
+/// Equatable, so that a change to the agent, as every tool call is, draws
+/// only the cards it changes. The closures are left out, as they cannot be
+/// compared: they may depend only on what is.
+struct TurnCard: View, Equatable {
+    /// The agent's pane, which the closures act on.
+    let pane: String
     let turn: Agent.Turn
-    /// The panel's font, which Claude's Markdown is set in.
-    var font = NSFont.systemFont(ofSize: 13)
+    /// The panel's font, which Claude's Markdown is set in. Never changed
+    /// once made, so `==` may read it from any thread.
+    nonisolated(unsafe) var font = NSFont.systemFont(ofSize: 13)
     /// Reviews the turn, at a file when one was clicked.
     var review: (String?) -> Void = { _ in }
     /// Opens one of the turn's subagents, by its id, in a tab of its own.
@@ -28,11 +35,23 @@ struct TurnCard: View {
     /// How many subagents a card lists before it folds the rest away.
     static let shownSubagents = 5
 
+    #if DEBUG
+    /// The prompt of each card built, for the tests.
+    @MainActor static var built: [String] = []
+    #endif
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.pane == other.pane && one.turn == other.turn && one.found == other.found && one.font == other.font
+    }
+
     @State private var showsAllFiles = false
     @State private var showsAllSubagents = false
     @State private var isHovered = false
 
     var body: some View {
+        #if DEBUG
+        let _ = Self.built.append(turn.prompt)
+        #endif
         VStack(alignment: .leading, spacing: 6) {
             Text(FoundWords.mark(turn.prompt.isEmpty ? "(no text)" : turn.prompt, found))
                 .lineLimit(found == nil ? 3 : nil)
