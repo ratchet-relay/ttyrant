@@ -1639,6 +1639,90 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// The designer's triggers, comment and options: each made, changed and
+    /// dropped, then read back.
+    @Test func triggersTheCommentAndOptionsAreDesigned() async throws {
+        let connection = try await freshDatabase("designed_triggers")
+        func apply(_ design: TableDesign) async throws -> TableDesign {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return TableDesign(editing: design.table, try await connection.describe(design.table))
+        }
+        func notes() async throws -> [String?] {
+            _ = try await connection.run(#"insert into "Items" (code) values (1)"#, rowLimit: 1)
+            let rows = try await connection.run(#"select note from "Items" order by ctid"#, rowLimit: 100).first?.rows ?? []
+            return rows.map { $0[0] }
+        }
+
+        var new = TableDesign(creating: CatalogObject(kind: .table, schema: "public", name: "Items"))
+        new.addColumn(.init(name: "code", type: "int"))
+        new.addColumn(.init(name: "note", type: "text"))
+        new.comment = "what's sold"
+        new.addTrigger(
+            .init(
+                name: "Touch It",
+                definition: #"CREATE TRIGGER "Touch It" BEFORE INSERT ON public."Items" FOR EACH ROW EXECUTE FUNCTION public.touch();"#,
+                function: "CREATE OR REPLACE FUNCTION public.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.note := 'a;b'; RETURN NEW; END; $$;",
+                isEnabled: false, comment: "a trigger"))
+        var design = try await apply(new)
+        #expect(design.comment == "what's sold" && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        let made = try #require(design[trigger: 0])
+        #expect(made.name == "Touch It" && !made.isEnabled && made.comment == "a trigger")
+        #expect(made.function.hasPrefix("CREATE OR REPLACE FUNCTION public.touch()") && made.function.contains("'a;b'"))
+        #expect(driver.dialect.triggerName(in: made.definition) == "Touch It")
+        #expect(try await notes() == [nil])
+
+        // The function alone: the trigger stays as it is, and is only switched on.
+        design[trigger: 0]?.function = made.function.replacingOccurrences(of: "'a;b'", with: "'c'")
+        design[trigger: 0]?.isEnabled = true
+        let script = try driver.script(for: design.draft())
+        #expect(script.statements.count == 2 && script.statements[0].hasPrefix("CREATE OR REPLACE FUNCTION public.touch()"))
+        #expect(script.statements[1] == #"ALTER TABLE public."Items" ENABLE TRIGGER "Touch It""#)
+        design = try await apply(design)
+        #expect(!design.isEdited && design[trigger: 0]?.isEnabled == true)
+        #expect(try await notes() == [nil, "c"])
+
+        // Another table's trigger runs the function too: editing it here says so first.
+        #expect(design.warnings.isEmpty && design.original?.triggers[0].functionUsers == [])
+        _ = try await connection.run(
+            """
+            create table "Other One" (code int);
+            create trigger also before insert on "Other One" for each row execute function public.touch()
+            """, rowLimit: 1)
+        design = TableDesign(editing: design.table, try await connection.describe(design.table))
+        #expect(design.original?.triggers[0].functionUsers == [#"also on public."Other One""#])
+        #expect(design.warnings.isEmpty)
+        design[trigger: 0]?.function += "\n-- edited"
+        #expect(
+            design.warnings == [
+                #"The function public.touch() also runs another trigger, which changes with it: also on public."Other One"."#
+            ])
+        design = TableDesign(editing: design.table, try #require(design.original))
+
+        // A new name in its statement makes it anew, with the comment it had.
+        design[trigger: 0]?.name = "later"
+        let before = try #require(design[trigger: 0]).definition
+        design[trigger: 0]?.definition = driver.dialect.triggerStatement(before, named: "later")
+        design.comment = ""
+        let renamed = try driver.script(for: design.draft()).sql
+        #expect(renamed.contains(#"DROP TRIGGER "Touch It" ON public."Items""#) && !renamed.contains("FUNCTION public.touch() RETURNS"))
+        #expect(renamed.contains("COMMENT ON TRIGGER later ON public.\"Items\" IS 'a trigger'"))
+        design = try await apply(design)
+        #expect(design.triggers.map(\.value.name) == ["later"] && design[trigger: 0]?.comment == "a trigger")
+        #expect(design.comment.isEmpty && !design.isEdited)
+
+        // What the server has for a table's options, and what this one has of them.
+        let options = try await connection.columnChoices().tableOptions
+        #expect(options.map(\.id) == ["tablespace"] && options[0].values.map(\.name) == ["pg_default"])
+        #expect(design.options == [.init(id: "tablespace", label: "Tablespace", value: "pg_default")])
+
+        design.dropTrigger(0)
+        design = try await apply(design)
+        #expect(design.triggers.isEmpty && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        await connection.close()
+    }
+
     @Test func triggersCommentsAndTheTablespaceAreChanged() async throws {
         let connection = try await shop("design_triggers")
         let sql = try await apply(on: connection) { draft in
@@ -1760,6 +1844,11 @@ private struct Shape: Equatable {
             var index = index
             index.definition = nil
             return index
+        }
+        // A trigger's function is read with it, whether or not the draft wrote it.
+        for place in table.triggers.indices {
+            description.triggers[place].functionDefinition = nil
+            description.triggers[place].functionUsers = []
         }
         description.uniqueConstraints.sort { $0.name < $1.name }
         description.checks.sort { $0.name < $1.name }

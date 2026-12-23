@@ -51,8 +51,11 @@ struct TableDesignView: View {
             case .indexes: indexTools
             case .foreignKeys: foreignKeyTools
             case .constraints: constraintTools
+            case .triggers: triggerTools
+            case .options: EmptyView()
             }
-            Divider().frame(height: 18).padding(.horizontal, 4)
+            // The options have nothing to add or drop.
+            if model.page != .options { Divider().frame(height: 18).padding(.horizontal, 4) }
             if model.isNew, model.phase == .ready {
                 TextField("Table name", text: Binding(
                     get: { model.design.table.name }, set: { name in model.edit { $0.table.name = name } }))
@@ -122,19 +125,38 @@ struct TableDesignView: View {
             .disabled(!model.canEditConstraints)
     }
 
+    @ViewBuilder private var triggerTools: some View {
+        ToolButton(icon: .addCircle, help: "Add a trigger", color: .green) { model.addTrigger() }
+            .disabled(model.phase != .ready || model.isHalfApplied)
+        ToolButton(
+            icon: model.keepsTriggers ? .undo : .subtractCircle,
+            help: model.keepsTriggers ? "Keep the selected triggers" : "Drop the selected triggers",
+            color: model.keepsTriggers ? nil : .red
+        ) { model.dropTriggers() }
+            .disabled(!model.canEditTriggers)
+    }
+
     @ViewBuilder private var notice: some View {
         if model.isHalfApplied {
-            Label("Some statements ran and others did not. Reload to see what the table is now.", icon: .warning)
-                .foregroundStyle(.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding([.horizontal, .bottom], 10)
+            line("Some statements ran and others did not. Reload to see what the table is now.", .warning, .orange)
         } else if let problem = model.problem {
-            Label(problem, icon: .error)
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding([.horizontal, .bottom], 10)
+            line(problem, .error, .red).textSelection(.enabled)
+        } else if let applied = model.applied {
+            line(applied, .checkmarkCircle, .green)
         }
+    }
+
+    /// A line under the toolbar. Its icon is centered on the capitals of the
+    /// first line, whatever the size of the app's font: a label sets it by a
+    /// fixed share of its own height, which sits low beside larger text.
+    private func line(_ text: String, _ icon: Icon, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            IconView(icon).alignmentGuide(.firstTextBaseline) { $0.height / 2 + model.font.capHeight / 2 }
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding([.horizontal, .bottom], 10)
     }
 }
 
@@ -243,6 +265,66 @@ private struct DesignFields: View {
                 list: ConstraintList(model: model), design: model.design, selection: model.pickedConstraints,
                 rowToEdit: model.constraintToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
                 background: model.background)
+        case .triggers: triggers
+        case .options: options
+        }
+    }
+
+    /// The triggers, and under them the statement of the one picked: a
+    /// trigger is SQL, with no fields to break it into.
+    private var triggers: some View {
+        let picked = model.pickedTrigger.flatMap { $0.isDropped ? nil : $0 }
+        return VStack(spacing: 0) {
+            DesignListView(
+                list: TriggerList(model: model), design: model.design, selection: model.pickedTriggers,
+                rowToEdit: model.triggerToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                background: model.background)
+                .frame(maxHeight: picked == nil ? .infinity : 112)
+            if let picked {
+                Divider()
+                HStack(spacing: 0) {
+                    statement("Trigger", model.definition(ofTrigger: picked.id))
+                    if model.capabilities.triggersRunFunctions {
+                        Divider()
+                        statement("Function", model.function(ofTrigger: picked.id))
+                    }
+                }
+                // Another trigger is other text, not an edit of this one to undo.
+                .id(picked.id)
+                .disabled(model.isHalfApplied)
+            }
+        }
+    }
+
+    private func statement(_ title: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).opacity(0.55).padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
+            SQLEditor(
+                text: text, label: title, isEditable: !model.isHalfApplied, dialect: model.driver?.dialect,
+                colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background)
+        }
+    }
+
+    private var options: some View {
+        ScrollView {
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 9) {
+                GridRow {
+                    Text("Comment").opacity(0.55)
+                    TextField("None", text: model.comment, axis: .vertical).lineLimit(1...4).frame(maxWidth: 460)
+                }
+                ForEach(model.tableOptions) { option in
+                    GridRow {
+                        Text(option.label).opacity(0.55)
+                        CollationPicker(name: model.option(option), names: option.names, label: option.label)
+                            .frame(width: 260)
+                    }
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .autocorrectionDisabled()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .disabled(model.isHalfApplied)
         }
     }
 
@@ -374,12 +456,82 @@ private struct SQLPreview: NSViewRepresentable {
     }
 }
 
+/// SQL to write, colored as in a query tab: a trigger's statement.
+private struct SQLEditor: NSViewRepresentable {
+    @Binding var text: String
+    let label: String
+    let isEditable: Bool
+    let dialect: SQLDialect?
+    let colors: SQLColors
+    let font: NSFont
+    let textColor: NSColor
+    let background: NSColor
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let view = QueryTextView()
+        let scroll = NSScrollView()
+        view.fill(scroll)
+        view.textContainerInset = NSSize(width: 6, height: 4)
+        // It knows the words, not the tables: nothing here reads the database for it.
+        view.assistance = EditorAssistance(completes: true, completesObjects: false, hintsParameters: false)
+        view.setAccessibilityLabel(label)
+        return scroll
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// What the view was last given: asking it would be answered with what
+    /// the coloring made of it.
+    final class Coordinator {
+        var font: NSFont?
+        var textColor: NSColor?
+        var colors: SQLColors?
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? QueryTextView else { return }
+        let (binding, shown) = ($text, context.coordinator)
+        view.onEdit = { [weak view] in
+            guard let view, binding.wrappedValue != view.string else { return }
+            binding.wrappedValue = view.string
+        }
+        view.isEditable = isEditable
+        view.backgroundColor = background
+        scroll.backgroundColor = background
+        // Only what changed: coloring it again closes the list of completions.
+        var isStale = false
+        if view.string != text {
+            view.string = text
+            isStale = true
+        }
+        if shown.font != font {
+            shown.font = font
+            view.font = font
+            isStale = true
+        }
+        if shown.textColor != textColor {
+            shown.textColor = textColor
+            view.textColor = textColor
+            view.insertionPointColor = textColor
+            isStale = true
+        }
+        if shown.colors != colors {
+            shown.colors = colors
+            view.colors = colors
+            isStale = view.dialect == nil
+        }
+        if isStale || view.dialect != dialect { view.dialect = dialect }
+    }
+}
+
 /// The server's collations, down to those with what is typed in their name:
 /// there can be hundreds. One not in the list can be typed. The list opens
 /// only when asked to: an open one holds the main thread until it closes.
+/// It serves for what else a server lists by name, such as its engines.
 struct CollationPicker: NSViewRepresentable {
     @Binding var name: String
     let names: [String]
+    var label = "Collation"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -391,7 +543,7 @@ struct CollationPicker: NSViewRepresentable {
         box.placeholderString = "Default"
         box.numberOfVisibleItems = 12
         box.completes = false
-        box.setAccessibilityLabel("Collation")
+        box.setAccessibilityLabel(label)
         return box
     }
 

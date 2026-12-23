@@ -15,7 +15,44 @@ extension MySQLConnection {
     func columnChoices() async throws -> ColumnChoices {
         let sql = "SELECT DISTINCT COLLATION_NAME FROM information_schema.COLLATIONS ORDER BY COLLATION_NAME"
         let names = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows.compactMap { $0[0] } ?? [] }
-        return ColumnChoices(collations: names.map { .init(name: $0, sql: $0) })
+        let options = (try? await onQueue { try self.tableOptions() }) ?? []
+        return ColumnChoices(collations: names.map { .init(name: $0, sql: $0) }, tableOptions: options)
+    }
+
+    /// The engines a table can be stored in, the character sets and the
+    /// collations. A character set brings its usual collation and a
+    /// collation its character set: one of another set is refused.
+    private func tableOptions() throws -> [ColumnChoices.TableOption] {
+        let engines = try records(
+            "SELECT ENGINE FROM information_schema.ENGINES WHERE SUPPORT IN ('YES', 'DEFAULT') ORDER BY ENGINE"
+        ).compactMap { $0["ENGINE"] }
+        let charsets = try records(
+            "SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME FROM information_schema.CHARACTER_SETS ORDER BY CHARACTER_SET_NAME")
+        // MariaDB has collations that go with several character sets, and names no one set for them.
+        let collations = try records(
+            """
+            SELECT COLLATION_NAME, MIN(CHARACTER_SET_NAME) AS CHARACTER_SET_NAME, COUNT(*) AS SETS
+            FROM information_schema.COLLATIONS WHERE COLLATION_NAME IS NOT NULL
+            GROUP BY COLLATION_NAME ORDER BY COLLATION_NAME
+            """)
+        return [
+            .init(id: "engine", label: "Engine", values: engines.map { .init($0) }),
+            .init(
+                id: "charset", label: "Character Set",
+                values: charsets.compactMap { row in
+                    row["CHARACTER_SET_NAME"].map { name in
+                        .init(name, sets: row["DEFAULT_COLLATE_NAME"].map { ["collation": $0] } ?? [:])
+                    }
+                }),
+            .init(
+                id: "collation", label: "Collation",
+                values: collations.compactMap { row in
+                    row["COLLATION_NAME"].map { name in
+                        let charset = row["SETS"] == "1" ? row["CHARACTER_SET_NAME"] : nil
+                        return .init(name, sets: charset.map { ["charset": $0] } ?? [:])
+                    }
+                }),
+        ]
     }
 
     func ddl(for object: CatalogObject) async throws -> String {

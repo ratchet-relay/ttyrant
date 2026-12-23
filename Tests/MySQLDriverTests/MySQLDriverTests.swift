@@ -1407,6 +1407,79 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// The designer's triggers, comment and options: each made, changed and
+    /// dropped, then read back.
+    @Test func triggersTheCommentAndOptionsAreDesigned() async throws {
+        let connection = try await freshDatabase("designed_triggers")
+        func apply(_ design: TableDesign) async throws -> TableDesign {
+            _ = try await connection.run(try driver.script(for: design.draft()).sql, rowLimit: 1)
+            return TableDesign(editing: design.table, try await connection.describe(design.table))
+        }
+        func notes() async throws -> [String?] {
+            _ = try await connection.run("insert into Items (code) values (1)", rowLimit: 1)
+            return (try await connection.run("select note from Items", rowLimit: 100).first?.rows ?? []).map { $0[0] }
+        }
+        func option(_ id: String, _ label: String, _ value: String) -> TableDescription.Option {
+            .init(id: id, label: label, value: value)
+        }
+
+        // What the server has for a table's options: a collation and its character set go together.
+        let choices = try await connection.columnChoices().tableOptions
+        #expect(choices.map(\.id) == ["engine", "charset", "collation"])
+        #expect(choices[0].values.map(\.name).contains("InnoDB") && choices[0].values.map(\.name).contains("MyISAM"))
+        #expect(choices[1].values.first { $0.name == "latin1" }?.sets == ["collation": "latin1_swedish_ci"])
+        #expect(choices[2].values.first { $0.name == "latin1_bin" }?.sets == ["charset": "latin1"])
+
+        var new = TableDesign(creating: CatalogObject(kind: .table, schema: nil, name: "Items"))
+        new.addColumn(.init(name: "code", type: "int"))
+        new.addColumn(.init(name: "note", type: "varchar(20)"))
+        new.comment = "what's sold"
+        // In the order they were picked, which is not the one MySQL wants them in.
+        new.setOption(option("collation", "Collation", "latin1_bin"))
+        new.setOption(option("charset", "Character Set", "latin1"))
+        new.addTrigger(
+            .init(
+                name: "Touch It",
+                definition: "CREATE TRIGGER `Touch It` BEFORE INSERT ON `Items` FOR EACH ROW\nBEGIN\n    SET NEW.note = 'a;b';\nEND;"))
+        var design = try await apply(new)
+        #expect(design.comment == "what's sold" && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        #expect(
+            design.options == [
+                option("engine", "Engine", "InnoDB"), option("charset", "Character Set", "latin1"),
+                option("collation", "Collation", "latin1_bin"),
+            ])
+        let made = try #require(design[trigger: 0])
+        #expect(made.name == "Touch It" && driver.dialect.triggerName(in: made.definition) == "Touch It")
+        #expect(try await notes() == ["a;b"])
+
+        design[trigger: 0]?.definition = made.definition.replacingOccurrences(of: "'a;b'", with: "'c'")
+        design.comment = ""
+        design.setOption(option("engine", "Engine", "MyISAM"))
+        design.setOption(option("charset", "Character Set", "utf8mb4"))
+        design.setOption(option("collation", "Collation", "utf8mb4_bin"))
+        design = try await apply(design)
+        #expect(design.comment.isEmpty && !design.isEdited)
+        #expect(design.options.map(\.value) == ["MyISAM", "utf8mb4", "utf8mb4_bin"])
+        #expect(try await notes() == ["a;b", "c"])
+
+        // A new name is a new trigger here.
+        design[trigger: 0]?.name = "later"
+        let before = try #require(design[trigger: 0]).definition
+        design[trigger: 0]?.definition = driver.dialect.triggerStatement(before, named: "later")
+        let renamed = try driver.script(for: design.draft()).sql
+        #expect(renamed.contains("DROP TRIGGER `designed_triggers`.`Touch It`") || renamed.contains("DROP TRIGGER `Touch It`"))
+        design = try await apply(design)
+        #expect(design.triggers.map(\.value.name) == ["later"])
+        #expect(try await notes() == ["a;b", "c", "c"])
+
+        design.dropTrigger(0)
+        design = try await apply(design)
+        #expect(design.triggers.isEmpty && !design.isEdited)
+        #expect(try driver.script(for: design.draft()).statements.isEmpty)
+        await connection.close()
+    }
+
     /// The order they run in is part of what they do.
     @Test func triggersKeepTheirOrder() async throws {
         let connection = try await orders("design_triggers")

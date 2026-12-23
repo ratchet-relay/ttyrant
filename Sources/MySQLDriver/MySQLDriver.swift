@@ -65,6 +65,7 @@ public struct MySQLDriver: DatabaseDriver {
     /// `DROP TABLE ... CASCADE` parses and does nothing, and a truncated
     /// table always counts from 1 again, so neither is offered.
     public var capabilities: DriverCapabilities {
+        // A trigger here cannot be switched off, has no comment, and holds its own body.
         DriverCapabilities(
             canDesignTables: true, autoIncrementTypes: ["tinyint", "smallint", "mediumint", "int", "bigint"],
             onUpdateTypes: ["timestamp", "datetime"],

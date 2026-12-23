@@ -89,6 +89,7 @@ private struct PostgresTableWriter {
         change.differs {
             $0.comment = nil
             $0.isEnabled = true
+            $0.functionDefinition = nil
         }
     }
 
@@ -392,10 +393,18 @@ private struct PostgresTableWriter {
 
     // MARK: Triggers and comments
 
+    /// A function whose statement is new or was edited is made first, once:
+    /// the trigger that runs it may be made right after.
     private func triggers() -> [String] {
         let made = changes.triggers.changed.filter(isRemade).map(\.new) + changes.triggers.added
         let switched = changes.triggers.changed.filter { !isRemade($0) && $0.old.isEnabled != $0.new.isEnabled }.map(\.new)
-        return made.map { $0.definition.withoutSemicolon }
+        var functions: [String] = []
+        let edited = changes.triggers.changed.filter { $0.old.functionDefinition != $0.new.functionDefinition }.map(\.new)
+        for function in (edited + changes.triggers.added).compactMap({ $0.functionDefinition?.withoutSemicolon })
+        where !function.isEmpty && !functions.contains(function) {
+            functions.append(function)
+        }
+        return functions + made.map { $0.definition.withoutSemicolon }
             + (made.filter { !$0.isEnabled } + switched).map {
                 "ALTER TABLE \(table) \($0.isEnabled ? "ENABLE" : "DISABLE") TRIGGER \(Self.quoted($0.name))"
             }

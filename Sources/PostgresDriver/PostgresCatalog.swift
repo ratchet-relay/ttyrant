@@ -24,12 +24,19 @@ extension PostgresConnection {
             order by 1, 2
             """
         let rows = try await onQueue { try self.runBlocking(sql, rowLimit: .max).first?.rows ?? [] }
+        // Not `pg_global`, which holds only what every database shares.
+        let tablespaces = try? await onQueue {
+            try self.runBlocking(
+                "select spcname from pg_catalog.pg_tablespace where spcname <> 'pg_global' order by 1", rowLimit: .max
+            ).first?.rows.compactMap { $0[0] } ?? []
+        }
         return ColumnChoices(
             collations: rows.compactMap { row in
                 guard let name = row[0], let sql = row[1] else { return nil }
                 return .init(name: name, sql: sql)
             },
-            computesOnRead: serverVersion >= 180000)
+            computesOnRead: serverVersion >= 180000,
+            tableOptions: [.init(id: "tablespace", label: "Tablespace", values: (tablespaces ?? []).map { .init($0) })])
     }
 
     /// A table comes with the sequences its columns own and the functions
@@ -544,7 +551,12 @@ extension PostgresConnection {
                           select 1 from pg_depend d
                           where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
                         then pg_get_functiondef(p.oid) end,
-                   obj_description(t.oid, 'pg_trigger')
+                   obj_description(t.oid, 'pg_trigger'),
+                   (select string_agg(quote_ident(o.tgname) || ' on ' || quote_ident(s.nspname) || '.' || quote_ident(c.relname),
+                                      E'\n' order by s.nspname, c.relname, o.tgname)
+                    from pg_trigger o join pg_class c on c.oid = o.tgrelid join pg_namespace s on s.oid = c.relnamespace
+                    where o.tgfoid = t.tgfoid and o.oid <> t.oid and not o.tgisinternal
+                      and coalesce(to_jsonb(o) ->> 'tgparentid', '0') = '0')
             from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_namespace n on n.oid = p.pronamespace
             join pg_language l on l.oid = p.prolang
             where t.tgrelid = \(parts.oid) and not t.tgisinternal
@@ -557,7 +569,8 @@ extension PostgresConnection {
                 .init(
                     name: row[0] ?? "", definition: definition, isEnabled: row[3] != "D",
                     function: CatalogObject(kind: .function, schema: row[4], name: row[5] ?? "", signature: row[6] ?? ""),
-                    comment: row[8]))
+                    functionDefinition: row[7]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    functionUsers: row[9]?.split(separator: "\n").map(String.init) ?? [], comment: row[8]))
             parts.triggers.append(
                 .init(
                     name: row[1] ?? "", definition: definition, enabled: row[3] ?? "O", function: row[7], comment: row[8]))

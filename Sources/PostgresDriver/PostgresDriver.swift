@@ -80,7 +80,8 @@ public struct PostgresDriver: DatabaseDriver {
             typesWithLength: [["character", "bpchar"], ["bit"], ["numeric"], ["timestamp", "time", "interval"]],
             typesWithDecimals: ["numeric"],
             foreignKeyActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"],
-            indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"])
+            indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
+            hasTriggerComments: true, triggersRunFunctions: true)
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
@@ -750,5 +751,5 @@ extension SQLDialect {
                     """.split(whereSeparator: \.isWhitespace).map(String.init))),
             BodyLanguage("sql"),
         ],
-        blockCommentsNest: true)
+        blockCommentsNest: true, foldsBareNames: true)
 }
