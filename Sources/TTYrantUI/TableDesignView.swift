@@ -433,7 +433,8 @@ struct SaveButton: View {
                 Text("Save…")
             }
         }
-        .buttonStyle(.bordered)
+        // In color, for it to look disabled only when it is.
+        .buttonStyle(.borderedProminent)
         .help("Show the SQL, then run it (⌘S)")
     }
 }
