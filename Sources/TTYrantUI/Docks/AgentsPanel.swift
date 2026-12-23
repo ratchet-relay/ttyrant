@@ -95,20 +95,12 @@ final class AgentsPanelModel {
         pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
-    /// How far an agent's context has come toward the `/clear` mark, 0 to 1;
-    /// nil when the bar is off.
-    func clearProgress(_ agent: Agent) -> Double? { showsUsageBar ? clearMark.progress(agent) : nil }
-
-    /// What its bar says beside it: how much is left before the mark, or
-    /// nothing at the mark, where the bar says the rest.
-    func meterLabel(_ agent: Agent) -> String {
-        guard !clearMark.isDue(agent) else { return "" }
-        if let tokens = clearMark.tokens {
-            return agent.contextTokens.map { "\(UsageColor.short(tokens - $0)) left" } ?? ""
-        }
-        // From the share as the row shows it, so that the two add up to the
-        // mark; never zero, as the mark is still ahead.
-        return agent.contextPercent.map { "\(max(1, Int(clearMark.percent) - Int($0.rounded())))% left" } ?? ""
+    /// The bar of an agent's context; nil when the bar is off or there is nothing to show.
+    func meter(_ agent: Agent) -> ContextMeter? {
+        guard showsUsageBar, let gauge = clearMark.gauge(agent), let progress = clearMark.progress(agent) else { return nil }
+        return ContextMeter(
+            gauge: gauge, label: clearMark.isDue(agent) ? "Time to clear" : "Clear at \(clearMark.shortThreshold)",
+            color: Color(nsColor: UsageColor.at(progress, in: usageColors)))
     }
 
     /// The mark's threshold when an agent has reached it, else nil.
@@ -396,8 +388,7 @@ struct AgentsPanelView: View {
         AgentRow(
             agent: agent, git: model.store.git[agent.paneID],
             isCurrent: agent.paneID == model.activePane, dueClear: model.dueClear(agent),
-            meter: model.clearProgress(agent), meterLabel: model.meterLabel(agent),
-            usageColors: model.usageColors,
+            meter: model.meter(agent),
             activityLines: model.activityLines, showsReviewCount: model.showsReviewCount,
             textFont: model.font,
             select: {
@@ -686,42 +677,42 @@ enum UsageColor {
     static func at(_ fill: Double, in colors: UsageColors) -> NSColor {
         NSColor(hex: colors.at(fill).hex) ?? .gray
     }
-
-    /// A count of tokens in a few characters, such as `12k`.
-    static func short(_ tokens: Int) -> String {
-        tokens >= 1000 ? "\(tokens / 1000)k" : "\(tokens)"
-    }
 }
 
-/// A bar of how far an agent's context has come toward its `/clear` mark,
-/// under how much is left before it, colored from green through yellow to red.
+/// A bar of how much of its context an agent uses, with a line at its `/clear`
+/// mark, colored from green through yellow to red as it comes to the mark.
 struct ContextMeter: View {
-    /// From 0 to 1.
-    let fill: Double
-    let colors: UsageColors
-    /// How much is left before the mark, such as `168k left`.
+    let gauge: ClearMark.Gauge
+    /// Where the mark is, such as `Clear at 60%`.
     let label: String
+    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(fill < 1 ? "Until clear" : "Time to clear").foregroundStyle(Color.ink(0.5))
-                Spacer(minLength: 4)
-                Text(label).monospacedDigit().foregroundStyle(Color(nsColor: UsageColor.at(fill, in: colors)))
-            }
-            .font(.system(size: 10, weight: .medium))
+            Text(label)
+                .monospacedDigit()
+                .foregroundStyle(Color.ink(0.5))
+                .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.ink(0.1))
                     Capsule()
-                        .fill(Color(nsColor: UsageColor.at(fill, in: colors)))
-                        .frame(width: max(6, geometry.size.width * fill))
+                        .fill(color)
+                        .frame(width: max(6, geometry.size.width * gauge.fill))
+                    if let mark = gauge.mark {
+                        Rectangle()
+                            .fill(Color.ink(0.85))
+                            .frame(width: 2, height: 10)
+                            .offset(x: min(geometry.size.width - 2, max(0, geometry.size.width * mark - 1)))
+                    }
                 }
+                .frame(height: geometry.size.height)
             }
             .frame(height: 6)
         }
         .padding(.trailing, 8)
-        .animation(.easeOut(duration: 0.3), value: fill)
+        .animation(.easeOut(duration: 0.3), value: gauge.fill)
+        .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
     }
 }
 
@@ -748,10 +739,7 @@ private struct AgentRow: View {
     /// Whether it runs in the pane that has the keyboard.
     let isCurrent: Bool
     let dueClear: String?
-    /// How far its context has come toward the `/clear` mark.
-    let meter: Double?
-    let meterLabel: String
-    var usageColors = Appearance.defaultAgentUsageColors
+    let meter: ContextMeter?
     /// The lines kept for what it is doing.
     let activityLines: Int
     /// Whether it says how many of its turns are left to review.
@@ -774,7 +762,8 @@ private struct AgentRow: View {
                     .foregroundStyle(Color.ink(0.92))
                 Spacer(minLength: 4)
                 if let dueClear { ClearBadge(threshold: dueClear) }
-                if let percent = agent.contextPercent {
+                // The bar shows it when it is on.
+                if meter == nil, let percent = agent.contextPercent {
                     Text("\(Int(percent.rounded()))%")
                         .monospacedDigit()
                         .fixedSize()
@@ -813,7 +802,7 @@ private struct AgentRow: View {
             }
             .padding(.leading, 14)
             if let meter {
-                ContextMeter(fill: meter, colors: usageColors, label: meterLabel)
+                meter
                     .padding(.leading, 14)
                     .padding(.top, 2)
             }

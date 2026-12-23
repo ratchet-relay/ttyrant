@@ -722,6 +722,34 @@ public struct ClearMark: Equatable, Sendable {
         return min(1, max(0, fill))
     }
 
+    /// An agent's context on the scale of its whole window.
+    public struct Gauge: Equatable, Sendable {
+        /// How much of the window is in use, from 0 to 1.
+        public var fill: Double
+        /// Where on the window the mark is, from 0 to 1; nil when it is past the end.
+        public var mark: Double?
+    }
+
+    /// Nil when the mark is off or the agent's context is not known.
+    public func gauge(_ agent: Agent) -> Gauge? {
+        guard percent > 0 else { return nil }
+        func share(_ value: Double) -> Double { min(1, max(0, value)) }
+        guard let tokens else {
+            return agent.contextPercent.map { Gauge(fill: share($0 / 100), mark: share(percent / 100)) }
+        }
+        guard let held = agent.contextTokens else { return nil }
+        // The share Claude gives is rounded, so a window worked out from it would move the mark about.
+        let used = agent.contextPercent ?? 0
+        let window = agent.contextWindow.map(Double.init)
+            ?? (used > 0 ? Double(held) / used * 100 : Double(TranscriptUsage.defaultWindow))
+        guard window > 0 else { return nil }
+        let mark = Double(tokens) / window
+        return Gauge(fill: share(Double(held) / window), mark: mark <= 1 ? mark : nil)
+    }
+
+    /// The threshold in a few characters, such as `180k` or `80%`.
+    public var shortThreshold: String { tokens.map { "\($0 / 1000)k" } ?? "\(Int(percent))%" }
+
     /// The threshold in words, such as `180k tokens` or `80% full`.
     public var threshold: String {
         tokens.map { "\($0 / 1000)k tokens" } ?? "\(Int(percent))% full"

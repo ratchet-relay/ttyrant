@@ -63,28 +63,24 @@ import TTYrantKit
         #expect(model.detailed?.paneID == "one")
     }
 
-    @Test func theBarSaysWhatIsLeftBeforeTheClearMark() throws {
+    @Test func theBarSaysWhereTheClearMarkIs() throws {
         let model = model(agents: ["p"])
         var agent = try #require(model.store.roster["p"])
-        func label(_ percent: Double) -> String {
-            agent.contextPercent = percent
-            return model.meterLabel(agent)
-        }
-        model.clearMark = ClearMark(percent: 50)
-        #expect(label(30) == "20% left")
-        // The row says 30% for this one.
-        #expect(label(29.6) == "20% left")
-        #expect(label(49.9) == "1% left")
-        #expect(label(50) == "")
-        #expect(label(80) == "")
+        #expect(model.meter(agent) == nil)
+        model.clearMark = ClearMark(percent: 60)
+        agent.contextPercent = 16
+        #expect(model.meter(agent)?.label == "Clear at 60%")
+        agent.contextPercent = 60
+        #expect(model.meter(agent)?.label == "Time to clear")
 
-        model.clearMark = ClearMark(percent: 50, tokens: 180_000)
-        agent.contextTokens = 12_000
-        #expect(model.meterLabel(agent) == "168k left")
+        model.clearMark = ClearMark(percent: 60, tokens: 180_000)
         agent.contextTokens = 179_600
-        #expect(model.meterLabel(agent) == "400 left")
+        #expect(model.meter(agent)?.label == "Clear at 180k")
         agent.contextTokens = 180_000
-        #expect(model.meterLabel(agent) == "")
+        #expect(model.meter(agent)?.label == "Time to clear")
+
+        model.showsUsageBar = false
+        #expect(model.meter(agent) == nil)
     }
 
     /// Two workspaces in one window and one in another, each tab with an
