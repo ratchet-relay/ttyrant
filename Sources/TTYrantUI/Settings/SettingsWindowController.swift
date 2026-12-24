@@ -250,7 +250,10 @@ struct SettingsView: View {
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
-                case .plugins: PluginsPane(store: plugins, openFile: openFile)
+                case .plugins:
+                    PluginsPane(
+                        store: plugins, accounts: accounts, agents: agents, showAccounts: { section = .accounts },
+                        openFile: openFile)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
             }

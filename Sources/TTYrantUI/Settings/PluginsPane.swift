@@ -6,6 +6,9 @@ struct PluginsPane: View {
     static let listWidth: CGFloat = 240
 
     let store: PluginStore
+    let accounts: AccountStore
+    let agents: AgentStore
+    let showAccounts: () -> Void
     let openFile: (URL) -> Void
 
     @State var chosen: String?
@@ -22,7 +25,9 @@ struct PluginsPane: View {
                     PluginList(store: store, chosen: Binding(get: { entry.id }, set: { chosen = $0 }))
                         .frame(width: Self.listWidth)
                     Divider()
-                    PluginDetails(store: store, entry: entry, openFile: openFile)
+                    PluginDetails(
+                        store: store, entry: entry, accounts: accounts, agents: agents, showAccounts: showAccounts,
+                        openFile: openFile)
                         // So that one plugin's folds and scroll position are not the next one's.
                         .id(entry.id)
                 }
@@ -121,6 +126,9 @@ private struct PluginLogo: View {
 private struct PluginDetails: View {
     let store: PluginStore
     let entry: PluginStore.Entry
+    let accounts: AccountStore
+    let agents: AgentStore
+    let showAccounts: () -> Void
     let openFile: (URL) -> Void
 
     var body: some View {
@@ -164,6 +172,11 @@ private struct PluginDetails: View {
                     }
                 }
 
+                ForEach(entry.accounts, id: \.self) { account in
+                    Divider()
+                    PluginAccountRow(account: account, accounts: accounts, agents: agents, showAccounts: showAccounts)
+                }
+
                 if entry.hasSettings {
                     // The form that scrolls is the page, not this one in it.
                     Form { PluginSettingsRows(store: store, entry: entry) }
@@ -187,6 +200,31 @@ private struct PluginDetails: View {
             .padding(.bottom, 18)
         }
         .loadsSettings(of: entry.hasSettings ? entry : nil, in: store)
+    }
+}
+
+/// An account of the app's that a plugin uses. Signing in is on the Accounts page.
+private struct PluginAccountRow: View {
+    let account: PluginAccount
+    let accounts: AccountStore
+    let agents: AgentStore
+    let showAccounts: () -> Void
+
+    var body: some View {
+        let use = accounts.use(with: agents.gitHub)
+        HStack(spacing: 10) {
+            IconView(.gitHub, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.name).fontWeight(.medium)
+                Text(use.text)
+                    .font(.callout)
+                    .foregroundStyle(use.isProblem ? .red : .secondary)
+            }
+            Spacer(minLength: 0)
+            Button(use.needsSignIn ? "Sign In…" : "Show Account", action: showAccounts)
+        }
+        // Later changes are heard of without asking.
+        .task { if accounts.gitHub == nil { await accounts.check() } }
     }
 }
 

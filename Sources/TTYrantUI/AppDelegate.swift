@@ -75,6 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         applyDatabaseIdleTime()
         connections.start()
+        plugins.token = { [accounts] in
+            switch $0 {
+            case .gitHub: await accounts.token()
+            }
+        }
+        accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }
         plugins.start()
         accounts.onSignedIn = { [weak self] in
             // The browser is in front, and the user is done there. Activating

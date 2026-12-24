@@ -31,6 +31,18 @@ import Testing
         #expect(try standing("echo 'error connecting to api.github.com' >&2; exit 1") == .unreachable)
     }
 
+    @Test func givesTheTokenItIsSignedInWith() throws {
+        func token(_ script: String?) throws -> String? {
+            let cli = try cli(script)
+            defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
+            return cli.token()
+        }
+        #expect(try token(#"[ "$*" = "auth token --hostname github.com" ] && echo secret"#) == "secret")
+        #expect(try token("echo 'no oauth token found for github.com' >&2; exit 1") == nil)
+        #expect(try token("exit 0") == nil)
+        #expect(try token(nil) == nil)
+    }
+
     @Test func onlyWhatACommandPutsRightHasARemedy() {
         #expect(GitHubCLI.Standing.missing.remedy == "brew install gh")
         #expect(GitHubCLI.Standing.signedOut.remedy == "gh auth login")

@@ -1,6 +1,7 @@
 import Accounts
 import AppKit
 import Observation
+import TTYrantKit
 
 /// The accounts the user signs in to, as Settings shows them.
 ///
@@ -22,8 +23,11 @@ final class AccountStore {
     /// The user approved TTYrant in the browser.
     @ObservationIgnored var onSignedIn: () -> Void = {}
 
-    /// For whatever calls GitHub.
-    @ObservationIgnored let account: GitHubAccount
+    /// `token()` may give another one now.
+    @ObservationIgnored var onTokenChanged: () -> Void = {}
+
+    @ObservationIgnored private let account: GitHubAccount
+    @ObservationIgnored private let cli: GitHubCLI
     @ObservationIgnored private var isListening = false
     // Only the latest of each is taken: what began before it may end after it.
     @ObservationIgnored private var works = 0
@@ -32,14 +36,48 @@ final class AccountStore {
     init(
         account: GitHubAccount = GitHubAccount(vault: KeychainAccountVault(account: "github")) { page in
             await MainActor.run { NSWorkspace.shared.open(page) }
-        }
+        },
+        cli: GitHubCLI = .standard
     ) {
         self.account = account
+        self.cli = cli
     }
 
     var canSignIn: Bool { account.app.canSignIn }
     /// Where GitHub lists the organizations that have not approved TTYrant.
     var reviewPage: URL { account.app.reviewPage }
+
+    /// What to call GitHub with; nil when there is nothing. The GitHub CLI's
+    /// is used only by those who are not signed in here: when a sign-in has
+    /// expired, another account must not take its place unseen.
+    func token() async -> String? {
+        await listen()
+        do {
+            return try await account.token()
+        } catch AccountError.signedOut {
+            return await Task.detached { [cli] in cli.token() }.value
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whose sign-in `token()` gives, in words, for where it is used.
+    struct Use: Equatable {
+        var text: String
+        var isProblem = false
+        var needsSignIn = false
+    }
+
+    func use(with cli: GitHubCLI.Standing?) -> Use {
+        switch gitHub {
+        case .signedIn(let login, _): Use(text: "Signed in as \(login)")
+        case .expired(let login):
+            Use(text: "The sign-in as \(login) has expired or was revoked.", isProblem: true, needsSignIn: true)
+        case .signedOut where cli == .ready: Use(text: "Uses the GitHub CLI's sign-in", needsSignIn: true)
+        case .signedOut: Use(text: "Not signed in", needsSignIn: true)
+        case nil: Use(text: work == nil ? "Unknown" : "Checking…")
+        }
+    }
 
     /// Finds out how the account stands, from GitHub too when there is one.
     func check() async {
@@ -88,6 +126,11 @@ final class AccountStore {
     private func listen() async {
         guard !isListening else { return }
         isListening = true
-        await account.onChange { [weak self] in Task { @MainActor in await self?.read() } }
+        await account.onChange { [weak self] in
+            Task { @MainActor in
+                self?.onTokenChanged()
+                await self?.read()
+            }
+        }
     }
 }

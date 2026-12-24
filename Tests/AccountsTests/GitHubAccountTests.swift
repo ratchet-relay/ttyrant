@@ -295,14 +295,16 @@ struct GitHubTokenTests {
         let account = account(gitHub, signedIn(life: 60))
         _ = try await account.known()
         await account.onChange { told.withLock { $0 += 1 } }
-        // A renewal changes nothing the user sees.
+        // The user sees nothing of a renewal, but the old token is dead.
         _ = try await account.token()
-        #expect(told.withLock { $0 } == 0)
+        #expect(told.withLock { $0 } == 1)
+        _ = try await account.token()
+        #expect(told.withLock { $0 } == 1)
         gitHub.answer { _ in .json("{\"error\":\"bad_refresh_token\"}") }
         _ = try? await account.token(insteadOf: "token2")
-        #expect(told.withLock { $0 } == 1)
-        try await account.signOut()
         #expect(told.withLock { $0 } == 2)
+        try await account.signOut()
+        #expect(told.withLock { $0 } == 3)
     }
 
     @Test func revokedOnGitHub() async throws {

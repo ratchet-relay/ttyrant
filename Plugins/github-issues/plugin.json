@@ -6,6 +6,7 @@
   "maker": "TTYrant",
   "api": 1,
   "program": "github-issues",
+  "accounts": ["github"],
   "provides": {
     "tickets": {
       "capabilities": [],

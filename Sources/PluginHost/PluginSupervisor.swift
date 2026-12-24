@@ -46,6 +46,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let patience: Patience
     private let limits: PluginConnection.Limits
     private let settings: PluginConnection.Settings
+    private let accounts: PluginConnection.Accounts
     private let objection: @Sendable () -> String?
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
@@ -65,6 +66,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> String? = { nil },
         settings: @escaping PluginConnection.Settings = { [:] },
+        accounts: @escaping PluginConnection.Accounts = { [:] },
         onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
@@ -73,6 +75,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.patience = patience
         self.limits = limits
         self.settings = settings
+        self.accounts = accounts
         self.objection = objection
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
@@ -84,11 +87,13 @@ public final class PluginSupervisor: @unchecked Sendable {
     /// Asks the plugin, starting it if need be. See `PluginConnection.call`.
     /// A call that fails is never sent again.
     public func call(_ method: PluginMethod, _ params: JSON = [:]) async throws -> JSON {
-        try await connection().call(method, params)
+        await updateAccounts()
+        return try await connection().call(method, params)
     }
 
-    public func stream(_ method: PluginMethod, _ params: JSON = [:]) throws -> PluginStream {
-        try connection().stream(method, params)
+    public func stream(_ method: PluginMethod, _ params: JSON = [:]) async throws -> PluginStream {
+        await updateAccounts()
+        return try connection().stream(method, params)
     }
 
     private func connection() throws -> PluginConnection {
@@ -107,7 +112,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         let run = state.run
         let connection = PluginConnection(
             plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
-            objection: objection, settings: settings,
+            objection: objection, settings: settings, accounts: accounts,
             events: .init(
                 log: { [log] in log.add($0) },
                 started: { [weak self, folders, log] pid in
@@ -158,6 +163,12 @@ public final class PluginSupervisor: @unchecked Sendable {
 
     public func update(_ settings: [String: JSON]) {
         state.withLock { $0.connection }?.update(settings)
+    }
+
+    /// Has a running plugin hear of its accounts if they changed. Also done
+    /// before each call, as a token's time may be up by then.
+    public func updateAccounts() async {
+        await state.withLock { $0.connection }?.updateAccounts()
     }
 
     /// At the user's word: forgets the crashes and starts it, also when it is running.
