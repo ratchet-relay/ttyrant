@@ -28,7 +28,7 @@ import Testing
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
         let watch = PullRequestWatch(
             cli: GitHubCLI(places: [folder.path]), defaults: defaults, delay: .zero, interval: .milliseconds(50))
-        watch.agent = { [unowned self] in agents[$0] }
+        watch.agent = { [weak self] in self?.agents[$0] }
         watch.isOn = true
         return watch
     }
