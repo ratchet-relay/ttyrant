@@ -4,7 +4,7 @@ import Testing
 struct SettingsSectionTests {
     @Test func arrowsStepToTheNeighboringSection() {
         #expect(SettingsSection.general.stepped(by: 1) == .accounts)
-        #expect(SettingsSection.workspaces.stepped(by: -1) == .terminal)
+        #expect(SettingsSection.git.stepped(by: -1) == .terminal)
         #expect(SettingsSection.agents.stepped(by: 1) == .databases)
     }
 
@@ -15,7 +15,7 @@ struct SettingsSectionTests {
 
     @Test func eachPanelHasItsOwnPageInTheDecidedOrder() {
         #expect(SettingsSection.allCases.map(\.title) == [
-            "General", "Accounts", "Appearance", "Terminal", "Workspaces", "Git", "Agents", "Databases",
+            "General", "Accounts", "Appearance", "Terminal", "Git", "Agents", "Databases",
             "Plugins", "Keyboard Shortcuts",
         ])
     }

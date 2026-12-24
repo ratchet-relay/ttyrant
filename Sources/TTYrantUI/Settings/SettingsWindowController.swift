@@ -7,7 +7,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     case accounts
     case appearance
     case terminal
-    case workspaces
     case git
     case agents
     case databases
@@ -25,7 +24,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .accounts: "Accounts"
         case .appearance: "Appearance"
         case .terminal: "Terminal"
-        case .workspaces: "Workspaces"
         case .git: "Git"
         case .agents: "Agents"
         case .databases: "Databases"
@@ -44,8 +42,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
             "Choose the theme, which colors the whole window, and the font of the app's own text: tab titles, panels and the status bar."
         case .terminal:
             "Set the font, colors, background, cursor and selection of every terminal. Changes apply to open terminals as you make them."
-        case .workspaces:
-            "Choose what the Workspaces panel shows under each workspace."
         case .git:
             "Choose what the Git panel lists and asks, and how it shows a diff."
         case .agents:
@@ -65,7 +61,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .accounts: .user
         case .appearance: .palette
         case .terminal: .terminalFilled
-        case .workspaces: .layers
         case .git: .branch
         case .agents: .sparkleFilled
         case .databases: .databaseFilled
@@ -80,7 +75,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .accounts: .blue
         case .appearance: .purple
         case .terminal: .blue
-        case .workspaces: .indigo
         case .git: .orange
         case .agents: .teal
         case .databases: .green
@@ -246,7 +240,6 @@ struct SettingsView: View {
                 case .accounts: AccountsPane(store: accounts, agents: agents)
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
-                case .workspaces: WorkspacesPane(store: appearance, openFile: openFile)
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)

@@ -61,9 +61,6 @@ public struct Appearance: Equatable, Sendable {
     /// opened is merged, closed, fails its checks or leaves the merge queue.
     public var agentTellsPullRequestNews = false
 
-    /// Whether the Workspaces panel shows the line under each workspace's title.
-    public var workspaceSummary = true
-
     /// Whether the Connections panel lists a database's system schemas.
     public var connectionsShowSystemSchemas = false
     /// Whether turning a connection on opens the database it is on.
@@ -347,9 +344,6 @@ public struct Appearance: Equatable, Sendable {
             if let confirm = git["confirmDiscard"] as? Bool { gitConfirmsDiscard = confirm }
             if let guide = git["messageGuide"] as? Bool { gitMessageGuide = guide }
         }
-        if let workspaces = object["workspaces"] as? [String: Any], let summary = workspaces["summary"] as? Bool {
-            workspaceSummary = summary
-        }
         if let connections = object["connections"] as? [String: Any] {
             if let system = connections["systemSchemas"] as? Bool { connectionsShowSystemSchemas = system }
             if let open = connections["openCurrentDatabase"] as? Bool { connectionsOpenCurrentDatabase = open }
@@ -468,13 +462,6 @@ public struct Appearance: Equatable, Sendable {
         return copy
     }
 
-    /// These settings with the Workspaces page's part put back to the defaults.
-    public var withDefaultWorkspaces: Appearance {
-        var copy = self
-        copy.workspaceSummary = Appearance().workspaceSummary
-        return copy
-    }
-
     /// These settings with the Git page's part put back to the defaults:
     /// the Git panel's own, and how its diffs are shown.
     public var withDefaultGit: Appearance {
@@ -578,7 +565,6 @@ public struct Appearance: Equatable, Sendable {
             agents["pullRequestNews"] = agentTellsPullRequestNews
         }
         if !agents.isEmpty { object["agents"] = agents }
-        if workspaceSummary != defaults.workspaceSummary { object["workspaces"] = ["summary": workspaceSummary] }
         var connections: [String: Any] = [:]
         if connectionsShowSystemSchemas != defaults.connectionsShowSystemSchemas {
             connections["systemSchemas"] = connectionsShowSystemSchemas
