@@ -169,6 +169,38 @@ import Testing
         #expect(roster["p"]?.earlierPullRequests == [url + "2"])
     }
 
+    @Test func thoseClearedLastCanBeBroughtBack() throws {
+        let url = "https://github.com/o/r/pull/"
+        var roster = AgentRoster()
+        for (reason, session, pull) in [("startup", "s1", "1"), ("clear", "s2", "2")] {
+            roster.apply(try start(reason, session: session))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#))
+            roster.note(pullRequests: [url + pull], paneID: "p")
+        }
+        #expect(roster["p"]?.canUndoClearingPullRequests == false)
+        roster.hideEarlierPullRequests(titles: [:], paneID: "p")
+        #expect(roster["p"]?.canUndoClearingPullRequests == true)
+        #expect(roster["p"]?.pullRequestsToBringBack == [url + "1"])
+        // With none on the list there is nothing to clear, or to forget.
+        roster.hideEarlierPullRequests(titles: [:], paneID: "p")
+        // Its repository moves meanwhile.
+        roster.follow(movedPullRequests: [url + "1": url + "10"])
+        roster.undoClearingPullRequests(paneID: "p")
+        #expect(roster["p"]?.earlierPullRequests == [url + "10"])
+        #expect(roster["p"]?.canUndoClearingPullRequests == false)
+
+        // Another `/clear` leaves one behind: Undo is about that one then.
+        roster.hideEarlierPullRequests(titles: [:], paneID: "p")
+        roster.apply(try start("clear", session: "s3"))
+        #expect(roster["p"]?.earlierPullRequests == [url + "2"])
+        #expect(roster["p"]?.canUndoClearingPullRequests == false)
+        roster.hideEarlierPullRequests(titles: [:], paneID: "p")
+        #expect(roster["p"]?.pullRequestsToBringBack == [url + "2"])
+        // The session is resumed and has its own again: none is left to bring back.
+        roster.apply(try start("resume", session: "s2"))
+        #expect(roster["p"]?.canUndoClearingPullRequests == false)
+    }
+
     /// A removed one is gone from the list, its turn and search, and stays
     /// gone when found again, after a `/clear` and once resumed.
     @Test func aRemovedOneStaysAway() throws {

@@ -130,9 +130,6 @@ final class AgentsPanelModel {
     @ObservationIgnored var onMove: (TabMove) -> Void = { _ in }
     /// Called by the header's button that clears finished turns.
     @ObservationIgnored var onClearFinished: () -> Void = {}
-    /// Called with an agent's pane id by the detail's button that clears
-    /// that agent's finished turns.
-    @ObservationIgnored var onClearFinishedOf: (String) -> Void = { _ in }
 
     /// What clearing finished turns would take: the active pane's agent's,
     /// or every agent's when that pane has none.

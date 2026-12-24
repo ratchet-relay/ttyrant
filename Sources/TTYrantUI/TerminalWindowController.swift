@@ -219,9 +219,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onNew = { [weak self] in self?.newAgent() }
         agentsModel.onMove = { [weak self] in self?.app?.move($0) }
         agentsModel.onClearFinished = { [weak self] in self?.clearFinishedTurns() }
-        agentsModel.onClearFinishedOf = { [weak self] pane in
-            self?.clearFinishedTurns(of: self?.app?.agents.roster[pane])
-        }
         agentsModel.onToggleDetail = { [weak self] in self?.togglePanel(Self.agentDetailPanel) }
         gitModel.onRefresh = { [weak self] in self?.fetch() }
         gitModel.onPush = { [weak self] in self?.push() }
@@ -2169,15 +2166,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Removes the finished turns of the agent in the active pane, the row
     /// the Agents panel marks, or of every agent when that pane has none.
-    /// It asks first: unlike one turn, it is a lot to lose by a slip.
+    /// It asks first, unlike the detail's own button: it may take every
+    /// agent's, and the detail, where Undo is, may be hidden.
     func clearFinishedTurns() {
-        clearFinishedTurns(of: activePaneName.flatMap { app?.agents.roster[$0] })
-    }
-
-    /// Removes an agent's finished turns, or every agent's when it is nil,
-    /// once the user says so.
-    func clearFinishedTurns(of agent: Agent?) {
         guard let store = app?.agents else { return }
+        let agent = activePaneName.flatMap { store.roster[$0] }
         let count = store.roster.finishedTurnCount(paneID: agent?.paneID)
         guard count > 0 else {
             NSSound.beep()
@@ -2187,7 +2180,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let scope = agent.map { "“\($0.title)”" } ?? "all sessions"
         guard
             Confirm.ask(
-                "Remove \(turns) from \(scope)?", detail: "Running turns stay. This cannot be undone.",
+                "Remove \(turns) from \(scope)?", detail: "Running turns stay. Undo, beside Turns in an agent's detail, brings its turns back.",
                 button: "Remove")
         else { return }
         store.removeFinishedTurns(paneID: agent?.paneID)

@@ -604,17 +604,25 @@ public struct Agent: Equatable, Identifiable, Sendable {
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         // One may have been removed before its turns were back.
         defer { dropRemovedPullRequests(of: archive.sessionID) }
+        // Its subagents ended with the Claude that ran them.
+        putBack(archive.turns, running: [])
+    }
+
+    /// Puts turns back among those there are, by when they began, leaving
+    /// any it already has. `running` are the subagents still at work.
+    private mutating func putBack(_ old: [Turn], running: Set<String>) {
         let have = Set(turns.map { TurnKey(session: $0.sessionID, started: $0.started) })
         var taken = Set(turns.map(\.id))
         var restored: [Turn] = []
-        for var turn in archive.turns where !have.contains(TurnKey(session: turn.sessionID, started: turn.started)) {
+        for var turn in old where !have.contains(TurnKey(session: turn.sessionID, started: turn.started)) {
             // Saved while it ran: it ended with the Claude that ran it.
             if turn.ended == nil {
                 turn.ended = turn.started
                 turn.end = .interrupted
             }
-            // So did its subagents, last heard of at their latest call.
-            for index in turn.subagents.indices where turn.subagents[index].isRunning {
+            // The others were last heard of at their latest call.
+            for index in turn.subagents.indices
+            where turn.subagents[index].isRunning && !running.contains(turn.subagents[index].id) {
                 turn.subagents[index].ended = turn.subagents[index].tools.last?.date ?? turn.subagents[index].started
             }
             if !taken.insert(turn.id).inserted {
@@ -639,11 +647,68 @@ public struct Agent: Equatable, Identifiable, Sendable {
         var started: Date
     }
 
+    /// The finished turns the user cleared last, to bring back. Not saved.
+    public internal(set) var clearedTurns: [Turn] = []
+    /// The turns that ran while those were cleared, by number.
+    private var ranThroughClearing: Set<Int> = []
+    /// Whether to offer the cleared turns back: until there is a finished
+    /// turn that came after the clearing.
+    public var canUndoClearingTurns: Bool {
+        !clearedTurns.isEmpty && !turns.contains { !$0.isRunning && !ranThroughClearing.contains($0.id) }
+    }
+
+    /// Drops the finished turns, and keeps them to be brought back. Gives them.
+    mutating func clearFinishedTurns() -> [Turn] {
+        let finished = turns.filter { !$0.isRunning }
+        guard !finished.isEmpty else { return [] }
+        turns.removeAll { !$0.isRunning }
+        clearedTurns = finished
+        ranThroughClearing = Set(turns.map(\.id))
+        return finished
+    }
+
+    /// Brings back the turns cleared last. Gives them.
+    mutating func undoClearingTurns() -> [Turn] {
+        let cleared = clearedTurns
+        clearedTurns = []
+        ranThroughClearing = []
+        putBack(cleared, running: Set(subagents.map(\.id)))
+        // One may have been removed while they were gone.
+        for session in Set(cleared.map { $0.sessionID ?? "" }) { dropRemovedPullRequests(of: session) }
+        return cleared
+    }
+
+    /// The pull requests the user cleared last from those before a `/clear`,
+    /// by session, to bring back. Not saved.
+    var clearedPullRequests: [String: Set<String>] = [:]
+    /// Whether to offer them back: until another `/clear` leaves some behind.
+    public var canUndoClearingPullRequests: Bool {
+        guard !clearedPullRequests.isEmpty, earlierPullRequests.isEmpty else { return false }
+        return !pullRequestsToBringBack.isEmpty
+    }
+    /// What bringing them back would list.
+    public var pullRequestsToBringBack: [String] {
+        guard !clearedPullRequests.isEmpty else { return [] }
+        var undone = self
+        undone.undoClearingPullRequests()
+        return undone.earlierPullRequests
+    }
+
+    mutating func undoClearingPullRequests() {
+        for (session, urls) in clearedPullRequests { sessionDetails[session]?.hiddenPullRequests.subtract(urls) }
+        clearedPullRequests = [:]
+    }
+
     /// Takes the pull requests of the sessions before a `/clear` off the
-    /// list. Their titles are kept, as GitHub is no longer asked for them.
+    /// list, and keeps which they were. Their titles are kept, as GitHub may
+    /// no longer be asked for them.
     mutating func hideEarlierPullRequests(titles: [String: String]) {
+        guard !earlierPullRequests.isEmpty else { return }
+        clearedPullRequests = [:]
         for (session, urls) in sessionPullRequests where session != sessionID ?? "" {
             var details = sessionDetails[session] ?? SessionDetails()
+            let shown = Set(urls).subtracting(details.hiddenPullRequests)
+            if !shown.isEmpty { clearedPullRequests[session] = shown }
             details.hiddenPullRequests.formUnion(urls)
             for url in urls {
                 if let title = titles[url], !title.isEmpty { details.pullRequestTitles[url] = title }
@@ -1008,6 +1073,12 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].hideEarlierPullRequests(titles: titles)
     }
 
+    /// The user takes that back.
+    public mutating func undoClearingPullRequests(paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[agent].undoClearingPullRequests()
+    }
+
     /// The user says a pull request is not the session's, or not that of the
     /// sessions before a `/clear`.
     public mutating func remove(pullRequest url: String, earlier: Bool, paneID: String) {
@@ -1022,6 +1093,12 @@ public struct AgentRoster: Equatable, Sendable {
         guard !moves.isEmpty else { return }
         for agent in agents.indices {
             for turn in agents[agent].turns.indices { agents[agent].turns[turn].follow(movedPullRequests: moves) }
+            for turn in agents[agent].clearedTurns.indices {
+                agents[agent].clearedTurns[turn].follow(movedPullRequests: moves)
+            }
+            for (session, urls) in agents[agent].clearedPullRequests {
+                agents[agent].clearedPullRequests[session] = Set(urls.map { moves[$0] ?? $0 })
+            }
             for (session, listed) in agents[agent].sessionPullRequests {
                 var urls = listed
                 let was = agents[agent].sessionDetails[session] ?? Agent.SessionDetails()
@@ -1045,12 +1122,25 @@ public struct AgentRoster: Equatable, Sendable {
         if details != Agent.SessionDetails() { agents[agent].sessionDetails[session] = details }
     }
 
+    /// Changes a turn, also one just cleared: what git says of it can come
+    /// after, and is there when the turn is brought back. Says whether there
+    /// is such a turn.
+    private mutating func change(turn: Int, of agent: Int, _ body: (inout Agent.Turn) -> Void) -> Bool {
+        if let index = agents[agent].turns.firstIndex(where: { $0.id == turn }) {
+            body(&agents[agent].turns[index])
+        } else if let index = agents[agent].clearedTurns.firstIndex(where: { $0.id == turn }) {
+            body(&agents[agent].clearedTurns[index])
+        } else {
+            return false
+        }
+        return true
+    }
+
     /// The turn has been seen working in a working tree.
     public mutating func touch(root: String, turn: Int, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
-            let index = agents[agent].turns.firstIndex(where: { $0.id == turn })
+            change(turn: turn, of: agent, { $0.touched.insert(root) })
         else { return }
-        agents[agent].turns[index].touched.insert(root)
         agents[agent].roots.removeAll { $0 == root }
         agents[agent].roots.append(root)
         if agents[agent].roots.count > Agent.rootHistory {
@@ -1070,11 +1160,11 @@ public struct AgentRoster: Equatable, Sendable {
     /// A working tree as it stood when a turn began, or when the turn came
     /// to it. Nothing changes when the turn already has it.
     public mutating func note(root: String, before: String, turn: Int, paneID: String) {
-        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
-            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
-            !agents[agent].turns[index].snapshots.contains(where: { $0.root == root })
-        else { return }
-        agents[agent].turns[index].snapshots.append(Agent.Turn.Part(root: root, before: before))
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        _ = change(turn: turn, of: agent) { turn in
+            guard !turn.snapshots.contains(where: { $0.root == root }) else { return }
+            turn.snapshots.append(Agent.Turn.Part(root: root, before: before))
+        }
     }
 
     /// Puts back the turns saved for a session, older ones first, leaving
@@ -1134,10 +1224,17 @@ public struct AgentRoster: Equatable, Sendable {
         var removed: [(paneID: String, turn: Agent.Turn)] = []
         for agent in agents.indices where paneID == nil || agents[agent].paneID == paneID {
             let pane = agents[agent].paneID
-            removed += agents[agent].turns.filter { !$0.isRunning }.map { (pane, $0) }
-            agents[agent].turns.removeAll { !$0.isRunning }
+            removed += agents[agent].clearFinishedTurns().map { (pane, $0) }
         }
         return removed
+    }
+
+    /// Brings back the finished turns cleared last from the agent in
+    /// `paneID`. Gives them.
+    @discardableResult
+    public mutating func undoClearingTurns(paneID: String) -> [Agent.Turn] {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return [] }
+        return agents[agent].undoClearingTurns()
     }
 
     /// The files of a turn's repository the user has reverted, as they are now.
@@ -1161,12 +1258,12 @@ public struct AgentRoster: Equatable, Sendable {
     /// The working tree of one of a turn's repositories as the turn has left
     /// it so far, and the files it changed there.
     public mutating func note(after: String, files: [GitSnapshot.File], root: String, turn: Int, paneID: String) {
-        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }),
-            let index = agents[agent].turns.firstIndex(where: { $0.id == turn }),
-            let part = agents[agent].turns[index].snapshots.firstIndex(where: { $0.root == root })
-        else { return }
-        agents[agent].turns[index].snapshots[part].after = after
-        agents[agent].turns[index].snapshots[part].files = files
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        _ = change(turn: turn, of: agent) { turn in
+            guard let part = turn.snapshots.firstIndex(where: { $0.root == root }) else { return }
+            turn.snapshots[part].after = after
+            turn.snapshots[part].files = files
+        }
     }
 
     /// Every request that still waits for an answer, by its id.
@@ -1273,6 +1370,8 @@ public struct AgentRoster: Equatable, Sendable {
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []
+                agent.clearedTurns = []
+                agent.clearedPullRequests = [:]
                 agent.sessionPullRequests = [:]
                 agent.sessionDetails = [:]
                 agent.rootsBySession = [:]

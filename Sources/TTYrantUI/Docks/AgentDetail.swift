@@ -71,6 +71,7 @@ struct AgentDetailView: View {
                             dismissGitHubNote: { model.store.dismissGitHubNote() },
                             dueClear: model.dueClear(agent), meter: model.meter(agent),
                             hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
+                            undoClearingPulls: { model.store.undoClearingPullRequests(paneID: agent.paneID) },
                             removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
@@ -79,7 +80,8 @@ struct AgentDetailView: View {
                             markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
                             markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
                             remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
-                            clearFinished: { model.onClearFinishedOf(agent.paneID) }, font: model.font,
+                            clearFinished: { model.store.removeFinishedTurns(paneID: agent.paneID) },
+                            undoClearingTurns: { model.store.undoClearingTurns(paneID: agent.paneID) }, font: model.font,
                             found: model.found, foldFound: model.foldFound,
                             buildsEveryTurn: model.foundPane == agent.paneID)
                             .font(font)
@@ -190,6 +192,32 @@ struct AgentPulls: Equatable {
     }
 }
 
+/// A small button beside a list's heading.
+private struct HeadingButton: View {
+    let title: String
+    var icon: Icon?
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let icon { Label(title, icon: icon, size: 12) } else { Text(title) }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
+            .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(Color.ink(0.65))
+        .textSelection(.disabled)
+        .help(help)
+    }
+}
+
 private struct AgentDetailBody: View {
     let agent: Agent
     let git: AgentGit?
@@ -203,6 +231,8 @@ private struct AgentDetailBody: View {
     var meter: ContextMeter?
     /// Takes the pull requests from before a `/clear` off the list.
     var hideEarlierPulls: () -> Void = {}
+    /// Brings back those taken off last.
+    var undoClearingPulls: () -> Void = {}
     /// Removes a pull request, by its URL, from the session, or from those
     /// before a `/clear`.
     var removePull: (String, Bool) -> Void = { _, _ in }
@@ -219,8 +249,10 @@ private struct AgentDetailBody: View {
     var markAllReviewed: () -> Void = {}
     /// Removes a turn, by its number.
     var remove: (Int) -> Void = { _ in }
-    /// Removes every finished turn, once the user says so.
+    /// Removes every finished turn.
     var clearFinished: () -> Void = {}
+    /// Brings back the turns removed that way last.
+    var undoClearingTurns: () -> Void = {}
     /// The panel's font, which Claude's Markdown is set in.
     var font = NSFont.systemFont(ofSize: 13)
     /// The turn the search led to.
@@ -273,7 +305,8 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
-            if !pulls.isEmpty {
+            let undoesPulls = agent.canUndoClearingPullRequests
+            if !pulls.isEmpty || undoesPulls {
                 block("Pull Requests") {
                     // Folded anew for each session.
                     PullRequestList(pulls: pulls.session) { removePull($0, false) }
@@ -286,23 +319,20 @@ private struct AgentDetailBody: View {
                             .padding(.top, pulls.session.isEmpty ? 0 : 4)
                         PullRequestRow(pull: pull)
                     }
-                    if !pulls.earlier.isEmpty {
+                    if !pulls.earlier.isEmpty || undoesPulls {
                         HStack(spacing: 6) {
                             Text("Before /clear")
                                 .foregroundStyle(Color.ink(0.4))
                             Spacer(minLength: 0)
-                            Button(action: hideEarlierPulls) {
-                                Text("Clear")
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
-                                    .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
-                                    .contentShape(Capsule())
+                            if undoesPulls {
+                                HeadingButton(
+                                    title: "Undo", icon: .undo, help: "Bring back the pull requests just cleared",
+                                    action: undoClearingPulls)
+                            } else {
+                                HeadingButton(
+                                    title: "Clear", help: "Take these off the list. Search still finds them.",
+                                    action: hideEarlierPulls)
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.ink(0.65))
-                            .textSelection(.disabled)
-                            .help("Take these off the list. Search still finds them.")
                         }
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.top, pulls.session.isEmpty && pulls.branch == nil ? 0 : 4)
@@ -324,22 +354,21 @@ private struct AgentDetailBody: View {
                         check: checkGitHub, dismiss: dismissGitHubNote)
                 }
             }
-            if !agent.turns.isEmpty {
+            let undoesTurns = agent.canUndoClearingTurns
+            if !agent.turns.isEmpty || undoesTurns {
                 block("Turns", accessory: {
                     let finished = agent.turns.count { !$0.isRunning }
-                    if finished > 0 {
-                        Button(action: clearFinished) {
-                            Label("Clear Finished", icon: .delete, size: 12)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
-                                .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.ink(0.65))
-                        .help(finished == 1 ? "Remove the finished turn…" : "Remove the \(finished) finished turns…")
+                    if undoesTurns {
+                        let count = agent.clearedTurns.count
+                        HeadingButton(
+                            title: "Undo", icon: .undo,
+                            help: count == 1 ? "Bring back the turn just cleared" : "Bring back the \(count) turns just cleared",
+                            action: undoClearingTurns)
+                    } else if finished > 0 {
+                        HeadingButton(
+                            title: "Clear Finished", icon: .delete,
+                            help: finished == 1 ? "Remove the finished turn" : "Remove the \(finished) finished turns",
+                            action: clearFinished)
                     }
                     if agent.toReview > 0 {
                         Button(action: markAllReviewed) {
