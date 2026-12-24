@@ -8,3 +8,4 @@
 
 - [ ] `swift build --build-tests` and `swift test --skip-build` pass
 - [ ] New dependencies, if any, are listed in THIRD_PARTY_NOTICES.md
+- [ ] It has one of the labels `feature`, `enhancement`, `bug` and `internal`, for the release notes (see RELEASING.md)

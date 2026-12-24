@@ -1,0 +1,33 @@
+name: Labels
+
+# Checks that a pull request has exactly one of the labels that group the release notes
+# (.github/release.yml). It runs again whenever a label is added or taken off, and reads the
+# labels as they are now: `gh pr create --label` opens the pull request first and labels it after.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: label
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check for one release notes label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          count=$(grep -cxE 'feature|enhancement|bug|internal' <<< "$labels" || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Give the pull request exactly one of the labels feature, enhancement, bug and internal: it has $count. RELEASING.md says what each one means."
+            exit 1
+          fi

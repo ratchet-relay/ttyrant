@@ -14,6 +14,24 @@ and publishes the release. The tag is the version, so no commit sets it. The
 workflow refuses a tag that is not on its branch or not above every earlier
 version. Only repository admins can push `v*` tags.
 
+## Label pull requests for the release notes
+
+GitHub writes the release notes from the merged pull requests and groups them by label
+(`.github/release.yml`). Give each pull request exactly one of these, also one into
+`release/X.Y`:
+
+| Label | Section | For |
+|---|---|---|
+| `feature` | New features | Something the app could not do before |
+| `enhancement` | Enhancements | Something it already did, now better |
+| `bug` | Bug fixes | Something that did not work as it should |
+| `internal` | Left out | Nothing a user would notice: CI, tests, refactoring, docs |
+
+The labels of the issue it fixes do not count. The `label` check fails without exactly
+one. A pull request merged without any lands under "Other changes"; a label added after
+the merge still counts until the version is tagged. The title is the line in the notes,
+so write it for users.
+
 ## Release a minor version
 
 ```sh
@@ -64,7 +82,7 @@ The last command must print `active`.
    cd ../ttyrant-<suffix>
    git cherry-pick -x <commit on main>
    git push -u origin HEAD
-   gh pr create --base release/0.4
+   gh pr create --base release/0.4 --label bug
    ```
 
    `-x` adds a line naming the commit on `main`. Keep it when the pull request is

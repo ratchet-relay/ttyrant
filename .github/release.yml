@@ -1,0 +1,16 @@
+# Groups the release notes GitHub generates (the `draft` job of workflows/release.yml) by the
+# labels of the pull requests, not of the issues they fix. The `labels` workflow checks that
+# each pull request has exactly one of the four. RELEASING.md says what each one means.
+changelog:
+  exclude:
+    labels: [internal]
+  categories:
+    - title: New features
+      labels: [feature]
+    - title: Enhancements
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    # So that a pull request merged without a label is still in the notes.
+    - title: Other changes
+      labels: ["*"]

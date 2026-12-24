@@ -36,6 +36,9 @@ request says what failed.
   with no AppKit (`TTYrantKit`, `TerminalEngine`, `DatabaseDriver`, `PluginHost`) so that it
   can be tested.
 - Describe what changed and how you tested it. The template has both headings.
+- Each pull request needs one label for the release notes: `feature`, `enhancement`,
+  `bug` or `internal`. [RELEASING.md](RELEASING.md) says what each one means. If you
+  cannot set labels, a maintainer does it.
 - Commit messages are one imperative sentence that says what the change does,
   such as "Fetch from the Git panel" or "Keep the connections file readable by
   its owner only".
