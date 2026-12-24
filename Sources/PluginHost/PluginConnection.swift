@@ -204,7 +204,9 @@ public final class PluginConnection: @unchecked Sendable {
         guard waiting + call.line.count <= limits.queued else { return call.finish(.failure(.busy)) }
 
         calls[call.id] = call
-        restartTimer(of: call)
+        // Until there is a process, its settings are being read, which may wait
+        // for the user: `launch` starts the time of the calls held meanwhile.
+        if process != nil { restartTimer(of: call) }
         if case .ready = state {
             process?.send(call.line, for: call.id)
         } else {
@@ -283,6 +285,7 @@ public final class PluginConnection: @unchecked Sendable {
                     events.exited(pid)
                 })
             self.process = process
+            for call in held { restartTimer(of: call) }
             events.started(process.pid)
             process.send(
                 try PluginMessage.request(Self.greetingID, PluginMessage.initialize, JSON(encoding: greeting)).line(),

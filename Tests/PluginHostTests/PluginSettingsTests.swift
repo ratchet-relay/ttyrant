@@ -161,6 +161,20 @@ struct PluginSettingsHandoverTests {
         #expect(try await call.value == ["site": "new"])
     }
 
+    /// The user may take a while over the Keychain's prompt, which is not the plugin's doing.
+    @Test func theTimeTheyTakeToReadIsNotTheCalls() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = Gate()
+        let supervisor = try makeSupervisor(root) { await gate.settings() }
+        let call = Task { await failure { try await supervisor.call(method("pid", timeLimit: 0.1)) } }
+        #expect(await eventually { supervisor.isUp })
+        try await Task.sleep(for: .milliseconds(500))
+        supervisor.turn(on: false)
+        // Still waiting until then, and not timed out.
+        #expect(await call.value == .ended(.stopped, .notSent))
+        gate.isOpen.withLock { $0 = true }
+    }
+
     @Test func oneTurnedOffWhileTheyAreReadNeverStarts() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = Gate()
