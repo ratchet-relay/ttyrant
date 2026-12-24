@@ -52,9 +52,15 @@ import Testing
         return (AgentReply(connection: ends[0]), FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
     }
 
-    /// All the hook is told until it is hung up on.
+    /// All the hook is told until it is hung up on. Read on a thread of its
+    /// own: a few such reads fill the pool tasks run on where there are few
+    /// cores, and what they wait for then never runs.
     private func heard(_ end: FileHandle) async -> String {
-        await Task.detached { String(decoding: end.readDataToEndOfFile(), as: UTF8.self) }.value
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: String(decoding: end.readDataToEndOfFile(), as: UTF8.self))
+            }
+        }
     }
 
     @Test(.timeLimit(.minutes(1))) func aMergeIsToldOnceAndInOurWords() async throws {
