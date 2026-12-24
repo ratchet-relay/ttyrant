@@ -30,7 +30,7 @@ import Testing
     }
 
     private func worktree(_ branch: String, in repo: String) throws -> GitWorktree {
-        let path = NewWorktree.folder(forBranch: branch, mainWorktree: repo)
+        let path = NewWorktree.directory(forBranch: branch, mainWorktree: repo)
         #expect(NewWorktree.create(branch: branch, at: path, from: "HEAD", in: repo) == nil)
         return try listed(path, in: repo)
     }

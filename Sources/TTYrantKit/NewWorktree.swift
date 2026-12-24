@@ -4,21 +4,23 @@ import Foundation
 /// beside the repository, never a change to a checkout that exists.
 public enum NewWorktree {
     /// Where a branch's working tree goes by default: beside the main one,
-    /// named after it with a suffix. The suffix is `b` and the issue number
-    /// when the branch names one (`bugfix/49-hold-a-lost-copy` gives
-    /// `repo-b49`), and otherwise the first words of its description.
-    public static func folder(forBranch branch: String, mainWorktree: String) -> String {
-        let main = URL(fileURLWithPath: mainWorktree)
-        let description = branch.split(separator: "/").last.map(String.init) ?? ""
-        let words = description.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
-        let suffix: String
-        if let first = words.first, first.allSatisfy(\.isNumber) {
-            suffix = "b\(first)"
-        } else {
-            suffix = words.prefix(3).joined(separator: "-").lowercased()
-        }
-        let name = suffix.isEmpty ? main.lastPathComponent : "\(main.lastPathComponent)-\(suffix)"
-        return main.deletingLastPathComponent().appendingPathComponent(name).path
+    /// named by the repository and the branch (`feature/12-do-it` gives
+    /// `repo-feature-12-do-it`: a slash would make directories inside one
+    /// another). With a `parent`, it goes in there instead, under the same name.
+    public static func directory(forBranch branch: String, mainWorktree: String, in parent: String? = nil) -> String {
+        let main = URL(fileURLWithPath: mainWorktree, isDirectory: true)
+        let place = parent.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? main.deletingLastPathComponent()
+        let name = "\(main.lastPathComponent)-\(branch.replacingOccurrences(of: "/", with: "-"))"
+        return place.appendingPathComponent(name).path
+    }
+
+    /// The main working tree of the repository `directory` is in, whichever of
+    /// its working trees that is; nil outside a repository. Blocking.
+    public static func mainWorktree(of directory: String) -> String? {
+        guard Git.run(["rev-parse", "--show-toplevel"], in: directory) != nil,
+            let listed = Git.run(["worktree", "list", "--porcelain", "-z"], in: directory)
+        else { return nil }
+        return GitWorktree.list(listed).first { !$0.isBare }?.path
     }
 
     /// What a new branch starts from: the remote's default branch when the
@@ -39,7 +41,7 @@ public enum NewWorktree {
     public static func create(branch: String, at path: String, from base: String, in repository: String) -> String? {
         let branch = branch.trimmingCharacters(in: .whitespaces)
         guard !branch.isEmpty else { return "Give the branch a name." }
-        guard !path.isEmpty else { return "Give the working tree a folder." }
+        guard !path.isEmpty else { return "Give the working tree a directory." }
         guard !FileManager.default.fileExists(atPath: path) else { return "\(path) already exists." }
         if base.hasPrefix("origin/") {
             _ = Git.change(["fetch", "--quiet", "origin", String(base.dropFirst("origin/".count))], in: repository, limit: 20)
