@@ -48,19 +48,27 @@ public struct AgentEvent: Equatable, Sendable {
     /// The pull requests a `gh pr create` printed, on `PostToolUse`.
     public var pullRequestURLs: [String] = []
 
+    /// The name given to a call that is no report: a hook that stays on the
+    /// line after a turn's end, for news to wake Claude with.
+    public static let newsWait = "TTYrantNewsWait"
+
     public init(paneID: String, name: String) {
         self.paneID = paneID
         self.name = name
     }
 
     /// Reads a message from the hook script: the pane id on the first line,
-    /// the hook's JSON after it. Nil until the JSON is whole.
+    /// with ` wait` after it from a hook that waits for news, and the hook's
+    /// JSON after that. Nil until the JSON is whole.
     public init?(message: Data) {
         guard let newline = message.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
-        let pane = String(decoding: message[message.startIndex..<newline], as: UTF8.self)
+        var pane = String(decoding: message[message.startIndex..<newline], as: UTF8.self)
             .trimmingCharacters(in: .whitespaces)
+        let waits = pane.hasSuffix(" wait")
+        if waits { pane.removeLast(" wait".count) }
         guard !pane.isEmpty else { return nil }
         self.init(paneID: pane, payload: Data(message[message.index(after: newline)...]))
+        if waits { name = Self.newsWait }
     }
 
     public init?(paneID: String, payload: Data) {
@@ -363,6 +371,11 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
     /// Those of `pullRequests` to show: without any the user has removed.
     public var listedPullRequests: [String] { listedPullRequests(of: sessionID ?? "") }
+    /// Those of `listedPullRequests` the session opened itself.
+    public var openedPullRequests: [String] {
+        let opened = sessionDetails[sessionID ?? ""]?.openedPullRequests ?? [:]
+        return listedPullRequests.filter { opened[$0] == true }
+    }
     private func listedPullRequests(of session: String) -> [String] {
         let removed = sessionDetails[session]?.removedPullRequests ?? []
         return (sessionPullRequests[session] ?? []).filter { !removed.contains($0) }
@@ -1267,7 +1280,10 @@ public struct AgentRoster: Equatable, Sendable {
             enter(.idle)
         case "UserPromptSubmit":
             let notifications = Agent.TaskNotification.all(in: event.prompt ?? "")
-            if notifications.isEmpty {
+            if let news = PullRequestNews.lines(in: event.prompt ?? "") {
+                // We woke it: the user asked nothing.
+                agent.begin(turn: news.joined(separator: "\n"), promptID: event.promptID, at: date)
+            } else if notifications.isEmpty {
                 agent.prompt = event.prompt ?? agent.prompt
                 agent.begin(turn: event.prompt ?? "", promptID: event.promptID, at: date)
             } else {

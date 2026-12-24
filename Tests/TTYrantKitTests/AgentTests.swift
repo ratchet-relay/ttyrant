@@ -306,6 +306,47 @@ import Testing
         #expect(try asked("Write") == "")
     }
 
+    /// The hook that waits for news: what it is answered goes to standard
+    /// error with exit code 2, which is what wakes Claude.
+    @Test func theHookThatWaitsWakesClaudeOnlyWithNews() async throws {
+        let root = URL(fileURLWithPath: "/tmp/ttyrant-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let integration = ShellIntegration(root: root)
+        try integration.install()
+        let (events, continuation) = AsyncStream.makeStream(of: AgentEvent.self)
+        let listener = try AgentListener(path: integration.agentSocket.path) { event, reply in
+            reply?.send(event.sessionID == "told" ? "It was merged." : nil)
+            continuation.yield(event)
+        }
+        defer { listener.stop() }
+
+        func run(session: String, headless: Bool = false) throws -> (status: Int32, said: String) {
+            let process = Process()
+            let (errors, stdin) = (Pipe(), Pipe())
+            process.executableURL = integration.shimDirectory.appendingPathComponent("ttyrant-hook")
+            process.arguments = ["news"]
+            process.environment = ["TTYRANT_PANE_ID": "pane-1", "PATH": "/usr/bin:/bin"]
+            if headless { process.environment?["TTYRANT_HEADLESS"] = "1" }
+            process.standardInput = stdin
+            process.standardError = errors
+            try process.run()
+            if !headless { stdin.fileHandleForWriting.write(Data(#"{"hook_event_name":"Stop","session_id":"\#(session)"}"#.utf8)) }
+            try stdin.fileHandleForWriting.close()
+            let data = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+        #expect(try run(session: "told") == (2, "It was merged.\n"))
+        var iterator = events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+        #expect(event.name == AgentEvent.newsWait)
+        #expect(event.paneID == "pane-1")
+        #expect(event.requestID == nil)
+        #expect(try run(session: "hung up on") == (0, ""))
+        // `claude -p` would not exit while it waits.
+        #expect(try run(session: "told", headless: true) == (0, ""))
+    }
+
     @Test func aQuestionIsShownWithNothingToAllowOrDeny() throws {
         var roster = AgentRoster()
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#))

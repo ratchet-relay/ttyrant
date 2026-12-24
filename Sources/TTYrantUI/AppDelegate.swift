@@ -62,8 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             for controller in controllers { controller.apply(appearance) }
             applyDatabaseIdleTime()
+            agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         }
         appearanceStore.start()
+        agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         applyDatabaseIdleTime()
         connections.start()
         plugins.start()
