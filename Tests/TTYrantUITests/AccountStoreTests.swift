@@ -32,7 +32,7 @@ struct AccountStoreTests {
         let store = store(MemoryVault(Self.signedIn))
         #expect(store.gitHub == nil)
         await store.check()
-        #expect(store.gitHub == .signedIn(login: "octocat", .allRepositories))
+        #expect(store.gitHub == .signedIn(login: "octocat"))
         #expect(store.problem == "GitHub could not be reached.")
         #expect(store.work == nil)
     }
@@ -47,7 +47,7 @@ struct AccountStoreTests {
         }
         var returned = false
         store.onSignedIn = { _ in returned = true }
-        await store.signIn(.allRepositories)
+        await store.signIn()
         #expect(store.gitHub == .signedOut)
         #expect(store.problem == "TTYrant was not approved on GitHub.")
         #expect(!returned)
@@ -59,7 +59,7 @@ struct AccountStoreTests {
             opened.continuation.yield()
             return true
         }
-        let signIn = Task { await store.signIn(.allRepositories) }
+        let signIn = Task { await store.signIn() }
         for await _ in opened.stream { break }
         #expect(store.work == .signingIn)
         await store.cancelSignIn()
@@ -76,9 +76,9 @@ struct AccountStoreTests {
             return true
         }
         var pages = opened.stream.makeAsyncIterator()
-        let first = Task { await store.signIn(.allRepositories) }
+        let first = Task { await store.signIn() }
         await pages.next()
-        let second = Task { await store.signIn(.publicRepositories) }
+        let second = Task { await store.signIn() }
         await pages.next()
         await first.value
         #expect(store.work == .signingIn)

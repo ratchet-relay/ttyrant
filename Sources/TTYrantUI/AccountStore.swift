@@ -52,9 +52,9 @@ final class AccountStore {
         await run(.checking) { _ = try await $0.check() }
     }
 
-    func signIn(_ reach: GitHubApp.Reach, from place: Place = .settings) async {
+    func signIn(from place: Place = .settings) async {
         await listen()
-        if await run(.signingIn, { try await $0.signIn(reach) }) { onSignedIn(place) }
+        if await run(.signingIn, { try await $0.signIn() }) { onSignedIn(place) }
     }
 
     func cancelSignIn() async { await account.cancelSignIn() }

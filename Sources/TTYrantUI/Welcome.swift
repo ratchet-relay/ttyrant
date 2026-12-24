@@ -96,7 +96,6 @@ struct WelcomeView: View {
     let agents: AgentStore
     let close: () -> Void
 
-    @State private var reach = GitHubApp.Reach.allRepositories
     /// Whether the user tried to connect here. Trouble with an earlier
     /// sign-in is the Accounts page's to tell.
     @State private var hasTried = false
@@ -106,7 +105,7 @@ struct WelcomeView: View {
     private static let quiet = Color(hex: 0xa3a7b0)
 
     private var login: String? {
-        if case .signedIn(let login, _) = accounts.gitHub { login } else { nil }
+        if case .signedIn(let login) = accounts.gitHub { login } else { nil }
     }
     private var isWaiting: Bool { accounts.work == .signingIn }
 
@@ -203,22 +202,9 @@ struct WelcomeView: View {
                 }
                 Button("Connect GitHub") {
                     hasTried = true
-                    Task { await accounts.signIn(reach, from: .welcome) }
+                    Task { await accounts.signIn(from: .welcome) }
                 }
                 .buttonStyle(BigButton())
-                HStack(spacing: 2) {
-                    quiet("Access:")
-                    Picker("Access", selection: $reach) {
-                        ForEach(GitHubApp.Reach.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .labelsHidden()
-                    .buttonStyle(.borderless)
-                    .fixedSize()
-                }
-                quiet(
-                    reach == .allRepositories
-                        ? "GitHub has no read-only access to private repositories, so this also allows writing to them."
-                        : "Private repositories stay out of reach.")
                 Button("Not Now", action: close)
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .medium))

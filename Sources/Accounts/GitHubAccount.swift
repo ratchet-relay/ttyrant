@@ -13,7 +13,7 @@ public protocol AccountVault: Sendable {
 public actor GitHubAccount {
     public enum Standing: Equatable, Sendable {
         case signedOut
-        case signedIn(login: String, GitHubApp.Reach)
+        case signedIn(login: String)
         /// Was signed in, and has to sign in again.
         case expired(login: String)
     }
@@ -69,7 +69,7 @@ public actor GitHubAccount {
 
     /// Has the user approve TTYrant in the browser. One that fails leaves an earlier sign-in as it was.
     @discardableResult
-    public func signIn(_ reach: GitHubApp.Reach) async throws -> Standing {
+    public func signIn() async throws -> Standing {
         guard app.canSignIn else { throw AccountError.notInThisBuild }
         attempt += 1
         let mine = attempt
@@ -82,7 +82,7 @@ public actor GitHubAccount {
             if attempt == mine { self.listener = nil }
         }
         let page = app.approvalPage(
-            for: reach, returningTo: listener.address, state: code.state, challenge: code.challenge)
+            returningTo: listener.address, state: code.state, challenge: code.challenge)
         guard await open(page) else { throw AccountError.browserDidNotOpen }
         let answer = try await listener.answer(within: patience)
         guard case .code(let given) = answer else {
@@ -193,7 +193,7 @@ public actor GitHubAccount {
 
     private static func standing(of signIn: GitHubSignIn?) -> Standing {
         guard let signIn else { return .signedOut }
-        return signIn.token == nil ? .expired(login: signIn.login) : .signedIn(login: signIn.login, signIn.reach)
+        return signIn.token == nil ? .expired(login: signIn.login) : .signedIn(login: signIn.login)
     }
 
     /// One at a time: a renewal token works once, so all who need one wait for the same.
