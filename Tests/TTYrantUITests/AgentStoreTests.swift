@@ -556,6 +556,93 @@ import TTYrantKit
         #expect(second.roster["p"]?.earlierPullRequests == [])
     }
 
+    /// What the user removed is saved with its session, with turns or
+    /// without, and is still gone once the session is resumed.
+    @Test(arguments: [true, false])
+    func removedPullRequestsStayRemovedAcrossARelaunch(hasTurns: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-removed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = "https://github.com/o/r/pull/7", other = "https://github.com/o/r/pull/8"
+        // No `gh` in the folder: nothing is asked of GitHub.
+        func open() -> AgentStore { AgentStore(archive: folder, cli: GitHubCLI(places: [folder.path])) }
+        func apply(_ name: String, _ reason: String? = nil, in store: AgentStore) {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.reason = reason
+            event.prompt = "go"
+            store.apply(event)
+        }
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: [url, other]).save(in: folder)
+
+        let first = open()
+        apply("SessionStart", "resume", in: first)
+        try await wait { first.roster["p"]?.listedPullRequests == [url, other] }
+        if hasTurns { for name in ["UserPromptSubmit", "Stop"] { apply(name, in: first) } }
+        first.remove(pullRequest: url, earlier: false, paneID: "p")
+        #expect(first.roster["p"]?.listedPullRequests == [other])
+        first.saveNow(synchronously: true)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: folder))
+        #expect(saved.turns.isEmpty == !hasTurns)
+        #expect(saved.removedPullRequests == [url])
+
+        let second = open()
+        apply("SessionStart", "resume", in: second)
+        try await wait { second.roster["p"]?.pullRequests == [url, other] }
+        #expect(second.roster["p"]?.listedPullRequests == [other])
+    }
+
+    /// One that merges while it is listed goes from the rows to the fold.
+    @Test func aPullRequestThatMergesIsFolded() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-fold-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tool = folder.appendingPathComponent("gh")
+        func answer(_ state: String) throws {
+            let script = """
+                #!/bin/sh
+                [ "$1" = api ] && exit 0
+                echo "{\\"number\\":7,\\"state\\":\\"\(state)\\",\\"url\\":\\"https://github.com/o/r/pull/7\\",\\"title\\":\\"T\\"}"
+
+                """
+            try script.write(to: tool, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        }
+        let url = "https://github.com/o/r/pull/7"
+        let archive = folder.appendingPathComponent("turns")
+        try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: [url]).save(in: archive)
+        try answer("OPEN")
+        let store = AgentStore(archive: archive, cli: GitHubCLI(places: [folder.path]))
+        var start = event("SessionStart", pane: "p")
+        start.sessionID = "s1"
+        start.reason = "resume"
+        store.apply(start)
+        func fold() -> PullRequestFold {
+            PullRequestFold((store.roster["p"]?.listedPullRequests ?? []).compactMap { store.pulls[$0] })
+        }
+        try await wait { fold().open.count == 1 }
+        #expect(fold().folded.isEmpty)
+        try answer("MERGED")
+        store.loadPulls(pane: "p", now: true)
+        try await wait { fold().folded.count == 1 }
+        #expect(fold().open.isEmpty)
+        #expect(fold().line == "1 merged")
+        store.remove(pullRequest: url, earlier: false, paneID: "p")
+        #expect(fold().folded.isEmpty)
+    }
+
+    @Test func theFoldCountsMergedAndClosedApart() throws {
+        func pull(_ number: Int, _ state: String) throws -> PullRequest {
+            try #require(PullRequest(json: Data(#"{"number":\#(number),"url":"u\#(number)","state":"\#(state)"}"#.utf8)))
+        }
+        let pulls = try [pull(1, "MERGED"), pull(2, "OPEN"), pull(3, "CLOSED"), pull(4, "MERGED")]
+        let fold = PullRequestFold(pulls)
+        #expect(fold.open.map(\.number) == [2])
+        #expect(fold.folded.map(\.number) == [1, 3, 4])
+        #expect(fold.line == "2 merged, 1 closed")
+        #expect(PullRequestFold([pulls[2]]).line == "1 closed")
+        #expect(PullRequestFold([pulls[1]]).line == "")
+    }
+
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
         let repo = try await repository("main")
         defer { try? FileManager.default.removeItem(at: repo) }

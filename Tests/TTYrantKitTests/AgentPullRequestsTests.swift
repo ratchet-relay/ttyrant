@@ -137,6 +137,75 @@ import Testing
         #expect(roster["p"]?.earlierPullRequests == [url + "2"])
     }
 
+    /// A removed one is gone from the list, its turn and search, and stays
+    /// gone when found again, after a `/clear` and once resumed.
+    @Test func aRemovedOneStaysAway() throws {
+        let url = "https://github.com/o/r/pull/80", other = "https://github.com/o/r/pull/81"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"go"}"#))
+        roster.apply(try event(created))
+        roster.note(pullRequests: [other], paneID: "p")
+        #expect(roster["p"]?.turns.first?.openedPullRequests == [url])
+
+        roster.remove(pullRequest: url, earlier: false, paneID: "p")
+        func check(_ place: Comment) throws {
+            let agent = try #require(roster["p"])
+            #expect(agent.listedPullRequests + agent.earlierPullRequests == [other], place)
+            #expect(agent.turns.first?.openedPullRequests == nil, place)
+            #expect(SessionRecord(agent).pulls.map(\.url) == [other], place)
+            #expect(SessionRecord(agent).matchNames(SearchQuery(url)) == nil, place)
+        }
+        try check("removed")
+        roster.note(pullRequests: [url], paneID: "p")
+        try check("found by its branch")
+        roster.apply(try event(created))
+        try check("opened again")
+        roster.apply(try start("clear", session: "s2"))
+        try check("after a /clear")
+        roster.apply(try start("resume", session: "s1"))
+        try check("resumed")
+        roster.follow(movedPullRequests: [url: url + "0"])
+        try check("moved")
+    }
+
+    /// Removing takes it from the sessions behind the row and no other.
+    @Test func aRemovedOneStaysWithTheOtherSessionThatHasIt() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var roster = AgentRoster()
+        for (reason, session) in [("startup", "s1"), ("clear", "s2")] {
+            roster.apply(try start(reason, session: session))
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#))
+            roster.note(pullRequests: [url], paneID: "p")
+        }
+        #expect(roster["p"]?.earlierPullRequests == [])
+        roster.remove(pullRequest: url, earlier: false, paneID: "p")
+        var agent = try #require(roster["p"])
+        #expect(agent.listedPullRequests == [])
+        #expect(agent.earlierPullRequests == [url])
+        #expect(SessionRecord(agent).pulls.map(\.url) == [url])
+
+        roster.remove(pullRequest: url, earlier: true, paneID: "p")
+        agent = try #require(roster["p"])
+        #expect(agent.earlierPullRequests == [])
+        #expect(SessionRecord(agent).pulls.isEmpty)
+    }
+
+    /// Removed while its session's turns were still being read.
+    @Test func aRestoredTurnDoesNotBringARemovedOneBack() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var turn = Agent.Turn(id: 1, prompt: "go", sessionID: "s1", started: Date(timeIntervalSince1970: 1))
+        turn.openedPullRequests = [url]
+        var roster = AgentRoster()
+        roster.apply(try start("resume", session: "s1"))
+        roster.note(pullRequests: [url], paneID: "p")
+        roster.remove(pullRequest: url, earlier: false, paneID: "p")
+        roster.restore(TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [turn], pullRequests: [url]), paneID: "p")
+        #expect(roster["p"]?.listedPullRequests == [])
+        #expect(roster["p"]?.turns.count == 1)
+        #expect(roster["p"]?.turns.first?.openedPullRequests == nil)
+    }
+
     @Test func resumingAClearedSessionShowsItsListAgain() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))

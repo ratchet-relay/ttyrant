@@ -132,7 +132,7 @@ public struct PullRequest: Equatable, Sendable {
     /// is listed once, where the first of the two was.
     static func follow(
         _ moves: [String: String], in urls: inout [String], titles: inout [String: String], opened: inout [String: Bool],
-        hidden: inout Set<String>
+        hidden: inout Set<String>, removed: inout Set<String>
     ) {
         for (old, new) in moves where old != new && urls.contains(old) {
             let both = urls.contains(new) ? [opened[old], opened[new]] : [opened[old]]
@@ -142,6 +142,7 @@ public struct PullRequest: Equatable, Sendable {
             titles[new] = titles[new] ?? titles[old]
             titles[old] = nil
             if hidden.remove(old) != nil { hidden.insert(new) }
+            if removed.remove(old) != nil { removed.insert(new) }
             var followed: [String] = []
             for url in urls.map({ $0 == old ? new : $0 }) where !followed.contains(url) { followed.append(url) }
             urls = followed

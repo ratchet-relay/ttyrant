@@ -636,9 +636,9 @@ final class AgentStore {
     /// What keeps an agent's pull requests from showing, when it is `gh`,
     /// the agent has some to show and the user has not dismissed it.
     func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
-        let listed = agent.pullRequests + agent.earlierPullRequests
+        let listed = agent.listedPullRequests + agent.earlierPullRequests
         guard let gitHub, gitHub.remedy != nil, gitHub != dismissedNote,
-            git[agent.paneID]?.pull == nil, !listed.contains(where: { pulls[$0] != nil }),
+            git[agent.paneID]?.pull == nil, !(agent.pullRequests + listed).contains(where: { pulls[$0] != nil }),
             !listed.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
         else { return nil }
         return gitHub
@@ -724,6 +724,12 @@ final class AgentStore {
     func hideEarlierPullRequests(paneID: String) {
         let titles = pulls.mapValues(\.title)
         change { $0.hideEarlierPullRequests(titles: titles, paneID: paneID) }
+    }
+
+    /// The user says a pull request is not the session's, or not that of the
+    /// sessions before a `/clear`.
+    func remove(pullRequest url: String, earlier: Bool, paneID: String) {
+        change { $0.remove(pullRequest: url, earlier: earlier, paneID: paneID) }
     }
 
     /// The user is looking at a pane.
@@ -851,7 +857,10 @@ final class AgentStore {
                 branches: details.flatMap { $0.branches.isEmpty ? nil : $0.branches },
                 pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles },
                 openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests },
-                hiddenPullRequests: details.flatMap { $0.hiddenPullRequests.isEmpty ? nil : $0.hiddenPullRequests.sorted() })
+                hiddenPullRequests: details.flatMap { $0.hiddenPullRequests.isEmpty ? nil : $0.hiddenPullRequests.sorted() },
+                removedPullRequests: details.flatMap {
+                    $0.removedPullRequests.isEmpty ? nil : $0.removedPullRequests.sorted()
+                })
         }
     }
 

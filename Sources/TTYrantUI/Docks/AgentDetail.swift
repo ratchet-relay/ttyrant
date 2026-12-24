@@ -62,7 +62,7 @@ struct AgentDetailView: View {
                     ScrollView {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
-                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
+                            pulls: agent.listedPullRequests.compactMap { model.store.pulls[$0] },
                             earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
                             gitHubNote: model.store.gitHubNote(for: agent),
                             isCheckingGitHub: model.store.isCheckingGitHub,
@@ -70,6 +70,7 @@ struct AgentDetailView: View {
                             dismissGitHubNote: { model.store.dismissGitHubNote() },
                             dueClear: model.dueClear(agent), meter: model.meter(agent),
                             hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
+                            removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
                             refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                             answer: { model.store.answer(approval: $0, allow: $1) },
                             review: { model.onReview(agent.paneID, $0, $1) },
@@ -178,6 +179,9 @@ private struct AgentDetailBody: View {
     var meter: ContextMeter?
     /// Takes the pull requests from before a `/clear` off the list.
     var hideEarlierPulls: () -> Void = {}
+    /// Removes a pull request, by its URL, from the session, or from those
+    /// before a `/clear`.
+    var removePull: (String, Bool) -> Void = { _, _ in }
     /// Asks GitHub again how the pull requests stand, when it has not lately.
     var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
@@ -247,7 +251,9 @@ private struct AgentDetailBody: View {
             }
             if !pulls.isEmpty || !earlierPulls.isEmpty {
                 block("Pull Requests") {
-                    pullRows(pulls)
+                    // Folded anew for each session.
+                    PullRequestList(pulls: pulls) { removePull($0, false) }
+                        .id("pulls \(agent.paneID) \(agent.sessionID ?? "")")
                     if !earlierPulls.isEmpty {
                         HStack(spacing: 6) {
                             Text("Before /clear")
@@ -268,7 +274,8 @@ private struct AgentDetailBody: View {
                         }
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.top, pulls.isEmpty ? 0 : 4)
-                        pullRows(earlierPulls)
+                        PullRequestList(pulls: earlierPulls) { removePull($0, true) }
+                            .id("earlier \(agent.paneID) \(agent.sessionID ?? "")")
                     }
                 }
                 // Kept current while it is on screen.
@@ -416,18 +423,6 @@ private struct AgentDetailBody: View {
         Text("·").foregroundStyle(Color.ink(0.35))
     }
 
-    private func pullRows(_ pulls: [PullRequest]) -> some View {
-        ForEach(pulls, id: \.url) { pull in
-            HStack(spacing: 6) {
-                PullRequestLink(pull: pull).fixedSize()
-                Text(pull.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(Color.ink(0.6))
-            }
-        }
-    }
-
     private func block(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
         block(title, accessory: { EmptyView() }, content)
     }
@@ -535,6 +530,98 @@ private struct ContextBreakdownView: View {
         }
         .padding(14)
         .frame(width: 360)
+    }
+}
+
+/// Pull requests as the list shows them: those still open in rows, the
+/// merged and closed ones in a line of their own.
+struct PullRequestFold: Equatable {
+    var open: [PullRequest]
+    var folded: [PullRequest]
+
+    init(_ pulls: [PullRequest]) {
+        open = pulls.filter { $0.state == .open }
+        folded = pulls.filter { $0.state != .open }
+    }
+
+    /// What the line says, such as `4 merged, 1 closed`.
+    var line: String {
+        let merged = folded.count { $0.state == .merged }
+        let closed = folded.count - merged
+        return [merged > 0 ? "\(merged) merged" : nil, closed > 0 ? "\(closed) closed" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+private struct PullRequestList: View {
+    let pulls: [PullRequest]
+    /// Removes one, by its URL.
+    let remove: (String) -> Void
+    @State private var isOpen = false
+    @State private var isHovered = false
+
+    var body: some View {
+        let fold = PullRequestFold(pulls)
+        rows(fold.open)
+        if !fold.folded.isEmpty {
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 4) {
+                    IconView(isOpen ? .chevronDown : .chevronRight, size: 12)
+                    Text(fold.line).monospacedDigit()
+                }
+                .foregroundStyle(Color.ink(isHovered ? 0.85 : 0.5))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .textSelection(.disabled)
+            .onHover { isHovered = $0 }
+            .help(isOpen ? "Collapse" : "Expand")
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            if isOpen { rows(fold.folded).padding(.leading, 16) }
+        }
+    }
+
+    private func rows(_ pulls: [PullRequest]) -> some View {
+        ForEach(pulls, id: \.url) { pull in
+            PullRequestRow(pull: pull) { remove(pull.url) }
+        }
+    }
+}
+
+/// A pull request and its title, with a button to remove it on hover.
+private struct PullRequestRow: View {
+    let pull: PullRequest
+    let remove: () -> Void
+    @State private var isHovered = false
+    @State private var isOverRemove = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            PullRequestLink(pull: pull).fixedSize()
+            Text(pull.title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(Color.ink(0.6))
+            Spacer(minLength: 0)
+            // Always there, so that the title does not move on hover.
+            Button(action: remove) {
+                IconView(.delete, size: 14)
+                    .foregroundStyle(Color.ink(isOverRemove ? 0.95 : 0.55))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isOverRemove = $0 }
+            .help("Remove from this session. Search will no longer find it here.")
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+            .accessibilityHidden(true)
+        }
+        // Selectable text would answer a right click with a menu of its own.
+        .textSelection(.disabled)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu { Button("Remove", action: remove) }
+        .accessibilityAction(named: "Remove", remove)
     }
 }
 
