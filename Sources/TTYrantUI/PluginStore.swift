@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 import PluginHost
+import PluginKit
+import SettingFields
 import TTYrantKit
 
 /// The plugins there are, whether each is on, and how it is doing.
@@ -20,7 +22,25 @@ final class PluginStore {
         fileprivate(set) var status = PluginSupervisor.Status.idle
         @ObservationIgnored fileprivate var file: WatchedFile?
         /// The settings file as it was read, so that saving one value keeps the rest.
-        @ObservationIgnored fileprivate var settings: [String: Any] = [:]
+        @ObservationIgnored fileprivate var settings: [String: JSON] = [:]
+
+        /// The values of its fields, by id, without the secret ones.
+        fileprivate(set) var values: [String: String] = [:]
+        /// The secret ones, once they were read.
+        fileprivate(set) var secrets: [String: String] = [:]
+        /// The secret fields macOS did not let the app read.
+        fileprivate(set) var unreadable: Set<String> = []
+        /// Bumped by every change, so that values gathered before it are not taken for the latest.
+        @ObservationIgnored fileprivate var revision = 0
+
+        /// What its status rows say; nil until it has answered.
+        fileprivate(set) var standing: Result<[String: PluginSettings.Answer], StandingProblem>?
+        fileprivate(set) var isAsking = false
+        @ObservationIgnored fileprivate var asks = 0
+        /// The button whose work is under way.
+        fileprivate(set) var pressed: String?
+        /// What came of the last button, when it failed.
+        fileprivate(set) var pressProblem: PressProblem?
 
         fileprivate init(id: String, supervisor: PluginSupervisor?, problem: String?) {
             self.id = id
@@ -38,6 +58,7 @@ final class PluginStore {
     @ObservationIgnored private let folders: PluginFolders
     @ObservationIgnored private let settingsFolder: URL
     @ObservationIgnored private let patience: PluginSupervisor.Patience
+    @ObservationIgnored private let secrets: SecretCache
 
     /// Does nothing until `start`.
     init(
@@ -45,12 +66,14 @@ final class PluginStore {
         folders: PluginFolders = PluginFolders(root: ShellIntegration.standard.root.appendingPathComponent("plugins")),
         settingsFolder: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/ttyrant/plugins"),
-        patience: PluginSupervisor.Patience = .init()
+        patience: PluginSupervisor.Patience = .init(),
+        secrets: SecretStore = KeychainSecrets(service: KeychainSecrets.pluginService)
     ) {
         self.sources = sources
         self.folders = folders
         self.settingsFolder = settingsFolder
         self.patience = patience
+        self.secrets = SecretCache(secrets)
     }
 
     /// The folders that hold plugins, each in a folder of its own. None comes
@@ -73,9 +96,13 @@ final class PluginStore {
             guard !entries.contains(where: { $0.id == entry.id }) else { continue }
             entries.append(entry)
             guard entry.supervisor != nil else { continue }
+            // Sites and account names are no secrets, but no other account needs them.
             let file = WatchedFile(
-                url: settingsFolder.appendingPathComponent("\(entry.id).json"), format: .pluginSettings
-            ) { [weak entry] data in entry?.read(data) }
+                url: settingsFolder.appendingPathComponent("\(entry.id).json"), format: .pluginSettings, isPrivate: true
+            ) { [weak self, weak entry] data in
+                guard let entry, entry.read(data) else { return }
+                self?.changed(entry)
+            }
             entry.file = file
             file.start()
         }
@@ -92,41 +119,206 @@ final class PluginStore {
         do {
             let plugin = try Plugin(folder: folder)
             // Told of changes on any thread; what the status is by then is read on this one.
-            let changed = Signal()
+            let owner = Owner()
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
             let supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
-                onChange: { Task { @MainActor in changed.entry?.showStatus() } })
+                settings: { await owner.settings() },
+                onChange: { Task { @MainActor in owner.entry?.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
-            changed.entry = entry
+            owner.entry = entry
+            owner.store = self
             return entry
         } catch {
             return Entry(id: folder.lastPathComponent, supervisor: nil, problem: "\(error)")
         }
     }
 
-    @MainActor private final class Signal {
+    /// Who a supervisor belongs to, made before either.
+    @MainActor private final class Owner {
         weak var entry: Entry?
+        weak var store: PluginStore?
+
+        func settings() async -> [String: JSON] {
+            guard let entry, let store else { return [:] }
+            return await store.handed(to: entry)
+        }
     }
 
     func turn(_ entry: Entry, on: Bool) {
         guard on != entry.isOn else { return }
-        entry.settings["enabled"] = on
-        if let data = try? JSONSerialization.data(withJSONObject: entry.settings) { entry.file?.write(data) }
+        entry.settings["enabled"] = .bool(on)
+        entry.save()
         entry.show(isOn: on)
+    }
+
+    // MARK: Settings
+
+    /// The plugins that are on and add to where tickets come from.
+    var ticketSources: [Entry] { entries.filter { $0.isOn && $0.isTicketSource && !$0.hasOwnPage } }
+
+    /// The plugins that are on and have a page of their own.
+    var withOwnPage: [Entry] { entries.filter { $0.isOn && $0.hasOwnPage } }
+
+    private static func account(_ entry: Entry, _ field: SettingField) -> String { "\(entry.id)/\(field.id)" }
+
+    /// Takes a value the user set; empty for none. A running plugin hears of it at once.
+    func set(_ value: String, for field: SettingField, of entry: Entry) {
+        if field.kind == .secret {
+            entry.unreadable.remove(field.id)
+            entry.secrets[field.id] = value
+            // Written also when it is the same, which makes the entry this app's own.
+            guard secrets.set(value, for: Self.account(entry, field)) else { return }
+        } else {
+            guard value != entry.values[field.id] ?? "" else { return }
+            entry.store(value, for: field)
+        }
+        changed(entry)
+    }
+
+    /// Reads the secrets for the form to show, which may wait for macOS's prompt.
+    func loadSecrets(of entry: Entry) async {
+        for field in entry.form?.fields ?? [] where field.kind == .secret {
+            do {
+                let value = try await secrets.secret(Self.account(entry, field)) ?? ""
+                entry.unreadable.remove(field.id)
+                if entry.secrets[field.id] != value { entry.secrets[field.id] = value }
+            } catch {
+                entry.unreadable.insert(field.id)
+                entry.supervisor?.log.note("TTYrant could not read \"\(field.label)\" from the Keychain.")
+            }
+        }
+    }
+
+    /// The values the plugin is given: its own only, each checked.
+    private func handed(to entry: Entry) async -> [String: JSON] {
+        guard let form = entry.form else { return [:] }
+        while true {
+            let revision = entry.revision
+            await loadSecrets(of: entry)
+            // Changed while the Keychain was read: gather them again.
+            guard revision == entry.revision else { continue }
+            return form.handed(entry.allValues)
+        }
+    }
+
+    private func changed(_ entry: Entry) {
+        entry.revision += 1
+        guard let supervisor = entry.supervisor, supervisor.isUp else { return }
+        Task {
+            supervisor.update(await handed(to: entry))
+            if entry.standing != nil { await ask(entry) }
+        }
+    }
+
+    /// Has the plugin say what its status rows show, starting it if need be.
+    func ask(_ entry: Entry) async {
+        guard let form = entry.form, form.hasStatus, entry.isOn, !entry.canRestart, let supervisor = entry.supervisor
+        else { return }
+        entry.asks += 1
+        let ask = entry.asks
+        entry.isAsking = true
+        let standing: Result<[String: PluginSettings.Answer], StandingProblem>
+        do {
+            standing = .success(form.answers(try await supervisor.call(PluginSettings.status)))
+        } catch {
+            standing = .failure(.init(text: Self.describe(error, entry)))
+        }
+        // Asked again since: that answer is the one to show.
+        guard ask == entry.asks else { return }
+        entry.isAsking = false
+        // Left the page, which asks again when it is back.
+        if !Task.isCancelled { entry.standing = standing }
+    }
+
+    func press(_ button: PluginSettings.Request, of entry: Entry) {
+        guard entry.pressed == nil, let supervisor = entry.supervisor else { return }
+        entry.pressed = button.id
+        entry.pressProblem = nil
+        Task {
+            do {
+                _ = try await supervisor.call(PluginSettings.press, ["button": .string(button.id)])
+            } catch {
+                entry.pressProblem = PressProblem(button: button.id, text: Self.describe(error, entry))
+            }
+            entry.pressed = nil
+            await ask(entry)
+        }
+    }
+
+    struct PressProblem: Equatable {
+        /// The id of the button, for the message to show beside it.
+        var button: String
+        var text: String
+    }
+
+    struct StandingProblem: Error, Equatable {
+        var text: String
+    }
+
+    /// Why the plugin did not answer, for the user.
+    private static func describe(_ error: any Error, _ entry: Entry) -> String {
+        guard let error = error as? PluginError else { return error.localizedDescription }
+        let (what, outcome): (String, PluginError.Outcome) =
+            switch error {
+            case .notDeclared: ("\(entry.name) cannot do this.", .notSent)
+            case .off: ("\(entry.name) is off.", .notSent)
+            case .refused(_, let message): (message, .nothingChanged)
+            case .timedOut(let outcome): ("\(entry.name) took too long.", outcome)
+            case .canceled(let outcome): ("Canceled.", outcome)
+            case .ended(.unfit(let reason), let outcome): (reason, outcome)
+            case .ended(_, let outcome): ("\(entry.name) stopped working.", outcome)
+            case .busy: ("\(entry.name) is busy.", .notSent)
+            case .tooFarBehind(let outcome): ("\(entry.name) sent too much at once.", outcome)
+            }
+        return outcome == .unknown ? "\(what) It is not known whether it went through." : what
     }
 
     /// Stops them as the app quits. Waits for them, half a second at most.
     func stopForQuit() {
         for entry in entries { entry.file?.flush() }
+        secrets.flush()
         PluginSupervisor.stopForQuit(entries.compactMap(\.supervisor))
     }
 }
 
 extension PluginStore.Entry {
-    fileprivate func read(_ data: Data?) {
-        settings = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        show(isOn: settings["enabled"] as? Bool ?? true)
+    /// Whether a value of a field is not what it was.
+    fileprivate func read(_ data: Data?) -> Bool {
+        settings = data.flatMap { try? JSONDecoder().decode([String: JSON].self, from: $0) } ?? [:]
+        show(isOn: settings["enabled"] != false)
+        let read = form?.values(from: settings["settings"]) ?? [:]
+        guard read != values else { return false }
+        values = read
+        return true
+    }
+
+    fileprivate func save() {
+        if let data = try? JSONEncoder().encode(settings) { file?.write(data) }
+    }
+
+    /// Keeps what the file has besides the plugin's fields, but never a secret.
+    fileprivate func store(_ value: String, for field: SettingField) {
+        values[field.id] = value.isEmpty ? nil : value
+        var stored: [String: JSON] = [:]
+        if case .object(let old) = settings["settings"] { stored = old }
+        stored[field.id] = form?.stored(value, for: field)
+        for field in form?.fields ?? [] where field.kind == .secret { stored[field.id] = nil }
+        settings["settings"] = .object(stored)
+        save()
+    }
+
+    /// The settings it declares.
+    var form: PluginSettings? { supervisor?.plugin.manifest.settings }
+
+    var allValues: [String: String] { values.merging(secrets) { _, secret in secret } }
+
+    fileprivate var isTicketSource: Bool { supervisor?.plugin.manifest.declares(nil, for: "tickets") ?? false }
+
+    /// Unless its settings go in a section the app has, and it belongs there.
+    fileprivate var hasOwnPage: Bool {
+        guard let form else { return false }
+        return !(form.section == "ticketing" && isTicketSource)
     }
 
     fileprivate func show(isOn: Bool) {

@@ -27,6 +27,8 @@ public struct PluginManifest: Equatable, Sendable {
     public var interpreter: String?
     /// The capabilities it has, by the role they belong to, such as `tickets`.
     public var provides: [String: Set<String>]
+    /// Nil when there is nothing to set.
+    public var settings: PluginSettings?
 
     public init(_ data: Data) throws {
         let fields: File
@@ -50,6 +52,7 @@ public struct PluginManifest: Equatable, Sendable {
             guard case .array(let names) = role["capabilities"] else { return [] }
             return Set(names.compactMap(\.text))
         }
+        settings = try fields.settings.map(PluginSettings.init)
         try check()
     }
 
@@ -61,6 +64,7 @@ public struct PluginManifest: Equatable, Sendable {
         var program: String
         var interpreter: String?
         var provides: [String: JSON]?
+        var settings: JSON?
     }
 
     private func check() throws {
@@ -79,6 +83,7 @@ public struct PluginManifest: Equatable, Sendable {
     /// Whether it can be asked for this. A nil capability is what every
     /// plugin with the role must do.
     public func declares(_ capability: String?, for role: String) -> Bool {
+        if role == PluginSettings.role { return settings?.asksPlugin ?? false }
         guard let declared = provides[role] else { return false }
         return capability.map(declared.contains) ?? true
     }

@@ -43,13 +43,19 @@ public final class PluginConnection: @unchecked Sendable {
         var exited: @Sendable (pid_t) -> Void = { _ in }
     }
 
+    public typealias Settings = @Sendable () async -> [String: JSON]
+
     private enum State {
         case idle, starting, ready
         case ended(PluginEnding)
     }
 
     public let plugin: Plugin
-    private let greeting: PluginGreeting
+    private let dataFolder: URL
+    private let appVersion: String
+    /// The plugin's settings, asked for as it starts: a secret may have to be
+    /// read first, and macOS may ask the user about that.
+    private let settings: Settings
     private let limits: Limits
     private let interpreters: PluginInterpreters
     private let events: Events
@@ -61,6 +67,8 @@ public final class PluginConnection: @unchecked Sendable {
     // On `queue`:
     private var state = State.idle
     private var process: PluginProcess?
+    /// Settings changed since it began to start, for a greeting not yet sent.
+    private var newerSettings: [String: JSON]?
     private var splitter: LineSplitter
     private var calls: [Int: PendingCall] = [:]
     /// Calls made before the plugin was ready, in order.
@@ -79,14 +87,16 @@ public final class PluginConnection: @unchecked Sendable {
 
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
-        interpreters: PluginInterpreters = .standard, events: Events = Events()
+        interpreters: PluginInterpreters = .standard, settings: @escaping Settings = { [:] }, events: Events = Events()
     ) {
         self.plugin = plugin
         self.limits = limits
         grace = limits.stop
         self.interpreters = interpreters
         self.events = events
-        greeting = PluginGreeting(api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path)
+        self.dataFolder = dataFolder
+        self.appVersion = appVersion
+        self.settings = settings
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
     }
@@ -159,6 +169,19 @@ public final class PluginConnection: @unchecked Sendable {
     /// Starts the plugin without asking it anything yet.
     func start() {
         queue.async { if case .idle = self.state { self.launch() } }
+    }
+
+    /// Tells it that its settings changed. One that has not started gets them as it does.
+    func update(_ settings: [String: JSON]) {
+        queue.async {
+            guard !self.hasEnded else { return }
+            if let process = self.process {
+                let message = PluginMessage.notification(PluginMessage.settings, .object(settings))
+                if let line = try? message.line() { process.send(line, for: nil) }
+            } else if case .starting = self.state {
+                self.newerSettings = settings
+            }
+        }
     }
 
     /// Ends the plugin: closes its input, then asks it to end, then makes it.
@@ -236,7 +259,19 @@ public final class PluginConnection: @unchecked Sendable {
 
     private func launch() {
         state = .starting
+        Task { [weak self, settings, queue] in
+            let settings = await settings()
+            queue.async { [weak self] in self?.launch(with: settings) }
+        }
+    }
+
+    private func launch(with settings: [String: JSON]) {
+        // It may have been stopped meanwhile.
+        guard case .starting = state, process == nil else { return }
         do {
+            let greeting = PluginGreeting(
+                api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path,
+                settings: newerSettings ?? settings)
             let command = try plugin.command(interpreters: interpreters)
             try FileManager.default.createDirectory(atPath: greeting.dataFolder, withIntermediateDirectories: true)
             let process = try PluginProcess(

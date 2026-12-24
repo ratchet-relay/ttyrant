@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import TTYrantKit
 
-enum SettingsSection: String, CaseIterable, SidebarItem {
+enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     case general
     case appearance
     case terminal
@@ -10,10 +10,28 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
     case git
     case agents
     case databases
+    case ticketing
     case plugins
+    /// The page of one plugin's settings.
+    case plugin(id: String, name: String)
     case keybindings
 
-    var id: String { rawValue }
+    /// The app's own, which are always there.
+    static let allCases: [SettingsSection] = [
+        .general, .appearance, .terminal, .workspaces, .git, .agents, .databases, .ticketing, .plugins, .keybindings,
+    ]
+
+    /// Every section there is, with the pages of `plugins` after the list of them.
+    @MainActor
+    static func all(plugins: [PluginStore.Entry]) -> [SettingsSection] {
+        allCases.flatMap { section in
+            section == .plugins ? [.plugins] + plugins.map { .plugin(id: $0.id, name: $0.name) } : [section]
+        }
+    }
+
+    var id: String {
+        if case .plugin(let id, _) = self { "plugin/\(id)" } else { "\(self)" }
+    }
 
     var title: String {
         switch self {
@@ -24,7 +42,9 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: "Git"
         case .agents: "Agents"
         case .databases: "Databases"
+        case .ticketing: "Ticketing"
         case .plugins: "Plugins"
+        case .plugin(_, let name): name
         case .keybindings: "Keyboard Shortcuts"
         }
     }
@@ -45,6 +65,10 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
             "Choose what the Agents panel shows of each agent, and when to mark one due a /clear."
         case .databases:
             "Choose how query tabs use their connections and what the Connections panel lists."
+        case .ticketing:
+            "Choose where tickets come from, and how to reach them."
+        case .plugin(_, let name):
+            "Settings of the \(name) plugin."
         case .plugins:
             "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
@@ -61,7 +85,8 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: .branch
         case .agents: .sparkleFilled
         case .databases: .databaseFilled
-        case .plugins: .plug
+        case .ticketing: .ticket
+        case .plugins, .plugin: .plug
         case .keybindings: .keyboardFilled
         }
     }
@@ -75,7 +100,9 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: .orange
         case .agents: .teal
         case .databases: .green
+        case .ticketing: .red
         case .plugins: .pink
+        case .plugin: .gray
         case .keybindings: .gray
         }
     }
@@ -164,6 +191,7 @@ struct SettingsPage<Content: View>: View {
 
 /// The floating panel on the left: a search field and the sections.
 private struct SettingsSidebar: View {
+    let sections: [SettingsSection]
     @Binding var section: SettingsSection
     @Binding var query: String
 
@@ -178,7 +206,7 @@ private struct SettingsSidebar: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.bottom, 10)
 
-            SidebarList(items: SettingsSection.allCases, selection: $section, takesFocus: true)
+            SidebarList(items: sections, selection: $section, takesFocus: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
@@ -220,11 +248,13 @@ struct SettingsView: View {
     @State private var section = SettingsSection.general
     @State private var query = ""
 
+    private var sections: [SettingsSection] { SettingsSection.all(plugins: plugins.withOwnPage) }
+
     var body: some View {
         // Fixed columns in a plain stack: a split view would add a divider
         // to drag and its own ideas about the title bar.
         HStack(spacing: 0) {
-            SettingsSidebar(section: $section, query: $query)
+            SettingsSidebar(sections: sections, section: $section, query: $query)
             Group {
                 switch section {
                 case .general: GeneralPane()
@@ -234,7 +264,9 @@ struct SettingsView: View {
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, agents: agents, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
+                case .ticketing: TicketingPane(store: plugins)
                 case .plugins: PluginsPane(store: plugins, openFile: openFile)
+                case .plugin(let id, _): PluginPane(store: plugins, section: section, id: id).id(id)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
             }
@@ -243,6 +275,10 @@ struct SettingsView: View {
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: query) {
             if !query.isEmpty { section = .keybindings }
+        }
+        // A plugin turned off takes its page with it.
+        .onChange(of: sections) {
+            if !sections.contains(section) { section = .plugins }
         }
     }
 }

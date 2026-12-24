@@ -99,6 +99,7 @@ enum Icon: String, CaseIterable {
     case text = "text/type/solid"
     case textField = "text/text-cursor/line"
     case textLines = "text/align-left/line"
+    case ticket = "transport/ticket/solid"
     case toggle = "essential/toggle-right/solid"
     case tools = "home/wrench/solid"
     case undo = "arrows/undo/line"

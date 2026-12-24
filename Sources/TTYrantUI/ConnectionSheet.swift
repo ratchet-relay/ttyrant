@@ -378,7 +378,7 @@ private struct ConnectionPage: View {
 }
 
 /// What is wrong with a field, under it.
-private struct ProblemText: View {
+struct ProblemText: View {
     let problem: String?
 
     init(_ problem: String?) { self.problem = problem }
@@ -417,6 +417,11 @@ private struct ConnectionFieldInput: View {
             }
             .labelsHidden()
             .fixedSize()
+        case .toggle:
+            Toggle(field.label, isOn: Binding(
+                get: { model.binding(field).wrappedValue == "true" },
+                set: { model.binding(field).wrappedValue = $0 ? "true" : "" }))
+                .labelsHidden()
         }
     }
 
@@ -429,17 +434,7 @@ private struct ConnectionFieldInput: View {
     /// Asks for the file, starting where the field, or what it stands for when
     /// empty, says it is.
     private func choose() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the \(field.label.lowercased())."
-        panel.prompt = "Choose"
-        // Keys and certificates live in folders such as ~/.ssh.
-        panel.showsHiddenFiles = true
-        let path = model.settings.path(field.id) ?? (field.placeholder.replacingOccurrences(of: "such as ", with: "") as NSString).expandingTildeInPath
-        let folder = path.hasPrefix("/") ? (path as NSString).deletingLastPathComponent : NSHomeDirectory()
-        panel.directoryURL = URL(
-            fileURLWithPath: FileManager.default.fileExists(atPath: folder) ? folder : NSHomeDirectory(),
-            isDirectory: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.binding(field).wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+        let start = model.settings[field.id] ?? field.placeholder
+        if let path = FileChooser.choose(field.label, startingAt: start) { model.binding(field).wrappedValue = path }
     }
 }

@@ -34,6 +34,10 @@ PluginServer(
     id: "test-plugin", version: "1.0.0",
     handlers: [
         "test/echo": { params, _ in params },
+        "test/settings": { _, call in call.settings },
+        "settings/status": { _, call in
+            ["account": ["text": .string("Signed in to \(call.settings["site"]?.text ?? "nothing")")]]
+        },
         "test/pid": { _, _ in .integer(Int(getpid())) },
         "test/environment": { _, _ in .object(ProcessInfo.processInfo.environment.mapValues(JSON.string)) },
         "test/refuse": { _, _ in throw PluginServer.Refusal(code: 7, "Not today.") },

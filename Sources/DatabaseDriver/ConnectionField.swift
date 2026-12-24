@@ -1,32 +1,12 @@
 import Foundation
+import SettingFields
 
 /// One part of what a connection is made of.
 public struct ConnectionField: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
-        case text
-        /// A port: the only number there is so far.
-        case number
-        /// A password: never shown, never written to a plain file.
-        case secret
-        /// The path of a file, which may start with `~`.
-        case file
-        /// One of these. The first is what an empty field stands for.
-        case choice([Choice])
-    }
-
-    public struct Choice: Equatable, Sendable {
-        /// What `ConnectionSettings.values` holds; empty for the driver's default.
-        public var value: String
-        public var label: String
-        /// What choosing it means, shown under the field.
-        public var note: String?
-
-        public init(_ value: String, _ label: String, note: String? = nil) {
-            self.value = value
-            self.label = label
-            self.note = note
-        }
-    }
+    public typealias Kind = SettingField.Kind
+    /// Its `value` is empty for the driver's default.
+    public typealias Choice = SettingField.Choice
+    public typealias Condition = SettingField.Condition
 
     /// The page of the connection dialog a field is on.
     public enum Section: String, CaseIterable, Sendable {
@@ -42,21 +22,6 @@ public struct ConnectionField: Equatable, Sendable {
             case .details, .ssl: nil
             case .ssh: "use-ssh"
             }
-        }
-    }
-
-    /// Another field, and the values it can have for this one to apply.
-    public struct Condition: Equatable, Sendable {
-        public var field: String
-        public var values: [String]
-        /// Whether the form leaves the field out when it does not apply,
-        /// rather than showing it dimmed.
-        public var hides: Bool
-
-        public init(_ field: String, in values: [String], hides: Bool = true) {
-            self.field = field
-            self.values = values
-            self.hides = hides
         }
     }
 
@@ -89,19 +54,9 @@ public struct ConnectionField: Equatable, Sendable {
     /// that does not apply, or is on a page turned off, has no problem.
     public func problem(in settings: ConnectionSettings) -> String? {
         guard settings.isOn(section), settings.meets(condition) else { return nil }
-        let value = (settings[id] ?? "").trimmingCharacters(in: .whitespaces)
-        guard !value.isEmpty else { return isRequired ? "\(label) is required." : nil }
-        switch kind {
-        case .number:
-            return (UInt16(value) ?? 0) > 0 ? nil : "\(label) must be a number from 1 to 65535."
-        case .file:
-            var isFolder: ObjCBool = false
-            let isThere = FileManager.default.fileExists(
-                atPath: (value as NSString).expandingTildeInPath, isDirectory: &isFolder)
-            return isThere && !isFolder.boolValue ? nil : "There is no file at this path."
-        case .text, .secret, .choice:
-            return nil
-        }
+        // A port is the only number there is so far.
+        return SettingField(id: id, label: label, kind: kind, range: 1...65535, isRequired: isRequired)
+            .problem(with: settings[id] ?? "")
     }
 
     /// The SSH page, the same for every database reached over a network: a

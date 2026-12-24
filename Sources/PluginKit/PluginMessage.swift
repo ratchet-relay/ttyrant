@@ -10,9 +10,10 @@ public enum PluginAPI {
 
 /// One JSON-RPC 2.0 message. Each is a line of its own.
 ///
-/// The app asks and the plugin answers, in any order. Two messages
+/// The app asks and the plugin answers, in any order. Three messages
 /// have no answer: `stream` from the plugin, with part of a result, and
-/// `cancel` from the app. A canceled call is still answered, with
+/// from the app `cancel`, and `settings` with all of the plugin's settings
+/// when one was changed. A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a
 /// plugin to stop.
 public struct PluginMessage: Codable, Equatable, Sendable {
@@ -29,6 +30,7 @@ public struct PluginMessage: Codable, Equatable, Sendable {
     public static let initialize = "initialize"
     public static let cancel = "cancel"
     public static let stream = "stream"
+    public static let settings = "settings"
 
     public static let methodNotFoundCode = -32601
     public static let internalErrorCode = -32603
@@ -89,11 +91,15 @@ public struct PluginGreeting: Codable, Equatable, Sendable {
     public var app: String
     /// Where the plugin may keep files of its own.
     public var dataFolder: String
+    /// What the user set, by the ids in the plugin's manifest. A setting that
+    /// is empty, or does not apply, is left out.
+    public var settings: [String: JSON]
 
-    public init(api: Int, app: String, dataFolder: String) {
+    public init(api: Int, app: String, dataFolder: String, settings: [String: JSON] = [:]) {
         self.api = api
         self.app = app
         self.dataFolder = dataFolder
+        self.settings = settings
     }
 }
 
