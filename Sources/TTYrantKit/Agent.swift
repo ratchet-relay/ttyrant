@@ -406,6 +406,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var openedPullRequests: [String: Bool] = [:]
         /// The URLs of its pull requests the user has cleared from those
         /// before a `/clear`. The session keeps them, and is found by them.
+        /// Not saved: resuming the session takes this back.
         public var hiddenPullRequests: Set<String> = []
         /// The URLs of its pull requests the user has removed, as not the
         /// session's: neither shown nor found by search. They stay in the
@@ -583,7 +584,6 @@ public struct Agent: Equatable, Identifiable, Sendable {
         details.pullRequestTitles.merge(archive.pullRequestTitles ?? [:]) { found, _ in found }
         details.openedPullRequests = SessionDetails.opened(
             saved: archive.openedPullRequests ?? [:], of: archive.pullRequests ?? [], found: details.openedPullRequests)
-        details.hiddenPullRequests.formUnion(archive.hiddenPullRequests ?? [])
         details.removedPullRequests.formUnion(archive.removedPullRequests ?? [])
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         // One may have been removed before its turns were back.
@@ -1239,6 +1239,10 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.sessionName = nil
             }
             if event.reason == "clear" { agent.pullRequests = [] }
+            // The user is back at it: the next `/clear` lists its own again.
+            if event.reason == "resume", let session = agent.sessionID {
+                agent.sessionDetails[session]?.hiddenPullRequests = []
+            }
             if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {

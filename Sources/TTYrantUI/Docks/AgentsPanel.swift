@@ -95,9 +95,11 @@ final class AgentsPanelModel {
         pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
-    /// The bar of an agent's context; nil when the bar is off or there is nothing to show.
+    /// The bar of an agent's context, empty until its usage is known; nil
+    /// when the bar or the mark is off.
     func meter(_ agent: Agent) -> ContextMeter? {
-        guard showsUsageBar, let gauge = clearMark.gauge(agent), let progress = clearMark.progress(agent) else { return nil }
+        guard showsUsageBar, let gauge = clearMark.gauge(agent) ?? clearMark.emptyGauge(agent) else { return nil }
+        let progress = clearMark.progress(agent) ?? 0
         return ContextMeter(
             gauge: gauge, label: clearMark.isDue(agent) ? "Time to clear" : "Clear at \(clearMark.shortThreshold)",
             color: Color(nsColor: UsageColor.at(progress, in: usageColors)))
@@ -686,22 +688,32 @@ struct ContextMeter: View {
     /// Where the mark is, such as `Clear at 60%`.
     let label: String
     let color: Color
+    /// Whether it is on a light theme.
+    var isLight = ChromeColors.shared.isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .monospacedDigit()
-                .foregroundStyle(Color.ink(0.5))
+                .foregroundStyle(ink(0.5))
                 .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.ink(0.1))
+                    // See-through, so the track shows on any theme and on a
+                    // row that is selected or under the pointer. Fainter on a
+                    // light theme, where the pale colors would blend into it.
                     Capsule()
-                        .fill(color)
-                        .frame(width: max(6, geometry.size.width * gauge.fill))
+                        .fill(ink(1, opacity: isLight ? 0.05 : 0.16))
+                        .overlay(outline)
+                    if gauge.fill > 0 {
+                        Capsule()
+                            .fill(color)
+                            .overlay(outline)
+                            .frame(width: max(6, geometry.size.width * gauge.fill))
+                    }
                     if let mark = gauge.mark {
                         Rectangle()
-                            .fill(Color.ink(0.85))
+                            .fill(ink(0.85))
                             .frame(width: 2, height: 10)
                             .offset(x: min(geometry.size.width - 2, max(0, geometry.size.width * mark - 1)))
                     }
@@ -710,9 +722,21 @@ struct ContextMeter: View {
             }
             .frame(height: 6)
         }
-        .padding(.trailing, 8)
         .animation(.easeOut(duration: 0.3), value: gauge.fill)
-        .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
+        .help(
+            gauge.fill > 0
+                ? "\(Int((gauge.fill * 100).rounded()))% of the context is in use"
+                : "How much of the context is in use shows after Claude's next reply")
+    }
+
+    /// A gray as `Color.ink` gives it, for this bar's own theme.
+    private func ink(_ white: Double, opacity: Double = 1) -> Color {
+        Color(white: isLight ? 1 - white : white, opacity: opacity)
+    }
+
+    /// The edge of the bar and of its used part.
+    private var outline: some View {
+        Capsule().strokeBorder(ink(1, opacity: isLight ? 0.55 : 0.4))
     }
 }
 

@@ -21,9 +21,6 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// Whether the session opened each pull request, by URL, or only worked
     /// on its branch; one not here is not known.
     public var openedPullRequests: [String: Bool]?
-    /// The URLs of the pull requests the user has cleared from those before
-    /// a `/clear`, in order. They stay in `pullRequests`.
-    public var hiddenPullRequests: [String]?
     /// The URLs of the pull requests the user has removed from the session,
     /// in order. They stay in `pullRequests`, but it is not found by them.
     public var removedPullRequests: [String]?
@@ -31,8 +28,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     public init(
         sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
         name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
-        openedPullRequests: [String: Bool]? = nil, hiddenPullRequests: [String]? = nil,
-        removedPullRequests: [String]? = nil
+        openedPullRequests: [String: Bool]? = nil, removedPullRequests: [String]? = nil
     ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
@@ -42,7 +38,6 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.branches = branches
         self.pullRequestTitles = pullRequestTitles
         self.openedPullRequests = openedPullRequests
-        self.hiddenPullRequests = hiddenPullRequests
         self.removedPullRequests = removedPullRequests
     }
 
@@ -65,7 +60,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             },
             // 5 to 6: a turn may hold `openedPullRequests`. Nothing else changes.
             { _ in },
-            // 6 to 7: the file may hold `hiddenPullRequests`. Nothing else changes.
+            // 6 to 7: the file may hold `hiddenPullRequests`, no longer read. Nothing else changes.
             { _ in },
             // 7 to 8: the file may hold `removedPullRequests`. Nothing else changes.
             { _ in },
@@ -139,8 +134,6 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         pullRequestTitles = titles.isEmpty ? nil : titles
         let opened = Agent.SessionDetails.opened(saved: openedPullRequests ?? [:], of: saved, found: details.openedPullRequests)
         openedPullRequests = opened.isEmpty ? nil : opened
-        let hidden = details.hiddenPullRequests.union(hiddenPullRequests ?? [])
-        hiddenPullRequests = hidden.isEmpty ? nil : hidden.sorted()
         let removed = details.removedPullRequests.union(removedPullRequests ?? [])
         removedPullRequests = removed.isEmpty ? nil : removed.sorted()
     }
@@ -150,14 +143,13 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         var urls = pullRequests ?? []
         var titles = pullRequestTitles ?? [:]
         var opened = openedPullRequests ?? [:]
-        var hidden = Set(hiddenPullRequests ?? [])
+        var hidden: Set<String> = []
         var removed = Set(removedPullRequests ?? [])
         PullRequest.follow(moves, in: &urls, titles: &titles, opened: &opened, hidden: &hidden, removed: &removed)
         for turn in turns.indices { turns[turn].follow(movedPullRequests: moves) }
         pullRequests = urls.isEmpty ? nil : urls
         pullRequestTitles = titles.isEmpty ? nil : titles
         openedPullRequests = opened.isEmpty ? nil : opened
-        hiddenPullRequests = hidden.isEmpty ? nil : hidden.sorted()
         removedPullRequests = removed.isEmpty ? nil : removed.sorted()
     }
 

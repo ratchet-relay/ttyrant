@@ -549,10 +549,10 @@ import TTYrantKit
         #expect(second.openedPullRequests == [new(3): true])
     }
 
-    /// What the user cleared from before a `/clear` is saved with its
-    /// session, with turns or without, and is still hidden after a relaunch.
+    /// What the user cleared from before a `/clear` is listed again once its
+    /// session was resumed and another `/clear` came, with turns or without.
     @Test(arguments: [true, false])
-    func hiddenPullRequestsStayHiddenAcrossARelaunch(hasTurns: Bool) async throws {
+    func hiddenPullRequestsAreBackOnceTheirSessionWasResumed(hasTurns: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-hidden-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = "https://github.com/o/r/pull/7"
@@ -585,13 +585,17 @@ import TTYrantKit
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: folder))
         #expect(saved.turns.isEmpty == !hasTurns)
         #expect(saved.pullRequests == [url])
-        #expect(saved.hiddenPullRequests == [url])
+        // As 0.4.2 saved it.
+        let file = folder.appendingPathComponent("s1.json")
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["hiddenPullRequests"] = [url]
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
 
         let second = open()
         start("s1", "resume", in: second)
         try await wait { second.roster["p"]?.pullRequests == [url] }
         start("s3", "clear", in: second)
-        #expect(second.roster["p"]?.earlierPullRequests == [])
+        #expect(second.roster["p"]?.earlierPullRequests == [url])
     }
 
     /// What the user removed is saved with its session, with turns or
@@ -914,6 +918,26 @@ import TTYrantKit
         #expect(store.roster["p"]?.model == "Opus 5.5")
         #expect(store.roster["p"]?.contextPercent == 25)
         #expect(changes >= 2)
+    }
+
+    /// Claude may report a turn's end just before it writes the reply.
+    @Test func aReplyWrittenAfterTheTurnsEndStillCounts() async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        try Data().write(to: transcript)
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        for name in ["UserPromptSubmit", "Stop"] {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.transcriptPath = transcript.path
+            store.apply(event)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.roster["p"]?.contextTokens == nil)
+        let reply = #"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_read_input_tokens":49998}}}"#
+        try Data((reply + "\n").utf8).write(to: transcript)
+        try await wait { store.roster["p"]?.contextTokens == 50000 }
+        #expect(store.roster["p"]?.contextTokens == 50000)
     }
 
     /// What only the hooks say goes into the usage by day, saved at quit.
