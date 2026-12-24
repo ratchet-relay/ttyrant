@@ -43,6 +43,9 @@ upstream has no public API for.
 - Making the scrollback smaller leaves the saved cursor's row alone and counts
   the dropped lines as trimmed (`Buffer.changeHistorySize`). Upstream moves
   the saved cursor up, so leaving a full-screen program put it on the wrong row.
+- A sideways swipe reaches a program that asked for the mouse, as wheel left and
+  right, with each gesture held to one axis (`Mac/TTYrantWheelAxis.swift`).
+  Upstream ignores sideways travel on the Mac.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.

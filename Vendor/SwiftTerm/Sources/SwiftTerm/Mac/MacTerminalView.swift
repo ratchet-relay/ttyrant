@@ -4571,11 +4571,15 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     /// arrives, and locally scrolled travel never becomes a report when Option lifts.
     private var scrollAccumulator = WheelDistanceAccumulator<WheelRoute>()
     private var wheelReportBudget = WheelReportBudget()
+    // TTYrant: the next property.
+    private var wheelAxisLock = WheelAxisLock()
 
     /// Why this wheel event belongs to SwiftTerm. Keeping bypass and alternate-scroll decisions
     /// distinct prevents a modifier intended for local handling from becoming cursor-key input.
     private enum WheelRoute: String {
         case mouse
+        // TTYrant: the next case. Its own route, so that travel along one axis never counts for the other.
+        case mouseSideways
         case cursorKeys
         case localScrollback
         case none
@@ -4596,14 +4600,19 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         // Preserves the previous `deltaY == 0` early exit, restated against the
         // delta this method now reads. Without it a zero delta would fall into
         // the non-precise branch below and be turned into a spurious -1 line.
-        if event.scrollingDeltaY == 0 {
+        // TTYrant: upstream ignores sideways travel. A program that asked for the
+        // mouse gets it too; every other route still reads `deltaY` alone.
+        if !event.phase.isDisjoint(with: [.mayBegin, .began]) {
+            wheelAxisLock.reset()
+        }
+        if event.scrollingDeltaY == 0 && event.scrollingDeltaX == 0 {
             return
         }
-        guard let cellHeight = cellDimension?.height, cellHeight > 0 else {
+        guard let cell = cellDimension, cell.height > 0, cell.width > 0 else {
             return
         }
 
-        let scrollRoute = withTerminal { terminal -> WheelRoute in
+        var scrollRoute = withTerminal { terminal -> WheelRoute in
             let requestsLocalHandling =
                 shiftBypassesMouseReportingLocked(for: event) ||
                 event.modifierFlags.contains(.option)
@@ -4617,6 +4626,26 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
                 return terminal.alternateScrollMode ? .cursorKeys : .none
             }
             return .localScrollback
+        }
+
+        // TTYrant: the axis, to the end of this block.
+        var scrollingDelta = event.scrollingDeltaY
+        var cellLength = cell.height
+        if scrollRoute == .mouse {
+            let inGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
+            guard let taken = wheelAxisLock.take(
+                CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY),
+                inGesture: inGesture) else { return }
+            scrollingDelta = taken.distance
+            if taken.axis == .sideways {
+                scrollRoute = .mouseSideways
+                cellLength = cell.width
+            }
+        } else {
+            wheelAxisLock.reset()
+        }
+        if scrollingDelta == 0 {
+            return
         }
 
         // A suppressed event must not bank a partial trackpad row and hand it to a later route.
@@ -4634,19 +4663,19 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         // in line units. This replaces the old step-function velocity that
         // jumped a full page on fast flicks — the cause of the visible line
         // "skipping" during fast scrolls. `scrollSensitivity` scales the delta.
-        let scaledDelta = event.scrollingDeltaY * scrollSensitivity
+        let scaledDelta = scrollingDelta * scrollSensitivity // TTYrant: either axis.
         let lines: Int
         if event.hasPreciseScrollingDeltas {
             lines = scrollAccumulator.takeWholeLines(
                 distance: scaledDelta,
-                cellHeight: cellHeight,
+                cellHeight: cellLength,
                 route: scrollRoute)
         } else {
             scrollAccumulator.reset()
             // A non-precise wheel notch must always move at least one line, even
             // when a low sensitivity would otherwise round it away to zero.
             let rounded = Int(scaledDelta.rounded())
-            lines = rounded != 0 ? rounded : (event.scrollingDeltaY > 0 ? 1 : -1)
+            lines = rounded != 0 ? rounded : (scrollingDelta > 0 ? 1 : -1)
         }
         if lines == 0 {
             if Self.logsMouseInput {
@@ -4662,14 +4691,17 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let scrollingUp = lines > 0
         let magnitude = abs(lines)
 
-        if scrollRoute == .mouse {
+        if scrollRoute == .mouse || scrollRoute == .mouseSideways {
             let hit = calculateMouseHit(with: event)
             // AppKit has already applied the system scroll-direction setting to
             // scrollingDeltaY. Preserve that sign, as Ghostty does, when the
             // delta becomes a terminal mouse report. Applying
             // isDirectionInvertedFromDevice here would invert trackpad input a
             // second time.
-            let button = scrollingUp ? 4 : 5
+            // TTYrant: 6 and 7 are wheel left and right.
+            let button = scrollRoute == .mouseSideways
+                ? (lines > 0 ? 6 : 7)
+                : (scrollingUp ? 4 : 5)
             if Self.logsMouseInput {
                 NSLog("SwiftTerm mouse scroll: deltaY=%g scrollingDeltaY=%g precise=%@ inverted=%@ accumulated=%g lines=%ld route=mouse button=%d",
                       event.deltaY, event.scrollingDeltaY,
