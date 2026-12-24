@@ -13,10 +13,6 @@ struct GitHubSignIn: Codable, Equatable, Sendable {
     var expires: Date?
     /// Good for one renewal, which gives the next.
     var renewal: String?
-
-    var reach: GitHubApp.Reach {
-        scopes.contains(GitHubApp.Reach.allRepositories.rawValue) ? .allRepositories : .publicRepositories
-    }
 }
 
 /// The calls a sign-in takes. Knows nothing of where tokens are kept.

@@ -2,12 +2,8 @@ import Foundation
 
 /// TTYrant as GitHub knows it: the OAuth app users approve.
 public struct GitHubApp: Equatable, Sendable {
-    /// What the user lets TTYrant reach.
-    public enum Reach: String, Codable, CaseIterable, Sendable {
-        /// GitHub has no scope that only reads private repositories: this one can write too.
-        case allRepositories = "repo"
-        case publicRepositories = "public_repo"
-    }
+    /// Reads private repositories. GitHub has no scope that does only that: this one can write too.
+    static let scope = "repo"
 
     /// Shown in the browser's address bar at every sign-in, so no secret.
     public var id: String
@@ -48,13 +44,13 @@ public struct GitHubApp: Equatable, Sendable {
     public var reviewPage: URL { site.appending(path: "settings/connections/applications/\(id)") }
 
     /// The page on which the user approves TTYrant.
-    func approvalPage(for reach: Reach, returningTo address: String, state: String, challenge: String) -> URL {
+    func approvalPage(returningTo address: String, state: String, challenge: String) -> URL {
         var parts = URLComponents(url: site.appending(path: "login/oauth/authorize"), resolvingAgainstBaseURL: false)!
         parts.percentEncodedQuery = Self.form([
             ("client_id", id),
             ("redirect_uri", address),
             // `offline_access` asks for a token that expires, with one to renew it by.
-            ("scope", "\(reach.rawValue) offline_access"),
+            ("scope", "\(Self.scope) offline_access"),
             ("state", state),
             ("code_challenge", challenge),
             ("code_challenge_method", "S256"),

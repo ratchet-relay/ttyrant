@@ -7,8 +7,6 @@ struct AccountsPane: View {
     let store: AccountStore
     let agents: AgentStore
 
-    @State private var reach = GitHubApp.Reach.allRepositories
-
     var body: some View {
         SettingsPage(section: .accounts) {
             gitHub
@@ -33,22 +31,16 @@ struct AccountsPane: View {
             }
             .padding(.vertical, 2)
             if let problem = store.problem { ProblemText(problem).textSelection(.enabled) }
-            if case .signedIn(_, let reach) = store.gitHub {
-                LabeledContent("Access", value: reach.label)
+            if case .signedIn = store.gitHub {
                 LabeledContent {
                     Link("Open GitHub…", destination: store.reviewPage)
                 } label: {
                     Text("Organizations")
                     Text("Some need an owner to approve TTYrant before it can reach their private repositories.")
                 }
-            } else if store.canSignIn {
-                Picker("Access", selection: $reach) {
-                    ForEach(GitHubApp.Reach.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                .disabled(store.work == .signingIn)
             }
         } footer: {
-            Text("GitHub does not offer read-only access to private repositories, so \"\(GitHubApp.Reach.allRepositories.label)\" also allows writing to them. The sign-in is kept in your Keychain and is never given to terminals or agents.")
+            Text("GitHub has no read-only access to private repositories, so signing in also allows writing to them. The sign-in is kept in your Keychain and is never given to terminals or agents.")
         }
     }
 
@@ -61,7 +53,7 @@ struct AccountsPane: View {
             case .signedOut:
                 Text(store.canSignIn ? "Not signed in" : "This build of TTYrant cannot sign in to GitHub.")
                     .foregroundStyle(.secondary)
-            case .signedIn(let login, _): Text("Signed in as \(login)").foregroundStyle(.secondary).textSelection(.enabled)
+            case .signedIn(let login): Text("Signed in as \(login)").foregroundStyle(.secondary).textSelection(.enabled)
             case .expired(let login):
                 Text("The sign-in as \(login) has expired or was revoked.").foregroundStyle(.red)
             }
@@ -87,7 +79,7 @@ struct AccountsPane: View {
     }
 
     private func signIn(_ title: String) -> some View {
-        Button(title) { Task { await store.signIn(reach) } }
+        Button(title) { Task { await store.signIn() } }
             .buttonStyle(.borderedProminent)
             .disabled(!store.canSignIn || store.work == .signingOut)
     }
@@ -120,15 +112,6 @@ struct AccountsPane: View {
             }
         } footer: {
             Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.")
-        }
-    }
-}
-
-extension GitHubApp.Reach {
-    var label: String {
-        switch self {
-        case .allRepositories: "All repositories"
-        case .publicRepositories: "Public repositories only"
         }
     }
 }

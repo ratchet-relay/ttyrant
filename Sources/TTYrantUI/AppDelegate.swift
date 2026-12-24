@@ -40,6 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showSettings: { [weak self] in self?.showSettings(page: $0) ?? false },
         showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
+    private lazy var welcome = Welcome(
+        defaults: .standard, accounts: accounts, agents: agents,
+        host: { [weak self] in
+            guard let self, NSApp.modalWindow == nil, !links.isBusy, !searchPanel.isOpen, !Updater.shared.isShowingUpdate,
+                NSApp.windows.allSatisfy({ $0.attachedSheet == nil })
+            else { return nil }
+            return frontController?.window
+        })
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
     private lazy var integration = IntegrationKeeper(integration: .standard) { [agents] in
@@ -76,19 +84,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDatabaseIdleTime()
         connections.start()
         plugins.start()
-        accounts.onSignedIn = { [weak self] in
+        accounts.onSignedIn = { [weak self] place in
             // The browser is in front, and the user is done there. Activating
             // raises only the key window, so the others are raised first.
             for window in NSApp.orderedWindows.reversed() where window.isVisible && window.isOnActiveSpace {
                 window.orderFrontRegardless()
             }
-            self?.settings.show()
+            if let self, place != .welcome || !welcome.bringForward() { _ = settings.show(page: "accounts") }
             NSApp.activate(ignoringOtherApps: true)
         }
         panels.onChange = { [weak self] in self?.controllers.forEach { $0.panelsChanged() } }
         SSHTunnels.shared.setTrust { question in
             await MainActor.run { Confirm.trustSSHServer(question) }
         }
+        Updater.shared.isHeldBack = { [weak self] in self?.welcome.isOpen ?? false }
         Updater.shared.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -152,6 +161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reportProblems()
         reportIntegrationProblem()
         links.start()
+        welcome.onClose = { [weak self] in
+            self?.activeController?.focusActivePane()
+            self?.reportProblems()
+            self?.reportIntegrationProblem()
+        }
+        welcome.start()
     }
 
     /// Called before `applicationDidFinishLaunching` for a link that starts the app.
@@ -916,6 +931,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func reportProblems() {
+        // Said when the welcome dialog closes, as is the next one.
+        guard !welcome.isOpen else { return }
         let problems = store.keybindings.problems
         guard problems != shownProblems else { return }
         shownProblems = problems
@@ -934,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hasShownIntegrationProblem = false
             return
         }
-        guard !hasShownIntegrationProblem, let window = NSApp.keyWindow ?? controllers.first?.window
+        guard !hasShownIntegrationProblem, !welcome.isOpen, let window = NSApp.keyWindow ?? controllers.first?.window
         else { return }
         hasShownIntegrationProblem = true
         let folder = (ShellIntegration.standard.root.path as NSString).abbreviatingWithTildeInPath
