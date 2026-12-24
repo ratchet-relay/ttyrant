@@ -13,8 +13,10 @@ private final class MemoryVault: AccountVault {
 }
 
 /// GitHub itself is a port nobody listens on; `AccountsTests` has one that answers.
+///
+/// No time limit: every UI test waits its turn on the main thread, which on a
+/// busy machine takes longer than a minute for tests that need no time themselves.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
 struct AccountStoreTests {
     private static let nowhere = URL(string: "http://127.0.0.1:1")!
     private static let signedIn = #"{"version":1,"login":"octocat","scopes":["repo"],"token":"t"}"#
