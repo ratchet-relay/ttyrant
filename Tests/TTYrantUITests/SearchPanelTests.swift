@@ -36,7 +36,7 @@ import TTYrantKit
     }
 
     private func wait(until done: () -> Bool) async throws {
-        for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil(done)
         #expect(done())
     }
 
@@ -473,9 +473,10 @@ import TTYrantKit
         model.show(FoundTurn(pane: "p", turn: try #require(turns.first).id, query: SearchQuery("triage")))
         var seen = 0
         let began = ContinuousClock.now
-        for _ in 0..<30 where seen == 0 {
-            try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil(every: .milliseconds(100)) {
             seen = try yellow()
+            return seen > 0
         }
         if seen == 0 {
             // It has failed where nobody can look: say what there was to see.

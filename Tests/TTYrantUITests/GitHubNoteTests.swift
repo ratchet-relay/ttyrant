@@ -18,9 +18,7 @@ import TTYrantKit
     }
 
     private func wait(until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(60)
-        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(done())
+        try #require(await waitUntil(done))
     }
 
     private func check(_ store: AgentStore) async throws {

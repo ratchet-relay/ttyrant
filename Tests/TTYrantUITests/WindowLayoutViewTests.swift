@@ -188,7 +188,7 @@ import TTYrantKit
         let tab = try #require(controller.layout.selected)
         let window = try #require(controller.window)
         defer { close(controller) }
-        for _ in 0..<1000 where pane.busyWith != "sleep" { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil { pane.busyWith == "sleep" }
         try #require(pane.busyWith == "sleep")
 
         var asked: [String] = []
@@ -425,9 +425,7 @@ import TTYrantKit
         let level = Array(repeating: TabBarView.tabCenterFromTop, count: 3)
         // They are moved back once the title bar's layout is done.
         func settled() async -> Bool {
-            let deadline = Date().addingTimeInterval(2)
-            while centers() != level, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-            return centers() == level
+            await waitUntil { centers() == level }
         }
         #expect(await settled(), "on screen: \(centers())")
 

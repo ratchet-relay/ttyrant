@@ -99,7 +99,7 @@ private struct RecordingServer: DatabaseDriver {
     }
 
     private func waitToRun(_ pane: QueryPane, _ location: SourceLocation = #_sourceLocation) async {
-        for _ in 0..<400 where pane.isBusy { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { !pane.isBusy }
         #expect(!pane.isBusy, sourceLocation: location)
     }
 

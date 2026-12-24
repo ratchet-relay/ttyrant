@@ -6,8 +6,7 @@ import Testing
 
 @MainActor @Suite struct ReviewModelTests {
     private func wait(until done: () -> Bool) async throws {
-        // Counted, not timed: other tests can hold the main thread past any deadline.
-        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+        await waitUntil(done)
     }
 
     @Test func readsEachFilesChangeFollowsTheTurnAndMarksItReviewed() async throws {
@@ -199,9 +198,10 @@ import Testing
             for text in ["needle of b", "needle of a"] {
                 model.findText = text
                 var seen = 0
-                for _ in 0..<30 where seen == 0 {
-                    try await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(100))
+                try await waitUntil(every: .milliseconds(100)) {
                     seen = try orange()
+                    return seen > 0
                 }
                 #expect(seen > 0, "\(text)")
             }

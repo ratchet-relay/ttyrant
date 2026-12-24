@@ -49,10 +49,9 @@ import TTYrantKit
     /// agents in the same process.
     private var built: Int { MarkdownPreview.built.count { $0.hasPrefix("**Redrawn**") } }
 
-    /// Waits for previews to be built, for up to five seconds.
+    /// Waits for previews to be built.
     private func previewsAreBuilt() async throws -> Bool {
-        for _ in 0..<250 where built == 0 { try await Task.sleep(for: .milliseconds(20)) }
-        return built > 0
+        await waitUntil { built > 0 }
     }
 
     @Test func theClockBuildsNoPreviewAgain() async throws {
@@ -114,10 +113,9 @@ import TTYrantKit
         #expect(card != TurnCard(pane: "p", turn: reviewed))
     }
 
-    /// Waits for the card with a prompt to be built, for up to five seconds.
+    /// Waits for the card with a prompt to be built.
     private func cardsAreBuilt(_ prompt: String) async throws -> Bool {
-        for _ in 0..<250 where !TurnCard.built.contains(prompt) { try await Task.sleep(for: .milliseconds(20)) }
-        return TurnCard.built.contains(prompt)
+        await waitUntil { TurnCard.built.contains(prompt) }
     }
 
     /// Changing tabs shows another agent's turns: the cards out of view are

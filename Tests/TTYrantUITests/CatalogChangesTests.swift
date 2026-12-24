@@ -166,7 +166,7 @@ private struct TableDriver: DatabaseDriver {
     private let server = TableServer()
 
     private func waitFor(_ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation) async {
-        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition(), sourceLocation: location)
     }
 

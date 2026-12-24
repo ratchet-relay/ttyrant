@@ -126,7 +126,7 @@ private struct ServerDriver: DatabaseDriver {
     private let orders = CatalogObject(kind: .table, schema: "shop", name: "orders")
 
     private func waitFor(_ condition: () -> Bool) async {
-        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition())
     }
 

@@ -213,7 +213,7 @@ private struct FakeDriver: DatabaseDriver {
     }
 
     private func waitForARead(_ secrets: MemorySecrets) async {
-        for _ in 0..<400 where secrets.reads.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { !secrets.reads.isEmpty }
     }
 
     @Test func aPasswordIsReadOnceHoweverOftenItConnects() async throws {
@@ -315,7 +315,7 @@ private struct FakeDriver: DatabaseDriver {
         }
         secrets.refuses = true
         let refused = sheet()
-        for _ in 0..<400 where refused.testResult == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { refused.testResult != nil }
         guard case .failure? = refused.testResult else { return #expect(Bool(false), "It does not say so.") }
         #expect(refused.values["password"] == nil && refused.result.1.isEmpty)
 
@@ -326,7 +326,7 @@ private struct FakeDriver: DatabaseDriver {
         let tested = sheet()
         // The test waits for the password.
         tested.runTest()
-        for _ in 0..<400 where tested.testResult == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { tested.testResult != nil }
         #expect(tested.testResult == .success("h with pw"))
         #expect(tested.values["password"] == "pw" && tested.result.1.isEmpty)
         #expect(typed.values["password"] == "typed")
@@ -443,7 +443,7 @@ private struct FakeDriver: DatabaseDriver {
     }
 
     private func until(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition())
     }
 
@@ -463,11 +463,11 @@ private struct FakeDriver: DatabaseDriver {
 
     private func runAndWait(_ pane: QueryPane) async {
         pane.run()
-        for _ in 0..<100 where pane.isBusy { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { !pane.isBusy }
     }
 
     private func waitFor(_ condition: () -> Bool) async {
-        for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil(condition)
     }
 
     /// Reads no names, which takes a second connection for a moment: only

@@ -119,7 +119,7 @@ private struct FakeServer: DatabaseDriver {
     }
 
     private func settle(_ pane: QueryPane) async {
-        for _ in 0..<400 where pane.isBusy { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { !pane.isBusy }
         #expect(!pane.isBusy)
     }
 
@@ -130,7 +130,7 @@ private struct FakeServer: DatabaseDriver {
     }
 
     private func wait(for condition: () -> Bool) async {
-        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition())
     }
 

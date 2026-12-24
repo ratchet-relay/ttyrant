@@ -91,7 +91,7 @@ private struct OneTableDriver: DatabaseDriver {
     }
 
     private func wait(for condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition())
     }
 

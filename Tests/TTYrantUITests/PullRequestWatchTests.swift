@@ -161,7 +161,7 @@ import Testing
         let gone = try hook()
         try gone.end.close()
         before.wait(pane: "p", session: "s", reply: gone.reply)
-        while !before.waitingPanes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil { before.waitingPanes.isEmpty }
 
         let after = watch(defaults: defaults)
         let waiting = try hook()
