@@ -307,6 +307,13 @@ public struct SessionRecord: Equatable, Sendable {
             + (branches + [folder].compactMap { $0 }).map { ($0, $0, nil) }
     }
 
+    /// Whether the session opened a pull request: nil when it did not, false
+    /// when that is likely but was not seen.
+    public func opener(of url: String) -> Bool? {
+        guard let pull = pulls.first(where: { $0.url.lowercased() == url.lowercased() }), pull.opened != false else { return nil }
+        return pull.opened == true
+    }
+
     /// Looks at its pull requests and names only, which is quick.
     public func matchNames(_ query: SearchQuery) -> Match? {
         let asked = pulls.filter {

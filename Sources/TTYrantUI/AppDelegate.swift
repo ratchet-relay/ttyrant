@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keybindings: store, appearance: appearanceStore, agents: agents, plugins: plugins,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private let searchPanel = SearchPanel()
+    private lazy var links = AppLinks(AppLinks.Actions(
+        showSession: { [weak self] in self?.show(session: $0) ?? false },
+        showSettings: { [weak self] in self?.showSettings(page: $0) ?? false },
+        showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
+        newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
     private lazy var integration = IntegrationKeeper(integration: .standard) { [agents] in
@@ -133,7 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bringToFront()
         reportProblems()
         reportIntegrationProblem()
+        links.start()
     }
+
+    /// Called before `applicationDidFinishLaunching` for a link that starts the app.
+    func application(_ application: NSApplication, open urls: [URL]) { links.open(urls) }
 
     /// Puts the icon in the Dock. The Dock should find the installed app's
     /// by itself, but after the bundle is replaced it shows a blank one it
@@ -333,13 +342,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers where controller.reveal(pane: id) { return }
     }
 
+    // MARK: Links
+
+    /// The window a link's tab or search goes to. A link comes while another
+    /// app is in front, when no window has the keyboard.
+    private var frontController: TerminalWindowController? {
+        activeController
+            ?? NSApp.orderedWindows.lazy.compactMap { window in self.controllers.first { $0.window === window } }.first
+    }
+
+    private func reveal(anyOf panes: [String]) -> Bool {
+        panes.contains { pane in controllers.contains { $0.reveal(pane: pane) } }
+    }
+
+    private func show(session id: String) -> Bool {
+        let agents = agents.roster.agents
+        let current = agents.filter { $0.sessionID?.lowercased() == id }
+        // Before a `/clear`, but still the pane's.
+        let earlier = agents.filter { $0.heldSessions.contains { $0.lowercased() == id } }
+        return reveal(anyOf: (current + earlier).map(\.paneID) + controllers.compactMap { $0.resumingSessions[id] })
+    }
+
+    private func showSettings(page: String?) -> Bool {
+        if let page { return settings.show(page: page) }
+        settings.show()
+        return true
+    }
+
+    /// Shows the agent that opened a pull request, or else what the search
+    /// has on it: past sessions, and agents that only worked on its branch.
+    private func show(pullRequest url: String) {
+        let openers = agents.roster.agents.compactMap { agent in
+            SessionRecord(agent).opener(of: url).map { (pane: agent.paneID, isSure: $0) }
+        }
+        if reveal(anyOf: (openers.filter(\.isSure) + openers.filter { !$0.isSure }).map(\.pane)) { return }
+        // Right after a launch the agents are not back yet; their saved
+        // sessions say what they opened.
+        let resuming = controllers.reduce(into: [:]) { $0.merge($1.resumingSessions) { first, _ in first } }
+        guard !resuming.isEmpty else { return searchFromLink(url) }
+        Task {
+            let sessions = await agents.pastSessions().filter { $0.record.opener(of: url) != nil }
+            if !reveal(anyOf: sessions.compactMap { resuming[$0.id.lowercased()] }) { searchFromLink(url) }
+        }
+    }
+
+    private func searchFromLink(_ query: String) {
+        let controller = frontController ?? openWindow()
+        guard !controller.isHeldBySheet else { return NSSound.beep() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        search(for: query, over: controller)
+    }
+
+    private func newTab(in folder: String, typing command: String?, runs: Bool) {
+        // Not under a sheet, where it could not be used.
+        let front = frontController.flatMap { $0.isHeldBySheet ? nil : $0 }
+        let controller = front ?? makeWindow(topLeft: nil)
+        controller.newTab(directory: folder, startupCommand: command, runs: runs)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
     // MARK: Search
 
     /// Opens the search panel over everything the app has, or puts it away.
     private func toggleSearch() {
         if searchPanel.isOpen { return searchPanel.close() }
+        search(for: "", over: activeController)
+    }
+
+    private func search(for query: String, over controller: TerminalWindowController?) {
         let model = SearchModel(
-            prompt: "Search agents, sessions, tabs, databases and output",
+            prompt: "Search agents, sessions, tabs, databases and output", query: query,
             sources: [
                 AgentSearchSource(store: agents) { [weak self] pane, turn in
                     guard let self else { return }
@@ -348,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return
                     }
                 },
-                tabSource(first: activeController),
+                tabSource(first: controller),
                 PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0, at: $1) },
                 // Last: a server can hold many things of one name.
                 DatabaseSearchSource(store: connections, showsSystemSchemas: appearance.connectionsShowSystemSchemas) {
@@ -356,13 +428,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     (activeController ?? openWindow()).reveal(connectionsRow: path, under: parents)
                 },
-                OutputSearchSource(terminals: windows(first: activeController).flatMap { $0.searchableTerminals() }) {
+                OutputSearchSource(terminals: windows(first: controller).flatMap { $0.searchableTerminals() }) {
                     [weak self] pane, line, range in
                     guard let self else { return }
                     for controller in controllers where controller.reveal(range, of: line, in: pane) { return }
                 },
             ])
-        searchPanel.show(model, over: activeController?.window)
+        searchPanel.show(model, over: controller?.window)
     }
 
     /// Opens the search panel on the tabs alone, on the one in view.
