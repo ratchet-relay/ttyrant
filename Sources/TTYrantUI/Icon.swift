@@ -51,6 +51,7 @@ enum Icon: String, CaseIterable {
     case fire = "nature/flame/solid"
     case flash = "weather/zap/solid"
     case flask = "education/flask/solid"
+    case folder = "files/folder/line"
     case function = "essential/square-function/solid"
     case gitHub = "social/github/solid"
     case globe = "navigation/globe/solid"

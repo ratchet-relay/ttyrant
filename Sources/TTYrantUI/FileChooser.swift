@@ -1,6 +1,6 @@
 import AppKit
 
-/// Asks for the file a form's field is to name.
+/// Asks for the file or directory a form's field is to name.
 @MainActor
 enum FileChooser {
     /// Starts in the folder of `path`, which may be a placeholder such as
@@ -18,5 +18,25 @@ enum FileChooser {
             isDirectory: true)
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         return (url.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    /// Asks for a directory, starting in `directory`. The answer is its full path; nil when canceled.
+    static func chooseDirectory(_ message: String, startingIn directory: String) -> String? {
+        let panel = directoryPanel(message, startingIn: directory)
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url?.path
+    }
+
+    /// The panel for one directory: files show in it, but cannot be chosen.
+    static func directoryPanel(_ message: String, startingIn directory: String) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.message = message
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: directory, isDirectory: true)
+        return panel
     }
 }

@@ -187,6 +187,13 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         process?.write(Array(text.utf8)[...])
     }
 
+    /// Runs a command at the shell's prompt, in `directory`. What was typed
+    /// there and not run is cleared first (Control-U).
+    func run(_ command: String, in directory: String) {
+        let move = directory == currentDirectory ? "" : "cd \(ShellQuote.escaped(directory)) && "
+        send(text: "\u{15}\(move)\(command)\r")
+    }
+
     func clear() {
         engine.clear()
         // Form feed makes the shell, or a full-screen program, draw itself again.

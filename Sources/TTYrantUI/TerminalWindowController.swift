@@ -2155,9 +2155,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if gitModel.paneCounts != counts { gitModel.paneCounts = counts }
     }
 
-    /// Starts `claude` in a new tab. In a repository a sheet asks first
-    /// whether it gets a working tree and a branch of its own; the app makes
-    /// those only when asked, and never touches a checkout that exists.
     private var agentSheet: NSWindow?
 
     /// A sheet holds the window still: its tabs, panes and panels stay as
@@ -2186,15 +2183,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         store.removeFinishedTurns(paneID: agent?.paneID)
     }
 
+    /// What starts an agent, as typed at a prompt.
+    var agentCommand = "claude"
+
+    /// Asks which directory a new agent is to work in, and starts `claude`
+    /// there, or in a new working tree of its repository; in a new tab or in
+    /// the active pane. The app makes a working tree and its branch only when
+    /// asked, and never touches a checkout that exists.
     func newAgent() {
-        guard let window, window.attachedSheet == nil else { return }
-        let directory = activePane?.currentDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path
-        guard let status = git.status, (directory + "/").hasPrefix(status.root + "/") else {
-            newTab(directory: directory, startupCommand: "claude")
-            return
-        }
-        let main = status.worktrees.first?.path ?? status.root
-        showAgentSheet(NewAgentModel(mainWorktree: main, directory: directory, base: NewWorktree.base(in: main)))
+        showAgentSheet(
+            NewAgentModel(
+                directory: activePane?.currentDirectory ?? NSHomeDirectory(), needsNewTab: Self.needsNewTab(activePane)))
+    }
+
+    /// Why an agent cannot start in a pane; nil when its shell is at a prompt.
+    private static func needsNewTab(_ pane: (any Pane)?) -> String? {
+        guard let terminal = pane as? TerminalPane else { return "This tab is not a terminal." }
+        if terminal.runsClaude { return "Claude is already running in this terminal." }
+        return terminal.hasForegroundJob ? "A program is running in this terminal." : nil
     }
 
     /// Puts the New Agent sheet on the window. The window keeps the sheet,
@@ -2203,13 +2209,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard let window, window.attachedSheet == nil else { return }
         let sheet = NewAgentSheet.window(model)
         agentSheet = sheet
+        let pane = activePane
         model.onCancel = { [weak self] in
             self?.closeAgentSheet()
             self?.focusActivePane()
         }
-        model.onCreate = { [weak self] directory in
-            self?.closeAgentSheet()
-            self?.newTab(directory: directory, startupCommand: "claude")
+        model.onCreate = { [weak self, weak pane] directory, inNewTab in
+            guard let self else { return }
+            closeAgentSheet()
+            // Asked again: something may have started there in the meantime.
+            if !inNewTab, let terminal = pane as? TerminalPane, Self.needsNewTab(terminal) == nil {
+                terminal.run(agentCommand, in: directory)
+                focusActivePane()
+            } else {
+                newTab(directory: directory, startupCommand: agentCommand)
+            }
         }
         window.beginSheet(sheet)
     }

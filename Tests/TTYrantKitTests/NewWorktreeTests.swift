@@ -3,14 +3,13 @@ import Testing
 @testable import TTYrantKit
 
 @Suite struct NewWorktreeTests {
-    @Test func theFolderIsBesideTheRepositoryAndNamedAfterTheBranch() {
+    @Test func theDirectoryIsBesideTheRepositoryAndNamedAfterTheBranch() {
         let main = "/work/ratchet-server"
-        #expect(NewWorktree.folder(forBranch: "bugfix/267-hold-a-lost-copy", mainWorktree: main) == "/work/ratchet-server-b267")
+        #expect(NewWorktree.directory(forBranch: "spike", mainWorktree: main) == "/work/ratchet-server-spike")
         #expect(
-            NewWorktree.folder(forBranch: "fix/correct-the-readme-build-steps", mainWorktree: main)
-                == "/work/ratchet-server-correct-the-readme")
-        #expect(NewWorktree.folder(forBranch: "Spike", mainWorktree: main) == "/work/ratchet-server-spike")
-        #expect(NewWorktree.folder(forBranch: "", mainWorktree: main) == "/work/ratchet-server")
+            NewWorktree.directory(forBranch: "bugfix/267-hold-a-lost-copy", mainWorktree: main)
+                == "/work/ratchet-server-bugfix-267-hold-a-lost-copy")
+        #expect(NewWorktree.directory(forBranch: "spike", mainWorktree: main, in: "/trees") == "/trees/ratchet-server-spike")
     }
 
     @Test func makesABranchInANewWorkingTreeAndLeavesTheMainOneAlone() throws {
@@ -27,12 +26,19 @@ import Testing
 
         // No remote: a branch starts from where the repository is.
         #expect(NewWorktree.base(in: repo.path) == "HEAD")
-        let path = NewWorktree.folder(forBranch: "feature/12-do-it", mainWorktree: repo.path)
+        let path = NewWorktree.directory(forBranch: "feature/12-do-it", mainWorktree: repo.path)
         #expect(NewWorktree.create(branch: "feature/12-do-it", at: path, from: "HEAD", in: repo.path) == nil)
 
         let status = try #require(GitStatus.load(directory: path))
         #expect(status.headName == "feature/12-do-it")
         #expect(GitStatus.load(directory: repo.path)?.headName == "trunk")
+
+        // From either working tree, the main one is found; outside, none is.
+        // Git names it with /private/var, not /var.
+        let main = try #require(repo.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        #expect(NewWorktree.mainWorktree(of: repo.path) == main)
+        #expect(NewWorktree.mainWorktree(of: path) == main)
+        #expect(NewWorktree.mainWorktree(of: base.path) == nil)
 
         // The same again is refused, and says why.
         let refused = try #require(NewWorktree.create(branch: "feature/12-do-it", at: path, from: "HEAD", in: repo.path))
