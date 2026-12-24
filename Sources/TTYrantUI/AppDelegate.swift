@@ -26,8 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let agents = AgentStore(defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder())
     /// The saved database connections, for the Connections panel of each window.
     let connections: ConnectionStore
+    let plugins = PluginStore()
     private lazy var settings = SettingsWindowController(
-        keybindings: store, appearance: appearanceStore, agents: agents,
+        keybindings: store, appearance: appearanceStore, agents: agents, plugins: plugins,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private let searchPanel = SearchPanel()
     private var keyMonitor: Any?
@@ -56,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceStore.start()
         applyDatabaseIdleTime()
         connections.start()
+        plugins.start()
         SSHTunnels.shared.setTrust { question in
             await MainActor.run { Confirm.trustSSHServer(question) }
         }
@@ -193,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.saveNow(synchronously: true)
         saveState(quitting: true)
         connections.stop()
+        plugins.stopForQuit()
     }
 
     private var signalSources: [DispatchSourceSignal] = []
@@ -208,7 +211,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
-                MainActor.assumeIsolated { self?.saveState(quitting: true) }
+                MainActor.assumeIsolated {
+                    self?.saveState(quitting: true)
+                    self?.plugins.stopForQuit()
+                }
                 exit(0)
             }
             source.resume()

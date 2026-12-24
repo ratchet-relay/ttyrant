@@ -10,6 +10,7 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
     case git
     case agents
     case databases
+    case plugins
     case keybindings
 
     var id: String { rawValue }
@@ -23,6 +24,7 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: "Git"
         case .agents: "Agents"
         case .databases: "Databases"
+        case .plugins: "Plugins"
         case .keybindings: "Keyboard Shortcuts"
         }
     }
@@ -43,6 +45,8 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
             "Choose what the Agents panel shows of each agent, and when to mark one due a /clear."
         case .databases:
             "Choose how query tabs use their connections and what the Connections panel lists."
+        case .plugins:
+            "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
             "Choose the keys that run each action; an action can have several. Custom shortcuts type text into the terminal or run a command. Changes apply as you make them."
         }
@@ -57,6 +61,7 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: .branch
         case .agents: .sparkleFilled
         case .databases: .databaseFilled
+        case .plugins: .plug
         case .keybindings: .keyboardFilled
         }
     }
@@ -70,6 +75,7 @@ enum SettingsSection: String, CaseIterable, SidebarItem {
         case .git: .orange
         case .agents: .teal
         case .databases: .green
+        case .plugins: .pink
         case .keybindings: .gray
         }
     }
@@ -208,6 +214,7 @@ struct SettingsView: View {
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
     let agents: AgentStore
+    let plugins: PluginStore
     let openFile: (URL) -> Void
 
     @State private var section = SettingsSection.general
@@ -227,6 +234,7 @@ struct SettingsView: View {
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, agents: agents, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
+                case .plugins: PluginsPane(store: plugins, openFile: openFile)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
             }
@@ -241,14 +249,18 @@ struct SettingsView: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    init(keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, openFile: @escaping (URL) -> Void) {
+    init(
+        keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, plugins: PluginStore,
+        openFile: @escaping (URL) -> Void
+    ) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 715, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         let host = NSHostingController(
-            rootView: SettingsView(keybindings: keybindings, appearance: appearance, agents: agents, openFile: openFile))
+            rootView: SettingsView(
+                keybindings: keybindings, appearance: appearance, agents: agents, plugins: plugins, openFile: openFile))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden

@@ -28,6 +28,21 @@ public final class PluginConnection: @unchecked Sendable {
         public init() {}
     }
 
+    /// What its owner hears of. Called on the connection's queue, never on the main thread.
+    struct Events: Sendable {
+        /// What the plugin prints as errors, and what the host has to say of it.
+        var log: @Sendable (Data) -> Void = { _ in }
+        /// Its process has started.
+        var started: @Sendable (pid_t) -> Void = { _ in }
+        /// It has answered the greeting.
+        var ready: @Sendable () -> Void = {}
+        /// It takes no more calls. Once, and before the calls under way fail,
+        /// so that one made in answer to that already goes to the next run.
+        var ended: @Sendable (PluginEnding) -> Void = { _ in }
+        /// Its process is gone.
+        var exited: @Sendable (pid_t) -> Void = { _ in }
+    }
+
     private enum State {
         case idle, starting, ready
         case ended(PluginEnding)
@@ -37,8 +52,7 @@ public final class PluginConnection: @unchecked Sendable {
     private let greeting: PluginGreeting
     private let limits: Limits
     private let interpreters: PluginInterpreters
-    private let onLog: @Sendable (Data) -> Void
-    private let onEnd: @Sendable (PluginEnding) -> Void
+    private let events: Events
 
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
@@ -54,24 +68,24 @@ public final class PluginConnection: @unchecked Sendable {
     /// Calls the app gave up on and the plugin has yet to answer.
     private var canceled: [Int: DispatchWorkItem] = [:]
     private var greetingTimer: DispatchWorkItem?
+    private var grace: TimeInterval
     /// When it last sent something that was asked for.
     private var lastHeard = DispatchTime.now()
     private var junkSince = DispatchTime.now()
     private var junkBytes = 0
     private var junkLines = 0
+    /// Who waits for the process to be gone.
+    private var onceGone: [@Sendable () -> Void] = []
 
-    /// `onLog` gets what the plugin prints as errors, and what the host has
-    /// to say of it. `onEnd` is called once. Neither is called on the main thread.
-    public init(
+    init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
-        interpreters: PluginInterpreters = .standard, onLog: @escaping @Sendable (Data) -> Void = { _ in },
-        onEnd: @escaping @Sendable (PluginEnding) -> Void = { _ in }
+        interpreters: PluginInterpreters = .standard, events: Events = Events()
     ) {
         self.plugin = plugin
         self.limits = limits
+        grace = limits.stop
         self.interpreters = interpreters
-        self.onLog = onLog
-        self.onEnd = onEnd
+        self.events = events
         greeting = PluginGreeting(api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path)
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
@@ -142,9 +156,20 @@ public final class PluginConnection: @unchecked Sendable {
         }
     }
 
+    /// Starts the plugin without asking it anything yet.
+    func start() {
+        queue.async { if case .idle = self.state { self.launch() } }
+    }
+
     /// Ends the plugin: closes its input, then asks it to end, then makes it.
-    public func stop() {
-        queue.async { self.end(.stopped) }
+    /// `grace` is how long each of the first two gets.
+    public func stop(grace: TimeInterval? = nil, onceGone: (@Sendable () -> Void)? = nil) {
+        queue.async {
+            if let grace { self.grace = grace }
+            self.end(.stopped)
+            guard let onceGone else { return }
+            if self.process == nil { onceGone() } else { self.onceGone.append(onceGone) }
+        }
     }
 
     // MARK: On the queue
@@ -214,12 +239,17 @@ public final class PluginConnection: @unchecked Sendable {
         do {
             let command = try plugin.command(interpreters: interpreters)
             try FileManager.default.createDirectory(atPath: greeting.dataFolder, withIntermediateDirectories: true)
-            process = try PluginProcess(
+            let process = try PluginProcess(
                 command: command, environment: Self.environment(), directory: plugin.folder.path, queue: queue,
                 onOutput: { [weak self] in self?.received($0) },
-                onErrors: { [onLog] in onLog($0) },
-                onExit: { [weak self] in self?.exited($0) })
-            process?.send(
+                onErrors: { [events] in events.log($0) },
+                onExit: { [weak self, events] exit, pid in
+                    self?.exited(exit)
+                    events.exited(pid)
+                })
+            self.process = process
+            events.started(process.pid)
+            process.send(
                 try PluginMessage.request(Self.greetingID, PluginMessage.initialize, JSON(encoding: greeting)).line(),
                 for: nil)
         } catch let problem as PluginManifest.Problem {
@@ -299,6 +329,7 @@ public final class PluginConnection: @unchecked Sendable {
             return end(.unfit("Its program is for version \(introduction.api) of the plugin API, not \(plugin.manifest.api)."))
         }
         state = .ready
+        events.ready()
         lastHeard = .now()
         for call in held { process?.send(call.line, for: call.id) }
         held = []
@@ -323,7 +354,7 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     private func note(_ text: String) {
-        onLog(Data("[TTYrant] \(text)\n".utf8))
+        events.log(Data("[TTYrant] \(text)\n".utf8))
     }
 
     private func exited(_ exit: PluginProcess.Exit) {
@@ -332,11 +363,14 @@ public final class PluginConnection: @unchecked Sendable {
         case .signal(let number): end(.killed(signal: number))
         }
         process = nil
+        for tell in onceGone { tell() }
+        onceGone = []
     }
 
     private func end(_ ending: PluginEnding) {
         guard !hasEnded else { return }
         state = .ended(ending)
+        events.ended(ending)
         greetingTimer?.cancel()
         for timer in canceled.values { timer.cancel() }
         canceled = [:]
@@ -351,12 +385,11 @@ public final class PluginConnection: @unchecked Sendable {
             if ending == .stopped {
                 process.closeInput()
                 // They hold the process, not the connection, which may be gone by then.
-                queue.asyncAfter(deadline: .now() + limits.stop) { process.signal(SIGTERM) }
-                queue.asyncAfter(deadline: .now() + 2 * limits.stop) { process.signal(SIGKILL) }
+                queue.asyncAfter(deadline: .now() + grace) { process.signal(SIGTERM) }
+                queue.asyncAfter(deadline: .now() + 2 * grace) { process.signal(SIGKILL) }
             } else {
                 process.signal(SIGKILL)
             }
         }
-        onEnd(ending)
     }
 }
