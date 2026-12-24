@@ -378,7 +378,7 @@ extension SessionRecord {
         self.init(
             title: saved.name ?? asked.map { String($0.prompt.prefix { !$0.isNewline }) } ?? "Claude",
             branches: saved.branches ?? [], directory: root,
-            pulls: (saved.pullRequests ?? []).map {
+            pulls: (saved.pullRequests ?? []).filter { saved.removedPullRequests?.contains($0) != true }.map {
                 Pull(url: $0, title: saved.pullRequestTitles?[$0], opened: saved.openedPullRequests?[$0])
             },
             turns: saved.turns)
@@ -392,7 +392,7 @@ extension SessionRecord {
         var pulls: [Pull] = []
         for session in sessions {
             let details = agent.sessionDetails[session]
-            for url in agent.sessionPullRequests[session] ?? [] {
+            for url in agent.sessionPullRequests[session] ?? [] where details?.removedPullRequests.contains(url) != true {
                 let pull = Pull(
                     url: url, title: titles[url] ?? details?.pullRequestTitles[url], opened: details?.openedPullRequests[url])
                 // Two of its sessions had it: what counts is that one opened it.

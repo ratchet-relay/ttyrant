@@ -178,6 +178,19 @@ import Testing
         })
     }
 
+    /// Remove is permanent, Clear is searchable.
+    @Test func aPastSessionIsFoundByAHiddenPullRequestAndNotByARemovedOne() {
+        var saved = TurnArchive(
+            sessionID: "s", transcriptPath: nil, turns: [], pullRequests: [pull.url], pullRequestTitles: [pull.url: "Search it all"],
+            hiddenPullRequests: [pull.url])
+        for text in ["166", pull.url, "search it"] {
+            saved.removedPullRequests = nil
+            #expect(SessionRecord(saved).matchNames(SearchQuery(text)) != nil, "\(text)")
+            saved.removedPullRequests = [pull.url]
+            #expect(SessionRecord(saved).matchNames(SearchQuery(text)) == nil, "\(text)")
+        }
+    }
+
     @Test func theSessionThatOpenedThePullRequestComesFirst() throws {
         func match(_ opened: Bool?) throws -> SessionRecord.Match {
             let pull = SessionRecord.Pull(url: pull.url, title: "Search it all", opened: opened)

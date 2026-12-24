@@ -53,7 +53,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 7)
+        #expect(raw?["version"] as? Int == 8)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -117,7 +117,7 @@ import Testing
     @Test func aVersion1FileIsUpgraded() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(TurnArchive.format.currentVersion == 7)
+        #expect(TurnArchive.format.currentVersion == 8)
         let url = dir.appendingPathComponent("s1.json")
         try Data(Self.version1.utf8).write(to: url)
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
@@ -128,7 +128,7 @@ import Testing
         #expect(saved.turns[0].parts.first?.reverted == nil)
         #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["version"] as? Int == 7)
+        #expect(object["version"] as? Int == 8)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
@@ -175,6 +175,33 @@ import Testing
         #expect(saved.pullRequests == ["https://github.com/o/r/pull/1"])
         #expect(saved.hiddenPullRequests == nil)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 6)) == Data(Self.version6.utf8))
+    }
+
+    /// Version 7, in the shape builds before pull requests could be removed
+    /// wrote it: frozen, never to be edited.
+    static let version7 = #"""
+        {"hiddenPullRequests":["https://github.com/o/r/pull/1"],"pullRequests":["https://github.com/o/r/pull/1"],\
+        "sessionID":"s1","turns":[],"version":7}
+        """#.replacingOccurrences(of: "\\\n", with: "")
+
+    @Test func aVersion7FileIsUpgradedWithNothingRemoved() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version7.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.pullRequests == ["https://github.com/o/r/pull/1"])
+        #expect(saved.hiddenPullRequests == ["https://github.com/o/r/pull/1"])
+        #expect(saved.removedPullRequests == nil)
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 7)) == Data(Self.version7.utf8))
+    }
+
+    @Test func aRemovedPullRequestStaysRemovedAtItsNewURL() {
+        var saved = TurnArchive(
+            sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: ["old", "new"], removedPullRequests: ["old"])
+        saved.follow(movedPullRequests: ["old": "new"])
+        #expect(saved.pullRequests == ["new"])
+        #expect(saved.removedPullRequests == ["new"])
     }
 
     @Test func aHiddenPullRequestStaysHiddenAtItsNewURL() {

@@ -24,11 +24,15 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// The URLs of the pull requests the user has cleared from those before
     /// a `/clear`, in order. They stay in `pullRequests`.
     public var hiddenPullRequests: [String]?
+    /// The URLs of the pull requests the user has removed from the session,
+    /// in order. They stay in `pullRequests`, but it is not found by them.
+    public var removedPullRequests: [String]?
 
     public init(
         sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
         name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
-        openedPullRequests: [String: Bool]? = nil, hiddenPullRequests: [String]? = nil
+        openedPullRequests: [String: Bool]? = nil, hiddenPullRequests: [String]? = nil,
+        removedPullRequests: [String]? = nil
     ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
@@ -39,6 +43,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.pullRequestTitles = pullRequestTitles
         self.openedPullRequests = openedPullRequests
         self.hiddenPullRequests = hiddenPullRequests
+        self.removedPullRequests = removedPullRequests
     }
 
     public static let format = FileFormat(
@@ -61,6 +66,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // 5 to 6: a turn may hold `openedPullRequests`. Nothing else changes.
             { _ in },
             // 6 to 7: the file may hold `hiddenPullRequests`. Nothing else changes.
+            { _ in },
+            // 7 to 8: the file may hold `removedPullRequests`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -134,6 +141,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         openedPullRequests = opened.isEmpty ? nil : opened
         let hidden = details.hiddenPullRequests.union(hiddenPullRequests ?? [])
         hiddenPullRequests = hidden.isEmpty ? nil : hidden.sorted()
+        let removed = details.removedPullRequests.union(removedPullRequests ?? [])
+        removedPullRequests = removed.isEmpty ? nil : removed.sorted()
     }
 
     /// Puts pull requests' new URLs, by their old ones, in place of the old.
@@ -142,12 +151,14 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         var titles = pullRequestTitles ?? [:]
         var opened = openedPullRequests ?? [:]
         var hidden = Set(hiddenPullRequests ?? [])
-        PullRequest.follow(moves, in: &urls, titles: &titles, opened: &opened, hidden: &hidden)
+        var removed = Set(removedPullRequests ?? [])
+        PullRequest.follow(moves, in: &urls, titles: &titles, opened: &opened, hidden: &hidden, removed: &removed)
         for turn in turns.indices { turns[turn].follow(movedPullRequests: moves) }
         pullRequests = urls.isEmpty ? nil : urls
         pullRequestTitles = titles.isEmpty ? nil : titles
         openedPullRequests = opened.isEmpty ? nil : opened
         hiddenPullRequests = hidden.isEmpty ? nil : hidden.sorted()
+        removedPullRequests = removed.isEmpty ? nil : removed.sorted()
     }
 
     /// Saves the session, or deletes its file when there is nothing to keep.
