@@ -9,7 +9,7 @@ struct ViewTab: Codable, Equatable {
     var name: String?
     var database: String?
     var schema: String?
-    /// For a new one, what to offer; one there is cannot be edited.
+    /// For a new one, what to offer.
     var isMaterialized = false
     /// The view as the database last gave it, to see whether somebody else
     /// has changed it since. Nil when that could not be read.
@@ -29,7 +29,7 @@ struct ViewTab: Codable, Equatable {
     /// which is asked for then.
     var head: String {
         if let definition { return definition.head.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        if let name { return "CREATE OR REPLACE VIEW \(name) AS" }
+        if let name { return "CREATE \(isMaterialized ? "MATERIALIZED " : "OR REPLACE ")VIEW \(name) AS" }
         return "CREATE \(isMaterialized ? "MATERIALIZED " : "")VIEW (named when you save) AS"
     }
 

@@ -1205,14 +1205,8 @@ final class QueryPane: NSObject, Pane {
         let (name, isNew) = (tab.name ?? "", viewTab?.name == nil)
         unedited = editor.string
         wasEdited = false
-        if tab.isMaterialized {
-            // It cannot be replaced, so there is nothing more to save here.
-            viewTab = nil
-            say("The materialized view “\(name)” was created. It cannot be edited, so this is an ordinary query tab now.")
-        } else {
-            viewTab = tab
-            say(isNew ? "The view “\(name)” was created. ⌘S now saves changes to it." : "The view “\(name)” was saved.")
-        }
+        viewTab = tab
+        say(isNew ? "The view “\(name)” was created. ⌘S now saves changes to it." : "The view “\(name)” was saved.")
         showViewBar()
         showTarget()
         onTitleChange?()
@@ -1224,7 +1218,8 @@ final class QueryPane: NSObject, Pane {
         if isEdited, !confirmReload("Discard the changes to “\(viewTab.title)”?") { return }
         guard let name = viewTab.name else { return editor.rewrite(as: "") }
         guard let savedConnectionID, let connections, let driver else { return NSSound.beep() }
-        let view = CatalogObject(kind: .view, schema: viewTab.schema, name: name)
+        let view = CatalogObject(
+            kind: viewTab.isMaterialized ? .materializedView : .view, schema: viewTab.schema, name: name)
         let before = editor.string
         say("Reading the view…")
         readingView = Task { [weak self] in

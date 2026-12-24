@@ -1237,11 +1237,100 @@ struct PostgresDriverTests {
         let after = try await connection.ddl(for: view)
         #expect(after == before.replacingOccurrences(of: "> 5", with: "> 6"))
         #expect(after.contains("kept") && after.contains("CREATE TRIGGER") && after.contains("security_barrier"))
-        for (kind, name) in [(CatalogObject.Kind.materializedView, "sums"), (.table, "orders")] {
-            await #expect(throws: DatabaseError.self) {
-                try await connection.viewDefinition(of: CatalogObject(kind: kind, schema: "My Shop", name: name))
-            }
+        await #expect(throws: DatabaseError.self) {
+            try await connection.viewDefinition(of: CatalogObject(kind: .table, schema: "My Shop", name: "orders"))
         }
+        await connection.close()
+    }
+
+    /// What Edit runs for a materialized view: the new one has all the old one had, and no more.
+    @Test func aMaterializedViewIsMadeAgainWithAllItHad() async throws {
+        let connection = try await freshDatabase("recreated")
+        _ = try await connection.run(
+            """
+            drop role if exists "The Owner"; drop role if exists reader; drop role if exists later;
+            create role "The Owner"; create role reader; create role later;
+            create schema "My Shop"; set search_path = "My Shop";
+            grant all on schema "My Shop" to "The Owner";
+            create table orders (id int, note text, size int); insert into orders values (1, 'it''s', 2), (7, 'x', 3);
+            grant select on orders to "The Owner";
+            create materialized view "Sums" with (fillfactor = 70) as select id, note as "The Note", size from orders where id > 5;
+            create unique index "By Id" on "Sums" (id); create index on "Sums" (lower("The Note")) where size > 1;
+            alter materialized view "Sums" cluster on "By Id";
+            alter materialized view "Sums" alter column "The Note" set statistics 500;
+            alter materialized view "Sums" alter column "The Note" set storage external;
+            alter materialized view "Sums" alter column size set (n_distinct = 5);
+            create statistics "My Shop".sizes on id, size from "Sums";
+            comment on materialized view "Sums" is 'it''s kept'; comment on column "Sums"."The Note" is 'noted';
+            comment on index "By Id" is 'unique';
+            grant select on "Sums" to reader with grant option; grant select (id) on "Sums" to public;
+            alter materialized view "Sums" owner to "The Owner";
+            revoke truncate on "Sums" from "The Owner";
+            -- What a view made from now on would have, and this one has not.
+            alter default privileges grant select on tables to later;
+            """, rowLimit: 1)
+        let view = CatalogObject(kind: .materializedView, schema: "My Shop", name: "Sums")
+        func facts() async throws -> [[String?]] {
+            try await connection.run(
+                """
+                select pg_get_userbyid(relowner), (select string_agg(a::text, ' ' order by a::text) from unnest(relacl) a),
+                  (select string_agg(attname || coalesce(attstattarget, -1) || attstorage::text || coalesce(attoptions::text, '')
+                                     || coalesce(attacl::text, ''), ' ' order by attnum)
+                   from pg_attribute where attrelid = c.oid and attnum > 0),
+                  (select string_agg(indexrelid::regclass::text || indisclustered, ' ' order by indexrelid::regclass::text)
+                   from pg_index where indrelid = c.oid),
+                  (select string_agg(pg_get_statisticsobjdef(oid), ' ') from pg_statistic_ext where stxrelid = c.oid),
+                  relispopulated::text
+                from pg_class c where oid = '"My Shop"."Sums"'::regclass
+                """, rowLimit: 5).first?.rows ?? []
+        }
+        let (before, ddl) = (try await facts(), try await connection.ddl(for: view))
+        #expect(before.count == 1 && before[0].allSatisfy { $0 != nil })
+        let definition = try await connection.viewDefinition(of: view)
+        #expect(definition.recreation != nil && definition.tail.isEmpty)
+        let changed = definition.query.replacingOccurrences(of: "> 5", with: "> 0") + " -- why"
+        _ = try await connection.run(definition.statement(with: changed), rowLimit: 1)
+        #expect(try await facts() == before)
+        #expect(try await connection.ddl(for: view) == ddl.replacingOccurrences(of: "> 5", with: "> 0"))
+        #expect(try await connection.run("select count(*) from \"My Shop\".\"Sums\"", rowLimit: 1).first?.rows.first?[0] == "2")
+        #expect(try await connection.viewDefinition(of: view).recreation == definition.recreation)
+
+        // A query that fails, or a view on it, leaves it as it was.
+        await #expect(throws: DatabaseError.self) { try await connection.run(definition.statement(with: "select 1/0 as id"), rowLimit: 1) }
+        _ = try await connection.run("rollback; create view \"My Shop\".on_it as select id from \"My Shop\".\"Sums\"", rowLimit: 1)
+        let error = await #expect(throws: DatabaseError.self) {
+            try await connection.run(definition.statement(with: changed), rowLimit: 1)
+        }
+        #expect(error?.detail?.contains("on_it") == true)
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await facts() == before)
+
+        // Never filled, it is not filled by an edit.
+        _ = try await connection.run("refresh materialized view \"My Shop\".\"Sums\" with no data", rowLimit: 1)
+        let empty = try await connection.viewDefinition(of: view)
+        #expect(empty.tail == "WITH NO DATA")
+        _ = try await connection.run("drop view \"My Shop\".on_it", rowLimit: 1)
+        _ = try await connection.run(empty.statement(with: changed), rowLimit: 1)
+        #expect(try await facts().first?.last == "false")
+        await connection.close()
+    }
+
+    /// Someone who does not own the server can edit what a role of theirs owns.
+    @Test func aMemberOfItsOwnerMakesAMaterializedViewAgain() async throws {
+        let connection = try await freshDatabase("recreated_by_member")
+        _ = try await connection.run(
+            """
+            drop role if exists team; drop role if exists member; create role team; create role member in role team;
+            create schema work authorization team; set role member;
+            create materialized view work.m as select 1 as id; alter materialized view work.m owner to team;
+            grant select on work.m to public;
+            """, rowLimit: 1)
+        let definition = try await connection.viewDefinition(of: CatalogObject(kind: .materializedView, schema: "work", name: "m"))
+        _ = try await connection.run(definition.statement(with: "select 2 as id"), rowLimit: 1)
+        let row = try await connection.run(
+            "select pg_get_userbyid(relowner), relacl::text, (select id::text from work.m) from pg_class where oid = 'work.m'::regclass",
+            rowLimit: 1).first?.rows.first
+        #expect(row?[0] == "team" && row?[1]?.contains("=r/team") == true && row?[2] == "2")
         await connection.close()
     }
 

@@ -80,7 +80,7 @@ final class ViewSaveModel {
     }
     /// What saving does.
     var action: String {
-        !isNew ? "Save Changes" : isMaterialized ? "Create Materialized View" : "Create View"
+        !isNew ? (isMaterialized ? "Drop and Recreate" : "Save Changes") : isMaterialized ? "Create Materialized View" : "Create View"
     }
     var progress: String? {
         switch phase {
@@ -93,7 +93,7 @@ final class ViewSaveModel {
     }
     private var view: CatalogObject {
         CatalogObject(
-            kind: isNew && isMaterialized ? .materializedView : .view, schema: schema,
+            kind: isMaterialized ? .materializedView : .view, schema: schema,
             name: tab.name ?? name.trimmingCharacters(in: .whitespaces))
     }
 
@@ -139,10 +139,8 @@ final class ViewSaveModel {
                     name: view.name, database: database, schema: schema, isMaterialized: view.kind == .materializedView)
                 // Done, whether or not this can be read. When it cannot, the
                 // next save shows what the view is then.
-                if view.kind == .view {
-                    saved.definition = try? await store.withConnection(connection, database: database) {
-                        try await $0.viewDefinition(of: view)
-                    }
+                saved.definition = try? await store.withConnection(connection, database: database) {
+                    try await $0.viewDefinition(of: view)
                 }
                 onClose()
                 onSaved(saved)
@@ -212,14 +210,20 @@ struct ViewSaveSheet: View {
             if model.canMaterialize {
                 DialogRow(label: "") {
                     Toggle("Materialized", isOn: $model.isMaterialized)
-                    DialogNote(
-                        "Keeps its rows until refreshed. It cannot be edited later, so this tab becomes an ordinary query tab.")
+                    DialogNote("Keeps its rows until refreshed.")
                 }
             }
         }
     }
 
     @ViewBuilder private var changes: some View {
+        if model.isMaterialized {
+            Label(
+                "Postgres can't change a materialized view, so this drops and recreates it. Nobody can read it until that is done.",
+                icon: .warning)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if model.isOutdated {
             Label(
                 "The view is not what this tab last saw. Saving replaces what it is now, shown here in red.",

@@ -635,7 +635,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 }
                 guard let driver = store.saved.connection(connection).flatMap({ store.driver(of: $0) }) else { return }
                 open(
-                    ViewTab(name: view.name, database: database, schema: view.schema, definition: definition),
+                    ViewTab(
+                        name: view.name, database: database, schema: view.schema,
+                        isMaterialized: view.kind == .materializedView, definition: definition),
                     text: SQLFormatter.format(definition.query, dialect: driver.dialect), on: connection)
             } catch {
                 Confirm.tell("Could not read the view “\(view.name)”.", detail: ConnectionStore.describe(error))

@@ -417,9 +417,9 @@ private func waitFor(_ condition: () -> Bool) async {
         ])
     }
 
-    /// A materialized view cannot be replaced, and is the only one with data to refresh.
-    @Test func aViewIsEditedAndAMaterializedOneRefreshed() async throws {
-        let driver = TreeDriver(capabilities: DriverCapabilities(replaceableKinds: [.view]))
+    /// Only a materialized view has data to refresh.
+    @Test func viewsAreEditedAndAMaterializedOneRefreshed() async throws {
+        let driver = TreeDriver(capabilities: DriverCapabilities(replaceableKinds: [.view, .materializedView]))
         driver.server.state.withLock { $0.others = [CatalogNode(name: "sums", kind: "materialized view")] }
         let model = await openModel(driver)
         model.expanded.insert("a/app/shop/Views")
@@ -427,15 +427,15 @@ private func waitFor(_ condition: () -> Bool) async {
             "Open View, Edit View… ⌘E, New View…, New Query", "Drop View…",
         ])
         #expect(try menu("a/app/shop/Views/sums", in: model).prefix(2) == [
-            "Open View, New View…, New Query", "Refresh Data…, Drop View…",
+            "Open View, Edit Materialized View… ⌘E, New View…, New Query", "Refresh Data…, Drop View…",
         ])
         var edited: [String] = []
         model.onEditView = { edited.append("\($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.selected = "a/app/shop/Views/late"
         #expect(model.press(.edit))
         model.selected = "a/app/shop/Views/sums"
-        #expect(!model.press(.edit))
-        #expect(edited == ["app shop late"])
+        #expect(model.press(.edit))
+        #expect(edited == ["app shop late", "app shop sums"])
     }
 
     @Test func aDatabaseWithoutSchemasMakesTablesItself() async throws {

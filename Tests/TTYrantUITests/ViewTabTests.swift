@@ -119,6 +119,14 @@ private struct ViewServer: DatabaseDriver {
         }
     }
 
+    /// All of it or nothing, and what it had comes back before the end.
+    @Test func aRecreatedViewIsOneTransaction() {
+        let definition = ViewDefinition(
+            head: "CREATE m AS", query: "", recreation: .init(drop: "DROP m", restore: ["CREATE INDEX i", "GRANT x"]))
+        #expect(definition.statement(with: "select 1 -- why")
+            == "BEGIN;\nDROP m;\nCREATE m AS\nselect 1 -- why\n;\nCREATE INDEX i;\nGRANT x;\nCOMMIT;\n")
+    }
+
     // MARK: Saving
 
     @Test func aNewViewNeedsOnlyAName() async throws {
@@ -229,7 +237,7 @@ private struct ViewServer: DatabaseDriver {
         #expect(pane.title == "• late" && pane.isEdited)
     }
 
-    @Test func aMaterializedViewLeavesAnOrdinaryTab() async throws {
+    @Test func aMaterializedViewKeepsItsTab() async throws {
         defer { controller.window?.close() }
         controller.newView("s", database: "app", schema: "shop", isMaterialized: true)
         let pane = try #require(controller.activePane as? QueryPane)
@@ -241,8 +249,16 @@ private struct ViewServer: DatabaseDriver {
         #expect(pane.viewTab?.head == "CREATE MATERIALIZED VIEW (named when you save) AS")
         model.name = "sums"
         model.save()
-        await waitFor { pane.viewTab == nil }
+        await waitFor { pane.title == "sums" }
         #expect(ran == ["CREATE MATERIALIZED VIEW shop.sums AS\nselect 1\n;\n"] && !pane.isEdited)
+        #expect(pane.viewTab?.isMaterialized == true && pane.viewTab?.definition != nil && pane.connectionPicker.isHidden)
+        // Saved again it is no new one.
+        type("select 2", in: pane)
+        controller.saveActiveQuery()
+        let again = try #require(controller.window?.attachedSheet)
+        let changing = try #require((again.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
+        #expect(!changing.isNew && changing.action == "Drop and Recreate")
+        changing.cancel()
     }
 
     /// Typing the whole statement is an easy mistake, so it is said in the way.

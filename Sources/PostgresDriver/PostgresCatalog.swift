@@ -67,16 +67,20 @@ extension PostgresConnection {
         }
     }
 
-    /// Without its triggers and comments: they stay when it is replaced.
+    /// Without a view's triggers and comments: they stay when it is replaced.
+    /// A materialized view is made again, so all it has comes along.
     func viewDefinition(of object: CatalogObject) async throws -> ViewDefinition {
         try await reading {
             try self.withFullNames(find: { try self.relation(object) }) { relation in
                 let parts = try self.parts(of: relation)
-                guard parts.kind == "v" else {
+                guard ["v", "m"].contains(parts.kind) else {
                     throw DatabaseError(kind: .query, message: "\(object.name) is not a view that can be replaced.")
                 }
                 return ViewDefinition(
-                    head: self.viewHead(parts), query: try self.viewQuery(parts, isPretty: true).trimmingCharacters(in: .whitespacesAndNewlines))
+                    head: self.viewHead(parts),
+                    query: try self.viewQuery(parts, isPretty: true).trimmingCharacters(in: .whitespacesAndNewlines),
+                    tail: parts.kind == "m" && !parts.isPopulated ? "WITH NO DATA" : "",
+                    recreation: parts.kind == "m" ? try self.recreation(of: parts) : nil)
             }
         }
     }
@@ -816,6 +820,86 @@ extension PostgresConnection {
             view.kind == "m"
             ? "CREATE MATERIALIZED VIEW" : "CREATE OR REPLACE \(view.persistence == "t" ? "TEMPORARY " : "")VIEW"
         return "\(kind) \(view.name)\(storageDDL(view)) AS"
+    }
+
+    /// Dropped without CASCADE, so the server refuses while others need it.
+    private func recreation(of view: Parts) throws -> ViewDefinition.Recreation {
+        let restore =
+            view.indexes.map(\.definition) + (try storageSettings(of: view)) + commentDDL(view) + (try ownership(of: view))
+        return .init(drop: "DROP MATERIALIZED VIEW \(view.name)", restore: restore)
+    }
+
+    /// What was set on a materialized view, its columns and its indexes after
+    /// they were made, and its extended statistics.
+    private func storageSettings(of view: Parts) throws -> [String] {
+        let name = Self.literal(view.name)
+        let column = "'ALTER MATERIALIZED VIEW ' || \(name) || ' ALTER COLUMN ' || quote_ident(a.attname) || ' SET '"
+        return try rows(
+            """
+            select 'ALTER INDEX ' || c.oid::regclass || ' SET TABLESPACE ' || quote_ident(t.spcname), 1 as place, c.relname as name
+            from pg_index i join pg_class c on c.oid = i.indexrelid join pg_tablespace t on t.oid = c.reltablespace
+            where i.indrelid = \(view.oid)
+            union all
+            select 'ALTER MATERIALIZED VIEW ' || \(name) || ' CLUSTER ON ' || quote_ident(c.relname), 2, c.relname
+            from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = \(view.oid) and i.indisclustered
+            union all
+            select 'ALTER INDEX ' || c.oid::regclass || ' ALTER COLUMN ' || a.attnum || ' SET STATISTICS ' || a.attstattarget,
+                   3, c.relname
+            from pg_index i join pg_class c on c.oid = i.indexrelid join pg_attribute a on a.attrelid = c.oid
+            where i.indrelid = \(view.oid) and a.attstattarget >= 0
+            union all
+            select s.setting, 4, a.attname
+            from pg_attribute a join pg_type t on t.oid = a.atttypid
+            cross join lateral (values
+              (case when a.attstattarget >= 0 then \(column) || 'STATISTICS ' || a.attstattarget end),
+              (case when a.attstorage <> t.typstorage
+                    then \(column) || 'STORAGE ' || case a.attstorage when 'p' then 'PLAIN' when 'e' then 'EXTERNAL'
+                                                      when 'm' then 'MAIN' else 'EXTENDED' end end),
+              (case to_jsonb(a) ->> 'attcompression' when 'p' then \(column) || 'COMPRESSION pglz'
+                                                     when 'l' then \(column) || 'COMPRESSION lz4' end),
+              (\(column) || '(' || (select string_agg(quote_ident(option_name) || '=' || quote_literal(option_value), ', ')
+                                    from pg_options_to_table(a.attoptions)) || ')')) s(setting)
+            where a.attrelid = \(view.oid) and a.attnum > 0 and not a.attisdropped and s.setting is not null
+            union all
+            select pg_get_statisticsobjdef(s.oid), 5, s.stxname from pg_statistic_ext s where s.stxrelid = \(view.oid)
+            order by place, name
+            """).compactMap { $0[0] }
+    }
+
+    /// The owner, then exactly the privileges it had: a new one starts with
+    /// those its maker has set as defaults.
+    private func ownership(of view: Parts) throws -> [String] {
+        let name = Self.literal(view.name)
+        let who = "case when a.grantee = 0 then 'PUBLIC' else quote_ident(pg_get_userbyid(a.grantee)) end"
+        let found = try rows(
+            """
+            select quote_ident(pg_get_userbyid(relowner)), relacl is not null from pg_class where oid = \(view.oid)
+            """)
+        guard let owner = found.first?[0] else { return [] }
+        let revoke = """
+            declare who text;
+            begin
+              for who in select distinct \(who) from pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a
+                         where c.oid = \(name)::pg_catalog.regclass and a.grantee <> c.relowner
+              loop execute 'REVOKE ALL ON ' || \(name) || ' FROM ' || who; end loop;
+            end
+            """
+        var statements = ["ALTER MATERIALIZED VIEW \(view.name) OWNER TO \(owner)", "DO \(Self.literal(revoke))"]
+        // Never granted or revoked, the owner has all of them.
+        if found.first?[1] == "t" { statements.append("REVOKE ALL ON \(view.name) FROM \(owner)") }
+        let grants = try rows(
+            """
+            select 'GRANT ' || string_agg(privilege, ', ' order by privilege) || ' ON ' || \(name) || ' TO ' || who
+                   || case when is_grantable then ' WITH GRANT OPTION' else '' end
+            from (select distinct a.privilege_type as privilege, \(who) as who, a.is_grantable
+                  from pg_class c, aclexplode(c.relacl) a where c.oid = \(view.oid)
+                  union
+                  select a.privilege_type || ' (' || quote_ident(t.attname) || ')', \(who), a.is_grantable
+                  from pg_attribute t, aclexplode(t.attacl) a
+                  where t.attrelid = \(view.oid) and t.attnum > 0 and not t.attisdropped) g
+            group by who, is_grantable order by who, is_grantable
+            """)
+        return statements + grants.compactMap { $0[0] }
     }
 
     private func routineDDL(_ routine: CatalogObject) throws -> String {
