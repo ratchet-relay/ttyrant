@@ -418,6 +418,28 @@ extension SessionRecord {
     }
 }
 
+extension AgentRoster {
+    /// The panes of the agents that opened a pull request, those seen to do
+    /// so before the likely ones.
+    public func panes(thatOpened url: String) -> [String] {
+        let openers = agents.compactMap { agent in
+            SessionRecord(agent).opener(of: url).map { (pane: agent.paneID, isSure: $0) }
+        }
+        return (openers.filter(\.isSure) + openers.filter { !$0.isSure }).map(\.pane)
+    }
+
+    /// The panes that hold a session: those on it now, then those that were
+    /// before a `/clear`.
+    public func panes(ofSession id: String) -> [String] {
+        let id = id.lowercased()
+        let current = agents.filter { $0.sessionID?.lowercased() == id }
+        let earlier = agents.filter { agent in
+            agent.sessionID?.lowercased() != id && agent.heldSessions.contains { $0.lowercased() == id }
+        }
+        return (current + earlier).map(\.paneID)
+    }
+}
+
 /// Where a session's transcript says Claude was started: a session is
 /// resumed from there.
 public enum TranscriptStart {

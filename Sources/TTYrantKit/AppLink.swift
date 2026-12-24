@@ -6,7 +6,7 @@ import Foundation
 public enum AppLink: Equatable, Sendable {
     /// The agent that opened a pull request, by the pull request's URL.
     case pullRequest(String)
-    /// The pane of the agent with this Claude session.
+    /// The agent with this Claude session, resumed when it is not open.
     case session(String)
     /// A new tab in a folder.
     case open(folder: String)

@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private let searchPanel = SearchPanel()
     private lazy var links = AppLinks(AppLinks.Actions(
-        showSession: { [weak self] in self?.show(session: $0) ?? false },
+        showSession: { [weak self] in self?.show(session: $0) },
         showSettings: { [weak self] in self?.showSettings(page: $0) ?? false },
         showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
@@ -338,9 +338,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
-    func reveal(pane id: String) {
-        for controller in controllers where controller.reveal(pane: id) { return }
-    }
+    @discardableResult
+    func reveal(pane id: String) -> Bool { controllers.contains { $0.reveal(pane: id) } }
 
     // MARK: Links
 
@@ -351,16 +350,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSApp.orderedWindows.lazy.compactMap { window in self.controllers.first { $0.window === window } }.first
     }
 
+    /// The pane each session was resumed in last, and when: Claude takes a
+    /// moment to say it has it.
+    private var resumed: [String: (pane: String, at: Date)] = [:]
+    /// The sessions a link is having read, so that a second click on it does
+    /// not resume them twice.
+    private var sessionsBeingRead: Set<String> = []
+
     private func reveal(anyOf panes: [String]) -> Bool {
-        panes.contains { pane in controllers.contains { $0.reveal(pane: pane) } }
+        panes.contains { reveal(pane: $0) }
     }
 
-    private func show(session id: String) -> Bool {
-        let agents = agents.roster.agents
-        let current = agents.filter { $0.sessionID?.lowercased() == id }
-        // Before a `/clear`, but still the pane's.
-        let earlier = agents.filter { $0.heldSessions.contains { $0.lowercased() == id } }
-        return reveal(anyOf: (current + earlier).map(\.paneID) + controllers.compactMap { $0.resumingSessions[id] })
+    /// Shows the pane of a session, or resumes it in a new tab when no pane
+    /// has it. It is not asked about first: a page would have to know the
+    /// session's random id, and cannot say anything to Claude with it.
+    private func show(session id: String) {
+        if reveal(anyOf: agents.roster.panes(ofSession: id) + controllers.compactMap { $0.resumingSessions[id] }) { return }
+        if let recent = resumed[id], Date().timeIntervalSince(recent.at) < 60, reveal(pane: recent.pane) { return }
+        guard sessionsBeingRead.insert(id).inserted else { return }
+        Task {
+            defer { sessionsBeingRead.remove(id) }
+            if let session = await agents.pastSession(id: id) {
+                await start(session, at: nil)
+                return
+            }
+            // Not from the main queue, which the dialog would hold up.
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    Confirm.tell(
+                        "This session can’t be resumed.",
+                        detail: "TTYrant has not saved it, or Claude no longer has its transcript.")
+                }
+            }
+        }
     }
 
     private func showSettings(page: String?) -> Bool {
@@ -372,10 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shows the agent that opened a pull request, or else what the search
     /// has on it: past sessions, and agents that only worked on its branch.
     private func show(pullRequest url: String) {
-        let openers = agents.roster.agents.compactMap { agent in
-            SessionRecord(agent).opener(of: url).map { (pane: agent.paneID, isSure: $0) }
-        }
-        if reveal(anyOf: (openers.filter(\.isSure) + openers.filter { !$0.isSure }).map(\.pane)) { return }
+        if reveal(anyOf: agents.roster.panes(thatOpened: url)) { return }
         // Right after a launch the agents are not back yet; their saved
         // sessions say what they opened.
         let resuming = controllers.reduce(into: [:]) { $0.merge($1.resumingSessions) { first, _ in first } }
@@ -393,10 +412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         search(for: query, over: controller)
     }
 
+    /// The front window, or a new one when a sheet is on it: a tab could not
+    /// be used under that.
+    private func windowForTab() -> TerminalWindowController {
+        frontController.flatMap { $0.isHeldBySheet ? nil : $0 } ?? makeWindow(topLeft: nil)
+    }
+
     private func newTab(in folder: String, typing command: String?, runs: Bool) {
-        // Not under a sheet, where it could not be used.
-        let front = frontController.flatMap { $0.isHeldBySheet ? nil : $0 }
-        let controller = front ?? makeWindow(topLeft: nil)
+        let controller = windowForTab()
         controller.newTab(directory: folder, startupCommand: command, runs: runs)
         controller.window?.makeKeyAndOrderFront(nil)
     }
@@ -502,9 +525,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 detail: place ?? "The folder it was started in is not known.")
             return false
         }
-        let controller = activeController ?? makeWindow(topLeft: nil)
+        let controller = windowForTab()
         controller.newTab(directory: found, startupCommand: "claude --resume \(session.id)")
+        controller.window?.makeKeyAndOrderFront(nil)
         if let pane = controller.activePaneName {
+            resumed[session.id.lowercased()] = (pane, Date())
             _ = controller.markFound(pane: pane, title: session.record.title, detail: "Resuming this session")
             if let turn { controller.show(turn, in: pane) }
         }

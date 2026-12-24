@@ -54,7 +54,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
 | Link | Opens |
 |---|---|
 | `ttyrant://pr?url=https://github.com/owner/name/pull/12` | The agent that opened that pull request, or a search for it |
-| `ttyrant://session/<id>` | The pane of the agent with that Claude session |
+| `ttyrant://session/<id>` | The agent with that Claude session, resumed in a new tab when it is not open |
 | `ttyrant://open?path=/some/folder` | A new tab in that folder, after asking |
 | `ttyrant://settings/git` | That page of Settings |
 | `ttyrant://command?c=ls%20-al&d=/some/folder` | A new tab with that command, after asking; without `d`, in your home folder |

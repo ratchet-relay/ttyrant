@@ -21,7 +21,7 @@ import TTYrantKit
     init() {
         let log = log
         links = AppLinks(AppLinks.Actions(
-            showSession: { log.lines.append("session \($0)"); return false },
+            showSession: { log.lines.append("session \($0)") },
             showSettings: { log.lines.append("settings \($0 ?? "-")"); return $0 != "nothing" },
             showPullRequest: { log.lines.append("pr \($0)") },
             newTab: { log.lines.append("tab \($0) \($1 ?? "-") \($2)") },
@@ -70,7 +70,7 @@ import TTYrantKit
         try await open("ttyrant://settings/git")
         try await open("ttyrant://session/6f9619ff-8b86-d011-b42d-00c04fc964ff")
         #expect(log.lines == [
-            "settings nothing", "refused", "settings git", "session 6f9619ff-8b86-d011-b42d-00c04fc964ff", "refused",
+            "settings nothing", "refused", "settings git", "session 6f9619ff-8b86-d011-b42d-00c04fc964ff",
         ])
     }
 

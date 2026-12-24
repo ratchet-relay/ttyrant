@@ -11,8 +11,9 @@ final class AppLinks {
     /// What the app does for a link, and how it asks. Tests put in their own.
     @MainActor
     struct Actions {
-        /// These say whether there was something to show.
-        var showSession: @MainActor (String) -> Bool
+        /// Resumes the session when no pane has it.
+        var showSession: @MainActor (String) -> Void
+        /// Says whether there is such a page.
         var showSettings: @MainActor (String?) -> Bool
         var showPullRequest: @MainActor (String) -> Void
         var newTab: @MainActor (_ folder: String, _ command: String?, _ runs: Bool) -> Void
@@ -72,10 +73,7 @@ final class AppLinks {
         do throws(AppLink.Refusal) {
             switch try AppLink(url) {
             case .pullRequest(let url): actions.showPullRequest(url)
-            case .session(let id):
-                if !actions.showSession(id) {
-                    actions.refuse("No open agent has this session. Search finds past sessions by what was said in them.")
-                }
+            case .session(let id): actions.showSession(id)
             case .settings(let page):
                 if !actions.showSettings(page) { actions.refuse("Settings has no such page.") }
             case .open(let folder):
