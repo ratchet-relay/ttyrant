@@ -655,14 +655,14 @@ import TTYrantKit
         start.reason = "resume"
         store.apply(start)
         func fold() -> PullRequestFold {
-            PullRequestFold((store.roster["p"]?.listedPullRequests ?? []).compactMap { store.pulls[$0] })
+            PullRequestFold((store.roster["p"]?.listedPullRequests ?? []).compactMap { store.pulls[$0] }, at: Date())
         }
-        try await wait { fold().open.count == 1 }
+        try await wait { fold().rows.count == 1 }
         #expect(fold().folded.isEmpty)
         try answer("MERGED")
         store.loadPulls(pane: "p", now: true)
         try await wait { fold().folded.count == 1 }
-        #expect(fold().open.isEmpty)
+        #expect(fold().rows.isEmpty)
         #expect(fold().line == "1 merged")
         store.remove(pullRequest: url, earlier: false, paneID: "p")
         #expect(fold().folded.isEmpty)
@@ -673,12 +673,35 @@ import TTYrantKit
             try #require(PullRequest(json: Data(#"{"number":\#(number),"url":"u\#(number)","state":"\#(state)"}"#.utf8)))
         }
         let pulls = try [pull(1, "MERGED"), pull(2, "OPEN"), pull(3, "CLOSED"), pull(4, "MERGED")]
-        let fold = PullRequestFold(pulls)
-        #expect(fold.open.map(\.number) == [2])
+        let fold = PullRequestFold(pulls, at: Date())
+        #expect(fold.rows.map(\.number) == [2])
         #expect(fold.folded.map(\.number) == [1, 3, 4])
         #expect(fold.line == "2 merged, 1 closed")
-        #expect(PullRequestFold([pulls[2]]).line == "1 closed")
-        #expect(PullRequestFold([pulls[1]]).line == "")
+        #expect(PullRequestFold([pulls[2]], at: Date()).line == "1 closed")
+        #expect(PullRequestFold([pulls[1]], at: Date()).line == "")
+    }
+
+    /// Issue 343: one that merges while it is waited for stays where it is.
+    @Test(arguments: ["MERGED", "CLOSED"])
+    func onePullRequestJustDoneStaysInItsRowForAnHour(state: String) throws {
+        func pull(_ number: Int, _ state: String, closedAt: String) throws -> PullRequest {
+            let json = #"{"number":\#(number),"url":"u\#(number)","state":"\#(state)","closedAt":\#(closedAt)}"#
+            return try #require(PullRequest(json: Data(json.utf8)))
+        }
+        let ended = Date(timeIntervalSince1970: 1_000_000)
+        let pulls = try [
+            pull(1, "OPEN", closedAt: "null"), pull(2, state, closedAt: "\"\(ended.formatted(.iso8601))\""),
+            pull(3, "OPEN", closedAt: "null"),
+        ]
+        // GitHub's clock may be ahead of this one.
+        for passed in [-30, 0, 3599] as [TimeInterval] {
+            let fold = PullRequestFold(pulls, at: ended + passed)
+            #expect(fold.rows.map(\.number) == [1, 2, 3])
+            #expect(fold.folded.isEmpty)
+        }
+        let fold = PullRequestFold(pulls, at: ended + 3600)
+        #expect(fold.rows.map(\.number) == [1, 3])
+        #expect(fold.folded.map(\.number) == [2])
     }
 
     @Test func anExistingWorktreeChangedFromTheMainCheckoutIsFound() async throws {
