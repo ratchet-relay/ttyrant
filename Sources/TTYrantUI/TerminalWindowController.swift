@@ -320,7 +320,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.showsMessageGuide = appearance.gitMessageGuide
         agentsModel.activityLines = appearance.agentActivityLines
         agentsModel.showsReviewCount = appearance.agentShowsReviewCount
-        workspacesModel.showsSummary = appearance.workspaceSummary
         connectionsModel.showsSystemSchemas = appearance.connectionsShowSystemSchemas
         connectionsModel.opensCurrentDatabase = appearance.connectionsOpenCurrentDatabase
         agentsModel.font = appearance.appFont

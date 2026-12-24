@@ -358,7 +358,6 @@ import Testing
         changed.scrollbackLines = 20_000
         changed.agentClearPercent = 60
         changed.gitShowsUntracked = false
-        changed.workspaceSummary = false
         changed.connectionsShowSystemSchemas = true
         changed.databaseIdleMinutes = 30
         changed.databaseHintsParameters = false
@@ -381,13 +380,8 @@ import Testing
         #expect(terminal.appFontFamily == "Helvetica Neue")
         #expect(terminal.agentClearPercent == 60)
 
-        let workspaces = changed.withDefaultWorkspaces
-        #expect(workspaces.workspaceSummary)
-        #expect(!workspaces.gitShowsUntracked)
-
         let git = changed.withDefaultGit
         #expect(git.gitShowsUntracked)
-        #expect(!git.workspaceSummary)
         #expect(git.agentClearPercent == 60)
 
         let agents = changed.withDefaultAgents
@@ -402,14 +396,14 @@ import Testing
         #expect(databases.agentClearPercent == 60)
 
         // Every change above is undone by one page or another.
-        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultWorkspaces.withDefaultGit
+        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultGit
             .withDefaultAgents.withDefaultDatabases
         #expect(all == Appearance())
     }
 
     @Test func panelSettingsAreReadSavedAndReset() {
         let plain = Appearance()
-        for key in ["diff", "git", "agents", "workspaces", "connections"] {
+        for key in ["diff", "git", "agents", "connections"] {
             #expect(!String(decoding: plain.encoded(), as: UTF8.self).contains("\"\(key)\""))
         }
 
@@ -431,11 +425,10 @@ import Testing
         changed.agentUsageBorder = true
         changed.agentUsageBorderWidth = 1.25
         changed.agentUsageColors.middle = RGB(red: 1, green: 2, blue: 3)
-        changed.workspaceSummary = false
         changed.connectionsShowSystemSchemas = true
         changed.connectionsOpenCurrentDatabase = true
         #expect(Appearance(json: changed.encoded()) == changed)
-        #expect(changed.withDefaultWorkspaces.withDefaultGit.withDefaultAgents.withDefaultDatabases == plain)
+        #expect(changed.withDefaultGit.withDefaultAgents.withDefaultDatabases == plain)
 
         let file = #"{"diff": {"context": 2.5}, "agents": {"activityLines": 9, "clearAt": 60, "reviewCount": false, "submitsReview": true}, "git": {"untracked": false}}"#
         let read = Appearance(json: Data(file.utf8))
@@ -446,6 +439,14 @@ import Testing
         #expect(read.agentSubmitsReview)
         #expect(!read.gitShowsUntracked)
         #expect(read.problems.count == 2)
+    }
+
+    /// Settings once had a switch for the line under each workspace.
+    @Test func theOldWorkspacesSettingIsIgnoredAndDropped() {
+        let read = Appearance(json: Data(#"{"workspaces": {"summary": false}}"#.utf8))
+        #expect(read == Appearance())
+        #expect(read.problems.isEmpty)
+        #expect(!String(decoding: read.encoded(), as: UTF8.self).contains("workspaces"))
     }
 
     @Test func theGaugeIsOnTheScaleOfTheWholeWindow() {
