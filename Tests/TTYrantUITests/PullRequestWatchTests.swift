@@ -4,8 +4,12 @@ import Testing
 @testable import TTYrantUI
 
 /// What an idle session's waiting hook is answered, with a `gh` of our own.
+///
+/// The time limit is for a hook never hung up on. It is far more than the
+/// tests need, as it counts their wait too: every UI test waits its turn on
+/// the main thread, which on a busy machine can take over a minute.
 @MainActor
-@Suite final class PullRequestWatchTests {
+@Suite(.timeLimit(.minutes(5))) final class PullRequestWatchTests {
     private let folder = FileManager.default.temporaryDirectory
         .appendingPathComponent("ttyrant-watch-\(UUID().uuidString)")
     private let url = "https://github.com/o/r/pull/7"
@@ -56,14 +60,20 @@ import Testing
     /// own: a few such reads fill the pool tasks run on where there are few
     /// cores, and what they wait for then never runs.
     private func heard(_ end: FileHandle) async -> String {
-        await withCheckedContinuation { continuation in
-            Thread.detachNewThread {
-                continuation.resume(returning: String(decoding: end.readDataToEndOfFile(), as: UTF8.self))
+        let socket = end.fileDescriptor
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Thread.detachNewThread {
+                    continuation.resume(returning: String(decoding: end.readDataToEndOfFile(), as: UTF8.self))
+                }
             }
+        } onCancel: {
+            // The time limit is up: ends the read, or the test never ends.
+            shutdown(socket, SHUT_RDWR)
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func aMergeIsToldOnceAndInOurWords() async throws {
+    @Test func aMergeIsToldOnceAndInOurWords() async throws {
         try gitHub(says: "OPEN")
         try finishATurn()
         let watch = watch()
@@ -85,7 +95,7 @@ import Testing
         #expect(await heard(second.end) == "")
     }
 
-    @Test(.timeLimit(.minutes(1))) func offOrWithNothingOpenedNoHookWaits() async throws {
+    @Test func offOrWithNothingOpenedNoHookWaits() async throws {
         try gitHub(says: "OPEN")
         try finishATurn(opening: false)
         let watch = watch()
@@ -105,7 +115,7 @@ import Testing
     }
 
     /// The hook outlives a `/clear`, and would wake the new session.
-    @Test(.timeLimit(.minutes(1))) func aClearedSessionsHookIsHungUpOn() async throws {
+    @Test func aClearedSessionsHookIsHungUpOn() async throws {
         try gitHub(says: "OPEN")
         try finishATurn()
         let watch = watch()
@@ -116,7 +126,7 @@ import Testing
         #expect(await heard(waiting.end) == "")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aWorkingSessionIsToldOnceItsTurnEnds() async throws {
+    @Test func aWorkingSessionIsToldOnceItsTurnEnds() async throws {
         try gitHub(says: "MERGED")
         try finishATurn()
         let watch = watch()
@@ -131,7 +141,7 @@ import Testing
     }
 
     /// Met for the first time, such as after the setting is turned on.
-    @Test(.timeLimit(.minutes(1))) func whatHappenedBeforeItWasWatchedIsNotNews() async throws {
+    @Test func whatHappenedBeforeItWasWatchedIsNotNews() async throws {
         try gitHub(says: "MERGED")
         try finishATurn()
         let watch = watch()
@@ -140,7 +150,7 @@ import Testing
         #expect(await heard(waiting.end) == "")
     }
 
-    @Test(.timeLimit(.minutes(1))) func newsNobodyHeardIsKeptAlsoOverARestart() async throws {
+    @Test func newsNobodyHeardIsKeptAlsoOverARestart() async throws {
         let name = "ttyrant-watch-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
