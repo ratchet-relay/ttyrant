@@ -44,10 +44,12 @@ import TerminalEngine
         let server = try await FakeAPI.start()
         defer { server.stop() }
         let events = Events()
+        let waits = Waits()
         let listener = try AgentListener(path: integration.agentSocket.path) { event, reply in
             events.add(event)
             // The app's answer to a permission request, as its Allow button gives it.
             if event.name == "PermissionRequest" { reply?.send(AgentReply.allow) }
+            if event.name == AgentEvent.newsWait, let reply { waits.add(reply) }
         }
         defer { listener.stop() }
 
@@ -111,9 +113,19 @@ import TerminalEngine
         #expect(FileManager.default.fileExists(atPath: work.appendingPathComponent("made").path))
         #expect(try await report("Stop").lastMessage == FakeAPI.answer)
 
-        // A turn stopped with Esc, which 2.1.335 was the first to report.
+        // A turn stopped with Esc, which 2.1.335 was the first to report. From
+        // then on a hook also waits after each turn, for news to wake Claude with.
         let version = try #require(Self.version(of: real))
         if version.compare("2.1.335", options: .numeric) != .orderedAscending {
+            _ = try await report(AgentEvent.newsWait)
+            try await Task.sleep(for: .seconds(1))
+            let news = PullRequestNews(number: 12, event: .merged)
+            #expect(waits.answer(PullRequestNews.message([news])))
+            let woken = try #require(try await report("UserPromptSubmit").prompt)
+            #expect(PullRequestNews.lines(in: woken) == ["Pull request 12 was merged."])
+            _ = try await report("Stop")
+            _ = try await report(AgentEvent.newsWait)
+
             try await type(FakeAPI.hold)
             _ = try await report("UserPromptSubmit")
             try await Task.sleep(for: .seconds(1))
@@ -127,6 +139,18 @@ import TerminalEngine
             try await Task.sleep(for: .milliseconds(150))
         }
         _ = try await report("SessionEnd")
+
+        // One that prints its answer exits, and does not stay for news.
+        let exit = Exit()
+        let printing = try PTYProcess(
+            .init(
+                executable: integration.shimDirectory.appendingPathComponent("claude").path,
+                arguments: ["-p", "hello"], environment: environment, directory: work.path, columns: 120, rows: 40),
+            callbackQueue: DispatchQueue(label: "live-claude-print"), onOutput: { _ in }, onExit: { _ in exit.come() })
+        defer { printing.terminate() }
+        _ = try await report("Stop")
+        for _ in 0..<200 where !exit.hasCome { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(exit.hasCome, "claude -p is still running 10 seconds after its turn")
     }
 
     private static func version(of claude: URL) -> String? {
@@ -141,6 +165,24 @@ import TerminalEngine
         process.waitUntilExit()
         return String(decoding: data, as: UTF8.self).split(separator: " ").first.map(String.init)
     }
+}
+
+/// The hooks that wait for news.
+private final class Waits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [AgentReply] = []
+
+    func add(_ reply: AgentReply) { lock.withLock { replies.append(reply) } }
+    /// Answers the latest. Whether it was still there to hear it.
+    func answer(_ text: String) -> Bool { lock.withLock { replies.last?.send(text) ?? false } }
+}
+
+private final class Exit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var came = false
+
+    func come() { lock.withLock { came = true } }
+    var hasCome: Bool { lock.withLock { came } }
 }
 
 /// The hooks' reports, in the order they came.

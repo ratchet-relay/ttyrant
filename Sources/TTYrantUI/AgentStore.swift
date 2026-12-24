@@ -65,6 +65,8 @@ final class AgentStore {
 
     /// What pull requests are looked up with.
     @ObservationIgnored private let cli: GitHubCLI
+    /// Tells idle sessions what became of the pull requests they opened.
+    @ObservationIgnored let pullWatch: PullRequestWatch
     /// How `gh` stood when last checked; nil until it has been.
     private(set) var gitHub: GitHubCLI.Standing?
     private(set) var isCheckingGitHub = false
@@ -95,9 +97,16 @@ final class AgentStore {
         self.archive = archive
         self.usage = usage
         self.cli = cli
+        pullWatch = PullRequestWatch(cli: cli, defaults: defaults)
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
+        pullWatch.agent = { [weak self] in self?.roster[$0] }
+        pullWatch.onFound = { [weak self] found in
+            guard let self else { return }
+            // One that has moved is left to `loadPulls`, which follows it.
+            for (url, pull) in found where pull.url == url && pulls[url] != pull { pulls[url] = pull }
+        }
     }
     /// Git's view of each agent's directory, by pane id; none outside a repository.
     private(set) var git: [String: AgentGit] = [:]
@@ -193,7 +202,13 @@ final class AgentStore {
     }
 
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
+        if event.name == AgentEvent.newsWait {
+            // No report: the roster is not to hear of it.
+            if let reply { pullWatch.wait(pane: event.paneID, session: event.sessionID, reply: reply) }
+            return
+        }
         if let id = event.requestID, let reply { replies[id] = reply }
+        pullWatch.opened(event.pullRequestURLs)
         if event.name == "SessionStart" {
             ShellIntegration.standard.log(
                 "agent start pane=\(event.paneID) source=\(event.reason ?? "none") model=\(event.model ?? "none") "
@@ -697,6 +712,7 @@ final class AgentStore {
             // One moved before may have moved on, or back.
             movedPulls = movedPulls.mapValues { $0 == old ? new : $0 }
             movedPulls[old] = new
+            pullWatch.moved(old, to: new)
         }
         let titles = Dictionary(found.filter { !$0.title.isEmpty }.map { ($0.url, $0.title) }) { $1 }
         change {
@@ -782,6 +798,7 @@ final class AgentStore {
         let before = roster
         roster = changed
         noteTime()
+        pullWatch.dropEnded()
         for agent in changed.agents {
             if let session = agent.sessionID, restored[agent.paneID, default: []].insert(session).inserted {
                 restore(session: session, pane: agent.paneID)

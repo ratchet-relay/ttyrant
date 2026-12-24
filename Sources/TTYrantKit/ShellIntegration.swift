@@ -147,6 +147,15 @@ public struct ShellIntegration: Sendable {
         hooks["PermissionRequest"] = [["hooks": [ask]]]
         hooks["SessionStart"]?.insert(["hooks": [hook(sessionHook, "start")]], at: 0)
         hooks["SessionEnd"]?.insert(["hooks": [hook(sessionHook, "end")]], at: 0)
+        // This one waits in the background for news to wake Claude with, for
+        // up to a week. Only for a Claude new enough for `Interrupt`: older
+        // ones have faults in such hooks, or do not know them and would wait.
+        if events.contains("Interrupt") {
+            var news = hook(agentHook, "news")
+            news["asyncRewake"] = true
+            news["timeout"] = 604_800
+            hooks["Stop"]?.append(["hooks": [news]])
+        }
         let settings: [String: Any] = ["hooks": hooks]
         let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
         return String(decoding: data ?? Data("{}".utf8), as: UTF8.self) + "\n"
@@ -335,6 +344,11 @@ public struct ShellIntegration: Sendable {
         fi
         [ -r "$ours" ] || exec "$real" "$@"
 
+        # A claude that prints its answer and exits would not exit while the hook
+        # that waits for news is running. This tells that hook not to wait.
+        unset TTYRANT_HEADLESS
+        [ -t 1 ] || export TTYRANT_HEADLESS=1
+
         # Take the user's --settings out of the arguments.
         theirs=
         found=
@@ -351,6 +365,7 @@ public struct ShellIntegration: Sendable {
             if [ -z "$literal" ]; then
                 case $arg in
                     --) literal=1 ;;
+                    -p | --print | -[a-zA-Z]*p*) export TTYRANT_HEADLESS=1 ;;
                     --settings) take=1; continue ;;
                     --settings=*) theirs=${arg#--settings=}; found=1; continue ;;
                 esac
@@ -400,6 +415,10 @@ public struct ShellIntegration: Sendable {
         # With "ask" (a permission request) it stays on the line and prints what
         # the app answers, which is Claude's decision JSON, or nothing when the
         # app hangs up. Claude asks in the pane all the while.
+        #
+        # With "news" (in the background, after a turn) it stays on the line too.
+        # What the app answers wakes Claude, which is shown it: that takes exit
+        # code 2 and the words on standard error. When the app hangs up, nothing.
 
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
         socket=$(cd "$(dirname "$0")/.." && pwd -P)/agent.sock
@@ -407,6 +426,13 @@ public struct ShellIntegration: Sendable {
         if [ "$1" = ask ]; then
             { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null
             exit 0
+        fi
+        if [ "$1" = news ]; then
+            [ -z "$TTYRANT_HEADLESS" ] || exit 0
+            news=$({ printf '%s wait\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U "$socket" 2>/dev/null)
+            [ -n "$news" ] || exit 0
+            printf '%s\n' "$news" >&2
+            exit 2
         fi
         { printf '%s\n' "$TTYRANT_PANE_ID"; cat; } | /usr/bin/nc -U -w 2 "$socket" >/dev/null 2>&1
         exit 0

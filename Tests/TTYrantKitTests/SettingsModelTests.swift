@@ -424,6 +424,7 @@ import Testing
         changed.agentActivityLines = 5
         changed.agentShowsReviewCount = false
         changed.agentSubmitsReview = true
+        changed.agentTellsPullRequestNews = true
         changed.agentClearByTokens = true
         changed.agentClearTokens = 250_000
         changed.agentUsageBar = false

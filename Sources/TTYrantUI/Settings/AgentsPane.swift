@@ -35,6 +35,7 @@ struct AgentsPane: View {
             AppearanceProblems(problems: appearance.problems)
             activity
             context
+            pullRequests
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultAgents)
         }
     }
@@ -48,6 +49,16 @@ struct AgentsPane: View {
             }
             Toggle("Show how many turns are left to review", isOn: store.setting(\.agentShowsReviewCount))
             Toggle("Submit review comments when sending them to Claude", isOn: store.setting(\.agentSubmitsReview))
+        }
+    }
+
+    private var pullRequests: some View {
+        Section {
+            Toggle("Notify Claude when a pull request updates (Experimental)", isOn: store.setting(\.agentTellsPullRequestNews))
+        } header: {
+            Text("Pull Requests")
+        } footer: {
+            Text("An idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs the GitHub CLI, signed in to github.com, and Claude Code 2.1.335 or later. It works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
         }
     }
 

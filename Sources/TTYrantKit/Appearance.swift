@@ -57,6 +57,9 @@ public struct Appearance: Equatable, Sendable {
     /// Whether sending a review's comments to Claude also submits them,
     /// rather than leaving them typed in for the user to send.
     public var agentSubmitsReview = false
+    /// Whether an idle session is told, and so woken, when a pull request it
+    /// opened is merged, closed, fails its checks or leaves the merge queue.
+    public var agentTellsPullRequestNews = false
 
     /// Whether the Workspaces panel shows the line under each workspace's title.
     public var workspaceSummary = true
@@ -256,6 +259,7 @@ public struct Appearance: Equatable, Sendable {
             }
             if let count = agents["reviewCount"] as? Bool { agentShowsReviewCount = count }
             if let submits = agents["submitsReview"] as? Bool { agentSubmitsReview = submits }
+            if let tells = agents["pullRequestNews"] as? Bool { agentTellsPullRequestNews = tells }
             if let bar = agents["usageBar"] as? Bool { agentUsageBar = bar }
             if let border = agents["usageBorder"] as? Bool { agentUsageBorder = border }
             if let width = agents["usageBorderWidth"] {
@@ -502,6 +506,7 @@ public struct Appearance: Equatable, Sendable {
         copy.agentActivityLines = defaults.agentActivityLines
         copy.agentShowsReviewCount = defaults.agentShowsReviewCount
         copy.agentSubmitsReview = defaults.agentSubmitsReview
+        copy.agentTellsPullRequestNews = defaults.agentTellsPullRequestNews
         return copy
     }
 
@@ -569,6 +574,9 @@ public struct Appearance: Equatable, Sendable {
         if agentActivityLines != defaults.agentActivityLines { agents["activityLines"] = agentActivityLines }
         if agentShowsReviewCount != defaults.agentShowsReviewCount { agents["reviewCount"] = agentShowsReviewCount }
         if agentSubmitsReview != defaults.agentSubmitsReview { agents["submitsReview"] = agentSubmitsReview }
+        if agentTellsPullRequestNews != defaults.agentTellsPullRequestNews {
+            agents["pullRequestNews"] = agentTellsPullRequestNews
+        }
         if !agents.isEmpty { object["agents"] = agents }
         if workspaceSummary != defaults.workspaceSummary { object["workspaces"] = ["summary": workspaceSummary] }
         var connections: [String: Any] = [:]

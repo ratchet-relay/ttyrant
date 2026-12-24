@@ -16,23 +16,26 @@ public final class AgentReply: @unchecked Sendable {
         self.connection = connection
     }
 
-    /// Sends the answer, if any, and hangs up. Only the first call does anything.
-    public func send(_ text: String?) {
+    /// Sends the answer, if any, and hangs up. Only the first call does
+    /// anything. Whether all of an answer went out: not when the hook is gone.
+    @discardableResult
+    public func send(_ text: String?) -> Bool {
         lock.lock()
         let connection = self.connection
         self.connection = nil
         lock.unlock()
-        guard let connection else { return }
+        guard let connection else { return false }
+        defer { close(connection) }
         if let text {
             let bytes = Array((text + "\n").utf8)
             var sent = 0
             while sent < bytes.count {
                 let count = bytes[sent...].withUnsafeBytes { write(connection, $0.baseAddress, $0.count) }
-                guard count > 0 else { break }
+                guard count > 0 else { return false }
                 sent += count
             }
         }
-        close(connection)
+        return text != nil
     }
 
     deinit { send(nil) }
@@ -40,7 +43,7 @@ public final class AgentReply: @unchecked Sendable {
 
 /// The socket Claude's hooks report to. Each hook call connects and sends one
 /// message (see `AgentEvent.init(message:)`). Most are hung up on at once; a
-/// `PermissionRequest` is kept on the line for its answer.
+/// `PermissionRequest` and a wait for news are kept on the line for an answer.
 public final class AgentListener: @unchecked Sendable {
     public enum Failure: LocalizedError {
         case pathTooLong
@@ -110,7 +113,7 @@ public final class AgentListener: @unchecked Sendable {
                     close(connection)
                     return
                 }
-                guard event.name == "PermissionRequest" else {
+                guard event.name == "PermissionRequest" || event.name == AgentEvent.newsWait else {
                     close(connection)
                     onEvent(event, nil)
                     return
@@ -118,7 +121,7 @@ public final class AgentListener: @unchecked Sendable {
                 // The hook may be gone by the time the answer is written.
                 var on: Int32 = 1
                 setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-                event.requestID = UUID().uuidString
+                if event.name == "PermissionRequest" { event.requestID = UUID().uuidString }
                 onEvent(event, AgentReply(connection: connection))
             }
         }
