@@ -404,7 +404,9 @@ final class AgentStore {
         let commands = self.commands[pane] ?? []
         enqueueSnapshot(pane: pane) { [weak self] in
             // The turn's parts are known by now: the snapshots run in order.
-            guard let started = await self?.roster[pane]?.turns.first(where: { $0.id == turn }) else { return nil }
+            guard let started = await self?.roster[pane].flatMap({ agent in
+                (agent.turns + agent.clearedTurns).first { $0.id == turn }
+            }) else { return nil }
             var parts = started.parts
             var made: [Agent.Turn.Part] = []
             if started.looked {
@@ -722,7 +724,7 @@ final class AgentStore {
             $0.note(branches: branches, pullRequestTitles: titles, paneID: pane)
         }
         for pull in found + earlier where pulls[pull.url] != pull { pulls[pull.url] = pull }
-        let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests })
+        let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests + $0.pullRequestsToBringBack })
         for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
     }
 
@@ -772,6 +774,13 @@ final class AgentStore {
     func hideEarlierPullRequests(paneID: String) {
         let titles = pulls.mapValues(\.title)
         change { $0.hideEarlierPullRequests(titles: titles, paneID: paneID) }
+    }
+
+    /// The user takes that back.
+    func undoClearingPullRequests(paneID: String) {
+        change { $0.undoClearingPullRequests(paneID: paneID) }
+        // Not asked for while they were off the list.
+        loadPulls(pane: paneID, now: true)
     }
 
     /// The user says a pull request is not the session's, or not that of the
@@ -1095,6 +1104,16 @@ final class AgentStore {
         change { removed = $0.removeFinishedTurns(paneID: paneID) }
         forgetSaved(removed)
         return removed.count
+    }
+
+    /// Brings back the finished turns cleared last from the agent in
+    /// `paneID`, and saves them with their sessions again.
+    func undoClearingTurns(paneID: String) {
+        var back: [Agent.Turn] = []
+        change { back = $0.undoClearingTurns(paneID: paneID) }
+        for turn in back {
+            removedTurns.remove(RemovedTurn(pane: paneID, session: turn.sessionID, started: turn.started))
+        }
     }
 
     /// Notes turns the user removed, and takes them out of their sessions'

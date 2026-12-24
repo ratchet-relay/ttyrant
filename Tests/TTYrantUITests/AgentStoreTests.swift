@@ -850,6 +850,33 @@ import TTYrantKit
         #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.first?.isRunning == true)
     }
 
+    /// Brought back, turns are in their session's file again, and a review
+    /// tab opened on one stays open.
+    @Test func turnsBroughtBackAreSavedAgain() async throws {
+        let archive = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ttyrant-undo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let store = AgentStore(archive: archive)
+        for name in ["SessionStart", "UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"] {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.sessionID = "s1"
+            event.prompt = name == "UserPromptSubmit" ? "go" : nil
+            store.apply(event)
+        }
+        let turns = try #require(store.roster["p"]?.turns)
+        store.saveNow(synchronously: true)
+        store.removeFinishedTurns(paneID: "p")
+        store.saveNow(synchronously: true)
+        #expect(TurnArchive.load(sessionID: "s1", from: archive) == nil)
+        #expect(store.removedTurns.count == 2)
+
+        store.undoClearingTurns(paneID: "p")
+        #expect(store.roster["p"]?.turns == turns)
+        #expect(store.removedTurns.isEmpty)
+        store.saveNow(synchronously: true)
+        #expect(TurnArchive.load(sessionID: "s1", from: archive)?.turns.map(\.id) == turns.map(\.id))
+    }
+
     /// A background save of older turns landed after the save that came
     /// after it, and a turn lost its reviewed mark on disk.
     @Test func theLastSaveOfASessionIsTheOneThatStays() async throws {

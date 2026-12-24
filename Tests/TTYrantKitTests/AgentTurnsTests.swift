@@ -183,6 +183,79 @@ import Testing
         #expect(roster.removeFinishedTurns().isEmpty)
     }
 
+    @Test func clearedTurnsComeBackAsTheyWere() throws {
+        var roster = AgentRoster()
+        for prompt in ["one", "two"] {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"\#(prompt)"}"#))
+            roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        }
+        let before = try #require(roster["p"]?.turns)
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+        #expect(roster.undoClearingTurns(paneID: "p").isEmpty)
+
+        roster.removeFinishedTurns(paneID: "p")
+        #expect(roster["p"]?.turns.isEmpty == true)
+        #expect(roster["p"]?.canUndoClearingTurns == true)
+        #expect(roster.undoClearingTurns(paneID: "p") == before)
+        #expect(roster["p"]?.turns == before)
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+    }
+
+    /// A turn that ran through the clearing may finish; one begun after it
+    /// is new to clear, and clearing that is what Undo is about then.
+    @Test func undoLastsUntilThereIsSomethingNewToClear() throws {
+        var roster = AgentRoster()
+        func ask(_ prompt: String) throws {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"\#(prompt)"}"#))
+        }
+        let stop = #"{"hook_event_name":"Stop"}"#
+        try ask("one")
+        roster.apply(try event(stop))
+        try ask("two")
+        roster.removeFinishedTurns(paneID: "p")
+        // Nothing finished to clear: Undo is still about the first.
+        roster.removeFinishedTurns(paneID: "p")
+        roster.apply(try event(stop))
+        #expect(roster["p"]?.canUndoClearingTurns == true)
+        try ask("three")
+        #expect(roster["p"]?.canUndoClearingTurns == true)
+        roster.apply(try event(stop))
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+
+        roster.removeFinishedTurns(paneID: "p")
+        roster.undoClearingTurns(paneID: "p")
+        #expect(roster["p"]?.turns.map(\.prompt) == ["two", "three"])
+
+        // A new Claude in the pane starts over.
+        roster.removeFinishedTurns(paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"new"}"#))
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+    }
+
+    /// The files a turn changed are looked up after it ends, and its
+    /// background subagents may end while it is cleared.
+    @Test func whatHappensToAClearedTurnIsThereWhenItComesBack() throws {
+        var roster = AgentRoster()
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"one"}"#))
+        for id in ["a", "b"] {
+            roster.apply(try event(#"{"hook_event_name":"SubagentStart","agent_id":"\#(id)","agent_type":"Explore"}"#))
+        }
+        let turn = try #require(roster["p"]?.turns.first?.id)
+        roster.note(root: "/r", before: "x", turn: turn, paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        #expect(roster["p"]?.subagents.map(\.id) == ["a", "b"])
+
+        roster.removeFinishedTurns(paneID: "p")
+        roster.touch(root: "/r", turn: turn, paneID: "p")
+        roster.note(after: "y", files: [.init(path: "f", added: 1, deleted: 0)], root: "/r", turn: turn, paneID: "p")
+        roster.apply(try event(#"{"hook_event_name":"SubagentStop","agent_id":"a"}"#))
+        roster.undoClearingTurns(paneID: "p")
+
+        let back = try #require(roster["p"]?.turns.first)
+        #expect(back.parts.first?.files?.map(\.path) == ["f"])
+        #expect(back.subagents.map(\.isRunning) == [false, true])
+    }
+
     @Test func turnsAreCapped() throws {
         var roster = AgentRoster()
         for index in 0..<(Agent.turnHistory + 5) {
