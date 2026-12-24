@@ -13,6 +13,9 @@ public struct SettingField: Equatable, Sendable {
         case file
         /// One of these. The first is what an empty field stands for.
         case choice([Choice])
+        /// One of these, or something else that is typed in. The first is what
+        /// an empty field stands for.
+        case combo([Choice])
         /// On or off: "true", or anything else.
         case toggle
     }
@@ -45,6 +48,45 @@ public struct SettingField: Equatable, Sendable {
         }
     }
 
+    /// What a text, a secret or something typed into a combo has to be like.
+    public struct Rule: Equatable, Sendable {
+        /// A regular expression that the whole value has to match.
+        public var pattern: String?
+        /// What to say when it does not match.
+        public var message: String?
+        public var length: ClosedRange<Int>
+        /// Whether it has to be the address of a web page.
+        public var isURL: Bool
+
+        public init(
+            pattern: String? = nil, message: String? = nil, length: ClosedRange<Int> = 0...Int.max, isURL: Bool = false
+        ) {
+            self.pattern = pattern
+            self.message = message
+            self.length = length
+            self.isURL = isURL
+        }
+
+        public static func isValid(pattern: String) -> Bool { (try? Regex(pattern)) != nil }
+
+        func problem(with value: String, label: String) -> String? {
+            if value.count < length.lowerBound { return "\(label) must have at least \(Self.characters(length.lowerBound))." }
+            if value.count > length.upperBound { return "\(label) must have at most \(Self.characters(length.upperBound))." }
+            if isURL {
+                let url = URL(string: value, encodingInvalidCharacters: false)
+                guard let url, ["http", "https"].contains(url.scheme?.lowercased()), url.host()?.isEmpty == false else {
+                    return "\(label) must be a web address, such as https://example.com."
+                }
+            }
+            if let pattern, (try? Regex(pattern).wholeMatch(in: value)) == nil {
+                return message ?? "\(label) is not in the right form."
+            }
+            return nil
+        }
+
+        private static func characters(_ count: Int) -> String { count == 1 ? "1 character" : "\(count) characters" }
+    }
+
     public var id: String
     public var label: String
     public var kind: Kind
@@ -52,6 +94,9 @@ public struct SettingField: Equatable, Sendable {
     public var placeholder: String
     /// What a number may be.
     public var range: ClosedRange<Int>
+    /// How far the arrows beside a number take it; nil is no arrows.
+    public var step: Int?
+    public var rule: Rule
     /// When it applies; nil is always.
     public var condition: Condition?
     /// Whether the form insists on a value.
@@ -59,21 +104,37 @@ public struct SettingField: Equatable, Sendable {
 
     public init(
         id: String, label: String, kind: Kind = .text, placeholder: String = "", range: ClosedRange<Int> = 0...Int.max,
-        condition: Condition? = nil, isRequired: Bool = false
+        step: Int? = nil, rule: Rule = Rule(), condition: Condition? = nil, isRequired: Bool = false
     ) {
         self.id = id
         self.label = label
         self.kind = kind
         self.placeholder = placeholder
         self.range = range
+        self.step = step
+        self.rule = rule
         self.condition = condition
         self.isRequired = isRequired
     }
 
     /// What is wrong with a value, for the user, or nil.
     public func problem(with value: String) -> String? {
-        let value = value.trimmingCharacters(in: .whitespaces)
-        guard !value.isEmpty else { return isRequired ? "\(label) is required." : nil }
+        let text = value.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else {
+            if case .combo = kind { return nil }
+            return isRequired ? "\(label) is required." : nil
+        }
+        if let refusal = refusal(of: kind == .secret ? value : text) { return refusal }
+        guard kind == .file else { return nil }
+        var isFolder: ObjCBool = false
+        let isThere = FileManager.default.fileExists(
+            atPath: (text as NSString).expandingTildeInPath, isDirectory: &isFolder)
+        return isThere && !isFolder.boolValue ? nil : "There is no file at this path."
+    }
+
+    /// Why a value that is set can never be right, whatever is on this Mac.
+    /// A file that is missing may still turn up.
+    public func refusal(of value: String) -> String? {
         switch kind {
         case .number:
             guard let number = Int(value), range.contains(number) else {
@@ -82,12 +143,11 @@ public struct SettingField: Equatable, Sendable {
                     : "\(label) must be a number from \(range.lowerBound) to \(range.upperBound)."
             }
             return nil
-        case .file:
-            var isFolder: ObjCBool = false
-            let isThere = FileManager.default.fileExists(
-                atPath: (value as NSString).expandingTildeInPath, isDirectory: &isFolder)
-            return isThere && !isFolder.boolValue ? nil : "There is no file at this path."
-        case .text, .secret, .choice, .toggle:
+        case .text, .secret:
+            return rule.problem(with: value, label: label)
+        case .combo(let choices):
+            return choices.contains { $0.value == value } ? nil : rule.problem(with: value, label: label)
+        case .file, .choice, .toggle:
             return nil
         }
     }

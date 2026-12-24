@@ -9,8 +9,9 @@ struct TicketingPane: View {
 
     var body: some View {
         let sources = store.ticketSources
+        let entry = sources.first { $0.id == chosen } ?? sources.first
         SettingsPage(section: .ticketing) {
-            if let entry = sources.first(where: { $0.id == chosen }) ?? sources.first {
+            if let entry {
                 Section {
                     Picker("Settings for", selection: Binding(get: { entry.id }, set: { chosen = $0 })) {
                         ForEach(sources) { Text($0.name).tag($0.id) }
@@ -25,6 +26,7 @@ struct TicketingPane: View {
                 }
             }
         }
+        .loadsSettings(of: entry, in: store)
     }
 }
 
@@ -35,10 +37,10 @@ struct PluginPane: View {
     let id: String
 
     var body: some View {
+        let entry = store.entries.first { $0.id == id }
         SettingsPage(section: section) {
-            if let entry = store.entries.first(where: { $0.id == id }) {
-                PluginSettingsRows(store: store, entry: entry)
-            }
+            if let entry { PluginSettingsRows(store: store, entry: entry) }
         }
+        .loadsSettings(of: entry, in: store)
     }
 }

@@ -132,7 +132,8 @@ final class PluginStore {
             guard entry.supervisor != nil else { continue }
             // Sites and account names are no secrets, but no other account needs them.
             let file = WatchedFile(
-                url: settingsFolder.appendingPathComponent("\(entry.id).json"), format: .pluginSettings, isPrivate: true
+                url: settingsFolder.appendingPathComponent("\(entry.id)/settings.json"), format: .pluginSettings,
+                isPrivate: true
             ) { [weak self, weak entry] data in
                 guard let entry, entry.read(data) else { return }
                 self?.changed(entry)

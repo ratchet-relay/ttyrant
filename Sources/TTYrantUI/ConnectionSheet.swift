@@ -411,6 +411,9 @@ private struct ConnectionFieldInput: View {
                 Button("Choose…") { choose() }
                     .accessibilityLabel("Choose \(field.label)")
             }
+        case .combo:
+            // No driver declares one.
+            textField
         case .choice(let choices):
             Picker(field.label, selection: model.binding(field, choices: choices)) {
                 ForEach(choices, id: \.value) { Text($0.label).tag($0.value) }

@@ -24,7 +24,7 @@ struct PluginStoreTests {
             settingsFolder: root.appendingPathComponent("settings"))
     }
 
-    private var settings: URL { root.appendingPathComponent("settings/one.json") }
+    private var settings: URL { root.appendingPathComponent("settings/one/settings.json") }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }

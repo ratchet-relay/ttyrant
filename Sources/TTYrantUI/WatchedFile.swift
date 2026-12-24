@@ -66,6 +66,13 @@ final class WatchedFile {
 
     private func save(_ stamped: Data) {
         lastWritten = stamped
+        let directory = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            // Deleted since the start, and the watch on it went with it.
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            directorySource?.cancel()
+            directorySource = watch(directory.path, events: [.write])
+        }
         try? stamped.write(to: url, options: .atomic)
         // An atomic write puts a new file in place, made with the default permissions.
         restrict()
