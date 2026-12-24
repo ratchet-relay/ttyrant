@@ -1125,7 +1125,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         updateTitles()
     }
 
-    private func focusActivePane() {
+    func focusActivePane() {
         guard let pane = activePane, !isHeldBySheet else { return }
         window?.makeFirstResponder(pane.keyView)
     }

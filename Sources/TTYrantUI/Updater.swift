@@ -36,6 +36,11 @@ final class Updater: NSObject {
     private(set) var installsAutomatically = false
     /// A version a scheduled check found that the user has not looked at yet.
     private(set) var waiting: String?
+    /// Whether Sparkle's window about a version is up.
+    @ObservationIgnored private(set) var isShowingUpdate = false
+    /// Whether a dialog is open that Sparkle's window must not join. What it
+    /// finds then goes up as a notification.
+    @ObservationIgnored var isHeldBack: () -> Bool = { false }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development build"
@@ -113,12 +118,13 @@ extension Updater: @preconcurrency SPUStandardUserDriverDelegate {
     func standardUserDriverShouldHandleShowingScheduledUpdate(
         _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        immediateFocus
+        immediateFocus && !isHeldBack()
     }
 
     func standardUserDriverWillHandleShowingUpdate(
         _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
     ) {
+        isShowingUpdate = handleShowingUpdate
         guard !state.userInitiated else { return }
         waiting = update.displayVersionString
         if !handleShowingUpdate {
@@ -131,6 +137,7 @@ extension Updater: @preconcurrency SPUStandardUserDriverDelegate {
     }
 
     func standardUserDriverWillFinishUpdateSession() {
+        isShowingUpdate = false
         stopWaiting()
     }
 }

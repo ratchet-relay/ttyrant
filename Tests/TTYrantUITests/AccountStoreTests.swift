@@ -46,7 +46,7 @@ struct AccountStoreTests {
             return true
         }
         var returned = false
-        store.onSignedIn = { returned = true }
+        store.onSignedIn = { _ in returned = true }
         await store.signIn(.allRepositories)
         #expect(store.gitHub == .signedOut)
         #expect(store.problem == "TTYrant was not approved on GitHub.")
