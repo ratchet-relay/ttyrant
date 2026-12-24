@@ -695,9 +695,15 @@ struct ContextMeter: View {
                 .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.ink(0.1))
+                    // See-through, so the track shows on any theme and on a
+                    // row that is selected or under the pointer. Fainter on a
+                    // light theme, where the pale colors would blend into it.
+                    Capsule()
+                        .fill(Color.ink(1, opacity: isLight ? 0.05 : 0.16))
+                        .overlay(outline)
                     Capsule()
                         .fill(color)
+                        .overlay(outline)
                         .frame(width: max(6, geometry.size.width * gauge.fill))
                     if let mark = gauge.mark {
                         Rectangle()
@@ -713,6 +719,13 @@ struct ContextMeter: View {
         .padding(.trailing, 8)
         .animation(.easeOut(duration: 0.3), value: gauge.fill)
         .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
+    }
+
+    private var isLight: Bool { ChromeColors.shared.isLight }
+
+    /// The edge of the bar and of its used part.
+    private var outline: some View {
+        Capsule().strokeBorder(Color.ink(1, opacity: isLight ? 0.55 : 0.4))
     }
 }
 
