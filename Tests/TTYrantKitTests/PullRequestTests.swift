@@ -46,11 +46,42 @@ import Testing
         let going: [String: Any] = ["conclusion": "", "status": "IN_PROGRESS"]
         let pending: [String: Any] = ["state": "PENDING"]
         let failed: [String: Any] = ["conclusion": "FAILURE", "status": "COMPLETED"]
-        #expect(PullRequest.checks([]) == nil)
+        #expect(PullRequest.checks([[String: Any]]()) == nil)
         #expect(PullRequest.checks([passed, skipped]) == .passing)
         #expect(PullRequest.checks([passed, going]) == .running)
         #expect(PullRequest.checks([pending]) == .running)
         #expect(PullRequest.checks([going, failed, passed]) == .failing)
+    }
+
+    private func run(_ outcome: String, at started: String?, of name: String = "label", in workflow: String = "Labels") -> [String: Any] {
+        var check: [String: Any] = ["workflowName": workflow, "name": name, "conclusion": outcome]
+        check["startedAt"] = started
+        return check
+    }
+
+    @Test func onlyTheNewestRunOfACheckCounts() {
+        let canceled = run("CANCELLED", at: "2026-12-24T20:56:37Z")
+        let passed = run("SUCCESS", at: "2026-12-24T20:56:44Z")
+        #expect(PullRequest.checks([canceled, passed]) == .passing)
+        #expect(PullRequest.checks([passed, canceled]) == .passing)
+        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z"), passed]) == .passing)
+
+        // The newest one was canceled or failed itself.
+        #expect(PullRequest.checks([passed, run("CANCELLED", at: "2026-12-24T20:57:00Z")]) == .failing)
+        #expect(PullRequest.checks([passed, run("FAILURE", at: "2026-12-24T20:57:00Z")]) == .failing)
+
+        // Another check, by its name or its workflow, is not replaced.
+        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z", of: "test"), passed]) == .failing)
+        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z", in: "CI"), passed]) == .failing)
+    }
+
+    @Test func aRunThatHasNotStartedIsTheNewest() {
+        let failed = run("FAILURE", at: "2026-12-24T20:56:37Z")
+        // `gh` prints the year 1 for a time GitHub does not have.
+        for started in ["0001-01-01T00:00:00Z", "", nil] {
+            #expect(PullRequest.checks([run("", at: started), failed]) == .running)
+            #expect(PullRequest.checks([failed, run("", at: started)]) == .running)
+        }
     }
 
     private func entry(_ pull: String) -> PullRequest.QueueEntry? {
