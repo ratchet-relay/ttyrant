@@ -34,6 +34,13 @@ private final class NoSecrets: SecretStore {
     @Test func aStartupCommandIsShownOnce() async throws {
         let pane = TerminalPane(id: PaneID(), directory: "/tmp", appearance: Appearance(), startupCommand: "echo on''ce")
         defer { pane.terminate() }
+        // In a window, for the shell to know how wide the terminal is: a long
+        // prompt makes the command wrap.
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.contentView?.layoutSubtreeIfNeeded()
         var shown = ""
         for _ in 0..<200 where !shown.contains("once") {
             try await Task.sleep(for: .milliseconds(25))
