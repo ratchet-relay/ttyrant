@@ -14,14 +14,18 @@ final class AccountStore {
         case signingIn, checking, signingOut
     }
 
+    /// Where a sign-in was begun.
+    enum Place { case settings, welcome }
+
     /// Nil until it was read.
     private(set) var gitHub: GitHubAccount.Standing?
     /// What is under way.
     private(set) var work: Work?
     /// What went wrong last, for the user.
-    private(set) var problem: String?
+    var problem: String? { failure?.localizedDescription }
+    private(set) var failure: AccountError?
     /// The user approved TTYrant in the browser.
-    @ObservationIgnored var onSignedIn: () -> Void = {}
+    @ObservationIgnored var onSignedIn: (Place) -> Void = { _ in }
 
     /// `token()` may give another one now.
     @ObservationIgnored var onTokenChanged: () -> Void = {}
@@ -70,7 +74,7 @@ final class AccountStore {
 
     func use(with cli: GitHubCLI.Standing?) -> Use {
         switch gitHub {
-        case .signedIn(let login, _): Use(text: "Signed in as \(login)")
+        case .signedIn(let login): Use(text: "Signed in as \(login)")
         case .expired(let login):
             Use(text: "The sign-in as \(login) has expired or was revoked.", isProblem: true, needsSignIn: true)
         case .signedOut where cli == .ready: Use(text: "Uses the GitHub CLI's sign-in", needsSignIn: true)
@@ -86,9 +90,9 @@ final class AccountStore {
         await run(.checking) { _ = try await $0.check() }
     }
 
-    func signIn(_ reach: GitHubApp.Reach) async {
+    func signIn(from place: Place = .settings) async {
         await listen()
-        if await run(.signingIn, { try await $0.signIn(reach) }) { onSignedIn() }
+        if await run(.signingIn, { try await $0.signIn() }) { onSignedIn(place) }
     }
 
     func cancelSignIn() async { await account.cancelSignIn() }
@@ -101,7 +105,7 @@ final class AccountStore {
         works += 1
         let mine = works
         self.work = work
-        problem = nil
+        self.failure = nil
         var failure: AccountError?
         do {
             try await action(account)
@@ -112,7 +116,7 @@ final class AccountStore {
         guard mine == works else { return false }
         self.work = nil
         // The user knows.
-        if let failure, failure != .canceled { problem = failure.localizedDescription }
+        if failure != .canceled { self.failure = failure }
         return failure == nil
     }
 

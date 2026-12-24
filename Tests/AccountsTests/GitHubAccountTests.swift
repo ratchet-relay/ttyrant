@@ -55,7 +55,7 @@ struct GitHubSignInTests {
             shown.withLock { $0 = page }
             return await approves(page)
         }
-        #expect(try await account.signIn(.allRepositories) == .signedIn(login: "octocat", .allRepositories))
+        #expect(try await account.signIn() == .signedIn(login: "octocat"))
 
         let asked = query(try #require(shown.withLock { $0 }))
         #expect(asked["scope"] == "repo offline_access")
@@ -77,12 +77,6 @@ struct GitHubSignInTests {
 
     private func reopened(_ gitHub: FakeGitHub, _ vault: FakeVault) -> GitHubAccount {
         account(gitHub, vault, open: nobody)
-    }
-
-    @Test func publicRepositoriesOnly() async throws {
-        let gitHub = FakeGitHub { $0.path == "/user" ? FakeGitHub.octocat : .tokens(1, scope: "public_repo") }
-        let standing = try await account(gitHub).signIn(.publicRepositories)
-        #expect(standing == .signedIn(login: "octocat", .publicRepositories))
     }
 
     /// From RFC 7636, appendix B.
@@ -113,7 +107,7 @@ struct GitHubSignInTests {
             }
             return true
         }
-        try await account.signIn(.allRepositories)
+        try await account.signIn()
         #expect(statuses.withLock { $0 } == Array(repeating: 404, count: 6))
         #expect(gitHub.requests(to: "/login/oauth/access_token").map { $0["code"] } == ["c0de"])
     }
@@ -124,7 +118,7 @@ struct GitHubSignInTests {
             _ = Task { try await visit(page, "error=access_denied&state=\(query(page)["state"]!)") }
             return true
         }
-        await #expect(throws: AccountError.refused) { try await account.signIn(.allRepositories) }
+        await #expect(throws: AccountError.refused) { try await account.signIn() }
         #expect(gitHub.requests.isEmpty)
         #expect(try await account.known() == .signedOut)
     }
@@ -134,7 +128,7 @@ struct GitHubSignInTests {
             .json("{\"error\":\"unverified_user_email\",\"error_description\":\"The user must have a verified primary email.\"}")
         }
         await #expect(throws: AccountError.gitHub("The user must have a verified primary email.")) {
-            try await account(gitHub).signIn(.allRepositories)
+            try await account(gitHub).signIn()
         }
     }
 
@@ -144,7 +138,7 @@ struct GitHubSignInTests {
             page.withLock { $0 = shown }
             return true
         }
-        await #expect(throws: AccountError.timedOut) { try await account.signIn(.allRepositories) }
+        await #expect(throws: AccountError.timedOut) { try await account.signIn() }
         // The port is closed.
         let gone = try #require(page.withLock { $0 })
         let state = try #require(query(gone)["state"])
@@ -153,7 +147,7 @@ struct GitHubSignInTests {
 
     @Test func browserThatDoesNotOpen() async throws {
         await #expect(throws: AccountError.browserDidNotOpen) {
-            try await account(FakeGitHub()) { _ in false }.signIn(.allRepositories)
+            try await account(FakeGitHub()) { _ in false }.signIn()
         }
     }
 
@@ -161,7 +155,7 @@ struct GitHubSignInTests {
         var app = FakeGitHub().app
         app.secret = ""
         let account = GitHubAccount(app: app, vault: FakeVault(), open: approves)
-        await #expect(throws: AccountError.notInThisBuild) { try await account.signIn(.allRepositories) }
+        await #expect(throws: AccountError.notInThisBuild) { try await account.signIn() }
     }
 
     /// A second click starts over, and the first page is of no use any more.
@@ -174,9 +168,9 @@ struct GitHubSignInTests {
             let number = count.withLock { $0 += 1; return $0 }
             return number == 1 ? true : await approves(page)
         }
-        let first = Task { try await account.signIn(.allRepositories) }
+        let first = Task { try await account.signIn() }
         for await _ in opened.stream { break }
-        #expect(try await account.signIn(.allRepositories) == .signedIn(login: "octocat", .allRepositories))
+        #expect(try await account.signIn() == .signedIn(login: "octocat"))
         await #expect(throws: AccountError.canceled) { try await first.value }
         #expect(try await account.token() == "token1")
     }
@@ -187,7 +181,7 @@ struct GitHubSignInTests {
             opened.continuation.yield()
             return true
         }
-        let signIn = Task { try await account.signIn(.allRepositories) }
+        let signIn = Task { try await account.signIn() }
         for await _ in opened.stream { break }
         await account.cancelSignIn()
         await #expect(throws: AccountError.canceled) { try await signIn.value }
@@ -217,7 +211,7 @@ struct GitHubSignInTests {
             }
             return await approves(page)
         }
-        #expect(try await account.signIn(.allRepositories) == .signedIn(login: "octocat", .allRepositories))
+        #expect(try await account.signIn() == .signedIn(login: "octocat"))
     }
 }
 
@@ -322,10 +316,10 @@ struct GitHubTokenTests {
         #expect(gitHub.requests.count == 1)
     }
 
-    @Test func checkTakesTheNewNameAndReach() async throws {
+    @Test func checkTakesTheNewName() async throws {
         let gitHub = FakeGitHub { _ in .init(headers: ["X-OAuth-Scopes": "public_repo"], body: "{\"login\":\"renamed\"}") }
         let vault = signedIn(life: 5000)
-        #expect(try await account(gitHub, vault).check() == .signedIn(login: "renamed", .publicRepositories))
+        #expect(try await account(gitHub, vault).check() == .signedIn(login: "renamed"))
         #expect(vault.signIn?.login == "renamed")
         #expect(gitHub.requests.first?.headers["Authorization"] == "Bearer token1")
     }
@@ -364,7 +358,7 @@ struct GitHubTokenTests {
         for _ in 0..<3 { await #expect(throws: AccountError.unreadable) { try await account.token() } }
         #expect(vault.reads == 1)
         vault.refuse()
-        #expect(try await account.check() == .signedIn(login: "octocat", .allRepositories))
+        #expect(try await account.check() == .signedIn(login: "octocat"))
     }
 
     /// The old pair is dead, so the new one is used, and saved when it can be.
