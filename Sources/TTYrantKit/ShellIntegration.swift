@@ -191,6 +191,11 @@ public struct ShellIntegration: Sendable {
         }
     }
 
+    /// Writes the scripts again when any is missing.
+    public func restore() throws {
+        if !isInstalled { try install() }
+    }
+
     public var isInstalled: Bool {
         files.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }
     }
@@ -475,6 +480,13 @@ public struct ShellIntegration: Sendable {
             if [[ $path[1] != $TTYRANT_SHELL_DIR/bin ]]; then
                 path=($TTYRANT_SHELL_DIR/bin ${path:#$TTYRANT_SHELL_DIR/bin})
             fi
+            # zsh remembers where it found a command. A claude run while the
+            # stand-in was deleted would hide it after the app put it back.
+            # `unhash` is not enough: zsh does not look again in a folder of
+            # PATH it has been through.
+            if [[ -x $path[1]/claude && $commands[claude] != $path[1]/claude ]]; then
+                builtin rehash
+            fi
 
             # OSC 133 D: the command ended, with its exit status.
             if [[ -n $_ttyrant_command_running ]]; then
@@ -573,6 +585,9 @@ public struct ShellIntegration: Sendable {
                 rest=${rest%:}
                 PATH=$shims${rest:+:$rest}
             fi
+            # bash remembers where it found a command. A claude run while the
+            # stand-in was deleted would hide it after the app put it back.
+            builtin hash -d claude 2>/dev/null
 
             # OSC 133 D: the command ended, with its exit status.
             if [[ -n $_ttyrant_running ]]; then

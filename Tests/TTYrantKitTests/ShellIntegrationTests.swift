@@ -88,6 +88,41 @@ import Testing
         #expect(environment == ["PATH": "/bin", "TTYRANT_PANE_ID": "p"])
     }
 
+    @Test func aMissingScriptIsWrittenAgain() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let shim = integration.shimDirectory.appendingPathComponent("claude")
+        try FileManager.default.removeItem(at: shim)
+        #expect(!integration.isInstalled)
+        try integration.restore()
+        #expect(integration.isInstalled)
+        #expect(FileManager.default.isExecutableFile(atPath: shim.path))
+    }
+
+    /// A shell remembers where it found a command: a claude run while the
+    /// stand-in was gone must not hide it once it is back.
+    @Test(arguments: ["/bin/zsh", "/bin/bash"])
+    func anOpenShellFindsTheStandInAgain(shell: String) throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let real = scratch.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let shim = integration.shimDirectory.appendingPathComponent("claude")
+        for (file, says) in [(real.appendingPathComponent("claude"), "real"), (shim, "stand-in")] {
+            try "#!/bin/sh\necho \(says)\n".write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        let environment = integration.environment(
+            ["PATH": "\(real.path):/usr/bin:/bin", "HOME": scratch.path], shell: shell, paneID: "p")
+        let script = """
+            _ttyrant_precmd >/dev/null; mv '\(shim.path)' '\(shim.path).gone'; claude
+            mv '\(shim.path).gone' '\(shim.path)'; _ttyrant_precmd >/dev/null; claude
+            """
+        let output = try run(
+            shell, integration.arguments(shell: shell) + ["-i", "-c", script], environment: environment)
+        #expect(output.hasSuffix("real\nstand-in\n"), "output was: \(output.debugDescription)")
+    }
+
     @Test func theSessionHooksKeepOneFilePerPane() throws {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
