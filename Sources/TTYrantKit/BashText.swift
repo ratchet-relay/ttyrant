@@ -47,6 +47,20 @@ public struct BashText: Sendable {
     private(set) var openWord: OpenWord?
     /// Where each `cd` goes, as written, in the order they are in. Not those in parentheses.
     private(set) var folders: [String] = []
+    /// What it defines and sets, in the order it does.
+    private(set) var functions: [String] = []
+    private(set) var variables: [String] = []
+
+    /// What the end of the text is in, for what could be written there.
+    enum Ending: Equatable, Sendable {
+        case commands, comment
+        /// A string, a heredoc or `${…}`: whether a `$name` is read in it, and
+        /// whether a macro's value can go there.
+        case text(expands: Bool, takesArguments: Bool)
+    }
+    private(set) var ending = Ending.commands
+    /// Where the outermost quote or `${` that is not closed starts, in UTF-16 units.
+    private(set) var unclosed: Int?
 
     public init(_ text: String) {
         var scanner = Scanner(text)
@@ -55,6 +69,10 @@ public struct BashText: Sendable {
         places = scanner.places
         openWord = scanner.openWord
         folders = scanner.folders
+        functions = scanner.functions
+        variables = scanner.variables
+        ending = scanner.ending ?? .commands
+        unclosed = scanner.unclosed
     }
 }
 
@@ -72,6 +90,10 @@ private struct Scanner {
     var places: [BashText.Place] = []
     var openWord: BashText.OpenWord?
     var folders: [String] = []
+    var functions: [String] = []
+    var variables: [String] = []
+    var ending: BashText.Ending?
+    var unclosed: Int?
 
     private struct Heredoc {
         var end: [Unicode.Scalar]
@@ -92,6 +114,12 @@ private struct Scanner {
     }
     private func peek(_ offset: Int = 0) -> Unicode.Scalar? { index + offset < limit ? text[index + offset] : nil }
     private mutating func advance(_ count: Int = 1) { index = min(index + count, limit) }
+    /// Says what the text ends in, if it ends here. The innermost says so first.
+    private mutating func end(_ ending: BashText.Ending, unclosedFrom start: Int? = nil) {
+        guard index == text.count else { return }
+        self.ending = self.ending ?? ending
+        if let start { unclosed = offsets[start] }
+    }
 
     private static func isName(_ scalar: Unicode.Scalar) -> Bool { isNameStart(scalar) || ("0"..."9").contains(scalar) }
     private static func isNameStart(_ scalar: Unicode.Scalar) -> Bool {
@@ -130,21 +158,44 @@ private struct Scanner {
     private static let otherKeywords: Set<String> = ["fi", "done", "esac", "}", "for", "select", "case", "function", "[[", "return", "exit"]
     private static let ends: Set<Unicode.Scalar> = [" ", "\t", "\r", "\n", ";", "&", "|", "<", ">", "(", ")"]
 
-    /// Reads commands to the end, or past the `)` that closes them.
-    mutating func commands(isClosed: Bool) {
+    private static let setters: Set<String> = [
+        "export", "local", "declare", "typeset", "readonly", "read", "mapfile", "readarray", "getopts", "printf",
+    ]
+
+    /// Whether the word just read is followed by `()`, which defines it.
+    private var isDefinition: Bool {
+        var at = index
+        func skipBlanks() { while at < limit, text[at] == " " || text[at] == "\t" { at += 1 } }
+        skipBlanks()
+        guard at < limit, text[at] == "(" else { return false }
+        at += 1
+        skipBlanks()
+        return at < limit && text[at] == ")"
+    }
+
+    /// Reads commands to the end, or past the `)` that closes them. A list is
+    /// the words of an array, none of them a command.
+    mutating func commands(isClosed: Bool, isList: Bool = false) {
         depth += 1
         defer { depth -= 1 }
-        var isCommand = true
+        var isCommand = !isList
         var command: String?
         /// Where a `cd` being read goes.
         var folder: String?
+        var previous: String?
+        /// Right after a `<` or a `>`.
+        var isFile = false
+        /// The `for`, `select` or `function` whose name comes next.
+        var naming: String?
         func endCommand() {
             if command == "cd", depth == 1 { folders.append(folder ?? "~") }
-            (isCommand, command, folder) = (true, nil, nil)
+            (isCommand, command, folder, previous, isFile, naming) = (!isList, nil, nil, nil, false, nil)
         }
         /// Inside a `case`, a `)` ends a pattern.
         var cases = 0
-        var takesIn = false
+        var isPattern = false
+        /// The `case`, `for` or `select` whose `in` is still to come.
+        var takesIn: String?
         var heredocs: [Heredoc] = []
         while let scalar = peek() {
             switch scalar {
@@ -159,28 +210,38 @@ private struct Scanner {
                 let position = marks.count
                 while let next = peek(), next != "\n" { if !place(.comment) { advance() } }
                 mark(.comment, start, at: position)
+                end(.comment)
             case "&" where peek(1) == ">": advance()
             case ";", "&", "|":
+                // `;;`, `;&` and `;;&` go on with the next pattern.
+                if cases > 0, scalar == ";", peek(1) == ";" || peek(1) == "&" { isPattern = true }
                 advance()
                 endCommand()
             case "(":
+                let before = index > 0 ? text[index - 1] : " "
                 advance()
-                if depth < Self.deepest { commands(isClosed: true) }
-                isCommand = true
+                if isPattern { continue }
+                if depth < Self.deepest { commands(isClosed: true, isList: before == "=") }
+                // `<(…)` is what a command is given, and `a=(…)` changes nothing.
+                if before == "<" || before == ">" { isFile = false } else if before != "=" { isCommand = !isList }
             case ")":
                 advance()
                 if isClosed, cases == 0 { return }
-                isCommand = true
+                isPattern = false
+                isCommand = !isList
             case ">":
                 advance()
+                isFile = true
                 if let next = peek(), next == ">" || next == "&" || next == "|" { advance() }
             case "<":
                 if peek(1) == "<", peek(2) == "<" {
                     advance(3)
+                    isFile = true
                 } else if peek(1) == "<" {
                     if let heredoc = heredoc() { heredocs.append(heredoc) }
                 } else {
                     advance()
+                    isFile = true
                     if peek() == "&" { advance() }
                 }
             default:
@@ -189,31 +250,63 @@ private struct Scanner {
                 while let next = peek(), !Self.ends.contains(next) { pass() }
                 let word = String(String.UnicodeScalarView(text[start..<index]))
                 // The innermost ends first.
-                if index == text.count, openWord == nil { openWord = .init(text: word, isCommand: isCommand, command: command) }
-                if isCommand, Self.beforeCommand.contains(word) {
+                if index == text.count, openWord == nil {
+                    openWord = .init(text: word, isCommand: isCommand && !isFile && !isPattern, command: isFile ? nil : command)
+                }
+                if isFile {
+                    isFile = false
+                    continue
+                }
+                defer { previous = word }
+                if let keyword = naming {
+                    naming = nil
+                    if keyword == "function" {
+                        functions.append(word)
+                        isCommand = true
+                    } else {
+                        set(word)
+                    }
+                } else if isCommand, Self.beforeCommand.contains(word) {
                     mark(.keyword, start)
                 } else if isCommand, Self.otherKeywords.contains(word) {
                     mark(.keyword, start)
                     isCommand = false
                     if word == "case" { cases += 1 } else if word == "esac" { cases = max(0, cases - 1) }
-                    takesIn = ["case", "for", "select"].contains(word)
-                } else if takesIn, word == "in" {
+                    if word == "esac" { isPattern = false }
+                    takesIn = ["case", "for", "select"].contains(word) ? word : nil
+                    naming = ["function", "for", "select"].contains(word) ? word : nil
+                } else if let keyword = takesIn, word == "in" {
                     mark(.keyword, start)
-                    takesIn = false
+                    takesIn = nil
+                    isPattern = keyword == "case"
                 } else if isCommand, let name = word.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*\+?=/) {
                     mark(.variable, start, at: position, to: start + name.output.unicodeScalars.count - 1)
+                    set(word)
                 } else if word.hasPrefix("-"), word != "-" {
                     let end = text[start..<index].firstIndex { "={'\"$`".unicodeScalars.contains($0) } ?? index
                     mark(.flag, start, at: position, to: end)
                     isCommand = false
                 } else if isCommand {
                     mark(.command, start, at: position)
+                    if isDefinition { functions.append(word) }
                     (isCommand, command) = (false, word)
-                } else if folder == nil {
-                    folder = word
+                } else {
+                    if let command, Self.setters.contains(command) {
+                        // The first word of `getopts` is its letters.
+                        let isName = command == "printf" ? previous == "-v" : command != "getopts" || folder != nil
+                        if isName { set(word) }
+                    }
+                    folder = folder ?? word
                 }
             }
         }
+        end(.commands)
+    }
+
+    /// Keeps the name in `name`, `name=value` or `name[1]=value`.
+    private mutating func set(_ word: String) {
+        guard let match = word.prefixMatch(of: /([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?=|$)/) else { return }
+        variables.append(String(match.output.1))
     }
 
     /// Goes past one part of a word: a quoted string, a `$` and its name or code, or one character.
@@ -232,15 +325,16 @@ private struct Scanner {
         }
     }
 
-    private mutating func quoted(_ end: Unicode.Scalar, _ context: BashText.Context, hasEscapes: Bool) {
+    private mutating func quoted(_ quote: Unicode.Scalar, _ context: BashText.Context, hasEscapes: Bool) {
         let start = index
         let position = marks.count
         advance()
-        while let next = peek(), next != end {
+        while let next = peek(), next != quote {
             if !place(context) { advance(hasEscapes && next == "\\" ? 2 : 1) }
         }
+        if peek() == nil { end(.text(expands: quote == "`", takesArguments: context != .unsupported), unclosedFrom: start) }
         advance()
-        mark(end == "`" ? .variable : .string, start, at: position)
+        mark(quote == "`" ? .variable : .string, start, at: position)
     }
 
     private mutating func double() {
@@ -248,6 +342,7 @@ private struct Scanner {
         let position = marks.count
         advance()
         while let next = peek(), next != "\"" { read(.double) }
+        if peek() == nil { end(.text(expands: true, takesArguments: true), unclosedFrom: start) }
         advance()
         mark(.string, start, at: position)
     }
@@ -287,6 +382,7 @@ private struct Scanner {
                 open += next == "(" ? 1 : next == ")" ? -1 : 0
                 advance()
             }
+            if open > 0 { end(.text(expands: true, takesArguments: true), unclosedFrom: start) }
             mark(.variable, start, at: position)
         case "(":
             advance()
@@ -300,6 +396,7 @@ private struct Scanner {
                 open += next == "{" ? 1 : next == "}" ? -1 : 0
                 advance(next == "\\" ? 2 : 1)
             }
+            if open > 0 { end(.text(expands: true, takesArguments: false), unclosedFrom: start) }
             mark(.variable, start, at: position)
         case "'" where context == .plain: quoted("'", .unsupported, hasEscapes: true)
         case let next?:
@@ -353,6 +450,7 @@ private struct Scanner {
         while peek() != nil {
             if !heredoc.isLiteral { read(.heredoc) } else if !place(.literalHeredoc) { advance() }
         }
+        if after == end { self.end(.text(expands: !heredoc.isLiteral, takesArguments: true)) }
         limit = all
         index = after
         if start < after { mark(.string, start, at: position) }

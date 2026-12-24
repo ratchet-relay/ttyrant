@@ -18,7 +18,7 @@ public struct MacroCommand: MacroText, Codable, Equatable, Sendable {
     }
 
     /// Whether what runs it quotes as bash does.
-    private var isShell: Bool {
+    var isShell: Bool {
         guard let words = interpreter?.split(separator: " ") else { return true }
         return words.contains { ["bash", "sh", "zsh", "dash", "ksh"].contains($0.split(separator: "/").last.map(String.init)) }
     }

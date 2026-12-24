@@ -91,6 +91,173 @@ import Testing
         #expect(!view.completions.isOpen)
     }
 
+    /// Functions of the script, then what bash has, then programs.
+    @Test func aCommandIsCompleted() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        view.shellNames = try await names(["dothing", "docker", "git", "git-lfs"], exported: [])
+        type("dodge() { :; }\nd")
+        #expect(titles.isEmpty)
+        type("o")
+        #expect(titles == ["dodge", "do", "done", "docker", "dothing"])
+        type("c")
+        #expect(titles == ["docker"])
+        try await tab()
+        #expect(view.string.hasSuffix("\ndocker") && !view.completions.isOpen)
+        // Where it is given something, only paths are.
+        type(" do")
+        #expect(titles.isEmpty)
+        try await tab()
+        #expect(view.string.hasSuffix("\ndocker docs/"))
+        // Filled in at once when asked for the only one, and a tab with none.
+        type("\necho a; dot")
+        view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(!view.completions.isOpen)
+        try await tab()
+        #expect(view.string.hasSuffix("; dothing"))
+        type("\nzzz")
+        try await tab()
+        #expect(view.string.hasSuffix("\nzzz\t"))
+        // What was filled in is undone by itself.
+        type("\ngit-")
+        try await tab()
+        #expect(view.string.hasSuffix("\ngit-lfs"))
+        view.undoManager?.undo()
+        #expect(view.string.hasSuffix("\ngit-"))
+        view.completions.close()
+    }
+
+    @Test func variablesAndArgumentsAreCompleted() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        view.shellNames = try await names([], exported: ["HOME", "HOMEBREW_PREFIX"])
+        view.arguments = [
+            MacroArgument(name: "Host name", variable: "host", value: .text), MacroArgument(name: "Port", variable: "port", value: .text),
+        ]
+        type("region=eu\necho $")
+        #expect(titles == ["region", "HOME", "HOMEBREW_PREFIX"])
+        type("r")
+        try await tab()
+        #expect(view.string.hasSuffix("echo $region"))
+        type(" \"${HOMEB")
+        #expect(titles == ["HOMEBREW_PREFIX"])
+        try await tab()
+        #expect(view.string.hasSuffix("\"${HOMEBREW_PREFIX}"))
+        type("\" {$")
+        #expect(titles == ["host", "port"] && view.completions.completion?.items.first?.detail == "Host name")
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await tab()
+        #expect(view.string.hasSuffix("\" {$port}") && titles.isEmpty)
+        // Return is a new line, whatever is offered.
+        type(" $H")
+        #expect(view.completions.isOpen)
+        view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(view.string.hasSuffix(" $H\n") && !view.completions.isOpen)
+        type("# $")
+        #expect(titles.isEmpty)
+    }
+
+    /// The list is there before the shell has answered, and gets what it says.
+    @Test func typingDoesNotWaitForTheShell() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let answer = DispatchSemaphore(value: 0)
+        let found = try shell(["docker"], exported: ["FROM_SHELL"])
+        let names = ShellNames(fallback: try shell(["dothing"], exported: ["OWN"])) {
+            answer.wait()
+            return found
+        }
+        view.shellNames = names
+        type("do")
+        #expect(titles == ["do", "done"])
+        #expect(await waitUntil { titles == ["do", "done", "dothing"] })
+        #expect(names.exported == ["OWN"])
+        answer.signal()
+        #expect(await waitUntil { titles == ["do", "done", "docker"] })
+        #expect(names.exported == ["FROM_SHELL"])
+        // Sent away, it does not come back by itself.
+        view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await settle()
+        #expect(!view.completions.isOpen)
+    }
+
+    @Test func aShellThatFailsLeavesWhatTheAppHas() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let names = ShellNames(fallback: try shell(["docker"], exported: ["OWN"]), lifetimes: (.zero, .zero)) { nil }
+        for _ in 0..<2 {
+            var isTold = false
+            names.refresh(for: view) { isTold = true }
+            #expect(await waitUntil { isTold && names.programs == ["docker"] })
+            #expect(names.exported == ["OWN"])
+        }
+    }
+
+    @Test func aProgramInstalledLaterIsFound() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let shell = try shell(["docker"], exported: [])
+        let names = ShellNames(fallback: shell, lifetimes: (.seconds(600), .zero)) { nil }
+        names.refresh()
+        #expect(await waitUntil { names.programs == ["docker"] })
+        try program("dothing", in: URL(fileURLWithPath: shell.path[0]))
+        #expect(await waitUntil {
+            names.refresh()
+            return Set(names.programs) == ["docker", "dothing"]
+        })
+    }
+
+    private func program(_ name: String, in folder: URL) throws {
+        try Data().write(to: folder.appendingPathComponent(name))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.appendingPathComponent(name).path)
+    }
+
+    /// One that has these programs, in a folder of its own.
+    private func shell(_ programs: [String], exported: [String]) throws -> UserShell {
+        let folder = home.appendingPathComponent(".bin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in programs { try program(name, in: folder) }
+        var environment = Dictionary(uniqueKeysWithValues: exported.map { ($0, "") })
+        environment["PATH"] = folder.path
+        var shell = UserShell(environment: environment)
+        shell.exported = exported
+        return shell
+    }
+
+    private func names(_ programs: [String], exported: [String]) async throws -> ShellNames {
+        let names = ShellNames(fallback: try shell(programs, exported: exported)) { nil }
+        names.refresh()
+        #expect(await waitUntil { names.programs.count == programs.count })
+        return names
+    }
+
+    @Test(arguments: [
+        #selector(NSResponder.moveToLeftEndOfLine(_:)), #selector(NSResponder.moveToBeginningOfLine(_:)),
+    ])
+    func theStartOfALineIsItsTextAndThenItsIndentation(_ move: Selector) {
+        defer { try? FileManager.default.removeItem(at: home) }
+        view.string = "if a; then\n  \tls -l\nfi\n    "
+        view.setSelectedRange(NSRange(location: 17, length: 0))
+        for expected in [14, 11, 14] {
+            view.doCommand(by: move)
+            #expect(view.selectedRange() == NSRange(location: expected, length: 0))
+        }
+        for (from, start) in [(22, 20), (27, 23), (4, 0)] {
+            view.setSelectedRange(NSRange(location: from, length: 0))
+            view.doCommand(by: move)
+            #expect(view.selectedRange() == NSRange(location: start, length: 0))
+        }
+    }
+
+    @Test(arguments: [
+        #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
+        #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
+    ])
+    func selectingToTheStartOfALineStopsAtItsText(_ move: Selector) {
+        defer { try? FileManager.default.removeItem(at: home) }
+        view.string = "if a; then\n  \tls -l\nfi"
+        view.setSelectedRange(NSRange(location: 17, length: 0))
+        for expected in [14, 11, 14] {
+            view.doCommand(by: move)
+            #expect(view.selectedRange() == NSRange(location: expected, length: 17 - expected))
+        }
+    }
+
     @Test func eachLineHasItsNumber() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         window.contentView?.layoutSubtreeIfNeeded()

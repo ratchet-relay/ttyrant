@@ -2,10 +2,13 @@ import AppKit
 import SwiftUI
 import TTYrantKit
 
-/// An editor for a bash script, in color. It completes paths: Tab fills one in.
+/// An editor for a bash script, in color. It completes commands, variables,
+/// a macro's arguments and paths: Tab fills one in.
 struct BashEditor: NSViewRepresentable {
     @Binding var text: String
     let label: String
+    /// What `{$` can be followed by.
+    var arguments: [MacroArgument] = []
     let colors: SQLColors
     let font: NSFont
     let textColor: NSColor
@@ -17,6 +20,7 @@ struct BashEditor: NSViewRepresentable {
         let view = BashTextView()
         view.fill(scroll)
         view.setAccessibilityLabel(label)
+        view.shellNames = .standard
         return scroll
     }
 
@@ -32,13 +36,14 @@ struct BashEditor: NSViewRepresentable {
             // What it could undo was in the text before.
             view.undoManager?.removeAllActions()
         }
+        view.arguments = arguments
         view.insertionPointColor = textColor
         view.look = .init(font: font, text: textColor, colors: colors)
         view.standOut(from: background, text: textColor, numbers: view.lineNumbers)
     }
 }
 
-final class BashTextView: NSTextView {
+final class BashTextView: CodeTextView {
     struct Look: Equatable {
         var font: NSFont
         var text: NSColor
@@ -50,6 +55,10 @@ final class BashTextView: NSTextView {
     private(set) var lineNumbers: LineNumbers?
     /// Where `~` is; tests have their own.
     var home = NSHomeDirectory()
+    var arguments: [MacroArgument] = []
+    /// The programs and variables of the user's shell. Without it, only what
+    /// the script and bash have is offered.
+    var shellNames: ShellNames?
 
     /// The text as last colored.
     private var colored: String?
@@ -71,6 +80,8 @@ final class BashTextView: NSTextView {
     private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
     private var isInserting = false
+    /// While a name is filled in, which is not to open the list again.
+    private var isFillingName = false
     /// Where the name starts whose completions were dismissed: they stay away until another is typed.
     private var dismissed: Int?
 
@@ -120,7 +131,7 @@ final class BashTextView: NSTextView {
         highlight()
         guard !hasMarkedText() else { return }
         onEdit?()
-        complete(isAsked: false)
+        if !isFillingName { complete(isAsked: false) }
     }
 
     /// Undo and redo can change the text without saying so.
@@ -161,10 +172,6 @@ final class BashTextView: NSTextView {
         }
     }
 
-    override func deleteToBeginningOfLine(_ sender: Any?) {
-        if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }
-    }
-
     // MARK: Completing
 
     /// Option-Escape or F5.
@@ -178,12 +185,25 @@ final class BashTextView: NSTextView {
         return BashPath.at(cursor.location, in: string, home: home)
     }
 
-    /// Lists what the path at the cursor can go on with. When asked, a single
-    /// one is filled in. False when there is no path there.
+    private var name: BashName? {
+        let cursor = selectedRange()
+        guard cursor.length == 0, !hasMarkedText() else { return nil }
+        return BashName.at(cursor.location, in: string)
+    }
+
+    /// Lists what the name or path at the cursor can go on with. When asked, a
+    /// single one is filled in. False when there is nothing to complete there.
     @discardableResult
     private func complete(isAsked: Bool) -> Bool {
         if isAsked { dismissed = nil }
-        guard let path, isAsked || !path.isPlainWord, path.range.location != dismissed, window?.firstResponder === self else {
+        if let name { return complete(name, isAsked: isAsked) }
+        guard let path, isAsked || !path.isPlainWord else {
+            // Another word: its list may open.
+            dismissed = nil
+            completions.close()
+            return false
+        }
+        guard path.range.location != dismissed, window?.firstResponder === self else {
             completions.close()
             return false
         }
@@ -193,6 +213,44 @@ final class BashTextView: NSTextView {
             guard let self, self.path == path, let window, window.firstResponder === self else { return }
             show(entries, for: path, in: window, isAsked: isAsked)
         }
+        return true
+    }
+
+    private func complete(_ name: BashName, isAsked: Bool) -> Bool {
+        guard isAsked || name.opensByItself && name.range.location != dismissed, window?.firstResponder === self else {
+            completions.close()
+            return false
+        }
+        let isOffered = show(name, isAsked: isAsked)
+        shellNames?.refresh(for: self) { [weak self] in
+            // The list as it is stays once a row in it was chosen, or it was sent away.
+            guard let self, self.name == name, name.range.location != dismissed, window?.firstResponder === self,
+                completions.isOpen ? completions.selected == completions.completion?.items.first : !isOffered
+            else { return }
+            show(name, isAsked: false)
+        }
+        return isOffered
+    }
+
+    /// False when there is nothing to add to what is typed.
+    @discardableResult
+    private func show(_ name: BashName, isAsked: Bool) -> Bool {
+        let found = name.items(programs: shellNames?.programs ?? [], exported: shellNames?.exported ?? [], arguments: arguments)
+        let items = found.prefix(SQLCompletion.limit).map {
+            SQLCompletion.Item(kind: .init($0.kind), title: $0.name, detail: $0.detail, text: $0.written)
+        }
+        guard let look, let window, let first = items.first, !(items.count == 1 && first.text == name.typed) else {
+            completions.close()
+            return false
+        }
+        if isAsked, items.count == 1 {
+            fill(first, in: name.range)
+            return true
+        }
+        completions.show(
+            SQLCompletion(range: name.range, typed: name.typed, items: items),
+            at: firstRect(forCharacterRange: NSRange(location: name.range.location, length: 0), actualRange: nil),
+            of: window, font: look.font, background: backgroundColor, colors: look.colors)
         return true
     }
 
@@ -234,7 +292,9 @@ final class BashTextView: NSTextView {
         guard NSMaxRange(range) <= (string as NSString).length else { return }
         // Undone by itself, leaving what was typed.
         breakUndoCoalescing()
+        isFillingName = item.kind != .folder && item.kind != .file
         insertText(item.text, replacementRange: range)
+        isFillingName = false
         breakUndoCoalescing()
     }
 
@@ -246,6 +306,12 @@ final class BashTextView: NSTextView {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
         // The cursor went elsewhere.
         if !isEditing { completions.close() }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        // Asking the shell takes a while: it starts before anything is typed.
+        shellNames?.refresh()
+        return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
@@ -271,6 +337,19 @@ final class BashTextView: NSTextView {
 
     /// The list would no longer be by its word.
     @objc private func leave() { if !isEditing, !isInserting { completions.close() } }
+}
+
+extension SQLCompletion.Item.Kind {
+    init(_ kind: BashName.Item.Kind) {
+        self =
+            switch kind {
+            case .function: .function
+            case .builtin: .keyword
+            case .program: .program
+            case .variable: .variable
+            case .argument: .argument
+            }
+    }
 }
 
 /// Reads folders off the main thread: one on a network can take long.
