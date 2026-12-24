@@ -29,7 +29,10 @@ public actor GitHubAccount {
     private let now: @Sendable () -> Date
     private let patience: TimeInterval
 
-    private var signIn: GitHubSignIn?
+    private var signIn: GitHubSignIn? {
+        didSet { if Self.standing(of: signIn) != Self.standing(of: oldValue) { onChange() } }
+    }
+    private var onChange: @Sendable () -> Void = {}
     private var isRead = false
     private var couldNotRead = false
     private var reading: Task<GitHubSignIn?, any Error>?
@@ -58,6 +61,9 @@ public actor GitHubAccount {
         self.open = open
         calls = GitHubSignInCalls(app: app, configuration: configuration)
     }
+
+    /// `tell` hears of every change to `known`, also of one nobody asked for, such as a renewal GitHub refused.
+    public func onChange(_ tell: @escaping @Sendable () -> Void) { onChange = tell }
 
     // MARK: Signing in and out
 
@@ -183,7 +189,9 @@ public actor GitHubAccount {
         return try await renewed(signIn)
     }
 
-    private var standing: Standing {
+    private var standing: Standing { Self.standing(of: signIn) }
+
+    private static func standing(of signIn: GitHubSignIn?) -> Standing {
         guard let signIn else { return .signedOut }
         return signIn.token == nil ? .expired(login: signIn.login) : .signedIn(login: signIn.login, signIn.reach)
     }
