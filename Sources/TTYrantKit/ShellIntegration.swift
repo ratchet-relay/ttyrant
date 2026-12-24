@@ -15,6 +15,10 @@ public struct ShellIntegration: Sendable {
         self.root = root
     }
 
+    /// False for a development build (`swift run`, a test run), which keeps
+    /// what it stores apart from the installed app's.
+    public static let isInstalledApp = Bundle.main.bundleIdentifier == "com.ttyrant.TTYrant"
+
     /// Where the running app keeps them. No spaces in the path: it goes on `PATH`.
     ///
     /// The installed app and a development build (`swift run`, a test run)
@@ -23,7 +27,7 @@ public struct ShellIntegration: Sendable {
     /// other's windows and wipe each other's sessions.
     public static let standard = ShellIntegration(
         root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            Bundle.main.bundleIdentifier == "com.ttyrant.TTYrant" ? ".local/share/ttyrant" : ".local/share/ttyrant-dev"))
+            isInstalledApp ? ".local/share/ttyrant" : ".local/share/ttyrant-dev"))
 
     /// Holds the `claude` stand-in; first on each pane's `PATH`.
     public var shimDirectory: URL { root.appendingPathComponent("bin") }
