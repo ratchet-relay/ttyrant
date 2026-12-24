@@ -51,6 +51,7 @@ enum Icon: String, CaseIterable {
     case flash = "weather/zap/solid"
     case flask = "education/flask/solid"
     case function = "essential/square-function/solid"
+    case gitHub = "social/github/solid"
     case globe = "navigation/globe/solid"
     case hammer = "home/hammer/solid"
     case key = "security/key/solid"
@@ -104,6 +105,7 @@ enum Icon: String, CaseIterable {
     case tools = "home/wrench/solid"
     case undo = "arrows/undo/line"
     case undoBold = "arrows/undo/solid"
+    case user = "people/user-circle/solid"
     case warning = "essential/triangle-alert/solid"
 
     /// The sizes the set is drawn at that the app carries: a smaller drawing

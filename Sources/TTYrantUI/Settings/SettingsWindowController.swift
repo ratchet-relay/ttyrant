@@ -4,6 +4,7 @@ import TTYrantKit
 
 enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     case general
+    case accounts
     case appearance
     case terminal
     case workspaces
@@ -18,7 +19,8 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
 
     /// The app's own, which are always there.
     static let allCases: [SettingsSection] = [
-        .general, .appearance, .terminal, .workspaces, .git, .agents, .databases, .ticketing, .plugins, .keybindings,
+        .general, .accounts, .appearance, .terminal, .workspaces, .git, .agents, .databases, .ticketing, .plugins,
+        .keybindings,
     ]
 
     /// Every section there is, with the pages of `plugins` after the list of them.
@@ -42,6 +44,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     var title: String {
         switch self {
         case .general: "General"
+        case .accounts: "Accounts"
         case .appearance: "Appearance"
         case .terminal: "Terminal"
         case .workspaces: "Workspaces"
@@ -59,6 +62,8 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         switch self {
         case .general:
             "Updates, and settings for the app as a whole."
+        case .accounts:
+            "Sign in to the services TTYrant works with."
         case .appearance:
             "Choose the theme, which colors the whole window, and the font of the app's own text: tab titles, panels and the status bar."
         case .terminal:
@@ -85,6 +90,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     var icon: Icon {
         switch self {
         case .general: .settings
+        case .accounts: .user
         case .appearance: .palette
         case .terminal: .terminalFilled
         case .workspaces: .layers
@@ -100,6 +106,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     var color: Color {
         switch self {
         case .general: .gray
+        case .accounts: .blue
         case .appearance: .purple
         case .terminal: .blue
         case .workspaces: .indigo
@@ -247,6 +254,7 @@ struct SettingsView: View {
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
+    let accounts: AccountStore
     let agents: AgentStore
     let plugins: PluginStore
     let openFile: (URL) -> Void
@@ -268,11 +276,12 @@ struct SettingsView: View {
             Group {
                 switch section {
                 case .general: GeneralPane()
+                case .accounts: AccountsPane(store: accounts, agents: agents)
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
                 case .workspaces: WorkspacesPane(store: appearance, openFile: openFile)
                 case .git: GitPane(store: appearance, openFile: openFile)
-                case .agents: AgentsPane(store: appearance, agents: agents, openFile: openFile)
+                case .agents: AgentsPane(store: appearance, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
                 case .ticketing: TicketingPane(store: plugins)
                 case .plugins: PluginsPane(store: plugins, openFile: openFile)
@@ -306,8 +315,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let plugins: PluginStore
 
     init(
-        keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, plugins: PluginStore,
-        openFile: @escaping (URL) -> Void
+        keybindings: KeybindingStore, appearance: AppearanceStore, accounts: AccountStore, agents: AgentStore,
+        plugins: PluginStore, openFile: @escaping (URL) -> Void
     ) {
         self.plugins = plugins
         let window = NSWindow(
@@ -317,8 +326,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             defer: false)
         let host = NSHostingController(
             rootView: SettingsView(
-                keybindings: keybindings, appearance: appearance, agents: agents, plugins: plugins, openFile: openFile,
-                place: place))
+                keybindings: keybindings, appearance: appearance, accounts: accounts, agents: agents, plugins: plugins,
+                openFile: openFile, place: place))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden

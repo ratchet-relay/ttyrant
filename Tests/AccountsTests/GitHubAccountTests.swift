@@ -289,6 +289,22 @@ struct GitHubTokenTests {
         #expect(vault.signIn?.token == nil && vault.signIn?.renewal == nil)
     }
 
+    @Test func changesNobodyAskedForAreTold() async throws {
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        let gitHub = FakeGitHub { _ in .tokens(2) }
+        let account = account(gitHub, signedIn(life: 60))
+        _ = try await account.known()
+        await account.onChange { told.withLock { $0 += 1 } }
+        // A renewal changes nothing the user sees.
+        _ = try await account.token()
+        #expect(told.withLock { $0 } == 0)
+        gitHub.answer { _ in .json("{\"error\":\"bad_refresh_token\"}") }
+        _ = try? await account.token(insteadOf: "token2")
+        #expect(told.withLock { $0 } == 1)
+        try await account.signOut()
+        #expect(told.withLock { $0 } == 2)
+    }
+
     @Test func revokedOnGitHub() async throws {
         let gitHub = FakeGitHub { $0.path == "/user" ? .json("{}", status: 401) : .json("{\"error\":\"bad_refresh_token\"}") }
         #expect(try await account(gitHub, signedIn(life: 5000)).check() == .expired(login: "octocat"))

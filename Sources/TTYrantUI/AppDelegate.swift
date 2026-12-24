@@ -27,10 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The saved database connections, for the Connections panel of each window.
     let connections: ConnectionStore
     let plugins = PluginStore()
+    /// The accounts the user signs in to, for Settings.
+    let accounts = AccountStore()
     /// The panels every window has, and which of them are off.
     let panels: PanelStore
     private lazy var settings = SettingsWindowController(
-        keybindings: store, appearance: appearanceStore, agents: agents, plugins: plugins,
+        keybindings: store, appearance: appearanceStore, accounts: accounts, agents: agents, plugins: plugins,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
     private let searchPanel = SearchPanel()
     private lazy var links = AppLinks(AppLinks.Actions(
@@ -72,6 +74,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDatabaseIdleTime()
         connections.start()
         plugins.start()
+        accounts.onSignedIn = { [weak self] in
+            // The browser is in front, and the user is done there. Activating
+            // raises only the key window, so the others are raised first.
+            for window in NSApp.orderedWindows.reversed() where window.isVisible && window.isOnActiveSpace {
+                window.orderFrontRegardless()
+            }
+            self?.settings.show()
+            NSApp.activate(ignoringOtherApps: true)
+        }
         panels.onChange = { [weak self] in self?.controllers.forEach { $0.panelsChanged() } }
         SSHTunnels.shared.setTrust { question in
             await MainActor.run { Confirm.trustSSHServer(question) }
