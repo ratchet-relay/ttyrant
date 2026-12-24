@@ -2278,32 +2278,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Connections
 
-    private var connectionSheet: NSWindow?
-
-    /// Puts the connection sheet on the window, for a new connection or to
+    /// Puts the connection dialog on the window, for a new connection or to
     /// edit the saved one with this id.
     func showConnectionSheet(editing id: String?) {
-        guard let window, window.attachedSheet == nil, let store = app?.connections else { return }
+        guard let store = app?.connections else { return }
         let editing = id.flatMap { store.saved.connection($0) }
         let model = ConnectionSheetModel(
             registry: store.registry, editing: editing, taken: store.saved.connections)
+        guard let dialog = DialogSheet.show(
+            ConnectionSheet(model: model), titled: model.isNew ? "New Connection" : "Edit Connection", on: window)
+        else { return }
         if let id { model.fillSecrets { try await store.storedSecrets(id) } }
-        let sheet = ConnectionSheet.window(model)
-        connectionSheet = sheet
-        model.onCancel = { [weak self] in self?.closeConnectionSheet() }
+        model.onCancel = { dialog.close() }
         model.onSave = { [weak self] connection, secrets in
-            self?.closeConnectionSheet()
-            store.save(connection, secrets: secrets)
+            try await store.saveOnceSecretsAreKept(connection, secrets: secrets)
+            dialog.close()
             self?.connectionsModel.selected = connection.id
         }
-        window.beginSheet(sheet)
-    }
-
-    private func closeConnectionSheet() {
-        guard let sheet = connectionSheet else { return }
-        connectionSheet = nil
-        window?.endSheet(sheet)
-        if sheet.isVisible { sheet.orderOut(nil) }
     }
 
     private var tableChangeSheet: NSWindow?

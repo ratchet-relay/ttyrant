@@ -36,9 +36,10 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
         }
         return prompt.withLock { value }
     }
-    func setSecret(_ value: String?, for account: String) {
-        lock.withLock {
+    func setSecret(_ value: String?, for account: String) throws {
+        try lock.withLock {
             if Thread.isMainThread { wasOnMain = true }
+            if isRefusing { throw Refused() }
             values[account] = value.flatMap { $0.isEmpty ? nil : $0 }
         }
     }
@@ -315,8 +316,8 @@ private struct FakeDriver: DatabaseDriver {
         }
         secrets.refuses = true
         let refused = sheet()
-        await waitUntil { refused.testResult != nil }
-        guard case .failure? = refused.testResult else { return #expect(Bool(false), "It does not say so.") }
+        await waitUntil { refused.outcome != nil }
+        guard case .failure? = refused.outcome else { return #expect(Bool(false), "It does not say so.") }
         #expect(refused.values["password"] == nil && refused.result.1.isEmpty)
 
         secrets.refuses = false
@@ -326,8 +327,8 @@ private struct FakeDriver: DatabaseDriver {
         let tested = sheet()
         // The test waits for the password.
         tested.runTest()
-        await waitUntil { tested.testResult != nil }
-        #expect(tested.testResult == .success("h with pw"))
+        await waitUntil { tested.outcome != nil }
+        #expect(tested.outcome == .success("h with pw"))
         #expect(tested.values["password"] == "pw" && tested.result.1.isEmpty)
         #expect(typed.values["password"] == "typed")
     }
@@ -639,7 +640,7 @@ private struct FakeDriver: DatabaseDriver {
         #expect(model.fields(on: .ssh).map(\.id) == always + ["ssh-password"])
     }
 
-    @Test func aBlankConnectionIsNotSavedAndSaysWhy() {
+    @Test func aBlankConnectionIsNotSavedAndSaysWhy() async {
         for driver in Drivers.registry.drivers {
             let model = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
             model.driverID = driver.id
@@ -656,13 +657,95 @@ private struct FakeDriver: DatabaseDriver {
             #expect(!model.isTesting)
             model.values["host"] = "db"
             model.save()
-            #expect(saves == 1)
+            await waitUntil { saves == 1 && !model.isSaving }
         }
+    }
+
+    /// The dialog stays, with what was typed, and nothing is saved.
+    @Test func aPasswordTheKeychainRefusesIsSaid() async throws {
+        let (store, secrets) = store()
+        let model = ConnectionSheetModel(registry: store.registry, editing: nil, taken: [])
+        var closes = 0
+        model.onSave = {
+            try await store.saveOnceSecretsAreKept($0, secrets: $1)
+            closes += 1
+        }
+        model.values["host"] = "db"
+        model.binding(ConnectionField(id: "password", label: "", kind: .secret)).wrappedValue = "pw"
+        secrets.refuses = true
+        model.save()
+        #expect(model.progress != nil)
+        await waitUntil { !model.isSaving }
+        guard case .failure? = model.outcome else { Issue.record("It does not say so."); return }
+        #expect(closes == 0 && store.saved.connections.isEmpty && model.values["password"] == "pw")
+        secrets.refuses = false
+        model.save()
+        await waitUntil { closes == 1 }
+        #expect(store.saved.connections.map(\.name) == ["db"])
+        #expect(secrets.kept == ["\(model.id).password": "pw"] && !secrets.wasUsedOnMain)
+    }
+
+    @Test func aNewConnectionIsNamedAfterItsHostUntilOneIsTyped() {
+        let taken = [SavedConnection(id: "a", name: "db", driver: "fake")]
+        let (store, _) = store()
+        let model = ConnectionSheetModel(registry: store.registry, editing: nil, taken: taken)
+        #expect(model.name.isEmpty && model.firstField == "host")
+        model.values["host"] = "d"
+        #expect(model.name == "d")
+        model.values["host"] = "db"
+        #expect(model.name == "db 2")
+        model.name = "Prod"
+        model.values["host"] = "other"
+        #expect(model.name == "Prod")
+        model.name = ""
+        #expect(model.nameProblem != nil)
+        model.values["host"] = "else"
+        #expect(model.name == "else")
+
+        let edited = ConnectionSheetModel(registry: store.registry, editing: taken[0], taken: taken)
+        edited.values["host"] = "other"
+        #expect(edited.name == "db" && edited.firstField == ConnectionSheetModel.nameField)
+    }
+
+    @Test func onlyANewConnectionAsksForItsDatabase() {
+        let model = ConnectionSheetModel(registry: Drivers.registry, editing: nil, taken: [])
+        #expect(model.isChoosingDriver)
+        model.choose(driver: "mysql")
+        #expect(!model.isChoosingDriver && model.driverID == "mysql")
+        let editing = SavedConnection(id: "p", name: "P", driver: "postgres")
+        #expect(!ConnectionSheetModel(registry: Drivers.registry, editing: editing, taken: []).isChoosingDriver)
+        #expect(!ConnectionSheetModel(registry: DriverRegistry([FakeDriver()]), editing: nil, taken: []).isChoosingDriver)
+    }
+
+    /// A test that hangs must not take what was typed with it.
+    @Test func cancelStopsATestFirstAndThenCloses() async {
+        let (store, _) = store(FakeDriver(delay: .seconds(60)))
+        let model = ConnectionSheetModel(registry: store.registry, editing: nil, taken: [])
+        var closes = 0
+        model.onCancel = { closes += 1 }
+        model.values["host"] = "db"
+        model.runTest()
+        #expect(model.isTesting && model.progress != nil)
+        model.cancel()
+        #expect(!model.isTesting && model.outcome == nil && closes == 0)
+        model.cancel()
+        #expect(closes == 1)
+    }
+
+    @Test func theSidebarSaysWhichPagesAreOnOrHaveAProblem() {
+        let model = ConnectionSheetModel(
+            registry: Drivers.registry, editing: SavedConnection(id: "p", name: "P", driver: "postgres"), taken: [])
+        model.isOn(.ssh).wrappedValue = true
+        #expect(model.badge(.details) == nil && model.badge(.ssh) == .on && model.badge(.ssl) == nil)
+        model.save()
+        #expect(model.badge(.details) == .problem && model.badge(.ssh) == .problem && model.badge(.ssl) == nil)
+        model.values["ssh-host"] = "jump"
+        #expect(model.badge(.ssh) == .on)
     }
 
     /// The first problem is turned to, whatever page it is on; a page that is
     /// off has none.
-    @Test func savingTurnsToThePageWithTheProblem() throws {
+    @Test func savingTurnsToThePageWithTheProblem() async throws {
         let model = ConnectionSheetModel(
             registry: Drivers.registry,
             editing: SavedConnection(id: "p", name: "P", driver: "postgres", values: ["host": "db"]), taken: [])
@@ -670,7 +753,7 @@ private struct FakeDriver: DatabaseDriver {
         model.onSave = { _, _ in saves += 1 }
         model.values["sslrootcert"] = "/nonexistent/ca.crt"
         model.save()
-        #expect(saves == 1)
+        await waitUntil { saves == 1 && !model.isSaving }
         model.values["sslmode"] = "require"
         model.save()
         #expect(saves == 1 && model.page == .ssl && model.fieldToFocus == "sslrootcert")
@@ -687,7 +770,7 @@ private struct FakeDriver: DatabaseDriver {
         let (store, secrets) = store()
         let model = ConnectionSheetModel(
             registry: store.registry, editing: SavedConnection(id: "p", name: "P", driver: "postgres"), taken: [])
-        model.onSave = { store.save($0, secrets: $1) }
+        model.onSave = { try await store.saveOnceSecretsAreKept($0, secrets: $1) }
         model.values["host"] = " db "
         model.isOn(.ssh).wrappedValue = true
         model.values["ssh-host"] = "jump"
@@ -696,6 +779,7 @@ private struct FakeDriver: DatabaseDriver {
         model.binding(password).wrappedValue = "pw"
         model.values["sslrootcert"] = "~/ca.crt"
         model.save()
+        await waitUntil { store.saved.connection("p") != nil }
         #expect(store.saved.connection("p")?.values == [
             "host": "db", "use-ssh": "true", "ssh-host": "jump", "ssh-auth": "password", "sslrootcert": "~/ca.crt",
         ])

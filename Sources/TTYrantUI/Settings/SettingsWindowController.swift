@@ -188,20 +188,7 @@ private struct SettingsSidebar: View {
         // The traffic lights have the top of the panel.
         .padding(.top, SettingsView.titleBarHeight)
         .padding(.bottom, 10)
-        .frame(width: SettingsView.sidebarWidth - SettingsView.panelInset)
-        .modifier(PanelBackground())
-        .padding([.leading, .vertical], SettingsView.panelInset)
-    }
-}
-
-private struct PanelBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
+        .sidebarPanel(width: SettingsView.sidebarWidth)
     }
 }
 
@@ -210,7 +197,6 @@ struct SettingsView: View {
     static var titleBarHeight: CGFloat { 52 }
     /// What a grouped form leaves above its first section.
     static var formTopPadding: CGFloat { 20 }
-    static var panelInset: CGFloat { 8 }
     static var sidebarWidth: CGFloat { 220 }
     static var detailWidth: CGFloat { 615 }
 

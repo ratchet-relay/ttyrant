@@ -21,13 +21,17 @@ protocol SecretStore: AnyObject, Sendable {
     /// Nil when there is none; throws when there may be one that could not
     /// be read, as when the user turns down macOS's prompt.
     func secret(_ account: String) throws -> String?
-    /// Nil or empty removes it.
-    func setSecret(_ value: String?, for account: String)
+    /// Nil or empty removes it. Throws when it could not be written.
+    func setSecret(_ value: String?, for account: String) throws
 }
 
 /// Generic passwords in the login Keychain, under one service.
 final class KeychainSecrets: SecretStore {
     struct ReadError: Error {
+        let status: OSStatus
+    }
+
+    struct WriteError: Error {
         let status: OSStatus
     }
 
@@ -61,11 +65,12 @@ final class KeychainSecrets: SecretStore {
         return (found as? Data).flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    func setSecret(_ value: String?, for account: String) {
+    func setSecret(_ value: String?, for account: String) throws {
         let status = replace(value, for: account)
         if status != errSecSuccess {
             Logger(subsystem: "com.ttyrant.TTYrant", category: "connections")
                 .error("A password was not saved in the Keychain: \(status)")
+            throw WriteError(status: status)
         }
     }
 
@@ -191,20 +196,49 @@ final class ConnectionStore {
     /// what the driver calls savable goes to the file. `secrets` holds the
     /// secret fields the user typed: a field left out keeps what was kept.
     func save(_ connection: SavedConnection, secrets typed: [String: String] = [:]) {
+        for (field, value) in secretValues(typed, of: connection)
+        where secrets.set(value, for: account(connection.id, field)) {
+            secretRevisions[connection.id, default: 0] += 1
+        }
+        keep(connection, hasNewSecrets: !typed.isEmpty)
+    }
+
+    /// As `save`, but the secrets come first: when the Keychain does not take
+    /// one, it throws and the connection is as it was.
+    func saveOnceSecretsAreKept(_ connection: SavedConnection, secrets typed: [String: String]) async throws {
+        let secretValues = secretValues(typed, of: connection)
+        do {
+            for (field, value) in secretValues where try await secrets.write(value, for: account(connection.id, field)) {
+                secretRevisions[connection.id, default: 0] += 1
+            }
+        } catch {
+            // One never saved would leave behind those that were taken.
+            if saved.connection(connection.id) == nil {
+                for (field, _) in secretValues { secrets.set(nil, for: account(connection.id, field)) }
+            }
+            throw DatabaseError(
+                kind: .connection, message: "TTYrant could not save the password in the Keychain, so nothing was saved.",
+                hint: "Check that your login keychain is unlocked, then try again.")
+        }
+        keep(connection, hasNewSecrets: !typed.isEmpty)
+    }
+
+    /// The typed values of the fields its driver calls secret, by field id.
+    private func secretValues(_ typed: [String: String], of connection: SavedConnection) -> [(String, String)] {
+        (driver(of: connection)?.connectionFields ?? []).filter { $0.kind == .secret }
+            .compactMap { field in typed[field.id].map { (field.id, $0) } }
+    }
+
+    private func keep(_ connection: SavedConnection, hasNewSecrets: Bool) {
         var kept = connection
         if let driver = driver(of: connection) {
             kept.values = driver.savable(ConnectionSettings(connection.values)).values.filter { !$0.value.isEmpty }
-            for field in driver.connectionFields where field.kind == .secret {
-                if let value = typed[field.id], secrets.set(value, for: account(connection.id, field.id)) {
-                    secretRevisions[connection.id, default: 0] += 1
-                }
-            }
         }
         let changed = saved.connection(connection.id).map { $0 != kept } ?? false
         saved.save(kept)
         write()
         // What it was open with is not what it is now.
-        if changed || !typed.isEmpty, states[connection.id] != nil { disconnect(connection.id) }
+        if changed || hasNewSecrets, states[connection.id] != nil { disconnect(connection.id) }
     }
 
     func remove(_ id: String) {

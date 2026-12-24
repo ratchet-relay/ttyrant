@@ -36,12 +36,21 @@ struct SidebarTile: View {
     }
 }
 
+/// What a sidebar says about a page, after its name.
+enum SidebarBadge {
+    /// It is turned on.
+    case on
+    /// A field on it needs attention.
+    case problem
+}
+
 /// The pages, one under the other, with the one on show filled in.
 struct SidebarList<Item: SidebarItem>: View {
     let items: [Item]
     @Binding var selection: Item
     /// Whether it has the keyboard when it appears.
     var takesFocus = false
+    var badge: (Item) -> SidebarBadge? = { _ in nil }
 
     @FocusState private var hasFocus: Bool
 
@@ -55,8 +64,18 @@ struct SidebarList<Item: SidebarItem>: View {
                 } label: {
                     HStack(spacing: 8) {
                         SidebarTile(icon: item.icon, color: item.color)
-                        Text(item.title)
+                        Text(item.title).lineLimit(1)
                         Spacer(minLength: 0)
+                        switch badge(item) {
+                        case .on:
+                            Text("On").font(.callout).opacity(0.7)
+                        case .problem:
+                            IconView(.error, size: 14)
+                                .foregroundStyle(selected ? Color.white : Color.red)
+                                .accessibilityLabel("Needs attention")
+                        case nil:
+                            EmptyView()
+                        }
                     }
                     .padding(.horizontal, 6)
                     .frame(height: 32)
@@ -81,5 +100,27 @@ struct SidebarList<Item: SidebarItem>: View {
     private func step(_ offset: Int) -> KeyPress.Result {
         selection = selection.stepped(by: offset, in: items)
         return .handled
+    }
+}
+
+extension View {
+    /// Puts a sidebar on the panel that floats at the left of its window, as
+    /// tall as that is. `width` is with the space around the panel.
+    func sidebarPanel(width: CGFloat) -> some View {
+        let inset: CGFloat = 8
+        return frame(width: width - inset)
+            .modifier(PanelBackground())
+            .padding([.leading, .vertical], inset)
+    }
+}
+
+private struct PanelBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
     }
 }
