@@ -1,7 +1,7 @@
 import Darwin
 
 /// A process, told apart from a later one that was given the same number.
-struct ProcessIdentity: Hashable, Sendable {
+struct ProcessIdentity: Hashable, Codable, Sendable {
     let pid: pid_t
     private let seconds: UInt64
     private let microseconds: UInt64

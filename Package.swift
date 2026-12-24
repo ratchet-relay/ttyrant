@@ -36,7 +36,7 @@ let package = Package(
         // The messages between the app and a plugin, and a plugin's side of them.
         .target(name: "PluginKit"),
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
-        .target(name: "PluginHost", dependencies: ["PluginKit"]),
+        .target(name: "PluginHost", dependencies: ["PluginKit", "TTYrantKit"]),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver"),
         // OpenSSL, static, for both chips, one copy for every client library
@@ -58,6 +58,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
+                "PluginHost",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -75,7 +76,7 @@ let package = Package(
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "HiddenWindows"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "PluginHost", "HiddenWindows"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin"]),

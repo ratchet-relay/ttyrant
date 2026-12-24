@@ -39,6 +39,8 @@ public enum PluginError: Error, Equatable, Sendable {
 
     /// The manifest does not declare it.
     case notDeclared
+    /// The user has the plugin turned off.
+    case off
     /// The plugin answered with an error.
     case refused(code: Int, message: String)
     case timedOut(Outcome)

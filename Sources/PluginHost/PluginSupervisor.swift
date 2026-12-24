@@ -1,0 +1,208 @@
+import Foundation
+import os
+import PluginKit
+
+/// Where the host keeps what belongs to plugins.
+public struct PluginFolders: Sendable {
+    public var root: URL
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    func data(_ id: String) -> URL { root.appendingPathComponent("data/\(id)") }
+    func log(_ id: String) -> URL { root.appendingPathComponent("logs/\(id).log") }
+    var runs: PluginRuns { PluginRuns(folder: root.appendingPathComponent("running")) }
+
+    /// Ends the plugins that a crash of the app left running. Not for the main thread.
+    public func endLeftovers() { runs.endLeftovers() }
+}
+
+/// Keeps one plugin going: starts it when it is first needed, and again when
+/// it ends by itself, until it has done that too often.
+public final class PluginSupervisor: @unchecked Sendable {
+    public enum Status: Equatable, Sendable {
+        case off
+        /// It has not been needed yet.
+        case idle
+        case starting
+        case running
+        /// It crashed too often, or cannot be used. It stays so until the user restarts it.
+        case stopped(PluginEnding)
+    }
+
+    /// The crash that leaves it off is the `crashes`th within `window` seconds.
+    public struct Patience: Sendable {
+        public var crashes = 3
+        public var window: TimeInterval = 5 * 60
+
+        public init() {}
+    }
+
+    public let plugin: Plugin
+    public let log: PluginLog
+    private let folders: PluginFolders
+    private let appVersion: String
+    private let patience: Patience
+    private let limits: PluginConnection.Limits
+    /// Called when `status` may have changed, on any thread.
+    private let onChange: @Sendable () -> Void
+
+    private struct State {
+        var status: Status
+        var connection: PluginConnection?
+        /// Tells what an earlier run still has to say from the present one's.
+        var run = 0
+        var crashes: [DispatchTime] = []
+    }
+    private let state: OSAllocatedUnfairLock<State>
+
+    public init(
+        _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
+        limits: PluginConnection.Limits = .init(), onChange: @escaping @Sendable () -> Void = {}
+    ) {
+        self.plugin = plugin
+        self.folders = folders
+        self.appVersion = appVersion
+        self.patience = patience
+        self.limits = limits
+        self.onChange = onChange
+        log = PluginLog(url: folders.log(plugin.manifest.id))
+        state = OSAllocatedUnfairLock(uncheckedState: State(status: isOn ? .idle : .off))
+    }
+
+    public var status: Status { state.withLock { $0.status } }
+
+    /// Asks the plugin, starting it if need be. See `PluginConnection.call`.
+    /// A call that fails is never sent again.
+    public func call(_ method: PluginMethod, _ params: JSON = [:]) async throws -> JSON {
+        try await connection().call(method, params)
+    }
+
+    public func stream(_ method: PluginMethod, _ params: JSON = [:]) throws -> PluginStream {
+        try connection().stream(method, params)
+    }
+
+    private func connection() throws -> PluginConnection {
+        try state.withLock { state in
+            switch state.status {
+            case .off: throw PluginError.off
+            case .stopped(let ending): throw PluginError.ended(ending, .notSent)
+            case .idle, .starting, .running: return state.connection ?? connect(&state)
+            }
+        }
+    }
+
+    /// Makes a connection, which does not start the plugin yet. Under the lock.
+    private func connect(_ state: inout State) -> PluginConnection {
+        state.run += 1
+        let run = state.run
+        let connection = PluginConnection(
+            plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
+            events: .init(
+                log: { [log] in log.add($0) },
+                started: { [weak self, folders, log] pid in
+                    folders.runs.add(pid)
+                    log.note("Started, process \(pid).")
+                    self?.set(.starting, in: run)
+                },
+                ready: { [weak self] in self?.set(.running, in: run) },
+                ended: { [weak self, log] ending in
+                    log.note(ending.sentence)
+                    self?.ended(ending, run)
+                },
+                exited: { [folders] pid in folders.runs.remove(pid) }))
+        state.connection = connection
+        return connection
+    }
+
+    private func set(_ status: Status, in run: Int) {
+        state.withLock { if $0.run == run, $0.connection != nil { $0.status = status } }
+        onChange()
+    }
+
+    private func ended(_ ending: PluginEnding, _ run: Int) {
+        let next = state.withLock { state -> PluginConnection? in
+            // One the user stopped or restarted has been seen to.
+            guard state.run == run, state.connection != nil else { return nil }
+            state.connection = nil
+            let now = DispatchTime.now()
+            state.crashes = state.crashes.filter { $0 + patience.window > now }
+            if ending.isCrash { state.crashes.append(now) }
+            guard ending.isCrash, state.crashes.count < patience.crashes else {
+                state.status = .stopped(ending)
+                return nil
+            }
+            state.status = .starting
+            return connect(&state)
+        }
+        if let next {
+            next.start()
+        } else if ending.isCrash, case .stopped = status {
+            log.note("It stopped too often and stays off until it is restarted.")
+        }
+        onChange()
+    }
+
+    /// At the user's word: forgets the crashes and starts it, also when it is running.
+    public func restart() {
+        let (old, new) = state.withLock { state -> (PluginConnection?, PluginConnection?) in
+            guard state.status != .off else { return (nil, nil) }
+            let old = state.connection
+            state.crashes = []
+            state.status = .starting
+            return (old, connect(&state))
+        }
+        old?.stop()
+        new?.start()
+        onChange()
+    }
+
+    public func turn(on: Bool) {
+        let old = state.withLock { state -> PluginConnection? in
+            guard on != (state.status != .off) else { return nil }
+            state.status = on ? .idle : .off
+            state.crashes = []
+            defer { state.connection = nil }
+            return state.connection
+        }
+        old?.stop()
+        onChange()
+    }
+
+    /// Stops these plugins as the app quits, and waits until they are gone,
+    /// but no longer than `limit`. One that is still there then is ended at
+    /// the next launch.
+    public static func stopForQuit(_ supervisors: [PluginSupervisor], within limit: TimeInterval = 0.5) {
+        let group = DispatchGroup()
+        // Held until the end: one that is let go of tells nobody that its plugin is gone.
+        var connections: [PluginConnection] = []
+        for supervisor in supervisors {
+            let connection = supervisor.state.withLock { state in
+                state.status = .off
+                defer { state.connection = nil }
+                return state.connection
+            }
+            guard let connection else { continue }
+            connections.append(connection)
+            group.enter()
+            // Asked at 40 percent of the time and made to at 80.
+            connection.stop(grace: limit * 0.4) { group.leave() }
+        }
+        withExtendedLifetime(connections) { _ = group.wait(timeout: .now() + limit) }
+    }
+}
+
+extension PluginEnding {
+    /// What happened, for the user and the log.
+    public var sentence: String {
+        switch self {
+        case .stopped: "Stopped by TTYrant."
+        case .unfit(let reason): reason
+        case .exited(let code): "It ended by itself, with code \(code)."
+        case .killed(let signal): "It crashed: \(String(cString: strsignal(signal)))."
+        case .hung: "It stopped answering, and was ended."
+        case .flooded: "It sent far more than it was asked for, and was ended."
+        }
+    }
+}

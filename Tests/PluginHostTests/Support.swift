@@ -26,6 +26,18 @@ final class Rig: Sendable {
         limits change: (inout PluginConnection.Limits) -> Void = { _ in }
     ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-host-\(UUID().uuidString)")
+        let plugin = try Self.makePlugin(in: root, script: script, manifest: changes)
+        var limits = PluginConnection.Limits()
+        change(&limits)
+        connection = PluginConnection(
+            plugin, dataFolder: root.appendingPathComponent("data"), appVersion: "0.0.0", limits: limits,
+            // Kept to its end only: a flood of errors must not fill the tests' memory either.
+            events: .init(
+                log: { [log] more in log.withLock { $0 = ($0 + more).suffix(1 << 16) } },
+                ended: { [endings] ending in endings.withLock { $0.append(ending) } }))
+    }
+
+    static func makePlugin(in root: URL, script: String? = nil, manifest changes: [String: JSON] = [:]) throws -> Plugin {
         let folder = root.appendingPathComponent("plugin")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var manifest: [String: JSON] = [
@@ -42,15 +54,7 @@ final class Rig: Sendable {
         }
         manifest.merge(changes) { $1 }
         try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent(PluginManifest.fileName))
-
-        var limits = PluginConnection.Limits()
-        change(&limits)
-        connection = PluginConnection(
-            try Plugin(folder: folder), dataFolder: root.appendingPathComponent("data"), appVersion: "0.0.0",
-            limits: limits,
-            // Kept to its end only: a flood of errors must not fill the tests' memory either.
-            onLog: { [log] more in log.withLock { $0 = ($0 + more).suffix(1 << 16) } },
-            onEnd: { [endings] ending in endings.withLock { $0.append(ending) } })
+        return try Plugin(folder: folder)
     }
 
     deinit {

@@ -26,7 +26,7 @@ final class PluginProcess: @unchecked Sendable {
     let pid: pid_t
 
     private let queue: DispatchQueue
-    private let onExit: (Exit) -> Void
+    private let onExit: (Exit, pid_t) -> Void
     private var output: Reader?
     private var errors: Reader?
     private var input: Writer?
@@ -38,7 +38,7 @@ final class PluginProcess: @unchecked Sendable {
     /// Call on `queue`; the closures are called there. `onExit` comes last, once.
     init(
         command: [String], environment: [String: String], directory: String, queue: DispatchQueue,
-        onOutput: @escaping (Data) -> Void, onErrors: @escaping (Data) -> Void, onExit: @escaping (Exit) -> Void
+        onOutput: @escaping (Data) -> Void, onErrors: @escaping (Data) -> Void, onExit: @escaping (Exit, pid_t) -> Void
     ) throws {
         var ends: [Int32] = []
         func makePipe() throws -> (reading: Int32, writing: Int32) {
@@ -123,7 +123,7 @@ final class PluginProcess: @unchecked Sendable {
         hasExited = true
         exitSource?.cancel()
         exitSource = nil
-        onExit(status & 0x7f == 0 ? .code((status >> 8) & 0xff) : .signal(status & 0x7f))
+        onExit(status & 0x7f == 0 ? .code((status >> 8) & 0xff) : .signal(status & 0x7f), pid)
     }
 
     // MARK: On `queue`

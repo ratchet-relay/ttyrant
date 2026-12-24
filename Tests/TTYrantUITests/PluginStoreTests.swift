@@ -1,0 +1,80 @@
+import Foundation
+import PluginHost
+import Testing
+@testable import TTYrantUI
+
+@MainActor
+struct PluginStoreTests {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-store-\(UUID().uuidString)")
+
+    private func addPlugin(_ id: String, name: String, api: Int = 1, script: String = "") throws {
+        let folder = root.appendingPathComponent("source/\(id)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = """
+            {"id": "\(id)", "name": "\(name)", "version": "1.2.0", "api": \(api), "program": "run.sh", "interpreter": "sh",
+             "provides": {"test": {}}}
+            """
+        try Data(manifest.utf8).write(to: folder.appendingPathComponent("plugin.json"))
+        try Data(script.utf8).write(to: folder.appendingPathComponent("run.sh"))
+    }
+
+    private func makeStore() -> PluginStore {
+        PluginStore(
+            sources: [root.appendingPathComponent("source")], folders: PluginFolders(root: root.appendingPathComponent("state")),
+            settingsFolder: root.appendingPathComponent("settings"))
+    }
+
+    private var settings: URL { root.appendingPathComponent("settings/one.json") }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    @Test func listsPluginsByNameWithWhatIsWrongWithThem() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "Zebra")
+        try addPlugin("two", name: "Aardvark", api: 9)
+        let store = makeStore()
+        #expect(store.entries.isEmpty)
+        store.start()
+        #expect(store.entries.map(\.name) == ["two", "Zebra"])
+        #expect(store.entries.map(\.statusText) == ["It needs a newer version of TTYrant.", "Starts when it is needed"])
+        #expect(store.entries.map(\.version) == [nil, "1.2.0"])
+    }
+
+    @Test func theSwitchIsSavedAndKeepsTheOtherSettings() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "One")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"version": 1, "enabled": true, "later": "kept"}"#.utf8).write(to: settings)
+        let store = makeStore()
+        store.start()
+        let entry = try #require(store.entries.first)
+        #expect(entry.isOn)
+        store.turn(entry, on: false)
+        #expect(entry.statusText == "Off")
+        store.stopForQuit()
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any])
+        #expect(saved["enabled"] as? Bool == false)
+        #expect(saved["later"] as? String == "kept")
+
+        let next = makeStore()
+        next.start()
+        #expect(next.entries.first?.isOn == false)
+        // Changed by hand while the app runs.
+        try Data(#"{"version": 1, "enabled": true}"#.utf8).write(to: settings)
+        #expect(await eventually { next.entries.first?.isOn == true })
+    }
+
+    @Test func showsThatAPluginStoppedWorking() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "One", script: "exit 4")
+        let store = makeStore()
+        store.start()
+        let entry = try #require(store.entries.first)
+        _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything"))
+        #expect(await eventually { entry.canRestart })
+        #expect(entry.statusText == "One stopped working. It ended by itself, with code 4.")
+    }
+}
