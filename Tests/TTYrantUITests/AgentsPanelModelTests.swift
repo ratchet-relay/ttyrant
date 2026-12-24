@@ -85,6 +85,10 @@ import TTYrantKit
         agent.contextTokens = 180_000
         #expect(model.meter(agent)?.label == "Time to clear")
 
+        #expect(model.meter(agent)?.compactions == 0)
+        agent.compactions = 2
+        #expect(model.meter(agent)?.compactions == 2)
+
         model.showsUsageBar = false
         #expect(model.meter(agent) == nil)
     }

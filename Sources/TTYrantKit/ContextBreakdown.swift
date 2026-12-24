@@ -60,6 +60,9 @@ public struct ContextReader: Sendable {
     /// The system prompt and tools, as the session's first reply had them,
     /// once a compaction started the context over.
     private var compactedBase: Double?
+    /// How many times the session was compacted. Known right away, unlike
+    /// `breakdown`, which is nil from a compaction to the next reply.
+    public private(set) var compactions = 0
     /// The tools Claude has called and not had the result of, by call id.
     private var tools: [String: String] = [:]
 
@@ -158,6 +161,7 @@ public struct ContextReader: Sendable {
         case "system" where record["subtype"] as? String == "compact_boundary":
             // The context starts over from the summary, and the latest turns
             // it keeps, which the transcript does not write again.
+            compactions += 1
             compactedBase = compactedBase ?? tokens[Self.base]
             tokens = [:]
             pending = [:]
