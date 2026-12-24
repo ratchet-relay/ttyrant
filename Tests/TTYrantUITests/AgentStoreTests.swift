@@ -940,6 +940,24 @@ import TTYrantKit
         #expect(store.roster["p"]?.contextTokens == 50000)
     }
 
+    /// A compaction while Claude is idle has no later event to read it at.
+    @Test func aCompactionWrittenAfterItsEventStillCounts() async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        try Data().write(to: transcript)
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        var event = event("SessionStart", pane: "p")
+        event.reason = "compact"
+        event.sessionID = "s1"
+        event.transcriptPath = transcript.path
+        store.apply(event)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.roster["p"]?.compactions == 0)
+        try Data((#"{"type":"system","subtype":"compact_boundary"}"# + "\n").utf8).write(to: transcript)
+        try await wait { store.roster["p"]?.compactions == 1 }
+        #expect(store.roster["p"]?.compactions == 1)
+    }
+
     /// What only the hooks say goes into the usage by day, saved at quit.
     @Test func turnsAndTimeGoIntoTheUsageByDay() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString)")

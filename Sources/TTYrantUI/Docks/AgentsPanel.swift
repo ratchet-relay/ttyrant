@@ -102,7 +102,7 @@ final class AgentsPanelModel {
         let progress = clearMark.progress(agent) ?? 0
         return ContextMeter(
             gauge: gauge, label: clearMark.isDue(agent) ? "Time to clear" : "Clear at \(clearMark.shortThreshold)",
-            color: Color(nsColor: UsageColor.at(progress, in: usageColors)))
+            color: Color(nsColor: UsageColor.at(progress, in: usageColors)), compactions: agent.compactions)
     }
 
     /// The mark's threshold when an agent has reached it, else nil.
@@ -688,15 +688,28 @@ struct ContextMeter: View {
     /// Where the mark is, such as `Clear at 60%`.
     let label: String
     let color: Color
+    /// How many times the session was compacted, shown when it was.
+    var compactions = 0
     /// Whether it is on a light theme.
     var isLight = ChromeColors.shared.isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .monospacedDigit()
-                .foregroundStyle(ink(0.5))
-                .font(.system(size: 10, weight: .medium))
+            HStack(spacing: 6) {
+                Text(label)
+                    .layoutPriority(1)
+                if compactions > 0 {
+                    Spacer(minLength: 0)
+                    Text("Compacted \(compactions)×")
+                        .help(
+                            "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
+                                + "and works from a summary of what came before")
+                }
+            }
+            .lineLimit(1)
+            .monospacedDigit()
+            .foregroundStyle(ink(0.5))
+            .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     // See-through, so the track shows on any theme and on a
