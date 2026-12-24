@@ -11,6 +11,13 @@ func flood(_ descriptor: Int32, with text: String) -> Never {
     exit(1)
 }
 
+/// Signals the plugin itself and never returns: other threads run on for a
+/// moment after the signal, and this one could still answer the call.
+func strike(_ number: Int32) -> Never {
+    kill(getpid(), number)
+    while true { sleep(1) }
+}
+
 /// Adds a line to a file in the plugin's data folder, which the tests read.
 func record(_ line: String, in call: PluginServer.Call) {
     let path = call.dataFolder + "/record"
@@ -46,15 +53,11 @@ PluginServer(
         },
         "test/change": { _, call in
             record("changed", in: call)
-            kill(getpid(), SIGKILL)
-            return .null
+            strike(SIGKILL)
         },
         // Stops dead: it answers nothing and reads nothing.
-        "test/freeze": { _, _ in
-            kill(getpid(), SIGSTOP)
-            return .null
-        },
-        "test/crash": { _, _ in kill(getpid(), SIGKILL); return .null },
+        "test/freeze": { _, _ in strike(SIGSTOP) },
+        "test/crash": { _, _ in strike(SIGKILL) },
         "test/exit": { _, _ in exit(3) },
         "test/stream": { params, call in
             for number in 0..<(params["count"]?.integer ?? 0) {
