@@ -940,6 +940,76 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(editor.string == "  select * from orders\n  ")
     }
 
+    private nonisolated static let toLineStart = [
+        #selector(NSResponder.moveToLeftEndOfLine(_:)), #selector(NSResponder.moveToBeginningOfLine(_:)),
+    ]
+    private nonisolated static let selectToLineStart = [
+        #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
+        #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
+    ]
+
+    @Test(arguments: ["    ", "\t", "  \t "], toLineStart)
+    func theStartOfALineIsItsTextAndThenItsIndentation(_ indent: String, _ move: Selector) {
+        editor.string = "select 1,\n\(indent)a, b"
+        let (start, text) = (10, 10 + (indent as NSString).length)
+        editor.setSelectedRange(NSRange(location: text + 4, length: 0))
+        for expected in [text, start, text, start] {
+            press(move)
+            #expect(editor.selectedRange() == NSRange(location: expected, length: 0))
+        }
+        // From inside the indentation as well.
+        editor.setSelectedRange(NSRange(location: text - 1, length: 0))
+        press(move)
+        #expect(editor.selectedRange() == NSRange(location: text, length: 0))
+    }
+
+    @Test(arguments: ["    ", "\t", "  \t "], selectToLineStart)
+    func selectingToTheStartOfALineStopsAtItsText(_ indent: String, _ move: Selector) {
+        editor.string = "select 1,\n\(indent)a, b"
+        let (start, text) = (10, 10 + (indent as NSString).length)
+        let end = text + 4
+        editor.setSelectedRange(NSRange(location: end, length: 0))
+        for expected in [text, start, text] {
+            press(move)
+            #expect(editor.selectedRange() == NSRange(location: expected, length: end - expected))
+        }
+        // The end that moved is the one that goes on moving.
+        press(#selector(NSResponder.moveRightAndModifySelection(_:)))
+        #expect(editor.selectedRange() == NSRange(location: text + 1, length: end - text - 1))
+        // The end of the indentation is no place to select back to.
+        editor.setSelectedRange(NSRange(location: text, length: 0))
+        press(move)
+        #expect(editor.selectedRange() == NSRange(location: start, length: text - start))
+        press(move)
+        #expect(editor.selectedRange() == NSRange(location: start, length: text - start))
+    }
+
+    @Test(arguments: toLineStart)
+    func theStartOfALineWithoutIndentationOrTextIsItsStart(_ move: Selector) {
+        func moved(from location: Int, in text: String) -> Int {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: location, length: 0))
+            press(move)
+            return editor.selectedRange().location
+        }
+        #expect(moved(from: 5, in: "select 1") == 0)
+        #expect(moved(from: 0, in: "") == 0)
+        #expect(moved(from: 2, in: "a\n") == 2)
+        #expect(moved(from: 5, in: "a\n    \nb") == 2)
+        #expect(moved(from: 4, in: "    ") == 0)
+    }
+
+    @Test(arguments: toLineStart)
+    func aRowOfALineThatWrapsKeepsItsOwnStart(_ move: Selector) throws {
+        editor.string = "    " + Array(repeating: "word", count: 60).joined(separator: " ")
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        press(move)
+        let row = editor.selectedRange().location
+        #expect(row > 4)
+        press(move)
+        #expect(editor.selectedRange().location == row)
+    }
+
     /// The text after Shift-Tab, with the selection in `[` and `]`, or the
     /// cursor at `|`.
     private func backtab(_ marked: String) -> String {
