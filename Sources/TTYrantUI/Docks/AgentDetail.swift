@@ -62,8 +62,9 @@ struct AgentDetailView: View {
                     ScrollView {
                         AgentDetailBody(
                             agent: agent, git: model.store.git[agent.paneID],
-                            pulls: agent.pullRequests.compactMap { model.store.pulls[$0] },
-                            earlierPulls: agent.earlierPullRequests.compactMap { model.store.pulls[$0] },
+                            pulls: AgentPulls(
+                                session: agent.pullRequests, earlier: agent.earlierPullRequests,
+                                branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
                             gitHubNote: model.store.gitHubNote(for: agent),
                             isCheckingGitHub: model.store.isCheckingGitHub,
                             checkGitHub: { model.store.checkGitHub() },
@@ -162,13 +163,35 @@ private struct TurnStack<Content: View>: View {
     }
 }
 
+/// An agent's pull requests by what they have to do with its session, each
+/// in one place only.
+struct AgentPulls: Equatable {
+    /// Those the session has worked on, oldest first.
+    var session: [PullRequest] = []
+    /// That of the branch checked out, when no session of the agent has it.
+    var branch: PullRequest?
+    /// Those of its sessions before a `/clear`.
+    var earlier: [PullRequest] = []
+
+    var isEmpty: Bool { session.isEmpty && branch == nil && earlier.isEmpty }
+
+    init() {}
+
+    /// Sorts them by the URLs listed for the sessions. `known` is what
+    /// GitHub said of those, by URL.
+    init(session: [String], earlier: [String], branch: PullRequest?, known: [String: PullRequest]) {
+        // The branch's is often asked first: it fills in until the rest is known.
+        func pull(_ url: String) -> PullRequest? { known[url] ?? (branch?.url == url ? branch : nil) }
+        self.session = session.compactMap(pull)
+        self.earlier = earlier.compactMap(pull)
+        if let branch, !session.contains(branch.url), !earlier.contains(branch.url) { self.branch = branch }
+    }
+}
+
 private struct AgentDetailBody: View {
     let agent: Agent
     let git: AgentGit?
-    /// The pull requests the session has worked on, oldest first.
-    var pulls: [PullRequest] = []
-    /// Those of its sessions before a `/clear`.
-    var earlierPulls: [PullRequest] = []
+    var pulls = AgentPulls()
     /// What is wrong with `gh`, when that is why there are none.
     var gitHubNote: GitHubCLI.Standing?
     var isCheckingGitHub = false
@@ -245,10 +268,18 @@ private struct AgentDetailBody: View {
                     }
                 }
             }
-            if !pulls.isEmpty || !earlierPulls.isEmpty {
+            if !pulls.isEmpty {
                 block("Pull Requests") {
-                    pullRows(pulls)
-                    if !earlierPulls.isEmpty {
+                    pullRows(pulls.session)
+                    if let pull = pulls.branch {
+                        Text("On this branch, not from this session")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.ink(0.4))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, pulls.session.isEmpty ? 0 : 4)
+                        pullRows([pull])
+                    }
+                    if !pulls.earlier.isEmpty {
                         HStack(spacing: 6) {
                             Text("Before /clear")
                                 .foregroundStyle(Color.ink(0.4))
@@ -267,8 +298,8 @@ private struct AgentDetailBody: View {
                             .help("Take these off the list. Search still finds them.")
                         }
                         .font(.system(size: 10, weight: .semibold))
-                        .padding(.top, pulls.isEmpty ? 0 : 4)
-                        pullRows(earlierPulls)
+                        .padding(.top, pulls.session.isEmpty && pulls.branch == nil ? 0 : 4)
+                        pullRows(pulls.earlier)
                     }
                 }
                 // Kept current while it is on screen.
@@ -336,10 +367,12 @@ private struct AgentDetailBody: View {
             }
         }
         .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // No less than 0: a line too wide for a narrow panel is cut at its
+        // end, and does not push the start of every line out of view.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
-    /// What the agent is at and where, in a line or two: the pane, the
+    /// What the agent is at and where, in a few lines: the pane, the
     /// status bar and the Git panel tell the rest.
     private var facts: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -371,12 +404,13 @@ private struct AgentDetailBody: View {
                 }
             }
             if let git {
+                // Alone on its line: beside anything else, a long name is
+                // what gives way, down to a letter.
+                Text(git.branch)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(git.worktree.map { "\(git.branch), in worktree \($0)" } ?? git.branch)
                 HStack(spacing: 6) {
-                    Text(git.branch)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(git.worktree.map { "\(git.branch), in worktree \($0)" } ?? git.branch)
-                    separator
                     if git.files == 0 {
                         Text("No changes").foregroundStyle(Color.ink(0.5)).fixedSize()
                     } else {
@@ -395,10 +429,6 @@ private struct AgentDetailBody: View {
                             .monospacedDigit()
                             .fixedSize()
                             .help("Past \(progress.base), as known here: +\(progress.added) -\(progress.deleted)")
-                    }
-                    if let pull = git.pull {
-                        separator
-                        PullRequestLink(pull: pull).fixedSize()
                     }
                 }
             }
