@@ -32,6 +32,8 @@ struct PluginsPane: View {
                 .textSelection(.enabled)
         }
 
+        if !entry.lookedFor.isEmpty { LooksForRow(entry: entry) }
+
         if let supervisor = entry.supervisor {
             HStack {
                 Spacer()
@@ -43,6 +45,30 @@ struct PluginsPane: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What a plugin has the app look for, folded until it is asked for.
+struct LooksForRow: View {
+    let entry: PluginStore.Entry
+    @State var isExpanded = false
+
+    var body: some View {
+        let lookedFor = entry.lookedFor
+        DisclosureGroup("Looks For", isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(lookedFor.indices, id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lookedFor[index].label)
+                        Text(lookedFor[index].refusal ?? lookedFor[index].places)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            // Without it the form puts what is narrower than the row at its right end.
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
