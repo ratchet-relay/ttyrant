@@ -28,7 +28,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   matches in the output of every open terminal: Return selects one where it is.
 - **Tabs, splits and docks.** Its own tab bar, with drag to reorder and tear-off
   to a new window. Each tab is a tree of split panes. Docks on the left, right
-  and bottom hold panels and stay put when you switch tabs.
+  and bottom hold panels and stay put when you switch tabs. The Tools menu turns
+  off the panels you don't use.
 - **Git panel.** Changes in the active pane's working tree, or in the agent's
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries

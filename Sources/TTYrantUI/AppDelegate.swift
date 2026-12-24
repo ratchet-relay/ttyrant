@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The saved database connections, for the Connections panel of each window.
     let connections: ConnectionStore
     let plugins = PluginStore()
+    /// The panels every window has, and which of them are off.
+    let panels: PanelStore
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore, agents: agents, plugins: plugins,
         openFile: { [weak self] url in self?.openInTextEditor(url) })
@@ -37,12 +39,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastDocks: [DockEdge: Dock]?
 
     /// Tests hand over a store of their own.
-    init(connections: ConnectionStore) {
+    init(connections: ConnectionStore, panels: PanelStore = PanelStore()) {
         self.connections = connections
+        self.panels = panels
         super.init()
     }
 
-    override convenience init() { self.init(connections: ConnectionStore()) }
+    override convenience init() {
+        self.init(connections: ConnectionStore(), panels: PanelStore(defaults: .standard))
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setDockIcon()
@@ -58,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDatabaseIdleTime()
         connections.start()
         plugins.start()
+        panels.onChange = { [weak self] in self?.controllers.forEach { $0.panelsChanged() } }
         SSHTunnels.shared.setTrust { question in
             await MainActor.run { Confirm.trustSSHServer(question) }
         }
@@ -817,6 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
+        main.addItem(toolsMenu())
         let window = menu(
             "Window",
             [
@@ -826,6 +833,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(window)
         NSApp.mainMenu = main
         NSApp.windowsMenu = window.submenu
+    }
+
+    /// Lists the panels, each checked while it is on. Filled as it opens.
+    private func toolsMenu() -> NSMenuItem {
+        let submenu = NSMenu(title: "Tools")
+        submenu.delegate = self
+        let item = NSMenuItem()
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func panelItemChosen(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        panels.set(id, on: !panels.isOn(id))
     }
 
     private func menu(_ title: String, _ actions: [ActionID?]) -> NSMenuItem {
@@ -848,6 +869,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSMenuItem()
         item.submenu = submenu
         return item
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.items = panels.available.map { panel in
+            let item = NSMenuItem(title: panel.title, action: #selector(panelItemChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = panel.id
+            item.state = panels.isOn(panel.id) ? .on : .off
+            return item
+        }
     }
 }
 

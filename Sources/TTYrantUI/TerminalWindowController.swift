@@ -57,12 +57,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
 
-    /// Where each panel starts, in strip order, until it is moved.
-    static let panelHomes: [(id: String, home: DockPlace)] = [
-        (workspacesPanel, DockPlace(.left)), (gitPanel, DockPlace(.left)), (agentsPanel, DockPlace(.left)),
-        (connectionsPanel, DockPlace(.left)), (agentDetailPanel, DockPlace(.right)), (diffPanel, DockPlace(.right)),
-    ]
-
     /// The docks a first window opens with: the Workspaces panel on show.
     static var defaultDocks: [DockEdge: Dock] {
         var left = Dock()
@@ -73,14 +67,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Docks holding exactly this window's panels, whatever they were handed
-    /// or saved with. A diff needs a file clicked, so a slot showing it shows
-    /// the agent's detail when that lives there too, and nothing otherwise.
-    private static func arranged(_ docks: [DockEdge: Dock]) -> [DockEdge: Dock] {
+    /// or saved with, and none on show that is turned off. A diff needs a file
+    /// clicked, so a slot showing it shows the agent's detail when that lives
+    /// there too, and nothing otherwise.
+    private static func arranged(_ docks: [DockEdge: Dock], _ store: PanelStore) -> [DockEdge: Dock] {
         var layout = WindowLayout()
         layout.docks = docks
         if docks[.right] == nil { layout.docks[.right] = Dock(length: 320) }
         if docks[.bottom] == nil { layout.docks[.bottom] = Dock(length: 220) }
-        layout.arrangePanels(panelHomes)
+        layout.arrangePanels(store.panels.map { ($0.id, $0.home) })
         if layout.isShowing(diffPanel), let place = layout.place(of: diffPanel) {
             if layout.place(of: agentDetailPanel) == place {
                 layout.showPanel(agentDetailPanel)
@@ -88,6 +83,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 layout.hidePanel(diffPanel)
             }
         }
+        store.absent.forEach { layout.hidePanel($0) }
         return layout.docks
     }
 
@@ -104,27 +100,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
             Self.connectionsPanel: connectionsView,
         ]
+        let views: [String: NSView] = [
+            Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
+            Self.connectionsPanel: connectionsView, Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
+            Self.diffPanel: DiffPanelView.hosted(diffModel),
+        ]
         area = DockAreaView(
             frame: NSRect(
                 x: 0, y: StatusBarView.height, width: 900, height: 600 - TabBarView.height - StatusBarView.height),
-            panels: [
-                DockPanel(id: Self.workspacesPanel, title: "Workspaces", icon: .stack, view: workspaces),
-                DockPanel(
-                    id: Self.gitPanel, title: "Git", icon: .merge,
-                    view: gitView),
-                DockPanel(
-                    id: Self.agentsPanel, title: "Agents", icon: .sparkle,
-                    view: agentsView),
-                DockPanel(
-                    id: Self.connectionsPanel, title: "Connections", icon: .database,
-                    view: connectionsView),
-                DockPanel(
-                    id: Self.agentDetailPanel, title: "Agent Detail", icon: .textLines,
-                    view: AgentDetailView.hosted(agentsModel)),
-                DockPanel(
-                    id: Self.diffPanel, title: "Diff", icon: .plusMinus,
-                    view: DiffPanelView.hosted(diffModel)),
-            ])
+            panels: app.panels.panels.compactMap { info in views[info.id].map { DockPanel(info: info, view: $0) } })
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -157,12 +141,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         area.onResize = { [weak self] edge, length in
             guard let self else { return }
             layout.docks[edge]?.length = length
-            area.show(layout.docks)
+            area.show(layout.docks(without: absentPanels))
         }
         area.onResizeShare = { [weak self] edge, share in
             guard let self else { return }
             layout.docks[edge]?.upperShare = share
-            area.show(layout.docks)
+            area.show(layout.docks(without: absentPanels))
         }
         content.addSubview(area)
         content.addSubview(statusBar)
@@ -179,8 +163,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         window.contentView = content
 
-        layout.docks = Self.arranged(docks)
-        area.show(layout.docks)
+        layout.docks = Self.arranged(docks, app.panels)
+        area.show(layout.docks(without: absentPanels))
 
         workspaces.onStep = { [weak self] in self?.stepThroughPanel(offset: $0) }
         workspaces.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
@@ -1333,11 +1317,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// nothing to restore.
     @discardableResult
     func restore(_ saved: SavedState.Window) -> Bool {
-        guard panes.isEmpty, !saved.layout.allTabs.isEmpty else { return false }
+        guard let app, panes.isEmpty, !saved.layout.allTabs.isEmpty else { return false }
         var restored = saved.layout
         // An edge the saved window has no dock for keeps this window's.
         for (edge, dock) in layout.docks where restored.docks[edge] == nil { restored.docks[edge] = dock }
-        restored.docks = Self.arranged(restored.docks)
+        restored.docks = Self.arranged(restored.docks, app.panels)
         layout = restored
         showDocks()
 
@@ -1501,10 +1485,36 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             && layout.shownPanels.values.contains { $0 != panel && keyboardPanels[$0] != nil }
     }
 
+    /// The panels turned off, or gone with their plugin.
+    private var absentPanels: Set<String> { app?.panels.absent ?? [] }
+
+    /// Turns a panel that is about to be opened back on, so that its shortcut
+    /// or a click that needs it never does nothing. False when it is gone.
+    private func bringBack(_ panel: String) -> Bool {
+        app?.panels.set(panel, on: true)
+        return !absentPanels.contains(panel)
+    }
+
+    private func showPanel(_ panel: String) {
+        guard bringBack(panel) else { return }
+        layout.showPanel(panel)
+        showDocks()
+    }
+
+    /// Takes panels turned off out of the docks, and puts back those turned on.
+    func panelsChanged() {
+        let gone = layout.shownPanels.values.filter(absentPanels.contains)
+        gone.forEach { layout.hidePanel($0) }
+        showDocks()
+        // A panel taken away with the keyboard leaves it with the window.
+        if !gone.isEmpty, window?.firstResponder === window { focusActivePane() }
+    }
+
     /// Shows a panel where it lives, or hides it when it is on show. A
     /// shortcut may give it the keyboard first; a click on its button does
     /// that for the Git panel only.
     func togglePanel(_ panel: String, byClick: Bool = false) {
+        guard bringBack(panel) else { return }
         if shortcutGivesKeyboard(to: panel, byClick: byClick), let view = keyboardPanels[panel],
             let place = layout.place(of: panel), let dock = layout.docks[place.edge]
         {
@@ -1534,14 +1544,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Moves a panel to another place, as dragging its button does.
     func movePanel(_ panel: String, to place: DockPlace, at index: Int) {
-        layout.movePanel(panel, to: place, at: index)
+        layout.movePanel(panel, to: place, at: index, without: absentPanels)
         showDocks()
     }
 
     /// Draws the docks as the model has them, and tells the panels that
     /// mark what is on show.
     private func showDocks() {
-        area.show(layout.docks)
+        area.show(layout.docks(without: absentPanels))
         agentsModel.showsDetail = layout.isShowing(Self.agentDetailPanel)
         let showsDiff = layout.isShowing(Self.diffPanel)
         gitModel.shown = showsDiff ? diffModel.subject.map { ($0.file.path, $0.staged) } : nil
@@ -1558,8 +1568,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             diffModel.subject = subject
             diffModel.diff = nil
         }
-        layout.showPanel(Self.diffPanel)
-        showDocks()
+        showPanel(Self.diffPanel)
         loadDiff()
     }
 
@@ -2441,8 +2450,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// panel. Claude scrolls its own history, which the terminal never has,
     /// so the pane cannot be taken there.
     func show(_ found: FoundTurn) {
-        layout.showPanel(Self.agentDetailPanel)
-        showDocks()
+        showPanel(Self.agentDetailPanel)
         agentsModel.show(found)
     }
 
@@ -2481,8 +2489,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Return then opens a table, and Escape goes back to the pane.
     func reveal(connectionsRow path: String, under parents: [String]) {
         window?.makeKeyAndOrderFront(nil)
-        layout.showPanel(Self.connectionsPanel)
-        showDocks()
+        showPanel(Self.connectionsPanel)
         connectionsModel.show(path, under: parents)
         keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
     }

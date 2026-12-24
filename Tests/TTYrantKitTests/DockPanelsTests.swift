@@ -97,6 +97,26 @@ import Testing
         #expect(layout.docks[.left]?.panels == ["git", "workspaces"])
     }
 
+    @Test func docksWithoutAPanelLeaveItOutAndTheLayoutKeepsItsPlace() {
+        var layout = arranged()
+        layout.showPanel("git")
+        let docks = layout.docks(without: ["git", "diff"])
+        #expect(docks[.left]?.panels == ["workspaces", "agents"])
+        #expect(docks[.left]?.isOpen == false)
+        #expect(docks[.right]?.panels == ["agentDetail"])
+        #expect(layout.docks[.left]?.panels == ["workspaces", "git", "agents"])
+        #expect(layout.docks(without: []) == layout.docks)
+    }
+
+    @Test func aMoveCountsOnlyThePanelsThatAreThere() {
+        var layout = arranged()
+        // Seen: git, agents. Before agents is after git, whatever is off.
+        layout.movePanel("diff", to: DockPlace(.left), at: 1, without: ["workspaces"])
+        #expect(layout.docks[.left]?.panels == ["workspaces", "git", "diff", "agents"])
+        layout.movePanel("agentDetail", to: DockPlace(.left), at: 9, without: ["workspaces"])
+        #expect(layout.docks[.left]?.panels.last == "agentDetail")
+    }
+
     @Test func emptyingASlotLeavesNothingSelected() {
         var layout = arranged()
         layout.movePanel("diff", to: DockPlace(.left, .lower), at: 0)
