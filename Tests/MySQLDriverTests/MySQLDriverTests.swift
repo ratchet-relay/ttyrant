@@ -89,8 +89,7 @@ private final class TestServer: Sendable {
                 serverProcess = server
             } else if server.isRunning {
                 // Up, and yet of no use: another port would not help.
-                server.terminate()
-                server.waitUntilExit()
+                Self.stop(server)
                 break
             }
         }
@@ -99,10 +98,17 @@ private final class TestServer: Sendable {
 
         cleanupDirectory = directory
         atexit {
-            serverProcess?.terminate()
-            serverProcess?.waitUntilExit()
+            if let server = serverProcess { TestServer.stop(server) }
             if let directory = cleanupDirectory { try? FileManager.default.removeItem(atPath: directory) }
         }
+    }
+
+    /// Asks the server to stop, and kills it when it has not within 10 seconds:
+    /// `waitUntilExit()` has no limit, and would keep the test run from ending.
+    private static func stop(_ server: Process) {
+        server.terminate()
+        for _ in 0..<1000 where server.isRunning { usleep(10_000) }
+        if server.isRunning { kill(server.processIdentifier, SIGKILL) }
     }
 
     @discardableResult
