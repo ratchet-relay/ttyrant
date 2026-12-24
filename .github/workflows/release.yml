@@ -212,6 +212,7 @@ jobs:
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
           TTYRANT_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           TTYRANT_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+          TTYRANT_GITHUB_CLIENT_SECRET: ${{ secrets.TTYRANT_GITHUB_CLIENT_SECRET }}
           TAG: ${{ github.ref_name }}
         run: |
           export TTYRANT_VERSION="${TAG#v}"

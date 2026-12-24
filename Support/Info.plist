@@ -14,5 +14,8 @@
 	<!-- Check a download's signature before unpacking it. -->
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<!-- What GitHub asks of the app at a sign-in; Tools/release.sh fills it in. -->
+	<key>TTYrantGitHubClientSecret</key>
+	<string>$(TTYRANT_GITHUB_CLIENT_SECRET)</string>
 </dict>
 </plist>

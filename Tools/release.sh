@@ -18,6 +18,9 @@
 #
 # TTYRANT_VERSION (X.Y.Z) is the version to build; CI sets it from the tag. Without it the
 # build takes the project's MARKETING_VERSION, 0.0.0, which marks a build that is not a release.
+#
+# TTYRANT_GITHUB_CLIENT_SECRET is the client secret of TTYrant's OAuth app on GitHub, which
+# signing in to GitHub needs. A release is not built without it; another build cannot sign in.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -32,6 +35,10 @@ if [ -n "${TTYRANT_NOTARY_KEY:-}" ]; then
     set -- --key "$TTYRANT_NOTARY_KEY" --key-id "${TTYRANT_NOTARY_KEY_ID:?}" --issuer "${TTYRANT_NOTARY_ISSUER:?}"
 else
     set -- --keychain-profile "${TTYRANT_NOTARY_PROFILE:-ttyrant-notary}"
+fi
+if [ -z "${TTYRANT_GITHUB_CLIENT_SECRET:-}" ]; then
+    [ -z "${TTYRANT_VERSION:-}" ] || { echo "TTYRANT_GITHUB_CLIENT_SECRET is not set." >&2; exit 1; }
+    echo "Without TTYRANT_GITHUB_CLIENT_SECRET, this build cannot sign in to GitHub." >&2
 fi
 derived=.build/release-$chip
 app=$derived/Build/Products/Release/TTYrant.app
@@ -51,6 +58,7 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$derived" ARCHS="$archs" ONLY_ACTIVE_ARCH=NO \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp${keychain:+ --keychain $keychain}" \
+    TTYRANT_GITHUB_CLIENT_SECRET="${TTYRANT_GITHUB_CLIENT_SECRET:-}" \
     ${TTYRANT_VERSION:+MARKETING_VERSION="$TTYRANT_VERSION"} -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
 if [ -n "${TTYRANT_VERSION:-}" ]; then
@@ -60,6 +68,8 @@ if [ -n "${TTYRANT_VERSION:-}" ]; then
             { echo "The app's $key is $built, not $TTYRANT_VERSION." >&2; exit 1; }
     done
 fi
+[ "$(/usr/libexec/PlistBuddy -c "Print :TTYrantGitHubClientSecret" "$app/Contents/Info.plist")" = "${TTYRANT_GITHUB_CLIENT_SECRET:-}" ] ||
+    { echo "The app does not have the client secret for GitHub it was given." >&2; exit 1; }
 Tools/sign-sparkle.sh "$app" "$identity" "$keychain"
 
 # lipo checks one architecture a call.

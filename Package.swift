@@ -43,6 +43,8 @@ let package = Package(
         .target(name: "PluginHost", dependencies: ["PluginKit", "SettingFields", "TTYrantKit"]),
         .executableTarget(
             name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json"]),
+        // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
+        .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver", dependencies: ["SettingFields"]),
         // OpenSSL, static, for both chips, one copy for every client library
@@ -64,7 +66,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
-                "PluginHost", "SettingFields",
+                "PluginHost", "SettingFields", "Accounts",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -86,6 +88,7 @@ let package = Package(
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues"]),
+        .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),
