@@ -87,6 +87,7 @@ final class ConnectionSheetModel {
     @ObservationIgnored var onSave: (SavedConnection, [String: String]) -> Void = { _, _ in }
     @ObservationIgnored var onCancel: () -> Void = {}
     @ObservationIgnored private var test: Task<Void, Never>?
+    @ObservationIgnored private var filling: Task<Void, Never>?
 
     /// For a new connection pass nil; secrets are the ones kept for it.
     init(registry: DriverRegistry, editing: SavedConnection?, secrets: [String: String] = [:], taken: [SavedConnection]) {
@@ -96,6 +97,20 @@ final class ConnectionSheetModel {
         name = editing?.name ?? SavedConnections.unusedName("New connection", among: taken)
         driverID = editing?.driver ?? registry.drivers.first?.id ?? Drivers.standard
         values = (editing?.values ?? [:]).merging(secrets) { _, secret in secret }
+    }
+
+    /// Puts in the secrets kept for the connection once they are read, which
+    /// may wait for macOS's prompt. A field typed into meanwhile stays.
+    func fillSecrets(_ read: @escaping @MainActor () async throws -> [String: String]) {
+        filling = Task { [weak self] in
+            do {
+                let secrets = try await read()
+                guard let self else { return }
+                values.merge(secrets.filter { !self.touchedSecrets.contains($0.key) }) { _, secret in secret }
+            } catch {
+                self?.testResult = .failure(TestFailure(message: ConnectionStore.describe(error)))
+            }
+        }
     }
 
     var driver: (any DatabaseDriver)? { registry.driver(driverID) }
@@ -214,8 +229,10 @@ final class ConnectionSheetModel {
         guard let driver, !isTesting, validate(name: false) else { return }
         isTesting = true
         testResult = nil
-        let settings = settings
-        test = Task { [weak self] in
+        test = Task { [weak self, filling] in
+            await filling?.value
+            guard let settings = self?.settings, !Task.isCancelled else { return }
+            self?.testResult = nil
             let outcome: Result<String, TestFailure>
             do {
                 outcome = .success(try await ConnectionStore.test(driver, settings))

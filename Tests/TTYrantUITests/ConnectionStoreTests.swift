@@ -6,11 +6,41 @@ import Testing
 import TTYrantKit
 @testable import TTYrantUI
 
-private final class MemorySecrets: SecretStore {
-    var kept: [String: String] = [:]
-    func secret(_ account: String) -> String? { kept[account] }
+private final class MemorySecrets: SecretStore, @unchecked Sendable {
+    struct Refused: Error {}
+    private let lock = NSLock()
+    private var values: [String: String] = [:]
+    private var accountsRead: [String] = []
+    private var isRefusing = false
+    private var wasOnMain = false
+    /// Held while the user has not answered macOS's prompt.
+    let prompt = NSLock()
+
+    var kept: [String: String] {
+        get { lock.withLock { values } }
+        set { lock.withLock { values = newValue } }
+    }
+    var reads: [String] { lock.withLock { accountsRead } }
+    var wasUsedOnMain: Bool { lock.withLock { wasOnMain } }
+    var refuses: Bool {
+        get { lock.withLock { isRefusing } }
+        set { lock.withLock { isRefusing = newValue } }
+    }
+
+    func secret(_ account: String) throws -> String? {
+        let value = try lock.withLock {
+            accountsRead.append(account)
+            if Thread.isMainThread { wasOnMain = true }
+            if isRefusing { throw Refused() }
+            return values[account]
+        }
+        return prompt.withLock { value }
+    }
     func setSecret(_ value: String?, for account: String) {
-        kept[account] = value.flatMap { $0.isEmpty ? nil : $0 }
+        lock.withLock {
+            if Thread.isMainThread { wasOnMain = true }
+            values[account] = value.flatMap { $0.isEmpty ? nil : $0 }
+        }
     }
 }
 
@@ -107,14 +137,15 @@ private struct FakeDriver: DatabaseDriver {
         return catalog.flatMap(\.children).map(\.name)
     }
 
-    @Test func aPasswordGoesToTheSecretStoreAndNotTheFile() {
+    @Test func aPasswordGoesToTheSecretStoreAndNotTheFile() async throws {
         let (store, secrets) = store()
         let connection = SavedConnection(id: "a", name: "A", driver: "fake", values: ["host": "h", "password": "pw"])
         store.save(connection, secrets: ["password": "pw"])
         #expect(store.saved.connection("a")?.values == ["host": "h"])
         #expect(!String(decoding: store.saved.encoded(), as: UTF8.self).contains("pw"))
+        store.flushSecrets()
         #expect(secrets.kept == ["a.password": "pw"])
-        #expect(store.settings(for: "a")?.values == ["host": "h", "password": "pw"])
+        #expect(try await store.settings(for: "a")?.values == ["host": "h", "password": "pw"])
     }
 
     /// The file is its owner's alone: one left open to others is closed at
@@ -145,8 +176,10 @@ private struct FakeDriver: DatabaseDriver {
         let (store, secrets) = store()
         store.save(SavedConnection(id: "a", name: "A", driver: "fake"), secrets: ["password": "pw"])
         store.save(SavedConnection(id: "a", name: "Renamed", driver: "fake"))
+        store.flushSecrets()
         #expect(secrets.kept["a.password"] == "pw")
         store.save(SavedConnection(id: "a", name: "Renamed", driver: "fake"), secrets: ["password": ""])
+        store.flushSecrets()
         #expect(secrets.kept["a.password"] == nil)
     }
 
@@ -156,15 +189,147 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.saved.connection("p")?.values["url"] == "postgresql://me@db/app")
     }
 
-    @Test func duplicatingCopiesTheSecretAndRemovingDropsIt() throws {
+    @Test func duplicatingCopiesTheSecretAndRemovingDropsIt() async throws {
         let (store, secrets) = store()
         store.save(SavedConnection(id: "a", name: "A", driver: "fake"), secrets: ["password": "pw"])
-        let copy = try #require(store.duplicate("a"))
+        let copy = try #require(await store.duplicate("a"))
+        store.flushSecrets()
         #expect(store.saved.connections.map(\.name) == ["A", "A copy"])
         #expect(secrets.kept["\(copy.id).password"] == "pw")
         store.remove("a")
+        store.flushSecrets()
         #expect(secrets.kept["a.password"] == nil)
         #expect(store.saved.connections.map(\.id) == [copy.id])
+    }
+
+    // MARK: Reading secrets
+
+    /// A store with a connection `a`, whose password an earlier run saved.
+    private func storeWithAPassword() -> (ConnectionStore, MemorySecrets) {
+        let (store, secrets) = store()
+        store.save(SavedConnection(id: "a", name: "A", driver: "fake", values: ["host": "h"]))
+        secrets.kept = ["a.password": "pw"]
+        return (store, secrets)
+    }
+
+    private func waitForARead(_ secrets: MemorySecrets) async {
+        for _ in 0..<400 where secrets.reads.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func aPasswordIsReadOnceHoweverOftenItConnects() async throws {
+        let (store, secrets) = storeWithAPassword()
+        async let first = store.open("a", database: nil)
+        async let second = store.open("a", database: nil)
+        #expect(try await [first.summary, second.summary] == ["h with pw", "h with pw"])
+        store.connect("a")
+        await settle(store, "a")
+        #expect(store.state("a") == .connected(summary: "h with pw", databases: nil, current: nil))
+        #expect(secrets.reads == ["a.password"])
+        #expect(!secrets.wasUsedOnMain)
+    }
+
+    @Test func thatThereIsNoPasswordIsReadOnceToo() async throws {
+        let (store, secrets) = store()
+        store.save(SavedConnection(id: "a", name: "A", driver: "fake", values: ["host": "h"]))
+        for _ in 0..<2 { #expect(try await store.open("a", database: nil).summary == "h with no password") }
+        #expect(secrets.reads == ["a.password"])
+    }
+
+    @Test func aChangedPasswordIsUsedWithoutReadingItAgain() async throws {
+        let (store, secrets) = storeWithAPassword()
+        let connection = try #require(store.saved.connection("a"))
+        _ = try await store.settings(for: "a")
+        let revision = store.secretRevision("a")
+        store.save(connection, secrets: ["password": "pw"])
+        #expect(store.secretRevision("a") == revision)
+        store.save(connection, secrets: ["password": "new"])
+        #expect(store.secretRevision("a") != revision)
+        #expect(try await store.settings(for: "a")?["password"] == "new")
+        store.save(connection, secrets: ["password": ""])
+        #expect(try await store.settings(for: "a")?["password"] == nil)
+        #expect(secrets.reads == ["a.password"])
+        store.flushSecrets()
+        #expect(secrets.kept.isEmpty && !secrets.wasUsedOnMain)
+    }
+
+    @Test func aRemovedConnectionLeavesNoPasswordBehind() async throws {
+        let (store, _) = storeWithAPassword()
+        let connection = try #require(store.saved.connection("a"))
+        _ = try await store.settings(for: "a")
+        store.remove("a")
+        #expect(try await store.settings(for: "a") == nil)
+        store.save(connection)
+        #expect(try await store.settings(for: "a")?["password"] == nil)
+    }
+
+    /// Turned down, it does not connect without a password, and asks again.
+    @Test func aRefusedReadIsNotRemembered() async throws {
+        let (store, secrets) = storeWithAPassword()
+        secrets.refuses = true
+        store.connect("a")
+        await settle(store, "a")
+        guard case .failed(let why) = store.state("a") else { return #expect(Bool(false), "It connected.") }
+        #expect(why.contains("Keychain"))
+        secrets.refuses = false
+        #expect(try await store.open("a", database: nil).summary == "h with pw")
+        #expect(secrets.reads.count == 2)
+    }
+
+    /// The main thread is free while the prompt is up: a password typed then
+    /// is the one used, whatever the prompt gives.
+    @Test func aPasswordSavedWhileThePromptIsUpWins() async throws {
+        let (store, secrets) = storeWithAPassword()
+        let connection = try #require(store.saved.connection("a"))
+        let release = DispatchSemaphore(value: 0)
+        let isHeld = DispatchSemaphore(value: 0)
+        // Held on a thread of its own: a lock is let go where it was taken.
+        Thread.detachNewThread {
+            secrets.prompt.withLock {
+                isHeld.signal()
+                release.wait()
+            }
+        }
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                isHeld.wait()
+                done.resume()
+            }
+        }
+        let opening = Task { try await store.open("a", database: nil).summary }
+        await waitForARead(secrets)
+        #expect(secrets.reads == ["a.password"])
+        store.save(connection, secrets: ["password": "typed"])
+        store.flushSecrets()
+        #expect(secrets.kept == ["a.password": "typed"])
+        release.signal()
+        #expect(try await opening.value == "h with typed")
+        #expect(secrets.reads == ["a.password"])
+    }
+
+    @Test func theSheetFillsInTheSecretsOnceTheyAreRead() async {
+        let (store, secrets) = storeWithAPassword()
+        func sheet() -> ConnectionSheetModel {
+            let model = ConnectionSheetModel(registry: store.registry, editing: store.saved.connection("a"), taken: [])
+            model.fillSecrets { try await store.storedSecrets("a") }
+            return model
+        }
+        secrets.refuses = true
+        let refused = sheet()
+        for _ in 0..<400 where refused.testResult == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        guard case .failure? = refused.testResult else { return #expect(Bool(false), "It does not say so.") }
+        #expect(refused.values["password"] == nil && refused.result.1.isEmpty)
+
+        secrets.refuses = false
+        let typed = sheet()
+        typed.values["password"] = "typed"
+        typed.touchedSecrets = ["password"]
+        let tested = sheet()
+        // The test waits for the password.
+        tested.runTest()
+        for _ in 0..<400 where tested.testResult == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(tested.testResult == .success("h with pw"))
+        #expect(tested.values["password"] == "pw" && tested.result.1.isEmpty)
+        #expect(typed.values["password"] == "typed")
     }
 
     @Test func connectingShowsTheCatalogOrTheError() async {
@@ -507,7 +672,7 @@ private struct FakeDriver: DatabaseDriver {
     }
 
     /// A page turned off keeps what was typed, for when it is on again.
-    @Test func thePagesAreSavedWithTheirSecretsInTheKeychain() throws {
+    @Test func thePagesAreSavedWithTheirSecretsInTheKeychain() async throws {
         let (store, secrets) = store()
         let model = ConnectionSheetModel(
             registry: store.registry, editing: SavedConnection(id: "p", name: "P", driver: "postgres"), taken: [])
@@ -523,9 +688,11 @@ private struct FakeDriver: DatabaseDriver {
         #expect(store.saved.connection("p")?.values == [
             "host": "db", "use-ssh": "true", "ssh-host": "jump", "ssh-auth": "password", "sslrootcert": "~/ca.crt",
         ])
+        store.flushSecrets()
         #expect(secrets.kept == ["p.ssh-password": "pw"])
-        #expect(store.settings(for: "p")?["ssh-password"] == "pw")
+        #expect(try await store.settings(for: "p")?["ssh-password"] == "pw")
         store.remove("p")
+        store.flushSecrets()
         #expect(secrets.kept.isEmpty)
     }
 }
