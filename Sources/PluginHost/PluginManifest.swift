@@ -19,6 +19,12 @@ public struct PluginManifest: Equatable, Sendable {
     public var id: String
     public var name: String
     public var version: String
+    /// What it is for, in a sentence or a few.
+    public var description: String?
+    /// Who made it, as they call themselves: nothing checks it.
+    public var maker: String?
+    /// A picture in the plugin's folder.
+    public var logo: String?
     /// The version of the plugin API it is written for.
     public var api: Int
     /// The program, or the script when there is an interpreter, in the plugin's folder.
@@ -47,6 +53,9 @@ public struct PluginManifest: Equatable, Sendable {
         id = fields.id
         name = fields.name
         version = fields.version
+        description = Self.text(fields.description)
+        maker = Self.text(fields.maker)
+        logo = Self.text(fields.logo)
         api = fields.api
         program = fields.program
         interpreter = fields.interpreter
@@ -63,11 +72,20 @@ public struct PluginManifest: Equatable, Sendable {
         var id: String
         var name: String
         var version: String
+        var description: String?
+        var maker: String?
+        var logo: String?
         var api: Int
         var program: String
         var interpreter: String?
         var provides: [String: JSON]?
         var settings: JSON?
+    }
+
+    /// Nil for a field that is there and says nothing.
+    private static func text(_ field: String?) -> String? {
+        let text = field?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
     }
 
     private func check() throws {
@@ -107,6 +125,20 @@ public struct Plugin: Equatable, Sendable {
         self.folder = folder
         self.programFolder = programFolder
         manifest = try PluginManifest(data)
+    }
+
+    static let largestLogo = 1 << 20
+
+    /// The logo's file, as it is; nil when there is none that can be used.
+    /// Only ever from the plugin's own folder. Not for the main thread.
+    public func logo() -> Data? {
+        guard let name = manifest.logo else { return nil }
+        let file = folder.appendingPathComponent(name).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"),
+            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true, let size = values.fileSize, size <= Self.largestLogo
+        else { return nil }
+        return try? Data(contentsOf: file)
     }
 
     /// The program to start and its arguments.

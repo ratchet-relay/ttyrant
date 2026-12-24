@@ -42,11 +42,11 @@ struct PluginSettingsPageTests {
 
     private func folder(_ id: String) -> URL { root.appendingPathComponent("source/\(id)") }
 
-    private func addPlugin(_ id: String, provides: String = #"{"tickets": {}}"#, section: String = #""ticketing""#) throws {
+    private func addPlugin(_ id: String) throws {
         try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
         let manifest = """
             {"id": "\(id)", "name": "\(id)", "version": "1", "api": 1, "program": "run.sh", "interpreter": "sh",
-             "provides": \(provides), "settings": {"section": \(section), "fields": [
+             "provides": {"tickets": {}}, "settings": {"fields": [
                 {"id": "site", "type": "text", "label": "Site"}, {"id": "token", "type": "secret", "label": "Token"},
                 {"id": "account", "type": "status", "label": "Account"}, {"id": "check", "type": "button", "label": "Check"}]}}
             """
@@ -169,21 +169,14 @@ struct PluginSettingsPageTests {
         #expect(entry.secrets == ["token": "again"])
     }
 
-    @Test func ticketPluginsShareASectionAndOthersHaveAPage() throws {
+    @Test func settingsShowOnlyWhileThePluginIsOn() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try addPlugin("jira")
-        try addPlugin("github")
-        try addPlugin("weather", provides: "{}", section: "null")
-        // Not a source of tickets, whatever it says.
-        try addPlugin("impostor", provides: "{}")
         let store = makeStore()
-        #expect(store.ticketSources.map(\.id) == ["github", "jira"])
-        #expect(store.withOwnPage.map(\.id) == ["impostor", "weather"])
-        let titles = SettingsSection.all(plugins: store.withOwnPage).map(\.title)
-        #expect(titles.suffix(5) == ["Ticketing", "Plugins", "impostor", "weather", "Keyboard Shortcuts"])
-
-        for entry in store.entries { store.turn(entry, on: false) }
-        #expect(store.ticketSources.isEmpty && store.withOwnPage.isEmpty)
+        let entry = try #require(store.entries.first)
+        #expect(entry.hasSettings)
+        store.turn(entry, on: false)
+        #expect(!entry.hasSettings)
     }
 
     @Test func arrowsStayInTheRange() {

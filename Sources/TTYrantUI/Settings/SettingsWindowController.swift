@@ -11,35 +11,13 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     case git
     case agents
     case databases
-    case ticketing
     case plugins
-    /// The page of one plugin's settings.
-    case plugin(id: String, name: String)
     case keybindings
 
-    /// The app's own, which are always there.
-    static let allCases: [SettingsSection] = [
-        .general, .accounts, .appearance, .terminal, .workspaces, .git, .agents, .databases, .ticketing, .plugins,
-        .keybindings,
-    ]
-
-    /// Every section there is, with the pages of `plugins` after the list of them.
-    @MainActor
-    static func all(plugins: [PluginStore.Entry]) -> [SettingsSection] {
-        allCases.flatMap { section in
-            section == .plugins ? [.plugins] + plugins.map { .plugin(id: $0.id, name: $0.name) } : [section]
-        }
-    }
-
     /// The section with this id, such as one a link names.
-    @MainActor
-    static func named(_ id: String, plugins: [PluginStore.Entry]) -> SettingsSection? {
-        all(plugins: plugins).first { $0.id == id }
-    }
+    static func named(_ id: String) -> SettingsSection? { allCases.first { $0.id == id } }
 
-    var id: String {
-        if case .plugin(let id, _) = self { "plugin/\(id)" } else { "\(self)" }
-    }
+    var id: String { "\(self)" }
 
     var title: String {
         switch self {
@@ -51,9 +29,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: "Git"
         case .agents: "Agents"
         case .databases: "Databases"
-        case .ticketing: "Ticketing"
         case .plugins: "Plugins"
-        case .plugin(_, let name): name
         case .keybindings: "Keyboard Shortcuts"
         }
     }
@@ -76,10 +52,6 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
             "Choose what the Agents panel shows of each agent, and when to mark one due a /clear."
         case .databases:
             "Choose how query tabs use their connections and what the Connections panel lists."
-        case .ticketing:
-            "Choose where tickets come from, and how to reach them."
-        case .plugin(_, let name):
-            "Settings of the \(name) plugin."
         case .plugins:
             "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
@@ -97,8 +69,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: .branch
         case .agents: .sparkleFilled
         case .databases: .databaseFilled
-        case .ticketing: .ticket
-        case .plugins, .plugin: .plug
+        case .plugins: .plug
         case .keybindings: .keyboardFilled
         }
     }
@@ -113,9 +84,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: .orange
         case .agents: .teal
         case .databases: .green
-        case .ticketing: .red
         case .plugins: .pink
-        case .plugin: .gray
         case .keybindings: .gray
         }
     }
@@ -204,7 +173,6 @@ struct SettingsPage<Content: View>: View {
 
 /// The floating panel on the left: a search field and the sections.
 private struct SettingsSidebar: View {
-    let sections: [SettingsSection]
     @Binding var section: SettingsSection
     @Binding var query: String
 
@@ -219,7 +187,7 @@ private struct SettingsSidebar: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.bottom, 10)
 
-            SidebarList(items: sections, selection: $section, takesFocus: true)
+            SidebarList(items: SettingsSection.allCases, selection: $section, takesFocus: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
@@ -250,7 +218,7 @@ struct SettingsView: View {
     static var formTopPadding: CGFloat { 20 }
     static var panelInset: CGFloat { 8 }
     static var sidebarWidth: CGFloat { 220 }
-    static var detailWidth: CGFloat { 495 }
+    static var detailWidth: CGFloat { 615 }
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
@@ -266,13 +234,12 @@ struct SettingsView: View {
         get { place.section }
         nonmutating set { place.section = newValue }
     }
-    private var sections: [SettingsSection] { SettingsSection.all(plugins: plugins.withOwnPage) }
 
     var body: some View {
         // Fixed columns in a plain stack: a split view would add a divider
         // to drag and its own ideas about the title bar.
         HStack(spacing: 0) {
-            SettingsSidebar(sections: sections, section: $place.section, query: $query)
+            SettingsSidebar(section: $place.section, query: $query)
             Group {
                 switch section {
                 case .general: GeneralPane()
@@ -283,9 +250,7 @@ struct SettingsView: View {
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
-                case .ticketing: TicketingPane(store: plugins)
                 case .plugins: PluginsPane(store: plugins, openFile: openFile)
-                case .plugin(let id, _): PluginPane(store: plugins, section: section, id: id).id(id)
                 case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
                 }
             }
@@ -294,10 +259,6 @@ struct SettingsView: View {
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: query) {
             if !query.isEmpty { section = .keybindings }
-        }
-        // A plugin turned off takes its page with it.
-        .onChange(of: sections) {
-            if !sections.contains(section) { section = .plugins }
         }
     }
 }
@@ -312,15 +273,13 @@ final class SettingsPlace {
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let place = SettingsPlace()
-    private let plugins: PluginStore
 
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, accounts: AccountStore, agents: AgentStore,
         plugins: PluginStore, openFile: @escaping (URL) -> Void
     ) {
-        self.plugins = plugins
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 715, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: SettingsView.sidebarWidth + SettingsView.detailWidth, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
@@ -346,6 +305,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(NSSize(width: width, height: 620))
         window.center()
         window.setFrameAutosaveName("Settings")
+        // The saved frame can have the width of an earlier version.
+        window.setContentSize(NSSize(width: width, height: window.contentRect(forFrameRect: window.frame).height))
         super.init(window: window)
         window.delegate = self
     }
@@ -354,7 +315,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     /// Shows the page with this id. False when there is none.
     func show(page id: String) -> Bool {
-        guard let section = SettingsSection.named(id, plugins: plugins.withOwnPage) else { return false }
+        guard let section = SettingsSection.named(id) else { return false }
         place.section = section
         show()
         return true

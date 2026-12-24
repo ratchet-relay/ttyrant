@@ -16,7 +16,7 @@ struct SettingsSectionTests {
     @Test func eachPanelHasItsOwnPageInTheDecidedOrder() {
         #expect(SettingsSection.allCases.map(\.title) == [
             "General", "Accounts", "Appearance", "Terminal", "Workspaces", "Git", "Agents", "Databases",
-            "Ticketing", "Plugins", "Keyboard Shortcuts",
+            "Plugins", "Keyboard Shortcuts",
         ])
     }
 }

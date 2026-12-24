@@ -10,17 +10,7 @@ struct PluginSettingsRows: View {
     let entry: PluginStore.Entry
 
     var body: some View {
-        if entry.canRestart {
-            Section {
-                LabeledContent("Status") {
-                    HStack(spacing: 10) {
-                        Text(entry.statusText).textSelection(.enabled)
-                        Button("Restart") { entry.supervisor?.restart() }
-                    }
-                }
-            }
-        }
-        if let form = entry.form, !form.items.isEmpty {
+        if let form = entry.form {
             ForEach(form.groups) { group in
                 let items = group.items.filter { applies($0) || $0.condition?.hides == false }
                 if !items.isEmpty {
@@ -36,10 +26,6 @@ struct PluginSettingsRows: View {
                         if let description = group.description { Text(description) }
                     }
                 }
-            }
-        } else {
-            Section {
-                Text("\(entry.name) has no settings.").foregroundStyle(.secondary)
             }
         }
     }
@@ -113,7 +99,7 @@ struct PluginSettingsRows: View {
 }
 
 extension View {
-    /// For the page a plugin's settings are on: reads its secrets, and has it
+    /// For where a plugin's settings are: reads its secrets, and has it
     /// say what its status rows show, again once it was restarted.
     func loadsSettings(of entry: PluginStore.Entry?, in store: PluginStore) -> some View {
         task(id: entry?.id) {

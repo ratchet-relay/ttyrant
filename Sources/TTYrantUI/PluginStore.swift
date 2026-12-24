@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import PluginHost
 import PluginKit
@@ -42,6 +42,8 @@ final class PluginStore {
         /// What came of the last button, when it failed.
         fileprivate(set) var pressProblem: PressProblem?
 
+        /// Nil until it was read, and when there is none.
+        fileprivate(set) var logo: NSImage?
         /// Finds its tickets in a text; nil until its patterns have been tried.
         fileprivate(set) var tickets: TicketMatcher?
 
@@ -53,6 +55,8 @@ final class PluginStore {
 
         var name: String { supervisor?.plugin.manifest.name ?? id }
         var version: String? { supervisor?.plugin.manifest.version }
+        var maker: String? { supervisor?.plugin.manifest.maker }
+        var summary: String? { supervisor?.plugin.manifest.description }
     }
 
     private(set) var entries: [Entry] = []
@@ -133,7 +137,14 @@ final class PluginStore {
             guard !entries.contains(where: { $0.id == entry.id }) else { continue }
             entries.append(entry)
             guard let supervisor = entry.supervisor else { continue }
-            let patterns = supervisor.plugin.manifest.ticketPatterns
+            let plugin = supervisor.plugin
+            if plugin.manifest.logo != nil {
+                Task { [weak entry] in
+                    let data = await Task.detached(priority: .utility) { plugin.logo() }.value
+                    entry?.logo = data.flatMap(NSImage.init(data:))
+                }
+            }
+            let patterns = plugin.manifest.ticketPatterns
             if !patterns.isEmpty {
                 Task { [weak entry] in
                     let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns) }.value
@@ -202,12 +213,6 @@ final class PluginStore {
     }
 
     // MARK: Settings
-
-    /// The plugins that are on and add to where tickets come from.
-    var ticketSources: [Entry] { entries.filter { $0.isOn && $0.isTicketSource && !$0.hasOwnPage } }
-
-    /// The plugins that are on and have a page of their own.
-    var withOwnPage: [Entry] { entries.filter { $0.isOn && $0.hasOwnPage } }
 
     private static func account(_ entry: Entry, _ field: SettingField) -> String { "\(entry.id)/\(field.id)" }
 
@@ -364,11 +369,14 @@ extension PluginStore.Entry {
 
     fileprivate var isTicketSource: Bool { supervisor?.plugin.manifest.declares(nil, for: "tickets") ?? false }
 
-    /// Unless its settings go in a section the app has, and it belongs there.
-    fileprivate var hasOwnPage: Bool {
-        guard let form else { return false }
-        return !(form.section == "ticketing" && isTicketSource)
-    }
+    /// Whether there are settings to show. One that is off keeps them out of sight.
+    var hasSettings: Bool { isOn && form?.items.isEmpty == false }
+
+    /// Stands in for a logo.
+    var icon: Icon { isTicketSource ? .ticket : .plug }
+
+    /// Whether the user should look at it.
+    var needsAttention: Bool { problem != nil || canRestart }
 
     fileprivate func show(isOn: Bool) {
         self.isOn = isOn
