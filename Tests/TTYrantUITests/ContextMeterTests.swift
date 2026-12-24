@@ -55,13 +55,14 @@ import Testing
                 // The bar's rows, found down a column of its unused part.
                 let bar = try (0..<bitmap.pixelsHigh).filter { try contrast(color(360, $0), behind) > 1.05 }
                 let middle = try (#require(bar.first) + #require(bar.last)) / 2
-                let end = try (390..<bitmap.pixelsWide).map { try contrast(color($0, middle), behind) }.max() ?? 1
+                // The last of the room it is given, in line with what is around it.
+                let end = try (416..<bitmap.pixelsWide).map { try contrast(color($0, middle), behind) }.max() ?? 1
                 #expect(end > 2.5, "\(theme.id), \(row): the right end does not show")
 
                 let track = try color(360, middle)
                 let used = try (100..<130).map { try contrast(color($0, middle), track) }.max() ?? 1
                 #expect(used > 2.5, "\(theme.id), \(row): the used part blends in")
-                #expect(try contrast(color(250, middle), track) > 2.5, "\(theme.id), \(row): the mark blends in")
+                #expect(try contrast(color(260, middle), track) > 2.5, "\(theme.id), \(row): the mark blends in")
             }
         }
     }

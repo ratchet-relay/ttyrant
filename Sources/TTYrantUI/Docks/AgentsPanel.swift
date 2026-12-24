@@ -716,7 +716,6 @@ struct ContextMeter: View {
             }
             .frame(height: 6)
         }
-        .padding(.trailing, 8)
         .animation(.easeOut(duration: 0.3), value: gauge.fill)
         .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
     }
