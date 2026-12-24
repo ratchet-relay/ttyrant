@@ -13,11 +13,12 @@ struct PluginStoreTests {
         let folder = root.appendingPathComponent("source/\(id)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let manifest = """
-            {"id": "\(id)", "name": "\(name)", "version": "1.2.0", "api": \(api), "program": "run.sh", "interpreter": "sh",
+            {"id": "\(id)", "name": "\(name)", "version": "1.2.0", "api": \(api), "program": "run.sh", "logo": "logo.svg", "interpreter": "sh",
              "provides": \(provides), "accounts": \(accounts)}
             """
         try Data(manifest.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         try Data(script.utf8).write(to: folder.appendingPathComponent("run.sh"))
+        try Data("<svg/>".utf8).write(to: folder.appendingPathComponent("logo.svg"))
     }
 
     private func makeStore(_ sources: [PluginStore.Source]? = nil) -> PluginStore {
@@ -45,19 +46,18 @@ struct PluginStoreTests {
         #expect(store.entries.map(\.version) == [nil, "1.2.0"])
     }
 
-    @Test func saysWhatAPluginLooksForAndWhatIsRefused() async throws {
+    @Test func saysWhatAPluginCanDoWithoutWhatIsRefused() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try addPlugin("one", name: "One", provides: """
-            {"tickets": {"patterns": [{"label": "Keys", "match": "T-[0-9]+", "in": ["branch", "prompt"]},
-                                      {"label": "All", "match": ".*", "in": ["prompt"]}]}}
+            {"tickets": {"capabilities": ["search", "later"],
+                         "patterns": [{"label": "Keys", "match": "T-[0-9]+", "in": ["branch", "prompt"]},
+                                      {"label": "All", "match": ".*", "in": ["title"]}]}}
             """)
         let store = makeStore()
         store.start()
         let entry = try #require(store.entries.first)
         #expect(await eventually { entry.tickets != nil })
-        #expect(entry.lookedFor.map(\.label) == ["Keys", "All"])
-        #expect(entry.lookedFor.map(\.places) == ["In prompts and branch names", "In prompts"])
-        #expect(entry.lookedFor.map(\.refusal) == [nil, "Not used: it matches too much ordinary text."])
+        #expect(entry.abilities.dropFirst() == ["Find tickets in your messages to Claude and branch names", "Search tickets"])
         #expect(entry.tickets?.find(in: "on T-1", at: .prompt).matches == ["T-1"])
     }
 
@@ -118,12 +118,17 @@ struct PluginStoreTests {
         #expect(store.entries.map(\.name) == ["Ours"])
 
         let entry = try #require(store.entries.first)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!entry.isOurs)
         _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything"))
         #expect(await eventually { entry.canRestart })
         #expect(entry.statusText.contains("TTYrant was changed after it was signed"))
 
         try FileManager.default.removeItem(at: bundled.appendingPathComponent("evil"))
         #expect(BundledPlugins.problem(in: app) == nil)
+        let intact = makeStore(PluginStore.bundled(in: app) + PluginStore.plugins(in: source))
+        intact.start()
+        #expect(await eventually { intact.entries.first?.isOurs == true })
         entry.supervisor?.restart()
         #expect(await eventually { entry.statusText.contains("with code 4") })
     }

@@ -18,6 +18,12 @@ final class PluginStore {
         /// Nil when its manifest cannot be used; `problem` says why.
         let supervisor: PluginSupervisor?
         let problem: String?
+        /// Whether the user installed it from a file, and so can remove it.
+        fileprivate(set) var isInstalled = false
+        /// Whether it came with the app, which is as it was signed.
+        fileprivate(set) var isOurs = false
+        /// Who signed its program, when Apple vouches for that.
+        fileprivate(set) var developer: PluginDeveloper?
         fileprivate(set) var isOn = true
         fileprivate(set) var status = PluginSupervisor.Status.idle
         @ObservationIgnored fileprivate var file: WatchedFile?
@@ -42,7 +48,7 @@ final class PluginStore {
         /// What came of the last button, when it failed.
         fileprivate(set) var pressProblem: PressProblem?
 
-        /// Nil until it was read, and when there is none.
+        /// Nil until it was read, and when its manifest cannot be used.
         fileprivate(set) var logo: NSImage?
         /// Finds its tickets in a text; nil until its patterns have been tried.
         fileprivate(set) var tickets: TicketMatcher?
@@ -62,9 +68,11 @@ final class PluginStore {
     private(set) var entries: [Entry] = []
 
     /// A folder with a plugin in it, and what stands against starting it.
-    struct Source {
+    struct Source: Sendable {
         var folder: URL
         var programFolder: URL?
+        /// Whether the user installed it from a file.
+        var isInstalled = false
         /// Whether it came with the app, which is what gets it the app's accounts.
         var isBundled = false
         var objection: @Sendable () -> String? = { nil }
@@ -74,6 +82,8 @@ final class PluginStore {
     @ObservationIgnored var token: (PluginAccount) async -> String? = { _ in nil }
     @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
+    /// What is wrong with plugins that have no log of their own, as they cannot be started.
+    @ObservationIgnored let problems: PluginLog
     @ObservationIgnored private let settingsFolder: URL
     @ObservationIgnored private let patience: PluginSupervisor.Patience
     @ObservationIgnored private let secrets: SecretCache
@@ -89,6 +99,7 @@ final class PluginStore {
     ) {
         self.sources = sources
         self.folders = folders
+        problems = folders.problems
         self.settingsFolder = settingsFolder
         self.patience = patience
         self.secrets = SecretCache(secrets)
@@ -134,26 +145,41 @@ final class PluginStore {
 
     func start() {
         let folders = folders
+        PluginInstaller(folders: folders).clearIncoming()
         DispatchQueue.global(qos: .utility).async { folders.endLeftovers() }
-        for source in sources() {
-            let entry = makeEntry(source)
-            // The first of two with one id is the one there is.
-            guard !entries.contains(where: { $0.id == entry.id }) else { continue }
-            entries.append(entry)
-            guard let supervisor = entry.supervisor else { continue }
+        for source in sources() + installed { add(source) }
+        sort()
+    }
+
+    private func sort() {
+        entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func add(_ source: Source) {
+        let entry = makeEntry(source)
+        // The first of two with one id is the one there is.
+        guard !entries.contains(where: { $0.id == entry.id }) else { return }
+        entry.isInstalled = source.isInstalled
+        if source.isInstalled { entry.developer = PluginInstaller.developer(of: source.folder) }
+        entries.append(entry)
+        if let supervisor = entry.supervisor {
             let plugin = supervisor.plugin
-            if plugin.manifest.logo != nil {
+            if source.isBundled {
                 Task { [weak entry] in
-                    let data = await Task.detached(priority: .utility) { plugin.logo() }.value
-                    entry?.logo = data.flatMap(NSImage.init(data:))
+                    let isIntact = await Task.detached(priority: .utility) { source.objection() == nil }.value
+                    entry?.isOurs = isIntact
                 }
+            }
+            Task { [weak entry] in
+                let data = await Task.detached(priority: .utility) { plugin.logo() }.value
+                entry?.logo = data.flatMap(NSImage.init(data:))
             }
             let patterns = plugin.manifest.ticketPatterns
             if !patterns.isEmpty {
                 Task { [weak entry] in
                     let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns) }.value
                     for (index, refusal) in matcher.refusals.sorted(by: { $0.key < $1.key }) {
-                        supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\". \(refusal.sentence)")
+                        supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\", which is not used: \(refusal.sentence)")
                     }
                     entry?.tickets = matcher
                 }
@@ -169,7 +195,6 @@ final class PluginStore {
             entry.file = file
             file.start()
         }
-        entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// The plugins in a folder, each in one of its own.
@@ -179,15 +204,79 @@ final class PluginStore {
         return (found ?? []).filter(\.hasDirectoryPath).sorted { $0.path < $1.path }.map { Source(folder: $0) }
     }
 
+    private var installed: [Source] {
+        Self.plugins(in: folders.installed).map { Source(folder: $0.folder, isInstalled: true) }
+    }
+
+    // MARK: Installing
+
+    /// Unpacks an archive and checks the plugin in it, for the user to agree to.
+    func examine(_ archive: URL) async throws -> PluginPackage {
+        let taken = Set(entries.filter { !$0.isInstalled }.map(\.id))
+        let installer = PluginInstaller(folders: folders, isPicture: { NSImage(data: $0)?.isValid == true })
+        do {
+            return try await Task.detached { try installer.examine(archive, taken: taken) }.value
+        } catch {
+            note(error, of: archive.lastPathComponent)
+            throw error
+        }
+    }
+
+    /// Installs what the user agreed to. An update keeps the settings.
+    func install(_ package: PluginPackage) async throws {
+        let installer = PluginInstaller(folders: folders)
+        try await change(package.plugin.manifest.id) { try installer.install(package) }
+    }
+
+    private func note(_ error: any Error, of name: String) {
+        guard let detail = (error as? PluginManifest.Problem)?.detail else { return }
+        problems.note("\(name): \(detail)")
+    }
+
+    func discard(_ package: PluginPackage) {
+        let installer = PluginInstaller(folders: folders)
+        Task.detached { installer.discard(package) }
+    }
+
+    /// Removes a plugin the user installed, with its settings, secrets and data.
+    func remove(_ entry: Entry) async throws {
+        guard entry.isInstalled else { return }
+        let installer = PluginInstaller(folders: folders)
+        let id = entry.id
+        try await change(id) { try installer.remove(id) }
+        for field in entry.form?.fields ?? [] where field.kind == .secret {
+            secrets.set(nil, for: Self.account(entry, field))
+        }
+        try? FileManager.default.removeItem(at: settingsFolder.appendingPathComponent(id))
+    }
+
+    /// Stops an installed plugin, changes its files and shows what is there then, also when the change failed.
+    private func change(_ id: String, _ work: @escaping @Sendable () throws -> Void) async throws {
+        let old = entries.first { $0.id == id }
+        old?.file?.flush()
+        // Else a change of its settings turns it on again.
+        old?.file?.stop()
+        old?.file = nil
+        let supervisor = old?.supervisor
+        let result = await Task.detached {
+            if let supervisor {
+                PluginSupervisor.stopForQuit([supervisor], within: 2)
+                // What it still had to write to its log is written before that goes.
+                await supervisor.log.prepareToShow()
+            }
+            return Result { try work() }
+        }.value
+        entries.removeAll { $0.id == id }
+        if let source = installed.first(where: { $0.folder.lastPathComponent == id }) { add(source) }
+        sort()
+        try result.get()
+    }
+
     private func makeEntry(_ source: Source) -> Entry {
         do {
             let plugin = try Plugin(folder: source.folder, programFolder: source.programFolder)
-            // The token can write to all of the user's code, and nothing limits
-            // what a plugin does with it. So such a plugin is never started.
-            if !source.isBundled, let account = plugin.manifest.accounts.first {
-                return Entry(
-                    id: plugin.manifest.id, supervisor: nil,
-                    problem: "It asks for your \(account.name) account, which only the plugins that come with TTYrant can use.")
+            if !source.isBundled, let problem = plugin.manifest.accountProblem {
+                return Entry(id: plugin.manifest.id, supervisor: nil, problem: "\(problem)")
             }
             // Told of changes on any thread; what the status is by then is read on this one.
             let owner = Owner()
@@ -202,7 +291,9 @@ final class PluginStore {
             owner.store = self
             return entry
         } catch {
-            return Entry(id: source.folder.lastPathComponent, supervisor: nil, problem: "\(error)")
+            let id = source.folder.lastPathComponent
+            note(error, of: id)
+            return Entry(id: id, supervisor: nil, problem: "\(error)")
         }
     }
 
@@ -393,16 +484,11 @@ extension PluginStore.Entry {
 
     var allValues: [String: String] { values.merging(secrets) { _, secret in secret } }
 
-    fileprivate var isTicketSource: Bool { supervisor?.plugin.manifest.declares(nil, for: "tickets") ?? false }
-
     /// The app's accounts it uses. One that is off uses none.
     var accounts: [PluginAccount] { isOn ? supervisor?.plugin.manifest.accounts ?? [] : [] }
 
     /// Whether there are settings to show. One that is off keeps them out of sight.
     var hasSettings: Bool { isOn && form?.items.isEmpty == false }
-
-    /// Stands in for a logo.
-    var icon: Icon { isTicketSource ? .ticket : .plug }
 
     /// Whether the user should look at it.
     var needsAttention: Bool { problem != nil || canRestart }
@@ -417,16 +503,7 @@ extension PluginStore.Entry {
         if let supervisor, status != supervisor.status { status = supervisor.status }
     }
 
-    /// What it has the app look for, and why the app does not when it won't.
-    var lookedFor: [(label: String, places: String, refusal: String?)] {
-        (supervisor?.plugin.manifest.ticketPatterns ?? []).enumerated().map { index, pattern in
-            let places = TicketPattern.Place.allCases.filter(pattern.places.contains).map(\.name)
-            return (
-                pattern.label, "In \(places.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))))",
-                tickets?.refusals[index]?.sentence
-            )
-        }
-    }
+    var abilities: [String] { supervisor?.plugin.manifest.abilities(refusals: tickets?.refusals ?? [:]) ?? [] }
 
     /// How it is doing, in words.
     var statusText: String {
@@ -446,13 +523,39 @@ extension PluginStore.Entry {
     }
 }
 
+extension PluginManifest {
+    /// What it can do, in a few words each. `refusals` has the patterns the app
+    /// does not use, by their index.
+    func abilities(refusals: [Int: TicketMatcher.Refusal] = [:]) -> [String] {
+        // True of every plugin, whatever it declares: nothing holds it back.
+        var abilities = ["Read and change your files, and use the network"]
+        guard declares(nil, for: "tickets") else { return abilities }
+        let places = ticketPatterns.enumerated().filter { refusals[$0.offset] == nil }
+            .reduce(into: Set<TicketPattern.Place>()) { $0.formUnion($1.element.places) }
+        // What the user pastes to add a ticket is theirs to know of.
+        let names = TicketPattern.Place.allCases.filter(places.contains).compactMap(\.name)
+        abilities.append(
+            names.isEmpty
+                ? "Look up tickets"
+                : "Find tickets in \(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))))")
+        for (capability, ability) in [
+            ("search", "Search tickets"), ("comments.read", "Read comments on tickets"),
+            ("comments.add", "Add comments to tickets"), ("comments.reply", "Reply to comments on tickets"),
+            ("status.change", "Change the status of tickets"),
+        ] where declares(capability, for: "tickets") {
+            abilities.append(ability)
+        }
+        return abilities
+    }
+}
+
 extension TicketPattern.Place {
-    fileprivate var name: String {
+    fileprivate var name: String? {
         switch self {
-        case .prompt: "prompts"
+        case .prompt: "your messages to Claude"
         case .branch: "branch names"
-        case .title: "titles of an agent's pull requests"
-        case .pasted: "what you paste to add a ticket"
+        case .title: "pull request titles"
+        case .pasted: nil
         }
     }
 }
@@ -460,9 +563,9 @@ extension TicketPattern.Place {
 extension TicketMatcher.Refusal {
     fileprivate var sentence: String {
         switch self {
-        case .matchesTooMuch: "Not used: it matches too much ordinary text."
-        case .tooSlow: "Not used: it takes too long."
-        case .invalid: "Not used: it is not a valid regular expression."
+        case .matchesTooMuch: "it matches too much ordinary text."
+        case .tooSlow: "it takes too long."
+        case .invalid: "it is not a valid regular expression."
         }
     }
 }

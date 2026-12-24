@@ -13,6 +13,7 @@ enum Icon: String, CaseIterable {
     case archive = "files/archive/line"
     case arrowDown = "arrows/arrow-down/line"
     case arrowUp = "arrows/arrow-up/line"
+    case badgeCheck = "awards/badge-check/solid"
     case binary = "files/file/solid"
     case book = "education/book/solid"
     case braces = "development/braces/solid"

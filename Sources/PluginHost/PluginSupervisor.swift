@@ -12,6 +12,12 @@ public struct PluginFolders: Sendable {
 
     func data(_ id: String) -> URL { root.appendingPathComponent("data/\(id)") }
     func log(_ id: String) -> URL { root.appendingPathComponent("logs/\(id).log") }
+    /// The plugins the user installed, each in a folder named by its id.
+    public var installed: URL { root.appendingPathComponent("installed", isDirectory: true) }
+    /// What is wrong with the plugins that cannot be installed or used.
+    public var problems: PluginLog { PluginLog(url: root.appendingPathComponent("problems.log")) }
+    /// Where archives are unpacked and looked at. Beside `installed`, so that moving there is one step.
+    var incoming: URL { root.appendingPathComponent("incoming", isDirectory: true) }
     var runs: PluginRuns { PluginRuns(folder: root.appendingPathComponent("running")) }
 
     /// Ends the plugins that a crash of the app left running. Not for the main thread.
