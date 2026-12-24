@@ -273,6 +273,105 @@ import TerminalEngine
         engine.feed(Array(lines.map { $0 + "\r\n" }.joined().utf8)[...])
     }
 
+    private enum Phase: Int64 { case none = 0, began = 1, changed = 2, ended = 4 }
+
+    /// A trackpad event, or a wheel notch when it is not `precise`.
+    private func scroll(
+        _ engine: SwiftTermEngine, x: Int32 = 0, y: Int32 = 0, _ phase: Phase = .none, momentum: Bool = false,
+        precise: Bool = true, flags: CGEventFlags = []
+    ) throws {
+        let event = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase.rawValue)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum ? 2 : 0)
+        event.flags = flags
+        let wheel = try #require(NSEvent(cgEvent: event))
+        #expect(wheel.hasPreciseScrollingDeltas == precise)
+        engine.view.scrollWheel(with: wheel)
+    }
+
+    /// Mouse reports reach the delegate in a later turn of the main queue.
+    private func reportsArrive() async {
+        await withCheckedContinuation { arrived in DispatchQueue.main.async { arrived.resume() } }
+    }
+
+    /// The wheel buttons reported since the last call: 64 up, 65 down, 66 left, 67 right.
+    private func wheelButtons(_ sink: Sink) async -> [Int] {
+        await reportsArrive()
+        defer { sink.sent = [] }
+        return String(decoding: sink.sent, as: UTF8.self).split(separator: "\u{1b}[<").compactMap {
+            $0.split(separator: ";").first.flatMap { Int($0) }
+        }
+    }
+
+    @Test func aSidewaysSwipeReachesAProgramThatTakesTheMouse() async throws {
+        let engine = engine(), sink = Sink()
+        engine.delegate = sink
+        engine.feed(Array("\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h".utf8)[...])
+        try scroll(engine, x: -30, .began)
+        let right = await wheelButtons(sink)
+        #expect(!right.isEmpty && right.allSatisfy { $0 == 67 })
+        try scroll(engine, .ended)
+        // The glide after the fingers lift keeps the axis, however it slants.
+        try scroll(engine, x: -10, y: 60, momentum: true)
+        let glide = await wheelButtons(sink)
+        #expect(!glide.isEmpty && glide.allSatisfy { $0 == 67 })
+
+        try scroll(engine, x: 30, .began)
+        let left = await wheelButtons(sink)
+        #expect(!left.isEmpty && left.allSatisfy { $0 == 66 })
+    }
+
+    @Test func aWheelNotchIsOneReportOnEitherAxis() async throws {
+        let engine = engine(), sink = Sink()
+        engine.delegate = sink
+        engine.feed(Array("\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h".utf8)[...])
+        try scroll(engine, x: 1, precise: false)
+        try scroll(engine, x: -1, precise: false)
+        try scroll(engine, y: 1, precise: false)
+        try scroll(engine, y: -1, precise: false)
+        #expect(await wheelButtons(sink) == [66, 67, 64, 65])
+    }
+
+    @Test func aSlantedScrollStaysOnItsAxis() async throws {
+        let engine = engine(), sink = Sink()
+        engine.delegate = sink
+        engine.feed(Array("\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h".utf8)[...])
+        // One stray point sideways first, and a sideways stretch later.
+        try scroll(engine, x: 1, .began)
+        try scroll(engine, x: 3, y: -40, .changed)
+        try scroll(engine, x: 60, y: -20, .changed)
+        try scroll(engine, .ended)
+        let down = await wheelButtons(sink)
+        #expect(!down.isEmpty && down.allSatisfy { $0 == 65 })
+    }
+
+    @Test func aSidewaysSwipeDoesNothingElsewhere() async throws {
+        let engine = engine(), sink = Sink()
+        engine.delegate = sink
+        feed(engine, (0..<100).map { "line \($0)" })
+        let terminal = try #require(engine.view as? TerminalView)
+        let bottom = terminal.scrollPosition
+        try scroll(engine, x: 60, .began)
+        #expect(terminal.scrollPosition == bottom)
+        try scroll(engine, x: 60, y: 40, .changed)
+        #expect(terminal.scrollPosition < bottom)
+        // A full-screen program without the mouse gets arrow keys, up and down only.
+        engine.feed(Array("\u{1b}[?1049h\u{1b}[?1007h".utf8)[...])
+        try scroll(engine, x: 60, .began)
+        await reportsArrive()
+        #expect(sink.sent.isEmpty)
+        try scroll(engine, y: 40, .changed)
+        await reportsArrive()
+        #expect(!sink.sent.isEmpty)
+        // Shift keeps the mouse from the program.
+        engine.feed(Array("\u{1b}[?1000h\u{1b}[?1006h".utf8)[...])
+        sink.sent = []
+        try scroll(engine, x: 60, .began, flags: .maskShift)
+        await reportsArrive()
+        #expect(sink.sent.isEmpty)
+    }
+
     /// Lines are read whole, the newest first, however the reads are cut.
     @Test func linesAreReadWholeAndLeaveTheSelectionAlone() throws {
         let engine = engine()
