@@ -44,7 +44,8 @@ public struct TicketMatcher: Sendable {
         }
     }
 
-    /// Not for the main thread: each pattern can take up to the time limit.
+    /// Not for the main thread: each pattern can take up to the time limit,
+    /// in processor time, which is longer on the clock when the Mac is busy.
     public func find(in text: String, at place: TicketPattern.Place, timeLimit: Duration = .milliseconds(250)) -> Found {
         var found = Found()
         var hits: [NSRange] = []
@@ -53,7 +54,7 @@ public struct TicketMatcher: Sendable {
             let hasGroup = pattern.expression.contains("(?<ticket>")
             var own: [NSRange] = []
             var texts: Set<String> = []
-            let finished = Self.search(expression, in: text, until: .now + timeLimit) { result in
+            let finished = Self.search(expression, in: text, until: Self.threadTime() + timeLimit) { result in
                 let range = hasGroup ? result.range(withName: "ticket") : result.range
                 guard range.location != NSNotFound, (1...Self.longestMatch).contains(range.length) else { return true }
                 let match = whole.substring(with: range)
@@ -76,9 +77,17 @@ public struct TicketMatcher: Sendable {
         return found
     }
 
-    /// Calls `each` with every match until it returns false. False when time ran out.
-    private static func search(
-        _ expression: NSRegularExpression, in text: String, until deadline: ContinuousClock.Instant,
+    /// The processor time this thread has used. Unlike the clock, it stands
+    /// still while the thread waits for its turn on a busy Mac, so a quick
+    /// pattern does not count as slow.
+    static func threadTime() -> Duration {
+        .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))
+    }
+
+    /// Calls `each` with every match until it returns false. False when time
+    /// ran out: `deadline` is in this thread's `threadTime()`.
+    static func search(
+        _ expression: NSRegularExpression, in text: String, until deadline: Duration,
         each: (NSTextCheckingResult) -> Bool
     ) -> Bool {
         var finished = true
@@ -86,7 +95,7 @@ public struct TicketMatcher: Sendable {
         expression.enumerateMatches(
             in: text, options: .reportProgress, range: NSRange(location: 0, length: (text as NSString).length)
         ) { result, flags, stop in
-            if flags.contains(.internalError) || ContinuousClock.now > deadline {
+            if flags.contains(.internalError) || threadTime() > deadline {
                 finished = false
                 stop.pointee = true
             } else if let result, !each(result) {
@@ -102,7 +111,7 @@ public struct TicketMatcher: Sendable {
     static let mostInSample = 10
 
     private static func refusal(of expression: NSRegularExpression) -> Refusal? {
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = threadTime() + .seconds(1)
         // An anchored pattern matches the whole text at most once, but could still match any line or word.
         for pieces in [[sample], sampleLines, sampleWords] {
             var count = 0
