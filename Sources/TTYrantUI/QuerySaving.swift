@@ -126,6 +126,10 @@ struct QueryPrompts {
         Confirm.ask(
             "Discard the changes to “\($0)”?", detail: "They were not applied to the database.", button: "Discard")
     }
+    /// The same, of a macro's tab.
+    var discardMacro: @MainActor (String) -> Bool = {
+        Confirm.ask("Discard the changes to “\($0)”?", detail: "The macro was not saved with them.", button: "Discard")
+    }
     /// The question, and what it would do.
     var replace: @MainActor (String, String) -> Bool = { Confirm.ask($0, detail: $1, button: "Replace") }
     var failed: @MainActor (String, String) -> Void = { Confirm.tell($0, detail: $1) }

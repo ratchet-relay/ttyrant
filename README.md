@@ -32,6 +32,9 @@ It is written in Swift with AppKit, and it runs only on macOS.
   to a new window. Each tab is a tree of split panes. Docks on the left, right
   and bottom hold panels and stay put when you switch tabs. The Tools menu turns
   off the panels you don't use.
+- **Macros.** Write a bash script or a query with the arguments it takes, then run it from
+  the Macros panel or Cmd-P: a dialog asks for the values, shows the script or the
+  query, and runs it in a new tab or leaves it there for you to run.
 - **Git panel.** Changes in the active pane's working tree, or in the agent's
   worktree. Diffs, stage and unstage, commit, fetch and push.
 - **Postgres and MySQL query tabs.** Saved connections, a schema tree, queries

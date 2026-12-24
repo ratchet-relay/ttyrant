@@ -118,6 +118,41 @@ private struct FakeServer: DatabaseDriver {
         QueryPane(settings: settings.merging(["text": "q"]) { $0 + $1 }, appearance: Appearance(), connections: store)
     }
 
+    /// A macro's query starts where its connection lands, and its menus are read from the server.
+    @Test func aMacrosQueryIsGivenAPlace() async {
+        let model = MacroEditorModel(id: nil, kind: .query, store: nil, connections: store)
+        func wait(for isDone: () -> Bool) async {
+            for _ in 0..<400 where !isDone() { try? await Task.sleep(for: .milliseconds(5)) }
+            #expect(isDone())
+        }
+        model.choose(connection: "t")
+        await wait { model.query.schema != nil }
+        #expect(model.query.database == "app" && model.query.schema == "public")
+        #expect(model.places.databases == ["app", "other"] && model.places.schemas == ["public", "sales"])
+        #expect(model.place.problem == nil)
+        // The names to complete from are read once there is a query, and again for another database.
+        var needed: [String?] = []
+        model.onNamesNeeded = { [store] id, database in
+            needed.append(database)
+            if case .connected = store.state(id) { store.loadCatalog(id, database: database) }
+        }
+        store.connect("t")
+        await wait { if case .connected = store.state("t") { true } else { false } }
+        #expect(model.completionNames.catalog.isEmpty && needed.isEmpty)
+        model.query.text = "select"
+        await wait { !model.completionNames.catalog.isEmpty }
+        #expect(needed == ["app"] && model.completionNames.schema == "public")
+        model.query.schema = "sales"
+        #expect(model.completionNames.schema == "sales")
+        model.choose(database: "other")
+        #expect(needed == ["app", "other"])
+        #expect(model.query.schema == nil && model.place.problem != nil)
+        await wait { model.query.schema == "public" }
+        model.choose(connection: "f")
+        await wait { model.query.database != nil }
+        #expect(model.query.schema == nil && model.place.problem == nil)
+    }
+
     private func settle(_ pane: QueryPane) async {
         await waitUntil { !pane.isBusy }
         #expect(!pane.isBusy)

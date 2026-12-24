@@ -78,9 +78,10 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
 
     /// `replaying` is a closed pane's transcript (see `TerminalEngine.transcript`):
     /// drawn first, under a mark, so a reopened tab looks as it was left.
+    /// `extraEnvironment` is for this shell alone, and is not kept.
     init(
         id: PaneID, directory: String?, appearance: Appearance, startupCommand: String? = nil,
-        runsStartupCommand: Bool = true, replaying transcript: String? = nil
+        runsStartupCommand: Bool = true, extraEnvironment: [String: String] = [:], replaying transcript: String? = nil
     ) {
         // The one line that picks the emulator.
         engine = SwiftTermEngine(cursor: appearance.terminalCursor)
@@ -100,11 +101,24 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         if let transcript {
             engine.feed(Array((transcript + "\u{1b}[0;2m— reopened —\u{1b}[0m\r\n").utf8)[...])
         }
-        start(id: id, directory: directory)
+        start(id: id, directory: directory, extraEnvironment: extraEnvironment)
         if startupCommand != nil {
             // A shell without our integration announces no prompt. Give it
             // time to start and type anyway.
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runStartupCommand() }
+        }
+    }
+
+    /// The prompt is announced just before the shell's line editor starts. What
+    /// is typed in between is shown twice: by the terminal, then by the editor.
+    private func runStartupCommandOnceRead() {
+        guard startupCommand != nil else { return }
+        Task { [weak self] in
+            for _ in 0..<200 {
+                guard self?.process?.echoesInput == true else { break }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            self?.runStartupCommand()
         }
     }
 
@@ -114,7 +128,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         send(text: runsStartupCommand ? command + "\r" : command)
     }
 
-    private func start(id: PaneID, directory: String?) {
+    private func start(id: PaneID, directory: String?, extraEnvironment: [String: String]) {
         Self.beforeStart()
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "xterm-256color"
@@ -124,6 +138,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
 
         let shell = environment["SHELL"] ?? "/bin/zsh"
         environment = ShellIntegration.standard.environment(environment, shell: shell, paneID: id.rawValue.uuidString)
+        environment.merge(extraEnvironment) { $1 }
         let launch = PTYProcess.Launch(
             executable: shell,
             arguments: ShellIntegration.standard.arguments(shell: shell),
@@ -237,7 +252,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         switch event {
         case .promptStarted:
             onPromptStarted?()
-            runStartupCommand()
+            runStartupCommandOnceRead()
         case .commandStarted:
             command.commandStarted(at: Date())
             onCommandChange?()

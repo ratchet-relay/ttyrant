@@ -15,7 +15,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if layout.paneGroups() != oldValue.paneGroups() { app?.panesMoved() }
         }
     }
-    private var panes: [PaneID: any Pane] = [:]
+    private(set) var panes: [PaneID: any Pane] = [:]
     private var treeViews: [TabID: SplitTreeView] = [:]
     /// Each tab's broadcast bar, while the app runs: never saved.
     private var broadcasts: [TabID: Broadcast] = [:]
@@ -35,6 +35,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let diffModel = DiffPanelModel()
     private let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
+    let macrosModel: MacrosPanelModel
     /// The panels that can have the keyboard, by id: those "Next in Side
     /// Panel" steps through.
     let keyboardPanels: [String: any KeyboardPanel]
@@ -45,7 +46,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var confirmsDiscard = true
     let statusBar = StatusBarView(frame: .zero)
     private var frameCorners: [FrameCornerView] = []
-    private weak var app: AppDelegate?
+    private(set) weak var app: AppDelegate?
     private var responderObservation: NSKeyValueObservation?
     /// Whether the window buttons are to be put back level with the tabs.
     private var windowButtonsPending = false
@@ -54,6 +55,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let gitPanel = "git"
     static let agentsPanel = "agents"
     static let connectionsPanel = "connections"
+    static let macrosPanel = "macros"
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
 
@@ -91,19 +93,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         self.app = app
         agentsModel = AgentsPanelModel(store: app.agents)
         connectionsModel = ConnectionsPanelModel(store: app.connections)
+        macrosModel = MacrosPanelModel(store: app.macros)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         workspacesView = workspaces
         let gitView = GitPanelView.hosted(gitModel)
         let agentsView = AgentsPanelView.hosted(agentsModel)
         let connectionsView = ConnectionsPanelView.hosted(connectionsModel)
+        let macrosView = MacrosPanelView.hosted(macrosModel)
         keyboardPanels = [
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
-            Self.connectionsPanel: connectionsView,
+            Self.connectionsPanel: connectionsView, Self.macrosPanel: macrosView,
         ]
         let views: [String: NSView] = [
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
             Self.connectionsPanel: connectionsView, Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
-            Self.diffPanel: DiffPanelView.hosted(diffModel),
+            Self.diffPanel: DiffPanelView.hosted(diffModel), Self.macrosPanel: macrosView,
         ]
         area = DockAreaView(
             frame: NSRect(
@@ -170,6 +174,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspaces.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         agentsView.onStep = { [weak self] in self?.stepThroughPanel(offset: $0) }
         agentsView.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
+        macrosView.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         connectionsModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         workspacesModel.onSelect = { [weak self] in self?.selectWorkspace($0) }
         workspacesModel.onRename = { [weak self] in self?.renameWorkspace($0, to: $1) }
@@ -187,6 +192,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onHide = { [weak self] in self?.hidePanel(Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.hidePanel(Self.gitPanel) }
         agentsModel.onHide = { [weak self] in self?.hidePanel(Self.agentsPanel) }
+        wireMacrosPanel()
         connectionsModel.onHide = { [weak self] in self?.hidePanel(Self.connectionsPanel) }
         connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
@@ -324,6 +330,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         connectionsModel.opensCurrentDatabase = appearance.connectionsOpenCurrentDatabase
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
+        macrosModel.font = appearance.appFont
         agentsModel.clearMark = appearance.agentClearMark
         agentsModel.showsUsageBar = appearance.agentUsageBar
         agentsModel.usageColors = appearance.agentUsageColors
@@ -358,11 +365,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    private func makePane(directory: String?, startupCommand: String? = nil, runs: Bool = true) -> PaneID {
+    private func makePane(
+        directory: String?, startupCommand: String? = nil, runs: Bool = true, extraEnvironment: [String: String] = [:]
+    ) -> PaneID {
         let id = PaneID()
         let pane = TerminalPane(
             id: id, directory: directory, appearance: app?.appearance ?? Appearance(), startupCommand: startupCommand,
-            runsStartupCommand: runs)
+            runsStartupCommand: runs, extraEnvironment: extraEnvironment)
         panes[id] = pane
         wire(pane, id)
         return id
@@ -524,6 +533,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Save in a designer or an editor tab shows what it would run.
     func saveActiveQuery(asNew: Bool = false) {
         if !asNew, let edited = activePane as? any ReviewedPane { return edited.review() }
+        if !asNew, let macro = activePane as? MacroPane {
+            macro.model.save()
+            return
+        }
         guard let pane = activePane as? QueryPane else { return NSSound.beep() }
         if pane.viewTab != nil { return asNew ? NSSound.beep() : pane.saveView() }
         if asNew { pane.saveAs(queryPrompts) } else { pane.save(queryPrompts) }
@@ -532,14 +545,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The connections whose tabs are being asked about, not to ask twice.
     private var disconnecting: Set<String> = []
 
-    /// Asks about each of these panes that holds a query with unsaved
+    /// Asks about each of these panes that holds a query or a macro with unsaved
     /// changes, or a design not applied, showing it as it asks. False when
     /// the user calls it off.
     func offerToSave(_ ids: [PaneID]) -> Bool {
         for id in ids {
             let (query, edited) = (panes[id] as? QueryPane, panes[id] as? any ReviewedPane)
-            guard query?.isEdited == true || edited?.hasUnappliedEdits == true else { continue }
+            let macro = panes[id] as? MacroPane
+            guard query?.isEdited == true || edited?.hasUnappliedEdits == true || macro?.model.isEdited == true else { continue }
             show(id)
+            if let macro, !queryPrompts.discardMacro(macro.model.title) { return false }
             if let query, !query.offerToSave(queryPrompts) { return false }
             if let edited, !queryPrompts.discardDesign(edited.editedName) { return false }
         }
@@ -864,6 +879,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         newQueryTab(connection: connection, database: database, schema: schema, text: text)
     }
 
+    /// Puts a new pane in a tab of its own, beside the selected one.
+    func open(_ pane: any Pane) {
+        let id = PaneID()
+        panes[id] = pane
+        wire(pane, id)
+        layout.insert(Tab(pane: id))
+        refresh()
+    }
+
     private func wire(_ pane: any Pane, _ id: PaneID) {
         pane.onTitleChange = { [weak self] in self?.updateTitles() }
         pane.onDirectoryChange = { [weak self] in
@@ -874,6 +898,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if let query = pane as? QueryPane {
             query.onRan = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: $2, current: $3) }
             query.onNeedsNames = { [weak self] in self?.connectionsModel.reveal($0, database: $1, named: [], current: $2) }
+        }
+        if let macro = pane as? MacroPane {
+            macro.model.onTry = { [weak self, weak model = macro.model] in
+                if let model { self?.tryMacro($0, from: model) }
+            }
+            macro.model.mayDiscard = { [weak self] in
+                self?.confirm("Discard the changes to “\($0)”?", "You can’t undo this.", "Discard") ?? false
+            }
+            macro.model.onNamesNeeded = { [weak self] in
+                self?.connectionsModel.reveal($0, database: $1, named: [], current: nil)
+            }
         }
         if let edited = pane as? any ReviewedPane {
             edited.onReview = { [weak self] in self?.show($0, of: id) }
@@ -1141,8 +1176,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     // MARK: Tabs
 
     /// `startupCommand` is typed at the first prompt, and run unless `runs` is false.
-    func newTab(directory: String?, startupCommand: String? = nil, runs: Bool = true) {
-        layout.insert(Tab(pane: makePane(directory: directory, startupCommand: startupCommand, runs: runs)))
+    /// `extraEnvironment` is for its shell alone.
+    func newTab(
+        directory: String?, startupCommand: String? = nil, runs: Bool = true, extraEnvironment: [String: String] = [:]
+    ) {
+        layout.insert(
+            Tab(
+                pane: makePane(
+                    directory: directory, startupCommand: startupCommand, runs: runs, extraEnvironment: extraEnvironment)))
         refresh()
     }
 
@@ -1292,6 +1333,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         {
             return routine
         }
+        if was?.kind == MacroPane.kind {
+            return MacroPane(
+                settings: was?.settings ?? [:], store: app?.macros, connections: app?.connections, appearance: app?.appearance ?? Appearance())
+        }
         if was?.kind == DDLPane.kind,
             let ddl = DDLPane(
                 settings: was?.settings ?? [:], connections: app?.connections, appearance: app?.appearance ?? Appearance())
@@ -1425,6 +1470,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         case Self.connectionsPanel:
             keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
             connectionsModel.move(by: offset)
+        case Self.macrosPanel:
+            keyboardPanels[Self.macrosPanel]?.takeKeyboard()
+            macrosModel.move(by: offset)
         case Self.workspacesPanel:
             layout.selectListedTab(offset: offset)
             refresh()
@@ -1473,12 +1521,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     // MARK: Docks
 
     /// Whether a panel's shortcut gives it the keyboard before it hides it.
-    /// The Git and Connections panels have keys of their own. The others only
+    /// The Git, Connections and Macros panels have keys of their own. The others only
     /// need it to be the one stepped through, when there is a choice.
     private func shortcutGivesKeyboard(to panel: String, byClick: Bool) -> Bool {
         if panel == Self.gitPanel { return true }
         guard !byClick, keyboardPanels[panel] != nil else { return false }
-        if panel == Self.connectionsPanel { return true }
+        if panel == Self.connectionsPanel || panel == Self.macrosPanel { return true }
         return layout.isShowing(panel)
             && layout.shownPanels.values.contains { $0 != panel && keyboardPanels[$0] != nil }
     }
@@ -2062,6 +2110,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if panes[tab.activePane] is TableDesignPane { return .design }
         if panes[tab.activePane] is RoutinePane { return .routine }
         if panes[tab.activePane] is DDLPane { return .ddl }
+        if panes[tab.activePane] is MacroPane { return .macro }
         if panes[tab.activePane] is SubagentPane { return .subagent }
         guard let query = panes[tab.activePane] as? QueryPane else { return .terminal }
         return query.viewTab == nil ? .query : .view

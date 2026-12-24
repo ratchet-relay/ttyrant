@@ -1708,6 +1708,11 @@ final class QueryTextView: NSTextView {
             highlight()
         }
     }
+    private(set) var lineNumbers: LineNumbers?
+    override var string: String { didSet { lineNumbers?.textChanged() } }
+    override var font: NSFont? { didSet { lineNumbers?.textChanged() } }
+    /// Whether each `{$name}` is colored, in a macro's query.
+    var marksMacroValues = false
     var assistance = EditorAssistance() {
         didSet {
             closeCompletions()
@@ -1728,6 +1733,10 @@ final class QueryTextView: NSTextView {
     private var dismissedHint: Int?
     /// Between a change being allowed and made, when the cursor moves with it.
     private var isEditing = false
+    /// While text goes in, which scrolls to the cursor after the change is made.
+    private var isInserting = false
+    /// The text as of the last change that was told of.
+    private var told: String?
     /// Where the name starts whose completions were dismissed: they stay
     /// away until another is typed.
     private var dismissed: Int?
@@ -1744,6 +1753,10 @@ final class QueryTextView: NSTextView {
     /// undo what was typed in a field, whose own text would not follow.
     var ownUndoManager: UndoManager?
     override var undoManager: UndoManager? { ownUndoManager ?? super.undoManager }
+    /// The Edit menu's. The window has these too, but undoes only what is in
+    /// its own manager.
+    @objc func undo(_ sender: Any?) { undoManager?.undo() }
+    @objc func redo(_ sender: Any?) { undoManager?.redo() }
 
     /// Makes the text another, as one edit to undo, of no more than differs.
     func rewrite(as new: String) {
@@ -1774,22 +1787,25 @@ final class QueryTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         isEditing = false
+        told = string
+        lineNumbers?.textChanged()
         highlight()
         onEdit?()
         if completions.isOpen { updateCompletions() }
         updateHint()
     }
 
-    /// Undo and redo change the text without saying so.
+    /// Undo and redo can change the text without saying so.
     @objc private func undidOrRedid(_ notification: Notification) {
-        guard let undoManager, notification.object as? UndoManager === undoManager else { return }
+        guard let undoManager, notification.object as? UndoManager === undoManager, string != told else { return }
         didChangeText()
     }
 
     // MARK: Setting up
 
-    /// Makes it a plain SQL editor that scrolls in `scroll`.
-    func fill(_ scroll: NSScrollView) {
+    /// Makes it a plain SQL editor that scrolls in `scroll`. One only to
+    /// read has no line numbers, and the background of its pane.
+    func fill(_ scroll: NSScrollView, isToRead: Bool = false) {
         isRichText = false
         allowsUndo = true
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
@@ -1807,16 +1823,15 @@ final class QueryTextView: NSTextView {
         isGrammarCheckingEnabled = false
         smartInsertDeleteEnabled = false
         textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
-        isVerticallyResizable = true
-        isHorizontallyResizable = false
-        autoresizingMask = [.width]
-        textContainer?.widthTracksTextView = true
-        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        scrollSideways(in: scroll)
         scroll.documentView = self
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
     }
+
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
 
     /// The theme's font and colors, for it and what it scrolls in.
     func apply(_ appearance: Appearance) {
@@ -1827,6 +1842,7 @@ final class QueryTextView: NSTextView {
         backgroundColor = appearance.backgroundColor
         insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         enclosingScrollView?.backgroundColor = appearance.backgroundColor
+        if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
     }
 
     // MARK: Completing
@@ -1862,7 +1878,10 @@ final class QueryTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         if string as? String == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
+        isInserting = true
         super.insertText(string, replacementRange: replacementRange)
+        isInserting = false
+        keepByItsWord(completions)
         // After the completions, which it keeps clear of.
         defer { updateHint() }
         guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
@@ -2011,6 +2030,10 @@ final class QueryTextView: NSTextView {
         if !deleteWithClosing(range) { super.deleteForward(sender) }
     }
 
+    override func deleteToBeginningOfLine(_ sender: Any?) {
+        if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }
+    }
+
     /// Option-Delete stops at a dot or any other mark, so that a table goes
     /// and its schema stays. A mark goes by itself.
     override func deleteWordBackward(_ sender: Any?) {
@@ -2091,7 +2114,9 @@ final class QueryTextView: NSTextView {
         guard hint.open != dismissedHint else { return parameterHint.close() }
         dismissedHint = nil
         let editor = window.convertToScreen(convert(visibleRect, to: nil))
-        func isInView(_ rect: NSRect) -> Bool { rect.midY > editor.minY && rect.midY < editor.maxY }
+        func isInView(_ rect: NSRect) -> Bool {
+            rect.midY > editor.minY && rect.midY < editor.maxY && rect.minX >= editor.minX - 1 && rect.minX <= editor.maxX + 1
+        }
         let caret = caretRect(cursor.location)
         let place: ParameterHintPopup.Place
         let line = lineOfText(at: cursor.location)
@@ -2148,7 +2173,7 @@ final class QueryTextView: NSTextView {
             names.triggerColumns = []
         }
         guard isEditable, assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
-            cursor.length == 0,
+            cursor.length == 0, !(marksMacroValues && MacroPlaceholder.isBeingWritten(at: cursor.location, of: string)),
             let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),
             found.range.location != dismissed
         else { return closeCompletions() }
@@ -2245,7 +2270,7 @@ final class QueryTextView: NSTextView {
     /// The list would no longer be by its word. Typing scrolls too, and then
     /// shows it again where the word is.
     @objc private func viewMovedAway() {
-        guard !isEditing else { return }
+        guard !isEditing, !isInserting else { return }
         closeCompletions()
         // It follows its line instead.
         if parameterHint.isOpen { updateHint() }
@@ -2286,6 +2311,11 @@ final class QueryTextView: NSTextView {
         if let dialect {
             for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect, opensBodies: true) {
                 storage.addAttribute(.foregroundColor, value: colors.color(token.kind), range: token.range)
+            }
+        }
+        if marksMacroValues {
+            for place in MacroPlaceholder.all(in: storage.string) {
+                storage.addAttribute(.foregroundColor, value: colors.parameter, range: place.range)
             }
         }
         storage.endEditing()

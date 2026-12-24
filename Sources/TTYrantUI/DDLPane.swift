@@ -25,7 +25,7 @@ final class DDLPane: NSObject, Pane {
         self.driver = driver
         super.init()
         let scroll = NSScrollView()
-        text.fill(scroll)
+        text.fill(scroll, isToRead: true)
         text.isEditable = false
         text.string = ddl
         text.dialect = (connections?.registry ?? Drivers.registry).driver(driver)?.dialect

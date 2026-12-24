@@ -276,6 +276,8 @@ struct WorkspaceTile: View {
     let color: WorkspaceColor?
     let symbol: String?
     var title = ""
+    /// Shown in the symbol's place, for what is no workspace.
+    var icon: Icon?
     var size: CGFloat = 24
 
     var body: some View {
@@ -283,7 +285,7 @@ struct WorkspaceTile: View {
             .fill(color.map { Color(nsColor: $0.nsColor).gradient } ?? Color.ink(0.32).gradient)
             .frame(width: size, height: size)
             .overlay {
-                if let icon = WorkspacesPanelModel.icon(named: symbol) {
+                if let icon = icon ?? WorkspacesPanelModel.icon(named: symbol) {
                     IconView(icon, size: (size * 0.64).rounded())
                         .foregroundStyle(.white)
                 } else {
