@@ -322,17 +322,63 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
-    /// A table the user may not vacuum is skipped with a warning, and the statement succeeds.
-    @Test func maintenanceHandsOverWarningsAndErrorsAndCanBeStopped() async throws {
-        let connection = try await freshDatabase("maintained_not")
+    /// A table the user may not vacuum or analyze is skipped and the statement
+    /// succeeds; one the user may not reindex is an error.
+    @Test func maintenanceTheUserMayNotDoIsDenied() async throws {
+        let connection = try await freshDatabase("maintained_denied")
         _ = try await connection.run(
-            "create table kept (id int); drop role if exists maintains_nothing; create role maintains_nothing; set role maintains_nothing",
-            rowLimit: 1)
-        let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
-        try await connection.maintain("VACUUM (VERBOSE) kept") { message in messages.withLock { $0.append(message) } }
-        #expect(messages.withLock { $0 }.contains { $0.level == .warning && $0.text.contains("kept") })
-        _ = try await connection.run("reset role; drop role maintains_nothing", rowLimit: 1)
+            """
+            create table kept (id int primary key);
+            drop role if exists maintains_denied; create role maintains_denied; set role maintains_denied
+            """, rowLimit: 1)
+        for maintenance in driver.capabilities.maintenance {
+            let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+            let run = { try await connection.maintain(maintenance.sql("kept")) { message in messages.withLock { $0.append(message) } } }
+            if maintenance.name == "Reindex" {
+                let refused = await #expect(throws: DatabaseError.self) { try await run() }
+                #expect(refused?.kind == .query && refused?.message.contains("kept") == true)
+                continue
+            }
+            try await run()
+            let said = messages.withLock { $0 }
+            #expect(said.map(\.level) == [.denied], "\(maintenance.statement)")
+            #expect(said.first?.text.contains("kept") == true, "\(maintenance.statement)")
+        }
+        _ = try await connection.run("reset role; drop role maintains_denied", rowLimit: 1)
+        await connection.close()
+    }
 
+    /// Some partitions done and one skipped: both are said. Any other warning is only that.
+    @Test func maintenanceTellsADeniedPartitionFromOtherWarnings() async throws {
+        let connection = try await freshDatabase("maintained_partly")
+        _ = try await connection.run(
+            """
+            drop role if exists maintains_partly; create role maintains_partly;
+            create table parted (id int) partition by range (id);
+            create table mine partition of parted for values from (0) to (10);
+            create table theirs partition of parted for values from (10) to (20);
+            alter table parted owner to maintains_partly; alter table mine owner to maintains_partly;
+            set role maintains_partly
+            """, rowLimit: 1)
+        let messages = OSAllocatedUnfairLock(initialState: [ServerMessage]())
+        try await connection.maintain("VACUUM (VERBOSE) parted") { message in messages.withLock { $0.append(message) } }
+        let said = messages.withLock { $0 }
+        #expect(said.contains { $0.level == .info && $0.text.contains("mine") })
+        #expect(said.filter { $0.level != .info }.map(\.level) == [.denied])
+        #expect(said.contains { $0.level == .denied && $0.text.contains("theirs") })
+
+        messages.withLock { $0 = [] }
+        try await connection.maintain("do $$ begin raise warning 'permission denied to vacuum'; end $$") { message in
+            messages.withLock { $0.append(message) }
+        }
+        #expect(messages.withLock { $0 }.map(\.level) == [.warning])
+        _ = try await connection.run("reset role; drop owned by maintains_partly; drop role maintains_partly", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func maintenanceHandsOverErrorsAndCanBeStopped() async throws {
+        let connection = try await freshDatabase("maintained_not")
+        _ = try await connection.run("create table kept (id int)", rowLimit: 1)
         let refused = await #expect(throws: DatabaseError.self) { try await connection.maintain("VACUUM (VERBOSE) gone") { _ in } }
         #expect(refused?.message.contains("gone") == true)
 

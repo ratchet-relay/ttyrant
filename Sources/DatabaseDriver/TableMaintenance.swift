@@ -33,6 +33,9 @@ public struct ServerMessage: Equatable, Sendable {
     public enum Level: Equatable, Sendable {
         case info
         case warning
+        /// It left a table out, as the user may not do this to it. The
+        /// statement did not fail.
+        case denied
         /// It did not do what it was asked, though the statement did not fail.
         case error
     }
