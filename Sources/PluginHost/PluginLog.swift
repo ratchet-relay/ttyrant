@@ -47,7 +47,7 @@ public final class PluginLog: @unchecked Sendable {
     }
 
     /// A line of the host's own, with the time.
-    func note(_ text: String) {
+    public func note(_ text: String) {
         let time = Date().formatted(.iso8601)
         // Not held back by the plugin's limit: there are few of these.
         queue.async { self.write(Data("[TTYrant] \(time) \(text)\n".utf8)) }

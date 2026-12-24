@@ -35,14 +35,16 @@ let package = Package(
     targets: [
         .target(name: "TTYrantKit", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),
         .target(name: "TerminalEngine"),
+        // A form's fields as data: what a database connection and a plugin's settings are drawn from.
+        .target(name: "SettingFields"),
         // The messages between the app and a plugin, and a plugin's side of them.
         .target(name: "PluginKit"),
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
-        .target(name: "PluginHost", dependencies: ["PluginKit", "TTYrantKit"]),
+        .target(name: "PluginHost", dependencies: ["PluginKit", "SettingFields", "TTYrantKit"]),
         .executableTarget(
             name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json"]),
         // What the app knows of any database. No client library, no AppKit.
-        .target(name: "DatabaseDriver"),
+        .target(name: "DatabaseDriver", dependencies: ["SettingFields"]),
         // OpenSSL, static, for both chips, one copy for every client library
         // that needs it; made by Tools/build-openssl.sh. Nothing imports it.
         .binaryTarget(name: "COpenSSL", path: "Vendor/openssl/openssl.xcframework"),
@@ -62,7 +64,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
-                "PluginHost",
+                "PluginHost", "SettingFields",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -80,7 +82,7 @@ let package = Package(
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "PluginHost", "HiddenWindows"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "PluginHost", "PluginKit", "HiddenWindows"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues"]),

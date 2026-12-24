@@ -84,8 +84,8 @@ Tools/install.sh             # build the Release app and install it to /Applicat
 
 A development build keeps its state in `~/.local/share/ttyrant-dev`, apart from
 the installed app's `~/.local/share/ttyrant`, so both can run at once. They share
-`~/.config/ttyrant`, but not the passwords of saved database connections: enter
-those again in a development build.
+`~/.config/ttyrant`, but not the passwords of saved database connections or the
+secrets of plugins: enter those again in a development build.
 
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
@@ -99,6 +99,7 @@ and run the script from another terminal.
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
 | `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
+| `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |
 | `Plugins` | The plugins that come with the app, each a program of its own |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
 | `App` | The app's entry point |

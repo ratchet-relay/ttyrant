@@ -35,6 +35,7 @@ final class KeychainSecrets: SecretStore {
     /// so a development build must not make the installed app's.
     static let standardService =
         ShellIntegration.isInstalledApp ? "TTYrant database connection" : "TTYrant database connection (development)"
+    static let pluginService = ShellIntegration.isInstalledApp ? "TTYrant plugin" : "TTYrant plugin (development)"
 
     private let service: String
 

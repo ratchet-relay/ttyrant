@@ -23,6 +23,8 @@ public final class PluginServer: @unchecked Sendable {
         let server: PluginServer
         /// The plugin's own folder, as the app named it.
         public var dataFolder: String { server.dataFolder }
+        /// What the user set, as it is now, by the ids in the plugin's manifest.
+        public var settings: JSON { server.settings }
 
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
@@ -37,6 +39,7 @@ public final class PluginServer: @unchecked Sendable {
     private let output = NSLock()
     private var running: [Int: Task<Void, Never>] = [:]
     private var folder = ""
+    private var values: JSON = [:]
 
     public init(id: String, version: String, handlers: [String: Handler]) {
         self.id = id
@@ -45,6 +48,7 @@ public final class PluginServer: @unchecked Sendable {
     }
 
     var dataFolder: String { lock.withLock { folder } }
+    var settings: JSON { lock.withLock { values } }
 
     /// Answers calls until the app closes the plugin's input, then exits.
     public func run() -> Never {
@@ -55,6 +59,8 @@ public final class PluginServer: @unchecked Sendable {
                 answer(id, method, params)
             } else if method == PluginMessage.cancel, let id = params["id"]?.integer {
                 lock.withLock { running[id] }?.cancel()
+            } else if method == PluginMessage.settings {
+                lock.withLock { values = params }
             }
         }
         exit(0)
@@ -62,7 +68,10 @@ public final class PluginServer: @unchecked Sendable {
 
     private func answer(_ call: Int, _ method: String, _ params: JSON) {
         if method == PluginMessage.initialize {
-            lock.withLock { folder = params["dataFolder"]?.text ?? "" }
+            lock.withLock {
+                folder = params["dataFolder"]?.text ?? ""
+                values = params["settings"] ?? [:]
+            }
             let introduction = PluginIntroduction(api: PluginAPI.version, id: id, version: version)
             if let result = try? JSON(encoding: introduction) { write(.answer(call, result)) }
             return

@@ -45,6 +45,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let appVersion: String
     private let patience: Patience
     private let limits: PluginConnection.Limits
+    private let settings: PluginConnection.Settings
     private let objection: @Sendable () -> String?
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
@@ -63,6 +64,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> String? = { nil },
+        settings: @escaping PluginConnection.Settings = { [:] },
         onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
@@ -70,6 +72,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.appVersion = appVersion
         self.patience = patience
         self.limits = limits
+        self.settings = settings
         self.objection = objection
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
@@ -104,7 +107,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         let run = state.run
         let connection = PluginConnection(
             plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
-            objection: objection,
+            objection: objection, settings: settings,
             events: .init(
                 log: { [log] in log.add($0) },
                 started: { [weak self, folders, log] pid in
@@ -148,6 +151,13 @@ public final class PluginSupervisor: @unchecked Sendable {
             log.note("It stopped too often and stays off until it is restarted.")
         }
         onChange()
+    }
+
+    /// Whether it runs or is about to, so that it has to hear of changed settings.
+    public var isUp: Bool { state.withLock { $0.connection != nil } }
+
+    public func update(_ settings: [String: JSON]) {
+        state.withLock { $0.connection }?.update(settings)
     }
 
     /// At the user's word: forgets the crashes and starts it, also when it is running.
