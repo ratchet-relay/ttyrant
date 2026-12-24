@@ -33,6 +33,10 @@ let package = Package(
     targets: [
         .target(name: "TTYrantKit", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),
         .target(name: "TerminalEngine"),
+        // The messages between the app and a plugin, and a plugin's side of them.
+        .target(name: "PluginKit"),
+        // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
+        .target(name: "PluginHost", dependencies: ["PluginKit"]),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver"),
         // OpenSSL, static, for both chips, one copy for every client library
@@ -72,6 +76,9 @@ let package = Package(
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "HiddenWindows"]),
+        // A plugin that misbehaves on request. Never shipped.
+        .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
+        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),

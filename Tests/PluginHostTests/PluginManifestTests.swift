@@ -1,0 +1,91 @@
+import Foundation
+import PluginKit
+import Testing
+@testable import PluginHost
+
+struct PluginManifestTests {
+    private func manifest(_ changes: [String: JSON?] = [:]) throws -> PluginManifest {
+        var fields: [String: JSON] = [
+            "id": "github-issues", "name": "GitHub Issues", "version": "1.0.0", "api": 1, "program": "github-issues",
+            "provides": ["tickets": ["capabilities": ["search"]]],
+        ]
+        for (key, value) in changes { fields[key] = value }
+        return try PluginManifest(JSONEncoder().encode(fields))
+    }
+
+    private func problem(_ changes: [String: JSON?]) -> String? {
+        do {
+            _ = try manifest(changes)
+            return nil
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    @Test func readsWhatAPluginDeclares() throws {
+        let manifest = try manifest()
+        #expect(manifest.id == "github-issues")
+        #expect(manifest.interpreter == nil)
+        #expect(manifest.declares(nil, for: "tickets"))
+        #expect(manifest.declares("search", for: "tickets"))
+        #expect(!manifest.declares("comments.add", for: "tickets"))
+        #expect(!manifest.declares(nil, for: "database"))
+    }
+
+    @Test func ignoresWhatItDoesNotKnow() throws {
+        let manifest = try manifest([
+            "homepage": "https://example.com",
+            "provides": ["tickets": ["capabilities": ["search", "teleport", 4], "patterns": []], "weather": "sunny"],
+        ])
+        #expect(manifest.provides == ["tickets": ["search", "teleport"], "weather": []])
+    }
+
+    @Test func saysWhatIsWrong() {
+        #expect(problem(["program": nil]) == "Its plugin.json has no \"program\".")
+        #expect(problem(["api": "1"]) == "Its plugin.json has the wrong kind of value for \"api\".")
+        #expect(problem(["api": 2]) == "It needs a newer version of TTYrant.")
+        #expect(problem(["api": 0]) == "It was made for an older version of TTYrant.")
+        #expect(problem(["interpreter": "/usr/bin/env"]) != nil)
+        for id: JSON in ["", "../evil", "GitHub", "a b", "-a", "é"] { #expect(problem(["id": id]) != nil) }
+    }
+
+    @Test func theProgramHasToBeInThePluginsFolder() throws {
+        for program: JSON in ["../../../../../../bin/sh", "missing", "."] {
+            let rig = try Rig(manifest: ["program": program])
+            #expect(throws: PluginManifest.Problem.self) {
+                try rig.connection.plugin.command(interpreters: .standard)
+            }
+        }
+        let rig = try Rig()
+        let link = rig.connection.plugin.folder.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/sh")
+        var plugin = rig.connection.plugin
+        plugin.manifest.program = "link"
+        #expect(throws: PluginManifest.Problem.self) { try plugin.command(interpreters: .standard) }
+    }
+
+    @Test func findsInterpreters() {
+        #expect(PluginInterpreters(places: ["/nowhere", "/bin"]).find("sh") == "/bin/sh")
+        #expect(PluginInterpreters(places: ["/bin"]).find("no-such-program") == nil)
+        #expect(!PluginInterpreters.isStandIn("/bin/sh"))
+        #expect(!PluginInterpreters.isStandIn("/usr/bin/true"))
+        #expect(PluginInterpreters.isStandIn("/usr/bin/python3"))
+    }
+}
+
+struct LineSplitterTests {
+    @Test func cutsLinesHoweverTheyArrive() throws {
+        var splitter = LineSplitter(limit: 10)
+        #expect(try splitter.add(Data("on".utf8)) == [])
+        #expect(try splitter.add(Data("e\ntwo\n\nthr".utf8)) == [Data("one".utf8), Data("two".utf8), Data()])
+        #expect(try splitter.add(Data("ee\n".utf8)) == [Data("three".utf8)])
+    }
+
+    @Test func refusesALineThatIsTooLong() throws {
+        var splitter = LineSplitter(limit: 4)
+        #expect(try splitter.add(Data("four".utf8)) == [])
+        #expect(throws: LineSplitter.TooLong.self) { try splitter.add(Data("5".utf8)) }
+        var other = LineSplitter(limit: 4)
+        #expect(throws: LineSplitter.TooLong.self) { try other.add(Data("12345\n".utf8)) }
+    }
+}
