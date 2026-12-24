@@ -223,16 +223,17 @@ final class AgentsPanelModel {
     /// The same for a workspace's title, which is between its part of the
     /// list's top and its first row.
     func offset(ofTitle section: AgentSection) -> CGFloat {
-        guard let id = section.group?.id, let frame = sectionFrames[id],
-            let first = section.agents.first.flatMap({ rowFrames[$0.paneID] })
-        else { return 0 }
+        guard let id = section.group?.id, let frame = sectionFrames[id] else { return 0 }
+        // A folded one is all title.
+        if store.isFolded(id) { return shift(at: frame.midY) }
+        guard let first = section.agents.first.flatMap({ rowFrames[$0.paneID] }) else { return 0 }
         return shift(at: (frame.minY + first.minY) / 2)
     }
 
     /// Where the tab of the agent in `pane` would go were its row let go at
     /// height `y`: beside the row above or below, in that row's workspace.
-    /// Only rows of the same window count. Nil when the tab would stay where
-    /// it is.
+    /// Only rows of the same window count. Over a folded workspace it goes
+    /// after the last of its tabs. Nil when the tab would stay where it is.
     func landing(of pane: String, at y: CGFloat) -> Landing? {
         let groups = store.groups
         guard let home = groups.group(holding: pane) else { return nil }
@@ -247,6 +248,13 @@ final class AgentsPanelModel {
             // The workspace the pointer is in, or the nearest one.
             let nearest = sectionFrames.min { distance(from: y, to: $0.value) < distance(from: y, to: $1.value) }
             guard let target = nearest?.key else { return nil }
+            if target != home.id, store.isFolded(target) {
+                guard let group = groups.first(where: { $0.id == target }), group.window == home.window,
+                    let tab = home.tabs.first(where: { $0.panes.contains(pane) }), let frame = sectionFrames[target]
+                else { return nil }
+                return Landing(
+                    move: TabMove(tab: tab.id, workspace: target, index: group.tabs.count), line: frame.maxY + 2)
+            }
             rows.removeAll { $0.group != target }
         }
         let above = rows.last { $0.frame.midY < y }
@@ -442,7 +450,8 @@ private struct AgentSectionFramesKey: PreferenceKey {
 }
 
 /// One workspace of the grouped list: its title, in its color and with its
-/// icon, in the middle of a line across the list, over its agents' rows.
+/// icon, in the middle of a line across the list, over its agents' rows. A
+/// click on the title hides the rows or shows them again.
 private struct AgentSectionView<Row: View>: View {
     let model: AgentsPanelModel
     let section: AgentSection
@@ -460,29 +469,42 @@ private struct AgentSectionView<Row: View>: View {
             .frame(height: 1)
     }
 
+    /// What a folded workspace says of the agents it hides: how many there
+    /// are, and whether one calls for the user.
+    @ViewBuilder private var hidden: some View {
+        let count = section.agents.count
+        Text("\(count)")
+            .monospacedDigit()
+            .foregroundStyle(Color.ink(0.5))
+            .help(count == 1 ? "1 agent" : "\(count) agents")
+            .accessibilityLabel(count == 1 ? "1 agent" : "\(count) agents")
+        if let attention = section.agents.compactMap(\.attention).max() {
+            Circle()
+                .fill(Color(nsColor: attention.color))
+                .frame(width: 7, height: 7)
+                .help("An agent here needs you")
+                .accessibilityLabel("An agent here needs you")
+        }
+    }
+
     var body: some View {
+        let isFolded = model.store.isFolded(section.id)
         VStack(alignment: .leading, spacing: AgentsPanelModel.rowSpacing) {
-            HStack(spacing: 8) {
-                rule
-                HStack(spacing: 5) {
-                    if let icon = WorkspacesPanelModel.icon(named: section.group?.symbol) {
-                        IconView(icon, size: 12)
-                    }
-                    Text(section.group?.title ?? "No Workspace")
-                        .fontWeight(.semibold)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .foregroundStyle(tint)
-                .layoutPriority(1)
-                rule
+            Button {
+                model.store.toggleFolded(section.id)
+            } label: {
+                title(isFolded: isFolded)
             }
-            .padding(.horizontal, 2)
-            .padding(.top, isFirst ? 0 : 6)
+            .buttonStyle(.plain)
+            .help(isFolded ? "Show Agents" : "Hide Agents")
+            .accessibilityValue(isFolded ? "Collapsed" : "Expanded")
             .accessibilityAddTraits(.isHeader)
+            .padding(.top, isFirst ? 0 : 6)
             .offset(y: model.offset(ofTitle: section))
             .animation(model.dragged == nil ? nil : .easeOut(duration: 0.15), value: model.offset(ofTitle: section))
-            ForEach(section.agents) { row($0) }
+            if !isFolded {
+                ForEach(section.agents) { row($0) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -493,6 +515,31 @@ private struct AgentSectionView<Row: View>: View {
                 }
             }
         }
+    }
+
+    private func title(isFolded: Bool) -> some View {
+        HStack(spacing: 8) {
+            rule
+            HStack(spacing: 5) {
+                IconView(.chevronRight, size: 12)
+                    .rotationEffect(.degrees(isFolded ? 0 : 90))
+                    .foregroundStyle(Color.ink(0.5))
+                if let icon = WorkspacesPanelModel.icon(named: section.group?.symbol) {
+                    IconView(icon, size: 12)
+                }
+                Text(section.group?.title ?? "No Workspace")
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if isFolded { hidden }
+            }
+            .foregroundStyle(tint)
+            .layoutPriority(1)
+            rule
+        }
+        .padding(.horizontal, 2)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 }
 

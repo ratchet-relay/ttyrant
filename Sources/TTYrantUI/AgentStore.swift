@@ -83,6 +83,13 @@ final class AgentStore {
         didSet { defaults?.set(groupsByWorkspace, forKey: Self.groupsByWorkspaceKey) }
     }
     private static let groupsByWorkspaceKey = "agentsGroupedByWorkspace"
+    /// The workspaces whose agents the grouped Agents panels hide, by id;
+    /// `noWorkspace` for the agents that are in none.
+    private var foldedGroups: Set<String> = [] {
+        didSet { defaults?.set(foldedGroups.sorted(), forKey: Self.foldedGroupsKey) }
+    }
+    private static let foldedGroupsKey = "agentsFoldedWorkspaces"
+    private static let noWorkspace = "none"
     /// The sessions that worked on a branch pushed to GitHub, for which no
     /// pull request was found.
     private var pushedSessions: Set<String> = []
@@ -100,6 +107,7 @@ final class AgentStore {
         pullWatch = PullRequestWatch(cli: cli, defaults: defaults)
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
+        foldedGroups = Set(defaults?.stringArray(forKey: Self.foldedGroupsKey) ?? [])
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
         pullWatch.agent = { [weak self] in self?.roster[$0] }
         pullWatch.onFound = { [weak self] found in
@@ -200,6 +208,19 @@ final class AgentStore {
         if self.groups != groups { self.groups = groups }
         change { $0.paneOrder = groups.flatMap(\.panes) }
     }
+
+    /// Whether the grouped Agents panels hide a workspace's agents; nil is
+    /// the group of those in no workspace.
+    func isFolded(_ group: WorkspaceID?) -> Bool { foldedGroups.contains(Self.foldKey(group)) }
+
+    /// Hides a workspace's agents or shows them again, and forgets the
+    /// workspaces that are gone.
+    func toggleFolded(_ group: WorkspaceID?) {
+        let known = Set(groups.map { Self.foldKey($0.id) } + [Self.noWorkspace])
+        foldedGroups = foldedGroups.intersection(known).symmetricDifference([Self.foldKey(group)])
+    }
+
+    private static func foldKey(_ group: WorkspaceID?) -> String { group?.rawValue.uuidString ?? noWorkspace }
 
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
         if event.name == AgentEvent.newsWait {

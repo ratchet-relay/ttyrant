@@ -183,6 +183,46 @@ import TTYrantKit
         #expect(moves.count == 1)
     }
 
+    @Test func aRowDroppedOnAFoldedGroupGoesToItsEnd() {
+        let (model, groups) = listed(grouped: true)
+        let one = groups[0], two = groups[1], far = groups[2]
+        model.store.toggleFolded(two.id)
+        model.store.toggleFolded(far.id)
+        // As laid out then: titles alone, with no rows.
+        for pane in ["d", "e", "z"] { model.rowFrames[pane] = nil }
+        model.sectionFrames[two.id] = CGRect(x: 0, y: 120, width: 200, height: 20)
+        model.sectionFrames[far.id] = CGRect(x: 0, y: 140, width: 200, height: 20)
+        #expect(
+            model.landing(of: "a", at: 130)
+                == .init(move: TabMove(tab: one.tabs[0].id, workspace: two.id, index: 2), line: 142))
+        // The title closes up with the rows over it.
+        model.drag("a", to: CGPoint(x: 5, y: 130))
+        #expect(model.offset(ofTitle: model.sections[1]) == -44)
+        // Another window's group takes nothing, folded or not.
+        #expect(model.landing(of: "a", at: 155) == nil)
+        // Its own group is as before.
+        #expect(model.landing(of: "a", at: 118)?.move == TabMove(tab: one.tabs[0].id, workspace: one.id, index: 2))
+    }
+
+    @Test func foldedGroupsAreRemembered() throws {
+        let name = "agents-panel-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let groups = ["One", "Two"].map { PaneGroup(id: WorkspaceID(), title: $0, tabs: []) }
+        let store = AgentStore(defaults: defaults)
+        store.setGroups(groups)
+        #expect(!store.isFolded(groups[0].id) && !store.isFolded(nil))
+        store.toggleFolded(groups[0].id)
+        store.toggleFolded(nil)
+
+        let next = AgentStore(defaults: defaults)
+        #expect(next.isFolded(groups[0].id) && next.isFolded(nil) && !next.isFolded(groups[1].id))
+        // A workspace that is gone is forgotten at the next fold.
+        next.setGroups([groups[1]])
+        next.toggleFolded(nil)
+        #expect(!next.isFolded(groups[0].id) && !next.isFolded(nil))
+    }
+
     @Test func groupingIsRemembered() throws {
         let name = "agents-panel-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
