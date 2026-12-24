@@ -4,7 +4,6 @@ import TTYrantKit
 /// What the Agents panel shows of each agent, and when it marks one due a /clear.
 struct AgentsPane: View {
     let store: AppearanceStore
-    let agents: AgentStore
     let openFile: (URL) -> Void
 
     private var appearance: Appearance { store.appearance }
@@ -53,35 +52,13 @@ struct AgentsPane: View {
         }
     }
 
-    private var gitHubStanding: String {
-        switch agents.gitHub {
-        case nil: "Checking…"
-        case .missing: "Not found"
-        case .signedOut: "Found, not signed in"
-        case .ready: "Found and signed in"
-        case .unreachable: "Found, but GitHub could not be reached"
-        }
-    }
-
     private var pullRequests: some View {
         Section {
-            LabeledContent("GitHub CLI") {
-                HStack(spacing: 10) {
-                    Text(agents.isCheckingGitHub ? "Checking…" : gitHubStanding)
-                    Button("Check Again") { agents.checkGitHub() }
-                        .disabled(agents.isCheckingGitHub)
-                }
-            }
-            if let command = agents.gitHub?.remedy {
-                LabeledContent(agents.gitHub == .missing ? "To install it, run" : "To sign in, run") {
-                    CopyableCommand(command: command)
-                }
-            }
-            Toggle("Notify Claude when a pull request updates", isOn: store.setting(\.agentTellsPullRequestNews))
+            Toggle("Notify Claude when a pull request updates (Experimental)", isOn: store.setting(\.agentTellsPullRequestNews))
         } header: {
             Text("Pull Requests")
         } footer: {
-            Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.\n\nWhen notified, an idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs Claude Code 2.1.335 or later, and works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
+            Text("An idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs the GitHub CLI, signed in to github.com, and Claude Code 2.1.335 or later. It works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
         }
     }
 

@@ -362,10 +362,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    private func makePane(directory: String?, startupCommand: String? = nil) -> PaneID {
+    private func makePane(directory: String?, startupCommand: String? = nil, runs: Bool = true) -> PaneID {
         let id = PaneID()
         let pane = TerminalPane(
-            id: id, directory: directory, appearance: app?.appearance ?? Appearance(), startupCommand: startupCommand)
+            id: id, directory: directory, appearance: app?.appearance ?? Appearance(), startupCommand: startupCommand,
+            runsStartupCommand: runs)
         panes[id] = pane
         wire(pane, id)
         return id
@@ -1143,8 +1144,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Tabs
 
-    func newTab(directory: String?, startupCommand: String? = nil) {
-        layout.insert(Tab(pane: makePane(directory: directory, startupCommand: startupCommand)))
+    /// `startupCommand` is typed at the first prompt, and run unless `runs` is false.
+    func newTab(directory: String?, startupCommand: String? = nil, runs: Bool = true) {
+        layout.insert(Tab(pane: makePane(directory: directory, startupCommand: startupCommand, runs: runs)))
         refresh()
     }
 
@@ -2431,6 +2433,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The terminal pane by its name, when it is in this window.
     func terminalPane(named name: String) -> TerminalPane? {
         panes.first { $0.key.rawValue.uuidString == name }?.value as? TerminalPane
+    }
+
+    /// The sessions of panes just restored, whose Claude is not back yet,
+    /// each with its pane.
+    var resumingSessions: [String: String] {
+        var found: [String: String] = [:]
+        for (id, was) in resuming where panes[id] != nil {
+            if let session = was.claudeSession { found[session.lowercased()] = id.rawValue.uuidString }
+        }
+        return found
     }
 
     /// Shows a pane and gives it the keyboard. False when it is not in this window.

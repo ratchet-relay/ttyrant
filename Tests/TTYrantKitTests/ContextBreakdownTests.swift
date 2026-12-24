@@ -87,6 +87,32 @@ import Testing
         #expect(tokens(breakdown, ContextReader.prompts) == nil)
     }
 
+    @Test func compactionsAreCountedBeforeTheNextReply() {
+        let boundary = #"{"type":"system","subtype":"compact_boundary"}"#
+        var reader = ContextReader(path: "/nonexistent")
+        func add(_ lines: String...) { reader.read(Data((lines.joined(separator: "\n") + "\n").utf8)) }
+        add(reply("m1", read: 50_000))
+        #expect(reader.compactions == 0)
+        add(boundary)
+        #expect(reader.compactions == 1)
+        #expect(reader.breakdown == nil)
+        add(reply("m2", read: 20_000), boundary)
+        #expect(reader.compactions == 2)
+    }
+
+    @Test(arguments: ["startup", "clear", "resume", "compact"])
+    func onlyAnotherSessionStartsTheCompactionsOver(source: String) throws {
+        var roster = AgentRoster()
+        func start(_ source: String) throws {
+            let payload = Data(#"{"hook_event_name":"SessionStart","source":"\#(source)"}"#.utf8)
+            roster.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
+        }
+        try start("startup")
+        roster.note(compactions: 2, paneID: "p")
+        try start(source)
+        #expect(roster["p"]?.compactions == (source == "compact" ? 2 : 0))
+    }
+
     @Test func aLineSplitBetweenReadsIsReadWhole() throws {
         var reader = ContextReader(path: "/nonexistent")
         let lines = Data((prompt("go") + "\n" + reply("m1", read: 5_000) + "\n").utf8)
@@ -122,8 +148,10 @@ import Testing
         var roster = AgentRoster()
         roster.apply(try #require(AgentEvent(paneID: "p", payload: Data(#"{"hook_event_name":"SessionStart"}"#.utf8))))
         roster.note(context: ContextBreakdown(parts: [], start: 1, total: 1), paneID: "p")
+        roster.note(compactions: 1, paneID: "p")
         #expect(roster["p"]?.context != nil)
         roster.apply(try #require(AgentEvent(paneID: "p", payload: Data(#"{"hook_event_name":"SessionEnd","reason":"clear"}"#.utf8))))
         #expect(roster["p"]?.context == nil)
+        #expect(roster["p"]?.compactions == 0)
     }
 }

@@ -234,6 +234,7 @@ final class AgentStore {
         // and then during one.
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
         loadUsage(pane: event.paneID, now: ends, at: date)
+        if ends, event.name != "SessionStart" || event.reason == "compact" { loadLateUsage(pane: event.paneID) }
         loadSubagent(event)
         loadGit(pane: event.paneID, now: ends, at: date)
         loadPulls(pane: event.paneID, now: ends || !event.pullRequestURLs.isEmpty, at: date)
@@ -499,6 +500,35 @@ final class AgentStore {
         }
     }
 
+    /// When a transcript is looked at again after a turn's end, in seconds
+    /// from one look to the next.
+    private static let lateLooks = [0.25, 0.75, 2]
+    /// The looks still to come after each pane's latest turn.
+    @ObservationIgnored private var lateUsage: [String: Task<Void, Never>] = [:]
+
+    /// Reads the transcript again when it grows just after a turn's end or a
+    /// compaction: Claude may report either before it has written it down.
+    private func loadLateUsage(pane: String) {
+        lateUsage[pane]?.cancel()
+        guard let transcript = roster[pane]?.transcriptPath else { return }
+        var size = Self.size(ofFile: transcript)
+        lateUsage[pane] = Task { [weak self] in
+            for wait in Self.lateLooks {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self, self.roster[pane]?.transcriptPath == transcript else { return }
+                let now = Self.size(ofFile: transcript)
+                guard now != size else { continue }
+                size = now
+                self.loadUsage(pane: pane, now: true, at: Date())
+            }
+            self?.lateUsage[pane] = nil
+        }
+    }
+
+    private static func size(ofFile path: String) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue
+    }
+
     /// The subagents whose files are being read.
     @ObservationIgnored private var subagentsLoading: Set<String> = []
 
@@ -536,6 +566,7 @@ final class AgentStore {
         change {
             if let usage { $0.note(usage, paneID: pane) }
             $0.note(context: reader.breakdown, paneID: pane)
+            $0.note(compactions: reader.compactions, paneID: pane)
         }
     }
 

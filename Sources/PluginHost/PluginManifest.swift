@@ -27,6 +27,8 @@ public struct PluginManifest: Equatable, Sendable {
     public var interpreter: String?
     /// The capabilities it has, by the role they belong to, such as `tickets`.
     public var provides: [String: Set<String>]
+    /// What its tickets look like, for a plugin that provides them.
+    public var ticketPatterns: [TicketPattern]
     /// Nil when there is nothing to set.
     public var settings: PluginSettings?
 
@@ -52,6 +54,7 @@ public struct PluginManifest: Equatable, Sendable {
             guard case .array(let names) = role["capabilities"] else { return [] }
             return Set(names.compactMap(\.text))
         }
+        ticketPatterns = try TicketPattern.read(fields.provides?["tickets"]?["patterns"])
         settings = try fields.settings.map(PluginSettings.init)
         try check()
     }

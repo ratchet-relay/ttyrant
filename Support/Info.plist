@@ -17,5 +17,19 @@
 	<!-- What GitHub asks of the app at a sign-in; Tools/release.sh fills it in. -->
 	<key>TTYrantGitHubClientSecret</key>
 	<string>$(TTYRANT_GITHUB_CLIENT_SECRET)</string>
+	<!-- Links that open the app, such as ttyrant://settings/git. A Debug build has a scheme of its own. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(TTYRANT_URL_SCHEME)</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

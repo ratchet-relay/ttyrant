@@ -341,6 +341,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// What fills its context, by kind, from its transcript. A `/clear`
     /// starts it over.
     public var context: ContextBreakdown?
+    /// How many times its session was compacted, from its transcript, so
+    /// those from before a resume count too. Another session starts it over.
+    public var compactions = 0
     /// The last tool call that auto mode refused, until the next prompt.
     public var denied: String?
     /// What the user last asked of it.
@@ -980,6 +983,12 @@ public struct AgentRoster: Equatable, Sendable {
         agents[index].context = context
     }
 
+    /// How many times a pane's session was compacted, as its transcript says.
+    public mutating func note(compactions: Int, paneID: String) {
+        guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        agents[index].compactions = compactions
+    }
+
     /// What Claude's file on a subagent of a pane's session says of it.
     public mutating func note(_ file: SubagentFile, subagent id: String, paneID: String) {
         guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
@@ -1197,6 +1206,7 @@ public struct AgentRoster: Equatable, Sendable {
                 agents[index].contextPercent = 0
                 agents[index].contextTokens = 0
                 agents[index].context = nil
+                agents[index].compactions = 0
                 agents[index].transcriptPath = nil
             }
             return
@@ -1256,7 +1266,10 @@ public struct AgentRoster: Equatable, Sendable {
             if event.reason == "resume", let session = agent.sessionID {
                 agent.sessionDetails[session]?.hiddenPullRequests = []
             }
-            if ["startup", "clear", "resume"].contains(event.reason) { agent.sessionStarted = date }
+            if ["startup", "clear", "resume"].contains(event.reason) {
+                agent.sessionStarted = date
+                agent.compactions = 0
+            }
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []

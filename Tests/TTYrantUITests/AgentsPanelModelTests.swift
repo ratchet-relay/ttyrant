@@ -66,8 +66,14 @@ import TTYrantKit
     @Test func theBarSaysWhereTheClearMarkIs() throws {
         let model = model(agents: ["p"])
         var agent = try #require(model.store.roster["p"])
+        model.clearMark = ClearMark(percent: 0)
         #expect(model.meter(agent) == nil)
-        model.clearMark = ClearMark(percent: 60)
+        // Empty until the usage is known.
+        for mark in [ClearMark(percent: 60, tokens: 180_000), ClearMark(percent: 60)] {
+            model.clearMark = mark
+            #expect(model.meter(agent)?.gauge.fill == 0)
+            #expect(model.meter(agent)?.label == "Clear at \(mark.shortThreshold)")
+        }
         agent.contextPercent = 16
         #expect(model.meter(agent)?.label == "Clear at 60%")
         agent.contextPercent = 60
@@ -78,6 +84,10 @@ import TTYrantKit
         #expect(model.meter(agent)?.label == "Clear at 180k")
         agent.contextTokens = 180_000
         #expect(model.meter(agent)?.label == "Time to clear")
+
+        #expect(model.meter(agent)?.compactions == 0)
+        agent.compactions = 2
+        #expect(model.meter(agent)?.compactions == 2)
 
         model.showsUsageBar = false
         #expect(model.meter(agent) == nil)

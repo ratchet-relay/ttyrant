@@ -19,6 +19,32 @@ import Testing
          "tool_response":{"stdout":"https://github.com/o/r/pull/80\n","stderr":"remote: Create a pull request: https://github.com/o/r/pull/new/b"}}
         """#
 
+    @Test func aLinkFindsThePanesOfASessionAndOfAPullRequestsOpener() throws {
+        var roster = AgentRoster()
+        func start(_ pane: String, _ session: String, _ reason: String = "startup") throws {
+            roster.apply(try event(
+                #"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"\#(session)"}"#, pane: pane))
+            roster.apply(try event(
+                #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#, pane: pane))
+        }
+        try start("a", "s1")
+        roster.apply(try event(
+            #"""
+            {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s1",
+             "tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"https://github.com/o/r/pull/7"}}
+            """#, pane: "a"))
+        try start("b", "s2")
+        #expect(roster.panes(ofSession: "S1") == ["a"])
+        #expect(roster.panes(ofSession: "s3").isEmpty)
+        #expect(roster.panes(thatOpened: "https://github.com/O/r/pull/7") == ["a"])
+        #expect(roster.panes(thatOpened: "https://github.com/o/r/pull/8").isEmpty)
+        // After a `/clear` the pane still holds the session, but one that is on it now comes first.
+        try start("a", "s4", "clear")
+        #expect(roster.panes(ofSession: "s1") == ["a"])
+        try start("b", "s1", "resume")
+        #expect(roster.panes(ofSession: "s1") == ["b", "a"])
+    }
+
     @Test func findsTheURLsInText() {
         let text = """
             https://github.com/ratchet-relay/ratchet-sdk-java/pull/80

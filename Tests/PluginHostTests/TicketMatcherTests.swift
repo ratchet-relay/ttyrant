@@ -1,0 +1,125 @@
+import Foundation
+import PluginKit
+import Testing
+@testable import PluginHost
+
+struct TicketMatcherTests {
+    private func pattern(_ expression: String, _ places: Set<TicketPattern.Place> = [.prompt]) -> TicketPattern {
+        TicketPattern(label: expression, expression: expression, places: places)
+    }
+
+    private func find(_ expression: String, in text: String) -> [String] {
+        TicketMatcher([pattern(expression)]).find(in: text, at: .prompt).matches
+    }
+
+    @Test func looksOnlyWhereThePatternSays() {
+        let matcher = TicketMatcher([pattern("T-[0-9]+", [.branch])])
+        #expect(matcher.find(in: "T-1", at: .branch).matches == ["T-1"])
+        #expect(matcher.find(in: "T-1", at: .prompt).matches == [])
+    }
+
+    @Test func sendsTheGroupWhenThereIsOne() {
+        #expect(find("ticket (?<ticket>[0-9]+)", in: "see ticket 12 and ticket 7") == ["12", "7"])
+    }
+
+    @Test func leavesOutWhatHasSpacesOrIsTooLong() {
+        #expect(find("<<[^>]*>>", in: "<<a b>> <<ab>> <<a\nb>>") == ["<<ab>>"])
+        #expect(find("Q[0-9]+", in: "Q" + String(repeating: "1", count: 199)).count == 1)
+        #expect(find("Q[0-9]+", in: "Q" + String(repeating: "1", count: 200)) == [])
+    }
+
+    @Test func sendsEachOnceAndTwentyAtMost() {
+        #expect(find("T-[0-9]+", in: "T-2 T-1 T-2") == ["T-2", "T-1"])
+        let many = (1...50).map { "T-\($0)" }
+        #expect(find("T-[0-9]+", in: many.joined(separator: " ")) == Array(many.prefix(20)))
+        let two = TicketMatcher([pattern("T-[0-9]+"), pattern("U-[0-9]+")])
+        let mixed = (1...50).map { $0 % 2 == 0 ? "T-\($0)" : "U-\($0)" }
+        #expect(two.find(in: mixed.joined(separator: " "), at: .prompt).matches == Array(mixed.prefix(20)))
+    }
+
+    @Test func takesTheLongerOfTwoThatOverlap() {
+        let matcher = TicketMatcher([pattern("#[0-9]+"), pattern("[a-z]+#[0-9]+")])
+        #expect(matcher.find(in: "app#4 and #5", at: .prompt).matches == ["app#4", "#5"])
+    }
+
+    @Test(arguments: [".*", "(.*)", #"\S+"#, "x*", "^.*$", #"\A[\s\S]*\z"#, #"^\S+$"#, "[a-z]+", "(?=e)"])
+    func refusesAPatternThatMatchesWidely(_ expression: String) {
+        let matcher = TicketMatcher([pattern(expression), pattern("T-[0-9]+")])
+        #expect(matcher.refusals == [0: .matchesTooMuch])
+        #expect(matcher.find(in: "hello T-1", at: .prompt).matches == ["T-1"])
+    }
+
+    @Test func stopsASlowPattern() {
+        let matcher = TicketMatcher([pattern("(?:Q+)+!"), pattern("T-[0-9]+")])
+        #expect(matcher.refusals == [:])
+        let start = ContinuousClock.now
+        let found = matcher.find(
+            in: "T-1 " + String(repeating: "Q", count: 5000), at: .prompt, timeLimit: .milliseconds(50))
+        #expect(found == .init(matches: ["T-1"], tooSlow: ["(?:Q+)+!"]))
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test func isOffUntilItsBlanksAreFilled() {
+        let patterns = [pattern(#"\b{project}-[0-9]{1,6}\b"#)]
+        #expect(patterns[0].blanks == ["project"])
+        let text = "APP-1, WEB-22, UTF-8 and A.B-3 but not AxB-3"
+        #expect(TicketMatcher(patterns).find(in: text, at: .prompt).matches == [])
+        #expect(TicketMatcher(patterns, blanks: ["project": ["", "a b"]]).find(in: text, at: .prompt).matches == [])
+        let filled = TicketMatcher(patterns, blanks: ["project": ["APP", "WEB", "A.B"]])
+        #expect(filled.find(in: text, at: .prompt).matches == ["APP-1", "WEB-22", "A.B-3"])
+    }
+
+    @Test func aValueCannotWidenAPattern() {
+        let matcher = TicketMatcher([pattern("{project}")], blanks: ["project": [".*", "a|b"]])
+        #expect(matcher.refusals == [:])
+        #expect(matcher.find(in: "anything at a", at: .prompt).matches == [])
+        #expect(TicketMatcher([pattern("{project}")], blanks: ["project": ["e"]]).refusals == [0: .matchesTooMuch])
+    }
+
+    @Test func otherBracesAreNoBlanks() {
+        #expect(pattern(#"\p{Lu}{2}\p{alpha}\x{e9}[0-9]{1,3}"#).blanks == [])
+    }
+}
+
+/// What GitHub Issues looks for, by the manifest it ships with.
+struct GitHubIssuePatternTests {
+    private let matcher: TicketMatcher
+
+    init() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let patterns = try Plugin(folder: root.appendingPathComponent("Plugins/github-issues")).manifest.ticketPatterns
+        matcher = TicketMatcher(patterns)
+        #expect(patterns.count == 5)
+        #expect(matcher.refusals == [:])
+    }
+
+    @Test(arguments: [
+        ("see https://github.com/a-b/c.d/issues/49#issuecomment-1.", ["https://github.com/a-b/c.d/issues/49"]),
+        ("https://github.com/a/b/pull/49", []),
+        ("fix #49, then a/b#50 (#51).", ["#49", "a/b#50", "#51"]),
+        ("Issue 49. And issue 50", ["49", "50"]),
+        ("issue 1.5 of the magazine", []),
+        ("#1a2b3c #0 &#39; foo#12 ## 3", []),
+        ("I have 49 problems", []),
+    ])
+    func inAPrompt(_ text: String, _ expected: [String]) {
+        #expect(matcher.find(in: text, at: .prompt).matches == expected)
+    }
+
+    @Test(arguments: [
+        ("feature/328-match-tickets", ["328"]), ("49-hold-a-copy", ["49"]), ("fix/49", ["49"]),
+        ("issue-49", ["49"]), ("dana/gh-49_login", ["49"]), ("main", []), ("release/5", []),
+        ("fix/top-10-list", []), ("2026-12-24-notes", []), ("fix/3d-view", []), ("v2", []), ("release/0.4", []),
+    ])
+    func inABranch(_ name: String, _ expected: [String]) {
+        #expect(matcher.find(in: name, at: .branch).matches == expected)
+    }
+
+    @Test func pastedByHand() {
+        for text in ["49", "#49", "a/b#49", "https://github.com/a/b/issues/49"] {
+            #expect(matcher.find(in: text, at: .pasted).matches == [text])
+        }
+        #expect(matcher.find(in: "hello", at: .pasted).matches == [])
+    }
+}

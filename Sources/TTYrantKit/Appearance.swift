@@ -755,6 +755,16 @@ public struct ClearMark: Equatable, Sendable {
         return Gauge(fill: share(Double(held) / window), mark: mark <= 1 ? mark : nil)
     }
 
+    /// The gauge of an agent whose context is not known yet: empty, with the
+    /// mark where it goes on the window. Nil when the mark is off.
+    public func emptyGauge(_ agent: Agent) -> Gauge? {
+        guard percent > 0 else { return nil }
+        guard let tokens else { return Gauge(fill: 0, mark: min(1, percent / 100)) }
+        let window = agent.contextWindow.flatMap { $0 > 0 ? $0 : nil } ?? TranscriptUsage.defaultWindow
+        let mark = Double(tokens) / Double(window)
+        return Gauge(fill: 0, mark: mark <= 1 ? mark : nil)
+    }
+
     /// The threshold in a few characters, such as `180k` or `80%`.
     public var shortThreshold: String { tokens.map { "\($0 / 1000)k" } ?? "\(Int(percent))%" }
 

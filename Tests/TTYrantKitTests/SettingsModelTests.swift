@@ -469,6 +469,17 @@ import Testing
         #expect(ClearMark(percent: 60, tokens: 360_000).gauge(agent) == .init(fill: 0, mark: nil))
     }
 
+    @Test func theGaugeIsEmptyWhileTheContextIsNotKnown() {
+        var agent = Agent(paneID: "p", since: Date())
+        #expect(ClearMark(percent: 60).emptyGauge(agent) == .init(fill: 0, mark: 0.6))
+        #expect(ClearMark(percent: 0).emptyGauge(agent) == nil)
+        let mark = ClearMark(percent: 60, tokens: 100_000)
+        #expect(mark.emptyGauge(agent) == .init(fill: 0, mark: 0.5))
+        agent.contextWindow = 1_000_000
+        #expect(mark.emptyGauge(agent) == .init(fill: 0, mark: 0.1))
+        #expect(ClearMark(percent: 60, tokens: 2_000_000).emptyGauge(agent) == .init(fill: 0, mark: nil))
+    }
+
     @Test func clearMarkGoesByTokensWhenAsked() {
         let file = #"{"agents": {"clearBy": "tokens", "clearAtTokens": 150000}}"#
         let read = Appearance(json: Data(file.utf8))

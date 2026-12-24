@@ -73,16 +73,19 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
 
     /// Typed at the shell's first prompt, then forgotten.
     private var startupCommand: String?
+    /// Whether Return is pressed after it.
+    private let runsStartupCommand: Bool
 
     /// `replaying` is a closed pane's transcript (see `TerminalEngine.transcript`):
     /// drawn first, under a mark, so a reopened tab looks as it was left.
     init(
         id: PaneID, directory: String?, appearance: Appearance, startupCommand: String? = nil,
-        replaying transcript: String? = nil
+        runsStartupCommand: Bool = true, replaying transcript: String? = nil
     ) {
         // The one line that picks the emulator.
         engine = SwiftTermEngine(cursor: appearance.terminalCursor)
         self.startupCommand = startupCommand
+        self.runsStartupCommand = runsStartupCommand
         super.init()
         engine.delegate = self
         padded.content = engine.view
@@ -108,7 +111,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     private func runStartupCommand() {
         guard let command = startupCommand else { return }
         startupCommand = nil
-        send(text: command + "\r")
+        send(text: runsStartupCommand ? command + "\r" : command)
     }
 
     private func start(id: PaneID, directory: String?) {

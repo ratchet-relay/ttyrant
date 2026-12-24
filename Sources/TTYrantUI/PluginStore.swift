@@ -42,6 +42,9 @@ final class PluginStore {
         /// What came of the last button, when it failed.
         fileprivate(set) var pressProblem: PressProblem?
 
+        /// Finds its tickets in a text; nil until its patterns have been tried.
+        fileprivate(set) var tickets: TicketMatcher?
+
         fileprivate init(id: String, supervisor: PluginSupervisor?, problem: String?) {
             self.id = id
             self.supervisor = supervisor
@@ -129,7 +132,17 @@ final class PluginStore {
             // The first of two with one id is the one there is.
             guard !entries.contains(where: { $0.id == entry.id }) else { continue }
             entries.append(entry)
-            guard entry.supervisor != nil else { continue }
+            guard let supervisor = entry.supervisor else { continue }
+            let patterns = supervisor.plugin.manifest.ticketPatterns
+            if !patterns.isEmpty {
+                Task { [weak entry] in
+                    let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns) }.value
+                    for (index, refusal) in matcher.refusals.sorted(by: { $0.key < $1.key }) {
+                        supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\". \(refusal.sentence)")
+                    }
+                    entry?.tickets = matcher
+                }
+            }
             // Sites and account names are no secrets, but no other account needs them.
             let file = WatchedFile(
                 url: settingsFolder.appendingPathComponent("\(entry.id)/settings.json"), format: .pluginSettings,
@@ -367,6 +380,17 @@ extension PluginStore.Entry {
         if let supervisor, status != supervisor.status { status = supervisor.status }
     }
 
+    /// What it has the app look for, and why the app does not when it won't.
+    var lookedFor: [(label: String, places: String, refusal: String?)] {
+        (supervisor?.plugin.manifest.ticketPatterns ?? []).enumerated().map { index, pattern in
+            let places = TicketPattern.Place.allCases.filter(pattern.places.contains).map(\.name)
+            return (
+                pattern.label, "In \(places.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))))",
+                tickets?.refusals[index]?.sentence
+            )
+        }
+    }
+
     /// How it is doing, in words.
     var statusText: String {
         if let problem { return problem }
@@ -382,5 +406,26 @@ extension PluginStore.Entry {
 
     var canRestart: Bool {
         if case .stopped = status { true } else { false }
+    }
+}
+
+extension TicketPattern.Place {
+    fileprivate var name: String {
+        switch self {
+        case .prompt: "prompts"
+        case .branch: "branch names"
+        case .title: "titles of an agent's pull requests"
+        case .pasted: "what you paste to add a ticket"
+        }
+    }
+}
+
+extension TicketMatcher.Refusal {
+    fileprivate var sentence: String {
+        switch self {
+        case .matchesTooMuch: "Not used: it matches too much ordinary text."
+        case .tooSlow: "Not used: it takes too long."
+        case .invalid: "Not used: it is not a valid regular expression."
+        }
     }
 }

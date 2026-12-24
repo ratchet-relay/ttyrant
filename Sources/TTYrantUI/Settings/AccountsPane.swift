@@ -1,0 +1,134 @@
+import Accounts
+import SwiftUI
+import TTYrantKit
+
+/// Every account TTYrant supports, and the only place to sign in to one.
+struct AccountsPane: View {
+    let store: AccountStore
+    let agents: AgentStore
+
+    @State private var reach = GitHubApp.Reach.allRepositories
+
+    var body: some View {
+        SettingsPage(section: .accounts) {
+            gitHub
+            gitHubCLI
+        }
+        .task { await store.check() }
+    }
+
+    // MARK: GitHub
+
+    private var gitHub: some View {
+        Section {
+            HStack(spacing: 10) {
+                IconView(.gitHub, size: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GitHub").fontWeight(.medium)
+                    standing.font(.callout)
+                }
+                Spacer()
+                if store.work != nil { ProgressView().controlSize(.small) }
+                buttons
+            }
+            .padding(.vertical, 2)
+            if let problem = store.problem { ProblemText(problem).textSelection(.enabled) }
+            if case .signedIn(_, let reach) = store.gitHub {
+                LabeledContent("Access", value: reach.label)
+                LabeledContent {
+                    Link("Open GitHub…", destination: store.reviewPage)
+                } label: {
+                    Text("Organizations")
+                    Text("Some need an owner to approve TTYrant before it can reach their private repositories.")
+                }
+            } else if store.canSignIn {
+                Picker("Access", selection: $reach) {
+                    ForEach(GitHubApp.Reach.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .disabled(store.work == .signingIn)
+            }
+        } footer: {
+            Text("GitHub does not offer read-only access to private repositories, so \"\(GitHubApp.Reach.allRepositories.label)\" also allows writing to them. The sign-in is kept in your Keychain and is never given to terminals or agents.")
+        }
+    }
+
+    @ViewBuilder private var standing: some View {
+        if store.work == .signingIn {
+            Text("Approve TTYrant in the browser…").foregroundStyle(.secondary)
+        } else {
+            switch store.gitHub {
+            case nil: Text(store.work == nil ? "Unknown" : "Checking…").foregroundStyle(.secondary)
+            case .signedOut:
+                Text(store.canSignIn ? "Not signed in" : "This build of TTYrant cannot sign in to GitHub.")
+                    .foregroundStyle(.secondary)
+            case .signedIn(let login, _): Text("Signed in as \(login)").foregroundStyle(.secondary).textSelection(.enabled)
+            case .expired(let login):
+                Text("The sign-in as \(login) has expired or was revoked.").foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if store.work == .signingIn {
+            Button("Cancel") { Task { await store.cancelSignIn() } }
+        } else {
+            switch store.gitHub {
+            case .signedIn:
+                Button("Check Again") { Task { await store.check() } }.disabled(store.work != nil)
+                Button("Sign Out") { Task { await store.signOut() } }.disabled(store.work == .signingOut)
+            case .expired:
+                Button("Sign Out") { Task { await store.signOut() } }.disabled(store.work == .signingOut)
+                signIn("Sign In Again")
+            case .signedOut: signIn("Sign In with GitHub")
+            case nil:
+                Button("Check Again") { Task { await store.check() } }.disabled(store.work != nil)
+            }
+        }
+    }
+
+    private func signIn(_ title: String) -> some View {
+        Button(title) { Task { await store.signIn(reach) } }
+            .buttonStyle(.borderedProminent)
+            .disabled(!store.canSignIn || store.work == .signingOut)
+    }
+
+    // MARK: The GitHub CLI
+
+    private var gitHubCLIStanding: String {
+        switch agents.gitHub {
+        case nil: "Checking…"
+        case .missing: "Not found"
+        case .signedOut: "Found, not signed in"
+        case .ready: "Found and signed in"
+        case .unreachable: "Found, but GitHub could not be reached"
+        }
+    }
+
+    private var gitHubCLI: some View {
+        Section {
+            LabeledContent("GitHub CLI") {
+                HStack(spacing: 10) {
+                    Text(agents.isCheckingGitHub ? "Checking…" : gitHubCLIStanding)
+                    Button("Check Again") { agents.checkGitHub() }
+                        .disabled(agents.isCheckingGitHub)
+                }
+            }
+            if let command = agents.gitHub?.remedy {
+                LabeledContent(agents.gitHub == .missing ? "To install it, run" : "To sign in, run") {
+                    CopyableCommand(command: command)
+                }
+            }
+        } footer: {
+            Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.")
+        }
+    }
+}
+
+extension GitHubApp.Reach {
+    var label: String {
+        switch self {
+        case .allRepositories: "All repositories"
+        case .publicRepositories: "Public repositories only"
+        }
+    }
+}

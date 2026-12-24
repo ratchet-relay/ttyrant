@@ -307,6 +307,13 @@ public struct SessionRecord: Equatable, Sendable {
             + (branches + [folder].compactMap { $0 }).map { ($0, $0, nil) }
     }
 
+    /// Whether the session opened a pull request: nil when it did not, false
+    /// when that is likely but was not seen.
+    public func opener(of url: String) -> Bool? {
+        guard let pull = pulls.first(where: { $0.url.lowercased() == url.lowercased() }), pull.opened != false else { return nil }
+        return pull.opened == true
+    }
+
     /// Looks at its pull requests and names only, which is quick.
     public func matchNames(_ query: SearchQuery) -> Match? {
         let asked = pulls.filter {
@@ -408,6 +415,28 @@ extension SessionRecord {
             branches.append(name)
         }
         self.init(title: agent.title, branches: branches, directory: agent.directory, pulls: pulls, turns: agent.turns)
+    }
+}
+
+extension AgentRoster {
+    /// The panes of the agents that opened a pull request, those seen to do
+    /// so before the likely ones.
+    public func panes(thatOpened url: String) -> [String] {
+        let openers = agents.compactMap { agent in
+            SessionRecord(agent).opener(of: url).map { (pane: agent.paneID, isSure: $0) }
+        }
+        return (openers.filter(\.isSure) + openers.filter { !$0.isSure }).map(\.pane)
+    }
+
+    /// The panes that hold a session: those on it now, then those that were
+    /// before a `/clear`.
+    public func panes(ofSession id: String) -> [String] {
+        let id = id.lowercased()
+        let current = agents.filter { $0.sessionID?.lowercased() == id }
+        let earlier = agents.filter { agent in
+            agent.sessionID?.lowercased() != id && agent.heldSessions.contains { $0.lowercased() == id }
+        }
+        return (current + earlier).map(\.paneID)
     }
 }
 

@@ -49,6 +49,31 @@ struct PluginManifestTests {
         for id: JSON in ["", "../evil", "GitHub", "a b", "-a", "é"] { #expect(problem(["id": id]) != nil) }
     }
 
+    private func patterns(_ patterns: JSON) -> [String: JSON?] {
+        ["provides": ["tickets": ["capabilities": [], "patterns": patterns]]]
+    }
+
+    @Test func readsWhatTicketsLookLike() throws {
+        #expect(try manifest().ticketPatterns == [])
+        let manifest = try manifest(patterns([
+            ["label": "Keys", "match": "{project}-[0-9]+", "in": ["prompt", "dream"]],
+            ["label": "Dreams", "match": "z+", "in": ["dream"]],
+        ]))
+        #expect(manifest.ticketPatterns == [.init(label: "Keys", expression: "{project}-[0-9]+", places: [.prompt])])
+    }
+
+    @Test func saysWhatIsWrongWithATicketPattern() {
+        #expect(problem(patterns("x")) == "The \"patterns\" of its tickets are not a list.")
+        #expect(problem(patterns([["match": "x", "in": ["prompt"]]])) == "One of its ticket patterns has no label.")
+        #expect(problem(patterns([["label": "Keys", "in": ["prompt"]]])) == "Its ticket pattern \"Keys\" has no \"match\".")
+        #expect(
+            problem(patterns([["label": "Keys", "match": "x"]]))
+                == "Its ticket pattern \"Keys\" does not say where to look.")
+        #expect(
+            problem(patterns([["label": "Keys", "match": "(", "in": ["prompt"]]]))
+                == "Its ticket pattern \"Keys\" is not a valid regular expression.")
+    }
+
     @Test func theProgramHasToBeInThePluginsFolder() throws {
         for program: JSON in ["../../../../../../bin/sh", "missing", "."] {
             let rig = try Rig(manifest: ["program": program])

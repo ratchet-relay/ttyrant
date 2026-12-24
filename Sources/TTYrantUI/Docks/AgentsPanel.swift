@@ -95,12 +95,14 @@ final class AgentsPanelModel {
         pinnedPane = isPinned ? nil : detailed?.paneID
     }
 
-    /// The bar of an agent's context; nil when the bar is off or there is nothing to show.
+    /// The bar of an agent's context, empty until its usage is known; nil
+    /// when the bar or the mark is off.
     func meter(_ agent: Agent) -> ContextMeter? {
-        guard showsUsageBar, let gauge = clearMark.gauge(agent), let progress = clearMark.progress(agent) else { return nil }
+        guard showsUsageBar, let gauge = clearMark.gauge(agent) ?? clearMark.emptyGauge(agent) else { return nil }
+        let progress = clearMark.progress(agent) ?? 0
         return ContextMeter(
             gauge: gauge, label: clearMark.isDue(agent) ? "Time to clear" : "Clear at \(clearMark.shortThreshold)",
-            color: Color(nsColor: UsageColor.at(progress, in: usageColors)))
+            color: Color(nsColor: UsageColor.at(progress, in: usageColors)), compactions: agent.compactions)
     }
 
     /// The mark's threshold when an agent has reached it, else nil.
@@ -686,15 +688,28 @@ struct ContextMeter: View {
     /// Where the mark is, such as `Clear at 60%`.
     let label: String
     let color: Color
+    /// How many times the session was compacted, shown when it was.
+    var compactions = 0
     /// Whether it is on a light theme.
     var isLight = ChromeColors.shared.isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .monospacedDigit()
-                .foregroundStyle(ink(0.5))
-                .font(.system(size: 10, weight: .medium))
+            HStack(spacing: 6) {
+                Text(label)
+                    .layoutPriority(1)
+                if compactions > 0 {
+                    Spacer(minLength: 0)
+                    Text("Compacted \(compactions)×")
+                        .help(
+                            "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
+                                + "and works from a summary of what came before")
+                }
+            }
+            .lineLimit(1)
+            .monospacedDigit()
+            .foregroundStyle(ink(0.5))
+            .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     // See-through, so the track shows on any theme and on a
@@ -703,10 +718,12 @@ struct ContextMeter: View {
                     Capsule()
                         .fill(ink(1, opacity: isLight ? 0.05 : 0.16))
                         .overlay(outline)
-                    Capsule()
-                        .fill(color)
-                        .overlay(outline)
-                        .frame(width: max(6, geometry.size.width * gauge.fill))
+                    if gauge.fill > 0 {
+                        Capsule()
+                            .fill(color)
+                            .overlay(outline)
+                            .frame(width: max(6, geometry.size.width * gauge.fill))
+                    }
                     if let mark = gauge.mark {
                         Rectangle()
                             .fill(ink(0.85))
@@ -719,7 +736,10 @@ struct ContextMeter: View {
             .frame(height: 6)
         }
         .animation(.easeOut(duration: 0.3), value: gauge.fill)
-        .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
+        .help(
+            gauge.fill > 0
+                ? "\(Int((gauge.fill * 100).rounded()))% of the context is in use"
+                : "How much of the context is in use shows after Claude's next reply")
     }
 
     /// A gray as `Color.ink` gives it, for this bar's own theme.

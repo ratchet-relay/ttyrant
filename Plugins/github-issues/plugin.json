@@ -5,6 +5,35 @@
   "api": 1,
   "program": "github-issues",
   "provides": {
-    "tickets": { "capabilities": [] }
+    "tickets": {
+      "capabilities": [],
+      "patterns": [
+        {
+          "label": "Links to issues on github.com",
+          "match": "(?i)https?://(?:www\\.)?github\\.com/[a-z0-9-]+/[a-z0-9_.-]+/issues/[1-9][0-9]{0,8}(?![0-9a-z])",
+          "in": ["prompt", "title", "pasted"]
+        },
+        {
+          "label": "Numbers after a #, with or without the repository before it",
+          "match": "(?<![\\w./#&-])(?:[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]{0,8}(?!\\w)",
+          "in": ["prompt", "title", "pasted"]
+        },
+        {
+          "label": "The word issue with a number, such as issue 123",
+          "match": "(?i)\\bissue\\s+(?<ticket>[1-9][0-9]{0,8})(?!\\w|\\.[0-9])",
+          "in": ["prompt", "title"]
+        },
+        {
+          "label": "Branches such as fix/123-login and issue-123",
+          "match": "(?i)(?:^|(?<!\\breleases?)/)(?:issue[-_]?|gh-)?(?<ticket>[1-9][0-9]{0,8})(?=[-_][^0-9]|$)",
+          "in": ["branch"]
+        },
+        {
+          "label": "A number on its own",
+          "match": "^[1-9][0-9]{0,8}$",
+          "in": ["pasted"]
+        }
+      ]
+    }
   }
 }

@@ -64,8 +64,9 @@ final class SearchModel {
     static let limit = 200
 
     /// `highlighting` is the row to start on, when it is listed.
-    init(prompt: String, sources: [any SearchSource], highlighting: String? = nil) {
+    init(prompt: String, query: String = "", sources: [any SearchSource], highlighting: String? = nil) {
         self.prompt = prompt
+        self.query = query
         self.sources = sources
         search()
         if let highlighting, results.contains(where: { $0.id == highlighting }) { highlighted = highlighting }

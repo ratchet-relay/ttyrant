@@ -43,11 +43,28 @@ It is written in Swift with AppKit, and it runs only on macOS.
   server can, and read what the server says. Create and edit functions and procedures
   the same way, call them from a query tab filled in for you, or drop them. Create, edit, refresh and drop views. MySQL tabs reach MariaDB servers too. A connection can go
   through an SSH tunnel, opened with your own `ssh` and its config.
+- **Links.** `ttyrant://` links open things from a note, a script or a bookmarklet;
+  see [Links](#links).
 - **Plain-text config.** Settings, keybindings and themes live in
   `~/.config/ttyrant` and apply live when the files change, with no restart.
   The settings window edits the same files.
 - **Themes.** Light and dark themes that can follow the system appearance.
 - **Updates.** Checks for new releases and installs them (via Sparkle).
+
+## Links
+
+| Link | Opens |
+|---|---|
+| `ttyrant://pr?url=https://github.com/owner/name/pull/12` | The agent that opened that pull request, or a search for it |
+| `ttyrant://session/<id>` | The agent with that Claude session, resumed in a new tab when it is not open |
+| `ttyrant://open?path=/some/folder` | A new tab in that folder, after asking |
+| `ttyrant://settings/git` | That page of Settings |
+| `ttyrant://command?c=ls%20-al&d=/some/folder` | A new tab with that command, after asking; without `d`, in your home folder |
+
+Percent-encode the values, a `#` and a `&` above all; a `+` stays a plus. A folder is
+a full path on this Mac and can start with `~/`. Any web page can open such a link, so
+a command with a line break or an invisible character is refused, and nothing runs
+before you say so.
 
 ## Install
 
