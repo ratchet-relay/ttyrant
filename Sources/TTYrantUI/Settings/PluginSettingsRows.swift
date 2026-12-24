@@ -21,16 +21,22 @@ struct PluginSettingsRows: View {
             }
         }
         if let form = entry.form, !form.items.isEmpty {
-            Section {
-                ForEach(form.items.filter { applies($0) || $0.condition?.hides == false }) { item in
-                    row(item)
-                        .disabled(!applies(item))
-                        .opacity(applies(item) ? 1 : 0.5)
+            ForEach(form.groups) { group in
+                let items = group.items.filter { applies($0) || $0.condition?.hides == false }
+                if !items.isEmpty {
+                    Section {
+                        ForEach(items) { item in
+                            row(item)
+                                .disabled(!applies(item))
+                                .opacity(applies(item) ? 1 : 0.5)
+                        }
+                    } header: {
+                        if let title = group.title { Text(title) }
+                    } footer: {
+                        if let description = group.description { Text(description) }
+                    }
                 }
             }
-            .task { await store.loadSecrets(of: entry) }
-            // Again once it was restarted.
-            .task(id: entry.canRestart) { await store.ask(entry) }
         } else {
             Section {
                 Text("\(entry.name) has no settings.").foregroundStyle(.secondary)
@@ -96,12 +102,25 @@ struct PluginSettingsRows: View {
                 Text(field.label)
                 if let note = chosen?.note { Text(note) }
             }
-        case .text, .number, .secret, .file:
+        case .text, .number, .secret, .file, .combo:
             TypedSettingRow(
                 field: field, value: value(field),
                 keychainProblem: entry.unreadable.contains(field.id)
                     ? "TTYrant could not read this from the Keychain. Enter it again." : nil
             ) { store.set($0, for: field, of: entry) }
+        }
+    }
+}
+
+extension View {
+    /// For the page a plugin's settings are on: reads its secrets, and has it
+    /// say what its status rows show, again once it was restarted.
+    func loadsSettings(of entry: PluginStore.Entry?, in store: PluginStore) -> some View {
+        task(id: entry?.id) {
+            if let entry { await store.loadSecrets(of: entry) }
+        }
+        .task(id: entry.map { "\($0.id) \($0.canRestart)" }) {
+            if let entry { await store.ask(entry) }
         }
     }
 }
@@ -138,7 +157,7 @@ private struct TypedSettingRow: View {
                 .focused($focused)
                 .onSubmit(commit)
                 .onExitCommand {
-                    draft = value
+                    draft = field.shown(value)
                     focused = false
                 }
                 .onChange(of: focused) { if !focused { commit() } }
@@ -151,31 +170,89 @@ private struct TypedSettingRow: View {
                     }
                     .accessibilityLabel("Choose \(field.label)")
                 }
+                if field.kind == .number, field.step != nil {
+                    Stepper(field.label) { step(up: true) } onDecrement: { step(up: false) }
+                        .labelsHidden()
+                }
+                if case .combo(let choices) = field.kind {
+                    Menu {
+                        ForEach(choices, id: \.value) { choice in
+                            Button(choice.label) {
+                                draft = choice.value
+                                commit()
+                            }
+                        }
+                    } label: {
+                        IconView(.chevronDown)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Choices for \(field.label)")
+                }
             }
+            if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
             ProblemText(problem)
         }
-        .onAppear { draft = value }
+        .onAppear { draft = field.shown(value) }
         .onDisappear(perform: commit)
         // What is being typed stays, such as while a secret is read.
-        .onChange(of: value) { old, new in if draft == old { draft = new } }
+        .onChange(of: value) { old, new in if draft == field.shown(old) { draft = field.shown(new) } }
     }
 
-    private var prompt: Text? { field.placeholder.isEmpty ? nil : Text(field.placeholder) }
+    private var prompt: Text? {
+        if !field.placeholder.isEmpty { return Text(field.placeholder) }
+        if case .combo(let choices) = field.kind { return choices.first.map { Text($0.label) } }
+        return nil
+    }
+
+    /// What the choice that is set means.
+    private var note: String? {
+        guard case .combo(let choices) = field.kind else { return nil }
+        return (value.isEmpty ? choices.first : choices.first { $0.value == value })?.note
+    }
 
     private func commit() {
-        guard draft != value else { return }
+        guard draft != field.shown(value) else { return }
         wasEdited = true
-        draft = field.tidied(draft, was: value)
-        if draft != value { onChange(draft) }
+        let new = field.tidied(draft, was: value)
+        draft = field.shown(new)
+        if new != value { onChange(new) }
+    }
+
+    private func step(up: Bool) {
+        draft = field.stepped(draft, up: up)
+        commit()
     }
 }
 
 extension SettingField {
+    /// A value as the field shows it: a choice of a combo by its label.
+    func shown(_ value: String) -> String {
+        guard case .combo(let choices) = kind else { return value }
+        return choices.first { $0.value == value }?.label ?? value
+    }
+
+    /// The number the arrows make of what is typed. An empty field counts from
+    /// its placeholder, or starts at 0 or the end of the range nearest to it.
+    func stepped(_ typed: String, up: Bool) -> String {
+        guard let step else { return typed }
+        func held(_ number: Int) -> String { String(min(max(number, range.lowerBound), range.upperBound)) }
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = Int(text.isEmpty ? placeholder : text) else { return text.isEmpty ? held(0) : typed }
+        let (next, isTooFar) = start.addingReportingOverflow(up ? step : -step)
+        return held(isTooFar ? (up ? .max : .min) : next)
+    }
+
     /// What was typed, as it is kept: without the spaces around it, except in
-    /// a secret, and a number held to the range. `old` when it is no number.
+    /// a secret, a choice of a combo by its value, and a number held to the
+    /// range. `old` when it is no number.
     func tidied(_ typed: String, was old: String) -> String {
         guard kind != .secret else { return typed }
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .combo(let choices) = kind {
+            return (choices.first { $0.value == text } ?? choices.first { $0.label == text })?.value ?? text
+        }
         guard kind == .number, !text.isEmpty else { return text }
         guard let number = Int(text) else { return old }
         return String(min(max(number, range.lowerBound), range.upperBound))

@@ -34,10 +34,23 @@ public struct PluginSettings: Equatable, Sendable {
         }
     }
 
+    /// Items shown together.
+    public struct Group: Equatable, Sendable, Identifiable {
+        /// Its place among the groups.
+        public var id: Int
+        /// Nil for the items that are in no group, which come first.
+        public var title: String?
+        /// What it is for, shown under it.
+        public var description: String?
+        public var items: [Item]
+    }
+
     /// The section of the app's settings they go in, such as `ticketing`; nil
     /// for a page of the plugin's own.
     public var section: String?
-    public var items: [Item]
+    public var groups: [Group]
+
+    public var items: [Item] { groups.flatMap(\.items) }
 
     public var fields: [SettingField] {
         items.compactMap { if case .field(let field) = $0 { field } else { nil } }
@@ -58,7 +71,7 @@ public struct PluginSettings: Equatable, Sendable {
         guard let field = fields.first(where: { $0.id == id }) else { return "" }
         let value = values[id] ?? ""
         return switch field.kind {
-        case .choice(let choices): value.isEmpty ? choices.first?.value ?? "" : value
+        case .choice(let choices), .combo(let choices): value.isEmpty ? choices.first?.value ?? "" : value
         case .toggle: value == "true" ? "true" : "false"
         case .text, .number, .secret, .file: value
         }
@@ -75,15 +88,17 @@ public struct PluginSettings: Equatable, Sendable {
         return applies(other, in: values)
     }
 
-    /// What of a settings file is for the declared fields and right for
-    /// them. A secret is never taken from there.
+    /// What of a settings file is for the declared fields and of their kind.
+    /// It may still break a field's rules, which the form then says. A secret
+    /// is never taken from there.
     public func values(from stored: JSON?) -> [String: String] {
         var values: [String: String] = [:]
         for field in fields {
             guard let value = stored?[field.id] else { continue }
             switch (field.kind, value) {
-            case (.text, .string(let text)), (.file, .string(let text)): values[field.id] = text
-            case (.number, .integer(let number)) where field.range.contains(number): values[field.id] = String(number)
+            case (.text, .string(let text)), (.combo, .string(let text)), (.file, .string(let text)):
+                values[field.id] = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            case (.number, .integer(let number)): values[field.id] = String(number)
             case (.choice(let choices), .string(let text)) where choices.contains { $0.value == text }:
                 values[field.id] = text
             case (.toggle, .bool(let isOn)): values[field.id] = String(isOn)
@@ -98,12 +113,14 @@ public struct PluginSettings: Equatable, Sendable {
         field.kind == .secret ? nil : Self.json(value, field)
     }
 
-    /// What the plugin gets: each field that applies and has a value, choices
-    /// and switches always, and the paths of files written out.
+    /// What the plugin gets: each field that applies and has a value that
+    /// keeps to its rules, choices and switches always, and the paths of files
+    /// written out.
     public func handed(_ values: [String: String]) -> [String: JSON] {
         var handed: [String: JSON] = [:]
         for case .field(let field) in items where applies(.field(field), in: values) {
             let value = effective(field.id, in: values)
+            guard !value.isEmpty, field.refusal(of: value) == nil else { continue }
             handed[field.id] = Self.json(field.kind == .file ? (value as NSString).expandingTildeInPath : value, field)
         }
         return handed
@@ -114,7 +131,7 @@ public struct PluginSettings: Equatable, Sendable {
         return switch field.kind {
         case .number: Int(value).map(JSON.integer)
         case .toggle: .bool(value == "true")
-        case .text, .secret, .file, .choice: .string(value)
+        case .text, .secret, .file, .choice, .combo: .string(value)
         }
     }
 }
@@ -159,10 +176,31 @@ extension PluginSettings {
     /// Leaves out an item of a type this build does not know.
     init(_ json: JSON) throws {
         section = json["section"]?.text
-        items = []
-        guard case .array(let entries) = json["fields"] else {
+        groups = []
+        if case .array(let entries) = json["fields"] {
+            try add(entries)
+        } else if json["fields"] != nil || json["groups"] == nil {
             throw PluginManifest.Problem("Its settings have no list of \"fields\".")
         }
+        guard let listed = json["groups"] else { return }
+        guard case .array(let listed) = listed else {
+            throw PluginManifest.Problem("The \"groups\" of its settings are not a list.")
+        }
+        for group in listed {
+            guard let title = group["title"]?.text, !title.isEmpty else {
+                throw PluginManifest.Problem("One of the groups of its settings has no title.")
+            }
+            guard case .array(let entries) = group["fields"] else {
+                throw PluginManifest.Problem("Its group of settings \"\(title)\" has no list of \"fields\".")
+            }
+            try add(entries, title: title, description: group["description"]?.text)
+        }
+    }
+
+    /// Adds a group. Ids are one of a kind across all of them, and a condition
+    /// can name a field of an earlier one.
+    private mutating func add(_ entries: [JSON], title: String? = nil, description: String? = nil) throws {
+        groups.append(Group(id: groups.count, title: title, description: description, items: []))
         for entry in entries {
             guard let item = try Self.item(entry) else { continue }
             guard !items.contains(where: { $0.id == item.id }) else {
@@ -174,7 +212,7 @@ extension PluginSettings {
                         "Its setting \"\(item.id)\" depends on \"\(condition.field)\", which is not a setting above it.")
                 }
             }
-            items.append(item)
+            groups[groups.count - 1].items.append(item)
         }
     }
 
@@ -201,13 +239,13 @@ extension PluginSettings {
         case "switch": kind = .toggle
         case "choice":
             guard case .array(let entries) = json["choices"], !entries.isEmpty else { throw wrong("has no choices") }
-            kind = .choice(
-                try entries.map { entry in
-                    guard let value = entry["value"]?.text, !value.isEmpty, let label = entry["label"]?.text else {
-                        throw wrong("has a choice without a value or a label")
-                    }
-                    return .init(value, label, note: entry["note"]?.text)
-                })
+            let choices: [SettingField.Choice] = try entries.map { entry in
+                guard let value = entry["value"]?.text, !value.isEmpty, let label = entry["label"]?.text else {
+                    throw wrong("has a choice without a value or a label")
+                }
+                return .init(value, label, note: entry["note"]?.text)
+            }
+            kind = json["custom"] == true ? .combo(choices) : .choice(choices)
         case "status": return .status(Request(id: id, label: label, condition: condition))
         case "button": return .button(Request(id: id, label: label, condition: condition))
         default: return nil
@@ -215,10 +253,34 @@ extension PluginSettings {
 
         let (least, most) = (json["min"]?.integer ?? 0, json["max"]?.integer ?? .max)
         guard least <= most else { throw wrong("has a min above its max") }
+        var step: Int?
+        if let given = json["step"] {
+            guard let number = given.integer, number > 0 else { throw wrong("has a step that is not a whole number from 1 up") }
+            step = number
+        }
         return .field(
             SettingField(
                 id: id, label: label, kind: kind, placeholder: json["placeholder"]?.text ?? "", range: least...most,
-                condition: condition, isRequired: json["required"] == true))
+                step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true))
+    }
+
+    /// A format this build does not know is not checked.
+    private static func rule(_ json: JSON, _ wrong: (String) -> PluginManifest.Problem) throws -> SettingField.Rule {
+        func length(_ key: String) throws -> Int? {
+            guard let given = json[key] else { return nil }
+            guard let number = given.integer, number >= 0 else { throw wrong("has a \(key) that is not a whole number from 0 up") }
+            return number
+        }
+        let (least, most) = (try length("minLength") ?? 0, try length("maxLength") ?? .max)
+        guard least <= most else { throw wrong("has a minLength above its maxLength") }
+        if let pattern = json["pattern"] {
+            guard let text = pattern.text, SettingField.Rule.isValid(pattern: text) else {
+                throw wrong("has a pattern that is not a valid regular expression")
+            }
+        }
+        return .init(
+            pattern: json["pattern"]?.text, message: json["message"]?.text, length: least...most,
+            isURL: json["format"]?.text == "url")
     }
 
     /// A value in a condition: a switch's may be written as true or false.

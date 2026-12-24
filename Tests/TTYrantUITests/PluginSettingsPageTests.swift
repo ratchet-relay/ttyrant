@@ -64,7 +64,7 @@ struct PluginSettingsPageTests {
         return store
     }
 
-    private var file: URL { root.appendingPathComponent("settings/jira.json") }
+    private var file: URL { root.appendingPathComponent("settings/jira/settings.json") }
     private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
     private var got: String { text(folder("jira").appendingPathComponent("got")) }
 
@@ -98,6 +98,24 @@ struct PluginSettingsPageTests {
 
         let next = try #require(makeStore().entries.first)
         #expect(next.values == ["site": "example"])
+    }
+
+    @Test func aFolderDeletedWhileTheAppRunsComesBack() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("jira")
+        let store = makeStore()
+        let entry = try #require(store.entries.first)
+        store.set("one", for: try field("site", entry), of: entry)
+        #expect(await eventually { text(file).contains("one") })
+        try await Task.sleep(for: .milliseconds(300))
+        try FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        #expect(await eventually { entry.values.isEmpty })
+        store.set("two", for: try field("site", entry), of: entry)
+        #expect(await eventually { text(file).contains("two") })
+        // Still watched.
+        try await Task.sleep(for: .milliseconds(300))
+        try Data(#"{"version": 1, "settings": {"site": "three"}}"#.utf8).write(to: file, options: .atomic)
+        #expect(await eventually { entry.values == ["site": "three"] })
     }
 
     @Test func aRunningPluginHearsOfAChangeWithoutARestart() async throws {
@@ -168,12 +186,28 @@ struct PluginSettingsPageTests {
         #expect(store.ticketSources.isEmpty && store.withOwnPage.isEmpty)
     }
 
+    @Test func arrowsStayInTheRange() {
+        let count = SettingField(id: "n", label: "N", kind: .number, range: 5...20, step: 10)
+        #expect(count.stepped("8", up: true) == "18")
+        #expect(count.stepped("18", up: true) == "20")
+        #expect(count.stepped("8", up: false) == "5")
+        #expect(count.stepped("", up: true) == "5")
+        #expect(count.stepped("many", up: true) == "many")
+        let large = SettingField(id: "n", label: "N", kind: .number, placeholder: "30", step: 10)
+        #expect(large.stepped("", up: true) == "40")
+        #expect(large.stepped(String(Int.max), up: true) == String(Int.max))
+    }
+
     @Test func aTypedValueIsTidied() {
         let port = SettingField(id: "port", label: "Port", kind: .number, range: 1...65535)
         #expect(port.tidied(" 80 ", was: "") == "80")
         #expect(port.tidied("70000", was: "80") == "65535")
         #expect(port.tidied("many", was: "80") == "80")
         #expect(port.tidied("", was: "80") == "")
+        #expect(port.stepped("80", up: true) == "80")
+        let model = SettingField(id: "m", label: "M", kind: .combo([.init("l", "Large")]))
+        #expect(model.shown("l") == "Large" && model.shown("other") == "other")
+        #expect(model.tidied(" Large ", was: "") == "l" && model.tidied("other", was: "l") == "other")
         #expect(SettingField(id: "a", label: "A").tidied(" x\n", was: "") == "x")
         #expect(SettingField(id: "a", label: "A", kind: .secret).tidied(" x ", was: "") == " x ")
     }

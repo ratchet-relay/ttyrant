@@ -163,7 +163,7 @@ extension FileFormat {
     public static let config = FileFormat(name: "config")
     /// `~/.config/ttyrant/connections.json`: the saved database connections.
     public static let connections = FileFormat(name: "connections")
-    /// `~/.config/ttyrant/plugins/<id>.json`: what the user set for one plugin.
+    /// `~/.config/ttyrant/plugins/<id>/settings.json`: what the user set for one plugin.
     public static let pluginSettings = FileFormat(name: "plugin settings")
     /// `plugins/running/<pid>.json`: a plugin that is running, for the launch after a crash.
     public static let pluginRun = FileFormat(name: "running plugin")

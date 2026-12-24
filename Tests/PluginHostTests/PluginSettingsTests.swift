@@ -64,7 +64,8 @@ struct PluginSettingsTests {
         let values = form.values(from: [
             "site": "example", "token": "typed in by hand", "via": "pigeon", "port": 70000, "checks": "yes", "other": 1,
         ])
-        #expect(values == ["site": "example"])
+        // The port breaks its rule, which the form says; the rest is of the wrong kind.
+        #expect(values == ["site": "example", "port": "70000"])
         #expect(form.values(from: ["via": "proxy", "port": 80, "checks": true]) == ["via": "proxy", "port": "80", "checks": "true"])
         #expect(form.values(from: nil) == [:])
     }
@@ -96,6 +97,77 @@ struct PluginSettingsTests {
         ]])
         #expect(form.applies(form.items[2], in: ["a": "true", "b": "true"]))
         #expect(!form.applies(form.items[2], in: ["b": "true"]))
+    }
+
+    @Test func groupsComeAfterTheFieldsInNone() throws {
+        let form = try PluginSettings([
+            "fields": [["id": "a", "type": "switch", "label": "A"]],
+            "groups": [
+                ["title": "Server", "description": "Where it is.", "fields": [["id": "b", "type": "text", "label": "B"]]],
+                ["title": "More", "fields": [["id": "c", "type": "text", "label": "C", "when": ["field": "a", "is": [true]]]]],
+            ],
+        ])
+        #expect(form.groups.map(\.title) == [nil, "Server", "More"])
+        #expect(form.groups[1].description == "Where it is.")
+        #expect(form.items.map(\.id) == ["a", "b", "c"])
+        #expect(form.applies(form.items[2], in: ["a": "true"]) && !form.applies(form.items[2], in: [:]))
+    }
+
+    @Test func saysWhatIsWrongWithAGroup() {
+        func problem(_ settings: JSON) -> String? {
+            do { _ = try PluginSettings(settings) } catch { return "\(error)" }
+            return nil
+        }
+        let field: JSON = ["id": "a", "type": "text", "label": "A"]
+        #expect(problem(["groups": [["title": "G", "fields": [field]]]]) == nil)
+        #expect(problem([:]) != nil)
+        #expect(problem(["fields": "none", "groups": []]) != nil)
+        #expect(problem(["groups": "none"]) == "The \"groups\" of its settings are not a list.")
+        #expect(problem(["groups": [["fields": [field]]]]) == "One of the groups of its settings has no title.")
+        #expect(problem(["groups": [["title": "G"]]]) == "Its group of settings \"G\" has no list of \"fields\".")
+        #expect(
+            problem(["fields": [field], "groups": [["title": "G", "fields": [field]]]])
+                == "It has two settings with the id \"a\".")
+    }
+
+    @Test func refusesRulesThatMakeNoSense() {
+        func problem(_ key: String, _ value: JSON) -> String? {
+            self.problem([["id": "a", "type": "text", "label": "A", "maxLength": 5, key: value]])
+        }
+        #expect(problem("pattern", "[a-") == "Its setting \"a\" has a pattern that is not a valid regular expression.")
+        #expect(problem("pattern", 5) != nil)
+        #expect(problem("minLength", 6) == "Its setting \"a\" has a minLength above its maxLength.")
+        #expect(problem("minLength", -1) != nil)
+        #expect(problem("step", 0) != nil)
+        #expect(problem("format", "from a newer app") == nil)
+    }
+
+    @Test func aValueThatBreaksItsRuleIsKeptButNotHandedOver() throws {
+        let form = try PluginSettings(["fields": [
+            ["id": "key", "type": "text", "label": "Key", "pattern": "[A-Z]+|[A-Z]+-", "message": "Use capitals."],
+            ["id": "port", "type": "number", "label": "Port", "min": 1, "max": 9, "step": 2],
+            ["id": "url", "type": "text", "label": "Address", "format": "url"],
+            ["id": "token", "type": "secret", "label": "Token", "minLength": 3, "maxLength": 4],
+            ["id": "model", "type": "choice", "label": "Model", "custom": true, "pattern": "x.*", "choices": [
+                ["value": "large", "label": "The Large One"],
+            ]],
+        ]])
+        #expect(form.fields[1].step == 2)
+        let stored: JSON = ["key": "abc", "port": 10, "url": "example.com", "model": "small"]
+        let wrong = form.values(from: stored).merging(["token": "12345"]) { $1 }
+        #expect(form.fields.map { $0.problem(with: wrong[$0.id] ?? "") } == [
+            "Use capitals.", "Port must be a number from 1 to 9.",
+            "Address must be a web address, such as https://example.com.", "Token must have at most 4 characters.",
+            "Model is not in the right form.",
+        ])
+        #expect(form.handed(wrong) == [:])
+
+        let right = form.values(from: ["key": " AB- ", "port": 9, "url": "https://example.com/a", "model": "xl"])
+            .merging(["token": "1 3 "]) { $1 }
+        #expect(form.fields.allSatisfy { $0.problem(with: right[$0.id] ?? "") == nil })
+        #expect(form.handed(right) == ["key": "AB-", "port": 9, "url": "https://example.com/a", "model": "xl", "token": "1 3 "])
+        // A listed choice is right whatever the pattern, and the first stands for none.
+        #expect(form.handed([:]) == ["model": "large"])
     }
 
     @Test func aStatusIsOnlyAskedOfAPluginThatHasSomethingToAnswer() async throws {
