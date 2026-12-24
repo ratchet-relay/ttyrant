@@ -29,6 +29,12 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         }
     }
 
+    /// The section with this id, such as one a link names.
+    @MainActor
+    static func named(_ id: String, plugins: [PluginStore.Entry]) -> SettingsSection? {
+        all(plugins: plugins).first { $0.id == id }
+    }
+
     var id: String {
         if case .plugin(let id, _) = self { "plugin/\(id)" } else { "\(self)" }
     }
@@ -245,16 +251,20 @@ struct SettingsView: View {
     let plugins: PluginStore
     let openFile: (URL) -> Void
 
-    @State private var section = SettingsSection.general
+    @Bindable var place: SettingsPlace
     @State private var query = ""
 
+    private var section: SettingsSection {
+        get { place.section }
+        nonmutating set { place.section = newValue }
+    }
     private var sections: [SettingsSection] { SettingsSection.all(plugins: plugins.withOwnPage) }
 
     var body: some View {
         // Fixed columns in a plain stack: a split view would add a divider
         // to drag and its own ideas about the title bar.
         HStack(spacing: 0) {
-            SettingsSidebar(sections: sections, section: $section, query: $query)
+            SettingsSidebar(sections: sections, section: $place.section, query: $query)
             Group {
                 switch section {
                 case .general: GeneralPane()
@@ -283,12 +293,23 @@ struct SettingsView: View {
     }
 }
 
+/// Which page Settings is on.
+@MainActor
+@Observable
+final class SettingsPlace {
+    var section = SettingsSection.general
+}
+
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private let place = SettingsPlace()
+    private let plugins: PluginStore
+
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore, plugins: PluginStore,
         openFile: @escaping (URL) -> Void
     ) {
+        self.plugins = plugins
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 715, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -296,7 +317,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             defer: false)
         let host = NSHostingController(
             rootView: SettingsView(
-                keybindings: keybindings, appearance: appearance, agents: agents, plugins: plugins, openFile: openFile))
+                keybindings: keybindings, appearance: appearance, agents: agents, plugins: plugins, openFile: openFile,
+                place: place))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden
@@ -320,6 +342,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Shows the page with this id. False when there is none.
+    func show(page id: String) -> Bool {
+        guard let section = SettingsSection.named(id, plugins: plugins.withOwnPage) else { return false }
+        place.section = section
+        show()
+        return true
+    }
 
     func show() {
         showWindow(nil)
