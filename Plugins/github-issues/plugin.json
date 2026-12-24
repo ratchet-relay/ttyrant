@@ -1,0 +1,10 @@
+{
+  "id": "github-issues",
+  "name": "GitHub Issues",
+  "version": "1.0.0",
+  "api": 1,
+  "program": "github-issues",
+  "provides": {
+    "tickets": { "capabilities": [] }
+  }
+}

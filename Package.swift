@@ -21,6 +21,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
+        // Copied into the app by the Xcode project, with its plugin.json.
+        .executable(name: "github-issues", targets: ["github-issues"]),
     ],
     dependencies: [
         // Parses Claude's Markdown for the review tab; see THIRD_PARTY_NOTICES.md.
@@ -37,6 +39,8 @@ let package = Package(
         .target(name: "PluginKit"),
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
         .target(name: "PluginHost", dependencies: ["PluginKit", "TTYrantKit"]),
+        .executableTarget(
+            name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json"]),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver"),
         // OpenSSL, static, for both chips, one copy for every client library
@@ -65,7 +69,7 @@ let package = Package(
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.
         .executableTarget(
-            name: "TTYrantDev", dependencies: ["TTYrantUI"], path: "App",
+            name: "TTYrantDev", dependencies: ["TTYrantUI", "github-issues"], path: "App",
             // The app icon, which only the Xcode app target can use.
             exclude: ["Assets.xcassets"],
             // SwiftPM stamps the binary as built with the deployment target's
@@ -79,7 +83,7 @@ let package = Package(
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "PluginHost", "HiddenWindows"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
-        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin"]),
+        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),

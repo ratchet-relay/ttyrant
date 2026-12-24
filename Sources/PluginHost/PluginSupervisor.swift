@@ -45,6 +45,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let appVersion: String
     private let patience: Patience
     private let limits: PluginConnection.Limits
+    private let objection: @Sendable () -> String?
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
 
@@ -57,15 +58,19 @@ public final class PluginSupervisor: @unchecked Sendable {
     }
     private let state: OSAllocatedUnfairLock<State>
 
+    /// `objection` is asked before each start, off the main thread: why the
+    /// plugin must not be started, or nil.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
-        limits: PluginConnection.Limits = .init(), onChange: @escaping @Sendable () -> Void = {}
+        limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> String? = { nil },
+        onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
         self.folders = folders
         self.appVersion = appVersion
         self.patience = patience
         self.limits = limits
+        self.objection = objection
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
         state = OSAllocatedUnfairLock(uncheckedState: State(status: isOn ? .idle : .off))
@@ -99,6 +104,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         let run = state.run
         let connection = PluginConnection(
             plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
+            objection: objection,
             events: .init(
                 log: { [log] in log.add($0) },
                 started: { [weak self, folders, log] pid in

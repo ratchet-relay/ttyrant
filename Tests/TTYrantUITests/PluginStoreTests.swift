@@ -18,9 +18,9 @@ struct PluginStoreTests {
         try Data(script.utf8).write(to: folder.appendingPathComponent("run.sh"))
     }
 
-    private func makeStore() -> PluginStore {
+    private func makeStore(_ sources: [PluginStore.Source]? = nil) -> PluginStore {
         PluginStore(
-            sources: [root.appendingPathComponent("source")], folders: PluginFolders(root: root.appendingPathComponent("state")),
+            sources: { [root] in sources ?? PluginStore.plugins(in: root.appendingPathComponent("source")) }, folders: PluginFolders(root: root.appendingPathComponent("state")),
             settingsFolder: root.appendingPathComponent("settings"))
     }
 
@@ -65,6 +65,59 @@ struct PluginStoreTests {
         // Changed by hand while the app runs.
         try Data(#"{"version": 1, "enabled": true}"#.utf8).write(to: settings)
         #expect(await eventually { next.entries.first?.isOn == true })
+    }
+
+    @Test func onlyTheAppsOwnPluginsAreBundledAndOnlyWhileItIsUnchanged() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        // An app as far as its signature goes, with a program that came signed.
+        let app = root.appendingPathComponent("Mock.app")
+        let programs = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: programs.appendingPathComponent("Mock").path)
+        let info: [String: Any] = ["CFBundleExecutable": "Mock", "CFBundleIdentifier": "test.mock", "CFBundlePackageType": "APPL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let bundled = BundledPlugins.folder(in: app)
+        try FileManager.default.createDirectory(at: bundled, withIntermediateDirectories: true)
+        let id = try #require(BundledPlugins.ids.first)
+        try addPlugin(id, name: "Ours", script: "exit 4")
+        let source = root.appendingPathComponent("source")
+        try FileManager.default.moveItem(at: source.appendingPathComponent(id), to: bundled.appendingPathComponent(id))
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", app.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        #expect(BundledPlugins.problem(in: app) == nil)
+
+        // Put there later, and one from elsewhere with a bundled one's id.
+        try addPlugin("evil", name: "Evil")
+        try FileManager.default.moveItem(at: source.appendingPathComponent("evil"), to: bundled.appendingPathComponent("evil"))
+        try addPlugin(id, name: "Impostor")
+        let store = makeStore(PluginStore.bundled(in: app) + PluginStore.plugins(in: source))
+        store.start()
+        #expect(store.entries.map(\.name) == ["Ours"])
+
+        let entry = try #require(store.entries.first)
+        _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything"))
+        #expect(await eventually { entry.canRestart })
+        #expect(entry.statusText.contains("TTYrant was changed after it was signed"))
+
+        try FileManager.default.removeItem(at: bundled.appendingPathComponent("evil"))
+        #expect(BundledPlugins.problem(in: app) == nil)
+        entry.supervisor?.restart()
+        #expect(await eventually { entry.statusText.contains("with code 4") })
+    }
+
+    /// What `swift run` finds: the manifests in the sources.
+    @Test func everyBundledPluginHasAManifestInTheSources() throws {
+        #expect(!BundledPlugins.ids.isEmpty)
+        for source in PluginStore.bundled {
+            let manifest = try Plugin(folder: source.folder).manifest
+            #expect(manifest.id == source.folder.lastPathComponent)
+            #expect(BundledPlugins.ids.contains(manifest.id))
+        }
     }
 
     @Test func showsThatAPluginStoppedWorking() async throws {
