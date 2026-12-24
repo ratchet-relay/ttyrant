@@ -22,6 +22,15 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    @Test func aDeletedSocketFileIsNoticed() throws {
+        let path = socketPath()
+        let listener = try AgentListener(path: path) { _, _ in }
+        defer { listener.stop() }
+        #expect(listener.hasSocketFile)
+        try FileManager.default.removeItem(atPath: path)
+        #expect(!listener.hasSocketFile)
+    }
+
     /// Two instances sharing a state folder: the one that quits must not
     /// take the other's socket with it.
     @Test func stoppingLeavesASocketAnotherInstanceTook() async throws {

@@ -42,9 +42,16 @@ public final class AgentReply: @unchecked Sendable {
 /// message (see `AgentEvent.init(message:)`). Most are hung up on at once; a
 /// `PermissionRequest` is kept on the line for its answer.
 public final class AgentListener: @unchecked Sendable {
-    public enum Failure: Error {
+    public enum Failure: LocalizedError {
         case pathTooLong
         case system(String, Int32)
+
+        public var errorDescription: String? {
+            switch self {
+            case .pathTooLong: "The path of its socket is too long."
+            case .system(let call, let code): "\(String(cString: strerror(code))) (\(call))."
+            }
+        }
     }
 
     public let path: String
@@ -139,6 +146,11 @@ public final class AgentListener: @unchecked Sendable {
         var info = stat()
         return stat(path, &info) == 0 ? FileIdentity(info) : nil
     }
+
+    /// Whether there is still a file at the path. Without one no hook can
+    /// connect, and only a new listener makes it again. Another instance's
+    /// socket counts: taking the path back would start a fight over it.
+    public var hasSocketFile: Bool { Self.identity(at: path) != nil }
 
     public func stop() {
         source.cancel()

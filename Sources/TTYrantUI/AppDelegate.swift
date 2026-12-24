@@ -33,6 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let searchPanel = SearchPanel()
     private var keyMonitor: Any?
     private var shownProblems: [String] = []
+    private lazy var integration = IntegrationKeeper(integration: .standard) { [agents] in
+        try agents.listen(at: ShellIntegration.standard.agentSocket)
+    }
+    private var shownIntegrationProblem: String?
     /// The docks of the window closed last, for the next window when none is open.
     private var lastDocks: [DockEdge: Dock]?
 
@@ -64,12 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Updater.shared.start()
         rebuildMenu()
         NSWindow.allowsAutomaticWindowTabbing = false
-        do {
-            try ShellIntegration.standard.install()
-        } catch {
-            // Panes still work; they only lose the shell integration.
-            NSLog("Could not install the shell integration: \(error)")
-        }
         agents.isWatched = { [weak self] pane in
             guard NSApp.isActive, let self else { return false }
             return controllers.first { $0.window?.isKeyWindow == true }?.activePaneName == pane
@@ -87,7 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
-        agents.start(socket: ShellIntegration.standard.agentSocket)
+        agents.start()
+        integration.start()
+        TerminalPane.beforeStart = { [weak self] in self?.integration.check() }
         // Open as the app was when it quit. The session files name the panes
         // of that run; the panes about to start will write their own.
         let state = stateToRestore()
@@ -107,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.saveState(quitting: false)
+                self.integration.check()
+                self.reportIntegrationProblem()
                 self.agents.look(atPanesRunningClaude: self.controllers.flatMap(\.panesRunningClaude))
             }
         }
@@ -124,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bringToFront()
         reportProblems()
+        reportIntegrationProblem()
     }
 
     /// Puts the icon in the Dock. The Dock should find the installed app's
@@ -804,6 +807,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert.ttyrant()
         alert.messageText = "Some keybindings were skipped"
         alert.informativeText = problems.joined(separator: "\n")
+        alert.beginSheetModal(for: window)
+    }
+
+    /// Says once that the shell integration could not be put in place, and
+    /// again only if it fails anew. With no window open it waits for one.
+    private func reportIntegrationProblem() {
+        guard let problem = integration.problem else {
+            shownIntegrationProblem = nil
+            return
+        }
+        guard problem != shownIntegrationProblem, let window = NSApp.keyWindow ?? controllers.first?.window
+        else { return }
+        shownIntegrationProblem = problem
+        let alert = NSAlert.ttyrant()
+        alert.messageText = "TTYrant cannot follow Claude in its panes"
+        alert.informativeText =
+            problem + "\n\nPanes still work, but Claude sessions may be missing from the Agents panel. "
+            + "TTYrant keeps trying. Check that you can write to \(ShellIntegration.standard.root.path)."
         alert.beginSheetModal(for: window)
     }
 

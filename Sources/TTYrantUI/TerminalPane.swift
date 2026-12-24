@@ -67,6 +67,10 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onBroadcastChipClick = nil
     }
 
+    /// Run before a pane's shell starts, to have the shell integration in
+    /// place. Set by the app; a test's panes leave the disk alone.
+    static var beforeStart: () -> Void = {}
+
     /// Typed at the shell's first prompt, then forgotten.
     private var startupCommand: String?
 
@@ -108,6 +112,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
 
     private func start(id: PaneID, directory: String?) {
+        Self.beforeStart()
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"

@@ -166,21 +166,22 @@ final class AgentStore {
 
     func dismissSilence() { isSilenceDismissed = true }
 
-    /// Starts taking the hooks' reports. Without the socket the panes still
-    /// work; the agent list only stays empty.
-    func start(socket: URL) {
+    func start() {
         startSweeping()
         startIndexing()
         checkGitHub()
-        do {
-            listener = try AgentListener(path: socket.path) { [weak self] event, reply in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.apply(event, reply: reply)
-                }
+    }
+
+    /// Takes the hooks' reports at `socket`, and opens it again when its file
+    /// is gone. Without the socket the panes still work; the agent list only
+    /// stays empty.
+    func listen(at socket: URL) throws {
+        if let listener, listener.hasSocketFile { return }
+        listener = try AgentListener(path: socket.path) { [weak self] event, reply in
+            Task { @MainActor in
+                guard let self else { return }
+                self.apply(event, reply: reply)
             }
-        } catch {
-            NSLog("Could not listen for Claude's hooks at \(socket.path): \(error)")
         }
     }
 
