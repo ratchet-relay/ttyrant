@@ -129,11 +129,17 @@ import Testing
         roster.apply(try start("clear", session: "s3"))
         #expect(roster["p"]?.earlierPullRequests == [url + "2"])
 
-        // Resumed, the session has its own again; cleared, they stay hidden.
+        // Resumed, the session has its own again, and after a `/clear` too.
         roster.apply(try start("resume", session: "s1"))
         agent = try #require(roster["p"])
         #expect(agent.pullRequests == [url + "1"])
         roster.apply(try start("clear", session: "s4"))
+        #expect(roster["p"]?.earlierPullRequests == [url + "1", url + "2"])
+        roster.hideEarlierPullRequests(titles: [:], paneID: "p")
+        #expect(roster["p"]?.earlierPullRequests == [])
+        // Not the session's own start: the rest stay hidden.
+        roster.apply(try start("resume", session: "s2"))
+        roster.apply(try start("clear", session: "s5"))
         #expect(roster["p"]?.earlierPullRequests == [url + "2"])
     }
 

@@ -857,7 +857,6 @@ final class AgentStore {
                 branches: details.flatMap { $0.branches.isEmpty ? nil : $0.branches },
                 pullRequestTitles: details.flatMap { $0.pullRequestTitles.isEmpty ? nil : $0.pullRequestTitles },
                 openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests },
-                hiddenPullRequests: details.flatMap { $0.hiddenPullRequests.isEmpty ? nil : $0.hiddenPullRequests.sorted() },
                 removedPullRequests: details.flatMap {
                     $0.removedPullRequests.isEmpty ? nil : $0.removedPullRequests.sorted()
                 })
