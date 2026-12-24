@@ -482,7 +482,7 @@ final class QueryPane: NSObject, Pane {
     private struct OwnNames {
         /// What they were read with, as `connectedTo` has it.
         var key: String
-        /// The same without looking up secrets, to ask as the user types.
+        /// Where that is, to ask as the user types.
         var target: QueryTarget
         var catalog: [CatalogNode]
         /// The tab has changed something since. They do until read again.
@@ -529,7 +529,7 @@ final class QueryPane: NSObject, Pane {
             }
             return
         }
-        guard let key = try? connectionSettings(driver, target).1 else { return }
+        guard let key = try? connectionKey(driver, target) else { return }
         readNames(driver, key: key)
     }
 
@@ -544,12 +544,14 @@ final class QueryPane: NSObject, Pane {
         }
         guard editor.assistance.usesNames, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }
-        guard let settings = try? connectionSettings(driver, target).0 else { return }
+        let place = self.target
         let target = namesTarget
         readingNames?.task.cancel()
         readingNames = (key, Task { [weak self] in
             var catalog: [CatalogNode]?
-            if let opened = try? await driver.open(settings) { catalog = try? await ConnectionStore.readCatalog(opened) }
+            if let settings = try? await self?.connectionSettings(driver, place), !Task.isCancelled,
+                let opened = try? await driver.open(settings)
+            { catalog = try? await ConnectionStore.readCatalog(opened) }
             guard !Task.isCancelled, let self else { return }
             readingNames = nil
             if let catalog {
@@ -568,7 +570,7 @@ final class QueryPane: NSObject, Pane {
             forgetNames()
             // The open connection is the one these settings now ask for.
             if connection != nil {
-                connectedTo = try? connectionSettings(driver, target).1
+                connectedTo = try? connectionKey(driver, target)
                 if let old = reportedDatabase, let savedConnectionID {
                     connections?.sessionClosed(savedConnectionID, database: old)
                     connections?.sessionOpened(savedConnectionID, database: now)
@@ -585,22 +587,37 @@ final class QueryPane: NSObject, Pane {
         showTarget()
     }
 
-    /// What the tab connects with, and a key that changes when that does.
-    /// The schema is in neither: it is set on a connection that is open.
+    private static let isRemoved = DatabaseError(
+        kind: .connection, message: "This tab's saved connection has been removed.")
+
+    /// What the tab connects with. The schema is not in it: that is set on a
+    /// connection that is open.
     private func connectionSettings(
         _ driver: any DatabaseDriver, _ target: QueryTarget
-    ) throws -> (ConnectionSettings, String) {
+    ) async throws -> ConnectionSettings {
         var settings = ConnectionSettings()
         settings["url"] = target.url
         if let id = target.connection {
-            guard let saved = connections?.settings(for: id) else {
-                throw DatabaseError(kind: .connection, message: "This tab's saved connection has been removed.")
-            }
+            guard let saved = try await connections?.settings(for: id) else { throw Self.isRemoved }
             settings = saved
         }
         if let database = target.database, let field = driver.databaseField { settings[field] = database }
-        // Editing a saved connection changes what this tab connects with.
-        return (settings, "\(target.connection ?? "") \(settings.values.sorted { $0.key < $1.key })")
+        return settings
+    }
+
+    /// Changes when what the tab connects with does, as when its saved
+    /// connection is edited. Reads no secrets.
+    private func connectionKey(_ driver: any DatabaseDriver, _ target: QueryTarget) throws -> String {
+        var settings = ConnectionSettings()
+        settings["url"] = target.url
+        var revision = 0
+        if let id = target.connection {
+            guard let connections, let saved = connections.saved.connection(id) else { throw Self.isRemoved }
+            settings = ConnectionSettings(saved.values)
+            revision = connections.secretRevision(id)
+        }
+        if let database = target.database, let field = driver.databaseField { settings[field] = database }
+        return "\(target.connection ?? "") \(revision) \(settings.values.sorted { $0.key < $1.key })"
     }
 
     /// A new connection, with the target's schema set on it.
@@ -638,7 +655,7 @@ final class QueryPane: NSObject, Pane {
                 .map { QueryText.qualified($0.table, schema: $0.schema, in: driver.dialect) } ?? "results",
             connect: { [weak self] in
                 guard let self else { throw CancellationError() }
-                return try await Self.open(driver, try connectionSettings(driver, target).0, schema: target.schema)
+                return try await Self.open(driver, try await connectionSettings(driver, target), schema: target.schema)
             })
         let sheet = ExportWizard.window(model)
         exportSheet = sheet
@@ -658,12 +675,16 @@ final class QueryPane: NSObject, Pane {
     /// The open connection, or a new one when there is none or the
     /// connection line has changed since.
     private func connected(_ driver: any DatabaseDriver) async throws -> any DatabaseConnection {
-        let (settings, key) = try connectionSettings(driver, target)
+        let target = target
+        let key = try connectionKey(driver, target)
         if let connection, connectedTo == key { return connection }
         dropConnection()
         sayStatus("Connecting…")
         wait(for: "Connecting…")
         do {
+            let settings = try await connectionSettings(driver, target)
+            // The tab may have been closed while macOS asked for the password.
+            try Task.checkCancellation()
             let opened = try await Self.open(driver, settings, schema: schema)
             sessionDatabase = opened.database
             sessionSchema = await opened.currentSchema()
@@ -905,10 +926,10 @@ final class QueryPane: NSObject, Pane {
         var target = target
         // The connection's own, which is there when the chosen one is not.
         target.database = nil
-        let settings = Result { try connectionSettings(driver, target).0 }
-        Task { [weak self] in
+        Task { [weak self, target] in
             do {
-                let opened = try await ConnectionStore.connectToBrowse(driver, settings.get())
+                guard let settings = try await self?.connectionSettings(driver, target) else { return }
+                let opened = try await ConnectionStore.connectToBrowse(driver, settings)
                 let names = try? await opened.databases()
                 await opened.close()
                 guard let self, self.listing == listing else { return }
@@ -929,10 +950,11 @@ final class QueryPane: NSObject, Pane {
         showTarget()
         guard let driver, driver.hasSchemas else { return }
         let listing = listing
-        let settings = Result { try connectionSettings(driver, target).0 }
+        let target = target
         Task { [weak self] in
             do {
-                let opened = try await driver.open(settings.get())
+                guard let settings = try await self?.connectionSettings(driver, target) else { return }
+                let opened = try await driver.open(settings)
                 do {
                     let current = await opened.currentSchema()
                     let names = try await opened.schemas()

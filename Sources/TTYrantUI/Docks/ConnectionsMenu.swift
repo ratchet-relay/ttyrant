@@ -105,7 +105,9 @@ extension ConnectionsPanelModel {
             hasDriver ? [newQuery(row)] : [],
             [
                 .init("Edit Connection…", .edit) { self.onEdit(id) },
-                .init("Duplicate Connection") { self.selected = self.store.duplicate(id)?.id },
+                .init("Duplicate Connection") {
+                    Task { if let copy = await self.store.duplicate(id) { self.selected = copy.id } }
+                },
             ],
             [copyName(row)],
             hasDriver

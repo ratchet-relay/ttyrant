@@ -72,7 +72,8 @@ Tools/install.sh             # build the Release app and install it to /Applicat
 
 A development build keeps its state in `~/.local/share/ttyrant-dev`, apart from
 the installed app's `~/.local/share/ttyrant`, so both can run at once. They share
-`~/.config/ttyrant`.
+`~/.config/ttyrant`, but not the passwords of saved database connections: enter
+those again in a development build.
 
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
