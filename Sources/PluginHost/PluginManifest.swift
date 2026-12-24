@@ -1,0 +1,157 @@
+import Foundation
+import PluginKit
+
+/// What a plugin says of itself in its `plugin.json`, read without starting it.
+///
+/// Fields this build does not know are ignored, so that a newer plugin works
+/// in an older app.
+public struct PluginManifest: Equatable, Sendable {
+    /// Why a plugin cannot be used, in words for the user.
+    public struct Problem: Error, Equatable, CustomStringConvertible {
+        public var description: String
+
+        init(_ description: String) { self.description = description }
+    }
+
+    public static let fileName = "plugin.json"
+
+    /// Names its files too, so it is kept to lowercase letters, digits and hyphens.
+    public var id: String
+    public var name: String
+    public var version: String
+    /// The version of the plugin API it is written for.
+    public var api: Int
+    /// The program, or the script when there is an interpreter, in the plugin's folder.
+    public var program: String
+    /// The name of the program that runs the script, such as `node`.
+    public var interpreter: String?
+    /// The capabilities it has, by the role they belong to, such as `tickets`.
+    public var provides: [String: Set<String>]
+
+    public init(_ data: Data) throws {
+        let fields: File
+        do {
+            fields = try JSONDecoder().decode(File.self, from: data)
+        } catch DecodingError.keyNotFound(let key, _) {
+            throw Problem("Its \(Self.fileName) has no \"\(key.stringValue)\".")
+        } catch DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context) {
+            let field = context.codingPath.map(\.stringValue).joined(separator: ".")
+            throw Problem("Its \(Self.fileName) has the wrong kind of value for \"\(field)\".")
+        } catch {
+            throw Problem("Its \(Self.fileName) is not valid JSON.")
+        }
+        id = fields.id
+        name = fields.name
+        version = fields.version
+        api = fields.api
+        program = fields.program
+        interpreter = fields.interpreter
+        provides = (fields.provides ?? [:]).mapValues { role in
+            guard case .array(let names) = role["capabilities"] else { return [] }
+            return Set(names.compactMap(\.text))
+        }
+        try check()
+    }
+
+    private struct File: Decodable {
+        var id: String
+        var name: String
+        var version: String
+        var api: Int
+        var program: String
+        var interpreter: String?
+        var provides: [String: JSON]?
+    }
+
+    private func check() throws {
+        guard !id.isEmpty, id.count <= 64, id.first != "-",
+            id.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
+        else { throw Problem("Its id may have only lowercase letters, digits and hyphens.") }
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Problem("It has no name.") }
+        guard !program.isEmpty else { throw Problem("It names no program.") }
+        if let interpreter, interpreter.isEmpty || interpreter.contains("/") {
+            throw Problem("Its interpreter has to be a name, such as node, not a path.")
+        }
+        if api > PluginAPI.supported.upperBound { throw Problem("It needs a newer version of TTYrant.") }
+        if api < PluginAPI.supported.lowerBound { throw Problem("It was made for an older version of TTYrant.") }
+    }
+
+    /// Whether it can be asked for this. A nil capability is what every
+    /// plugin with the role must do.
+    public func declares(_ capability: String?, for role: String) -> Bool {
+        guard let declared = provides[role] else { return false }
+        return capability.map(declared.contains) ?? true
+    }
+}
+
+/// A plugin on disk: its folder and what its manifest says.
+public struct Plugin: Equatable, Sendable {
+    public var manifest: PluginManifest
+    public var folder: URL
+
+    public init(folder: URL) throws {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(PluginManifest.fileName)) else {
+            throw PluginManifest.Problem("Its folder has no \(PluginManifest.fileName).")
+        }
+        self.folder = folder
+        manifest = try PluginManifest(data)
+    }
+
+    /// The program to start and its arguments.
+    func command(interpreters: PluginInterpreters) throws -> [String] {
+        let root = folder.resolvingSymlinksInPath().path
+        let program = folder.appendingPathComponent(manifest.program).resolvingSymlinksInPath().path
+        guard program.hasPrefix(root + "/") else { throw PluginManifest.Problem("Its program is not in its own folder.") }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: program, isDirectory: &isFolder), !isFolder.boolValue else {
+            throw PluginManifest.Problem("Its program, \(manifest.program), is missing.")
+        }
+        if let name = manifest.interpreter {
+            guard let interpreter = interpreters.find(name) else {
+                throw PluginManifest.Problem("It needs \(name), which was not found on this Mac.")
+            }
+            return [interpreter, program]
+        }
+        guard FileManager.default.isExecutableFile(atPath: program) else {
+            throw PluginManifest.Problem("Its program, \(manifest.program), is not marked as executable.")
+        }
+        return [program]
+    }
+}
+
+/// Finds the programs that run plugins written as scripts. None is ever installed.
+public struct PluginInterpreters: Sendable {
+    /// The folders to look in, in order.
+    public var places: [String]
+
+    public init(places: [String]) {
+        self.places = places
+    }
+
+    /// An app started from the Dock has no `PATH` of the user's to look in.
+    public static let standard = PluginInterpreters(
+        places: ["/opt/homebrew/bin", "/usr/local/bin"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map(String.init))
+
+    public func find(_ name: String) -> String? {
+        places.map { $0 + "/" + name }.first {
+            FileManager.default.isExecutableFile(atPath: $0) && (!Self.isStandIn($0) || Self.hasDeveloperTools)
+        }
+    }
+
+    /// Whether it is one of macOS's stand-ins, such as `/usr/bin/python3`:
+    /// without Apple's developer tools those only ask to install them. All
+    /// are one file, which `/usr/bin/git` is too.
+    static func isStandIn(_ path: String) -> Bool {
+        guard path.hasPrefix("/usr/bin/") else { return false }
+        var known = stat()
+        var asked = stat()
+        return stat("/usr/bin/git", &known) == 0 && stat(path, &asked) == 0
+            && known.st_ino == asked.st_ino && known.st_dev == asked.st_dev
+    }
+
+    private static var hasDeveloperTools: Bool {
+        ["/var/db/xcode_select_link", "/Library/Developer/CommandLineTools", "/Applications/Xcode.app"]
+            .contains { FileManager.default.fileExists(atPath: $0) }
+    }
+}

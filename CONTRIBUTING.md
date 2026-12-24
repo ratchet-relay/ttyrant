@@ -33,7 +33,7 @@ request says what failed.
   `main` too, even those meant for a patch release: [RELEASING.md](RELEASING.md)
   says how they get there.
 - Add or update tests for what you changed. The app's logic lives in targets
-  with no AppKit (`TTYrantKit`, `TerminalEngine`, `DatabaseDriver`) so that it
+  with no AppKit (`TTYrantKit`, `TerminalEngine`, `DatabaseDriver`, `PluginHost`) so that it
   can be tested.
 - Describe what changed and how you tested it. The template has both headings.
 - Commit messages are one imperative sentence that says what the change does,

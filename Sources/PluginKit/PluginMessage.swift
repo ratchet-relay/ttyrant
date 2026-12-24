@@ -1,0 +1,111 @@
+import Foundation
+
+/// The version of the plugin API. It goes up only for a change that breaks
+/// plugins; a new method or capability does not raise it.
+public enum PluginAPI {
+    public static let version = 1
+    /// The versions this build can talk to.
+    public static let supported = 1...1
+}
+
+/// One JSON-RPC 2.0 message. Each is a line of its own.
+///
+/// The app asks and the plugin answers, in any order. Two messages
+/// have no answer: `stream` from the plugin, with part of a result, and
+/// `cancel` from the app. A canceled call is still answered, with
+/// `canceledCode` unless it was done by then. The end of its input tells a
+/// plugin to stop.
+public struct PluginMessage: Codable, Equatable, Sendable {
+    public struct Failure: Codable, Equatable, Sendable {
+        public var code: Int
+        public var message: String
+
+        public init(code: Int, message: String) {
+            self.code = code
+            self.message = message
+        }
+    }
+
+    public static let initialize = "initialize"
+    public static let cancel = "cancel"
+    public static let stream = "stream"
+
+    public static let methodNotFoundCode = -32601
+    public static let internalErrorCode = -32603
+    public static let canceledCode = -32800
+
+    public var jsonrpc = "2.0"
+    public var id: Int?
+    public var method: String?
+    public var params: JSON?
+    public var result: JSON?
+    public var error: Failure?
+
+    public static func request(_ id: Int, _ method: String, _ params: JSON) -> PluginMessage {
+        PluginMessage(id: id, method: method, params: params)
+    }
+
+    public static func notification(_ method: String, _ params: JSON) -> PluginMessage {
+        PluginMessage(method: method, params: params)
+    }
+
+    public static func answer(_ id: Int, _ result: JSON) -> PluginMessage {
+        PluginMessage(id: id, result: result)
+    }
+
+    public static func failure(_ id: Int, _ error: Failure) -> PluginMessage {
+        PluginMessage(id: id, error: error)
+    }
+
+    /// Nil when the line is not a message.
+    public init?(line: Data) {
+        guard let message = try? JSONDecoder().decode(PluginMessage.self, from: line), message.jsonrpc == "2.0" else {
+            return nil
+        }
+        self = message
+    }
+
+    private init(id: Int? = nil, method: String? = nil, params: JSON? = nil, result: JSON? = nil, error: Failure? = nil) {
+        self.id = id
+        self.method = method
+        self.params = params
+        self.result = result
+        self.error = error
+    }
+
+    /// The message as a line. JSON escapes the line breaks in its strings,
+    /// so the only one is at the end.
+    public func line() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(self) + Data("\n".utf8)
+    }
+}
+
+/// What the app says first.
+public struct PluginGreeting: Codable, Equatable, Sendable {
+    public var api: Int
+    /// The app's version.
+    public var app: String
+    /// Where the plugin may keep files of its own.
+    public var dataFolder: String
+
+    public init(api: Int, app: String, dataFolder: String) {
+        self.api = api
+        self.app = app
+        self.dataFolder = dataFolder
+    }
+}
+
+/// What the plugin answers to the greeting.
+public struct PluginIntroduction: Codable, Equatable, Sendable {
+    public var api: Int
+    public var id: String
+    public var version: String
+
+    public init(api: Int, id: String, version: String) {
+        self.api = api
+        self.id = id
+        self.version = version
+    }
+}

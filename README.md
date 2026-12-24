@@ -97,6 +97,7 @@ and run the script from another terminal.
 | `Sources/TerminalEngine` | The PTY and the engine protocol |
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
 | `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
+| `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
 | `App` | The app's entry point |
 | `Vendor` | SwiftTerm (patched, see `Vendor/SwiftTerm/VENDORED.md`) and the OpenSSL, libpq and Connector/C builds |
