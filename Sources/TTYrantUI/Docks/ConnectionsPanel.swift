@@ -234,8 +234,9 @@ final class ConnectionsPanelModel {
     /// A query ran there: the connection and its database are turned on
     /// and opened, whatever was off before, and so are the schemas it
     /// named (`named`: every name written before a dot, of which only the
-    /// schemas count), or the `current` one when it named none, each down to
-    /// its tables.
+    /// schemas count), or the `current` one when it named none. The folders
+    /// below stay as the user left them, and so does the selection. The
+    /// catalog is read either way: completion takes its names from it.
     func reveal(_ id: String, database: String?, named: [String], current: String?) {
         guard store.saved.connection(id) != nil else { return }
         switch store.state(id) {
@@ -246,17 +247,12 @@ final class ConnectionsPanelModel {
         }
         if let database { expanded.insert("\(id)/\(database)") }
         whenRead(id, database) { [weak self] catalog in
-            guard let self else { return }
+            guard let self, hasSchemas(id) else { return }
             let root = "\(id)/\(database ?? "")"
-            guard hasSchemas(id) else {
-                expanded.insert(CatalogFolder.tables.path(under: root))
-                return
-            }
             let schemas = Set(catalog.map(\.name))
             let opened = named.filter(schemas.contains)
             for schema in opened.isEmpty ? [current].compactMap({ $0 }) : opened {
                 expanded.insert("\(root)/\(schema)")
-                expanded.insert(CatalogFolder.tables.path(under: "\(root)/\(schema)"))
             }
         }
     }
