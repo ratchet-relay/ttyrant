@@ -564,15 +564,22 @@ private struct ContextBreakdownView: View {
     }
 }
 
-/// Pull requests as the list shows them: those still open in rows, the
-/// merged and closed ones in a line of their own.
+/// Pull requests as the list shows them: those open or just done in rows,
+/// the other merged and closed ones in a line of their own.
 struct PullRequestFold: Equatable {
-    var open: [PullRequest]
-    var folded: [PullRequest]
+    /// How long one stays in its row once merged or closed: whoever waited
+    /// for it sees it say so, where they were looking.
+    static let delay: TimeInterval = 60 * 60
 
-    init(_ pulls: [PullRequest]) {
-        open = pulls.filter { $0.state == .open }
-        folded = pulls.filter { $0.state != .open }
+    var rows: [PullRequest] = []
+    var folded: [PullRequest] = []
+
+    init(_ pulls: [PullRequest], at now: Date) {
+        for pull in pulls {
+            // One whose end is not known is taken for an old one.
+            let isDone = pull.state != .open && pull.ended.map { now.timeIntervalSince($0) >= Self.delay } ?? true
+            if isDone { folded.append(pull) } else { rows.append(pull) }
+        }
     }
 
     /// What the line says, such as `4 merged, 1 closed`.
@@ -592,8 +599,17 @@ private struct PullRequestList: View {
     @State private var isHovered = false
 
     var body: some View {
-        let fold = PullRequestFold(pulls)
-        rows(fold.open)
+        if !pulls.isEmpty {
+            // An hour can be up with nothing else to draw the list again.
+            TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                VStack(alignment: .leading, spacing: 4) { list(PullRequestFold(pulls, at: timeline.date)) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder private func list(_ fold: PullRequestFold) -> some View {
+        rows(fold.rows)
         if !fold.folded.isEmpty {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 4) {

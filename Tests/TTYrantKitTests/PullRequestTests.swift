@@ -29,6 +29,17 @@ import Testing
         #expect(PullRequest(json: Data(#"{"number":4,"state":"ODD","url":"u"}"#.utf8)) == nil)
     }
 
+    @Test func readsWhenItWasMergedOrClosed() throws {
+        func ended(_ state: String, _ closedAt: String) throws -> Date? {
+            let json = #"{"number":4,"state":"\#(state)","url":"u","closedAt":\#(closedAt)}"#
+            return try #require(PullRequest(json: Data(json.utf8))).ended
+        }
+        #expect(try ended("MERGED", #""1970-01-01T01:00:00Z""#) == Date(timeIntervalSince1970: 3600))
+        #expect(try ended("CLOSED", #""1970-01-01T01:00:00Z""#) == Date(timeIntervalSince1970: 3600))
+        #expect(try ended("OPEN", "null") == nil)
+        #expect(PullRequest.fields.split(separator: ",").contains("closedAt"))
+    }
+
     @Test func oneFailedCheckFailsThemAllAndOneUnfinishedKeepsThemRunning() {
         let passed: [String: Any] = ["conclusion": "SUCCESS", "status": "COMPLETED"]
         let skipped: [String: Any] = ["conclusion": "SKIPPED", "status": "COMPLETED"]

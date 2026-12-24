@@ -62,6 +62,8 @@ public struct PullRequest: Equatable, Sendable {
     /// GitHub's word on the reviews: `APPROVED`, `CHANGES_REQUESTED`,
     /// `REVIEW_REQUIRED`, or nil when no review is asked for.
     public var review: String?
+    /// When it was merged or closed; nil while it is open.
+    public var ended: Date?
 
     /// Reads what `gh pr view --json` printed for the fields in `fields`.
     public init?(json data: Data) {
@@ -75,6 +77,8 @@ public struct PullRequest: Equatable, Sendable {
         title = object["title"] as? String ?? ""
         isDraft = object["isDraft"] as? Bool ?? false
         review = (object["reviewDecision"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // GitHub gives one that is merged this time too.
+        ended = (object["closedAt"] as? String).flatMap { try? Date.ISO8601FormatStyle().parse($0) }
         checks = Self.checks(object["statusCheckRollup"] as? [[String: Any]] ?? [])
     }
 
@@ -95,7 +99,7 @@ public struct PullRequest: Equatable, Sendable {
         return running ? .running : .passing
     }
 
-    public static let fields = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup"
+    public static let fields = "number,title,url,state,closedAt,isDraft,reviewDecision,statusCheckRollup"
 
     /// Asks GitHub for a branch's pull request. Nil when it has none, and
     /// just as quietly when `gh` is not installed, is not signed in, the
