@@ -104,15 +104,57 @@ public struct PullRequest: Equatable, Sendable {
         checks = Self.checks(object["statusCheckRollup"] as? [[String: Any]] ?? [])
     }
 
-    /// One answer for all the checks: failing when any has failed, else
-    /// running while any has not finished, else passing.
+    /// One run of a check on its last commit, whichever way GitHub was asked.
+    struct CheckRun: Equatable {
+        /// What runs of the same check share: the workflow and the name.
+        var workflow: String
+        var name: String
+        /// In ISO 8601 and UTC, as GitHub gives it; nil when it has not started.
+        var started: String?
+        /// GitHub's word for how it ended, such as `SUCCESS`; nil until it has.
+        var outcome: String?
+
+        /// Whether it came after another run of the same check. One still
+        /// waiting to start is the newest.
+        func isNewer(than other: CheckRun) -> Bool {
+            func order(_ run: CheckRun) -> (Int, String) {
+                if let started = run.started { return (1, started) }
+                return (run.outcome == nil ? 2 : 0, "")
+            }
+            return order(self) >= order(other)
+        }
+    }
+
+    /// Reads what `gh pr view --json statusCheckRollup` printed.
     static func checks(_ rollup: [[String: Any]]) -> Checks? {
-        guard !rollup.isEmpty else { return nil }
+        checks(rollup.enumerated().map { index, check in
+            func text(_ key: String) -> String? { (check[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+            return CheckRun(
+                workflow: text("workflowName") ?? "",
+                // A commit status has a context for a name. One with neither is a check of its own.
+                name: text("name") ?? text("context") ?? "\(index)",
+                // `gh` prints the year 1 for a time there is none of.
+                started: text("startedAt").flatMap { $0.hasPrefix("0001-") ? nil : $0 },
+                // A check run has a conclusion; a commit status has a state.
+                outcome: text("conclusion") ?? text("state"))
+        })
+    }
+
+    /// One answer for all the checks: failing when any has failed, else
+    /// running while any has not finished, else passing. GitHub lists the
+    /// runs of a check that a newer one replaced too, often canceled for it:
+    /// only the newest run of each counts.
+    static func checks(_ runs: [CheckRun]) -> Checks? {
+        guard !runs.isEmpty else { return nil }
+        var newest: [[String]: CheckRun] = [:]
+        for run in runs {
+            let check = [run.workflow, run.name]
+            if let known = newest[check], !run.isNewer(than: known) { continue }
+            newest[check] = run
+        }
         var running = false
-        for check in rollup {
-            // A check run has a status and a conclusion; a commit status has a state.
-            let outcome = (check["conclusion"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? check["state"] as? String ?? ""
-            switch outcome {
+        for run in newest.values {
+            switch run.outcome {
             case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE": return .failing
             case "SUCCESS", "NEUTRAL", "SKIPPED": break
             default: running = true
