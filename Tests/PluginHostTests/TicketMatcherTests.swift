@@ -59,6 +59,21 @@ struct TicketMatcherTests {
         #expect(ContinuousClock.now - start < .seconds(5))
     }
 
+    @Test func waitingDoesNotCountAsSlow() throws {
+        let expression = try NSRegularExpression(pattern: "T-[0-9]+")
+        var count = 0
+        // Asleep, the thread uses no processor time, as when a busy machine keeps it waiting.
+        let finished = TicketMatcher.search(
+            expression, in: "T-1 T-2 T-3", until: TicketMatcher.threadTime() + .milliseconds(50)
+        ) { _ in
+            count += 1
+            Thread.sleep(forTimeInterval: 0.1)
+            return true
+        }
+        #expect(finished)
+        #expect(count == 3)
+    }
+
     @Test func isOffUntilItsBlanksAreFilled() {
         let patterns = [pattern(#"\b{project}-[0-9]{1,6}\b"#)]
         #expect(patterns[0].blanks == ["project"])
