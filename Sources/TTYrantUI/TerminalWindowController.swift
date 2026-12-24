@@ -2220,8 +2220,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard let window, window.attachedSheet == nil, let store = app?.connections else { return }
         let editing = id.flatMap { store.saved.connection($0) }
         let model = ConnectionSheetModel(
-            registry: store.registry, editing: editing, secrets: id.map { store.storedSecrets($0) } ?? [:],
-            taken: store.saved.connections)
+            registry: store.registry, editing: editing, taken: store.saved.connections)
+        if let id { model.fillSecrets { try await store.storedSecrets(id) } }
         let sheet = ConnectionSheet.window(model)
         connectionSheet = sheet
         model.onCancel = { [weak self] in self?.closeConnectionSheet() }

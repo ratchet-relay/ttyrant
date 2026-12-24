@@ -16,18 +16,29 @@ protocol SavedConnectionUser: AnyObject {
 }
 
 /// Where secrets are kept, by account name. The app uses the Keychain;
-/// tests use a dictionary.
-protocol SecretStore: AnyObject {
-    func secret(_ account: String) -> String?
+/// tests use a dictionary. Called off the main thread.
+protocol SecretStore: AnyObject, Sendable {
+    /// Nil when there is none; throws when there may be one that could not
+    /// be read, as when the user turns down macOS's prompt.
+    func secret(_ account: String) throws -> String?
     /// Nil or empty removes it.
     func setSecret(_ value: String?, for account: String)
 }
 
 /// Generic passwords in the login Keychain, under one service.
 final class KeychainSecrets: SecretStore {
+    struct ReadError: Error {
+        let status: OSStatus
+    }
+
+    /// macOS lets only the build that made an entry read it without asking,
+    /// so a development build must not make the installed app's.
+    static let standardService =
+        ShellIntegration.isInstalledApp ? "TTYrant database connection" : "TTYrant database connection (development)"
+
     private let service: String
 
-    init(service: String = "TTYrant database connection") {
+    init(service: String = standardService) {
         self.service = service
     }
 
@@ -37,28 +48,34 @@ final class KeychainSecrets: SecretStore {
          kSecAttrAccount as String: account]
     }
 
-    func secret(_ account: String) -> String? {
+    func secret(_ account: String) throws -> String? {
         var query = query(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var found: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw ReadError(status: status) }
+        return (found as? Data).flatMap { String(data: $0, encoding: .utf8) }
     }
 
+    /// Replaces the entry: one that is updated keeps its access list, and
+    /// with it the prompt when another build made it.
     func setSecret(_ value: String?, for account: String) {
         let query = query(account)
-        guard let value, !value.isEmpty else {
-            SecItemDelete(query as CFDictionary)
-            return
-        }
+        SecItemDelete(query as CFDictionary)
+        guard let value, !value.isEmpty else { return }
         let data = Data(value.utf8)
-        if SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound {
-            var added = query
-            added[kSecValueData as String] = data
-            SecItemAdd(added as CFDictionary, nil)
+        var added = query
+        added[kSecValueData as String] = data
+        var status = SecItemAdd(added as CFDictionary, nil)
+        // It could not be deleted.
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        if status != errSecSuccess {
+            Logger(subsystem: "com.ttyrant.TTYrant", category: "connections")
+                .error("A password was not saved in the Keychain: \(status)")
         }
     }
 }
@@ -101,7 +118,9 @@ final class ConnectionStore {
     @ObservationIgnored let registry: DriverRegistry
     /// The queries saved with each connection's databases.
     @ObservationIgnored let queries: SavedQueryStore
-    @ObservationIgnored private let secrets: SecretStore
+    @ObservationIgnored private let secrets: SecretCache
+    /// Bumped when a connection's secrets change, by its id.
+    @ObservationIgnored private var secretRevisions: [String: Int] = [:]
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private var file: WatchedFile?
     /// Bumped by every connect and disconnect, so a connect that finishes
@@ -126,7 +145,7 @@ final class ConnectionStore {
     /// in a folder beside that file.
     init(registry: DriverRegistry = Drivers.registry, secrets: SecretStore = KeychainSecrets(), fileURL: URL? = fileURL) {
         self.registry = registry
-        self.secrets = secrets
+        self.secrets = SecretCache(secrets)
         self.fileURL = fileURL
         queries = SavedQueryStore(
             files: (fileURL?.deletingLastPathComponent().appendingPathComponent("queries", isDirectory: true))
@@ -169,7 +188,9 @@ final class ConnectionStore {
         if let driver = driver(of: connection) {
             kept.values = driver.savable(ConnectionSettings(connection.values)).values.filter { !$0.value.isEmpty }
             for field in driver.connectionFields where field.kind == .secret {
-                if let value = typed[field.id] { secrets.setSecret(value, for: account(connection.id, field.id)) }
+                if let value = typed[field.id], secrets.set(value, for: account(connection.id, field.id)) {
+                    secretRevisions[connection.id, default: 0] += 1
+                }
             }
         }
         let changed = saved.connection(connection.id).map { $0 != kept } ?? false
@@ -183,38 +204,51 @@ final class ConnectionStore {
         guard let connection = saved.connection(id) else { return }
         disconnect(id)
         for field in driver(of: connection)?.connectionFields ?? [] where field.kind == .secret {
-            secrets.setSecret(nil, for: account(id, field.id))
+            secrets.set(nil, for: account(id, field.id))
         }
         saved.remove(id)
         write()
     }
 
+    /// The copy goes without the secrets if they cannot be read.
     @discardableResult
-    func duplicate(_ id: String) -> SavedConnection? {
+    func duplicate(_ id: String) async -> SavedConnection? {
+        let secrets = (try? await storedSecrets(id)) ?? [:]
         guard let original = saved.connection(id) else { return nil }
         let copy = original.duplicated(among: saved.connections)
-        save(copy, secrets: storedSecrets(id))
+        save(copy, secrets: secrets)
         return copy
     }
 
-    /// The secret fields kept for it, by field id.
-    func storedSecrets(_ id: String) -> [String: String] {
+    /// The secret fields kept for it, by field id. Throws when macOS does
+    /// not let the app read one.
+    func storedSecrets(_ id: String) async throws -> [String: String] {
         guard let connection = saved.connection(id), let driver = driver(of: connection) else { return [:] }
         var found: [String: String] = [:]
         for field in driver.connectionFields where field.kind == .secret {
-            found[field.id] = secrets.secret(account(id, field.id))
+            do {
+                found[field.id] = try await secrets.secret(account(id, field.id))
+            } catch {
+                throw DatabaseError(
+                    kind: .connection, message: "TTYrant could not read this connection's password from the Keychain.",
+                    hint: "Try again and allow it, or edit the connection and enter the password again.")
+            }
         }
         return found
     }
 
     /// Everything a driver needs to connect: the saved fields and the
-    /// secrets from the Keychain.
-    func settings(for id: String) -> ConnectionSettings? {
+    /// secrets from the Keychain. Nil when the connection is gone.
+    func settings(for id: String) async throws -> ConnectionSettings? {
+        let secrets = try await storedSecrets(id)
+        // Looked up after the wait, in which it may have been edited.
         guard let connection = saved.connection(id) else { return nil }
-        var values = connection.values
-        values.merge(storedSecrets(id)) { _, secret in secret }
-        return ConnectionSettings(values)
+        return ConnectionSettings(connection.values.merging(secrets) { _, secret in secret })
     }
+
+    /// Changes when a secret of the connection does, so that can be told
+    /// without reading one.
+    func secretRevision(_ id: String) -> Int { secretRevisions[id] ?? 0 }
 
     // MARK: Browsing
     //
@@ -236,15 +270,14 @@ final class ConnectionStore {
     /// Finds the server's databases and reads the catalog of the one it
     /// lands on, then lets the connection go. Connecting again starts over.
     func connect(_ id: String) {
-        guard let connection = saved.connection(id), let driver = driver(of: connection),
-            let settings = settings(for: id)
-        else { return }
+        guard let connection = saved.connection(id), let driver = driver(of: connection) else { return }
         let attempt = (attempts[id] ?? 0) + 1
         attempts[id] = attempt
         catalogs[id] = nil
         states[id] = .connecting
         Task { [weak self] in
             do {
+                guard let settings = try await self?.settings(for: id), self?.attempts[id] == attempt else { return }
                 let opened = try await Self.connectToBrowse(driver, settings)
                 // Not allowed to list them: the one it is on is still there.
                 let databases: [String]? =
@@ -278,14 +311,13 @@ final class ConnectionStore {
     /// it, unless it is read or being read.
     func loadCatalog(_ id: String, database: String?) {
         guard case .connected = state(id), let connection = saved.connection(id),
-            let driver = driver(of: connection), var settings = settings(for: id)
+            let driver = driver(of: connection)
         else { return }
         let key = database ?? Self.onlyDatabase
         // A failed one is tried again; one read or being read is left alone.
         if let known = catalogs[id]?[key] {
             if case .failed = known {} else { return }
         }
-        if let field = driver.databaseField, let database { settings[field] = database }
         catalogs[id, default: [:]][key] = .loading
         let attempt = attempts[id] ?? 0
         // Still wanted: not disconnected, and the database not closed since.
@@ -294,6 +326,8 @@ final class ConnectionStore {
         }
         Task { [weak self] in
             do {
+                guard var settings = try await self?.settings(for: id), wanted() else { return }
+                if let field = driver.databaseField, let database { settings[field] = database }
                 let opened = try await driver.open(settings)
                 let catalog = try await Self.readCatalog(opened)
                 guard let self, wanted() else { return }
@@ -531,7 +565,7 @@ final class ConnectionStore {
     /// of those that are gone. The others stay as they are.
     private func rereadDatabases(_ id: String) {
         guard case .connected(_, .some, _) = state(id), let connection = saved.connection(id),
-            let driver = driver(of: connection), let settings = settings(for: id)
+            let driver = driver(of: connection)
         else { return }
         let attempt = attempts[id]
         lastReread += 1
@@ -540,6 +574,7 @@ final class ConnectionStore {
         Task { [weak self] in
             let state: State
             do {
+                guard let settings = try await self?.settings(for: id) else { return }
                 let opened = try await Self.connectToBrowse(driver, settings)
                 let databases = try? await opened.databases()
                 await opened.close()
@@ -612,7 +647,8 @@ final class ConnectionStore {
 
     /// A new connection to one of a saved connection's databases.
     func open(_ id: String, database: String?) async throws -> any DatabaseConnection {
-        guard let connection = saved.connection(id), let driver = driver(of: connection), var settings = settings(for: id)
+        guard let connection = saved.connection(id), let driver = driver(of: connection),
+            var settings = try await settings(for: id)
         else { throw DatabaseError(kind: .connection, message: "The connection is no longer there.") }
         if let field = driver.databaseField, let database { settings[field] = database }
         return try await driver.open(settings)
@@ -696,10 +732,14 @@ final class ConnectionStore {
         }
     }
 
+    /// Waits for the secrets saved so far to be in the Keychain.
+    func flushSecrets() { secrets.flush() }
+
     /// Writes what is waiting to be written and closes every open
     /// connection, when the app quits.
     func stop() {
         file?.flush()
+        flushSecrets()
         for id in Array(states.keys) { disconnect(id) }
     }
 
@@ -727,7 +767,10 @@ final class ConnectionStore {
 
     private func loaded(_ updated: SavedConnections) {
         guard updated != saved else { return }
-        for gone in saved.connections where updated.connection(gone.id) == nil { disconnect(gone.id) }
+        for gone in saved.connections where updated.connection(gone.id) == nil {
+            disconnect(gone.id)
+            secrets.forget { $0.hasPrefix(account(gone.id, "")) }
+        }
         saved = updated
     }
 }
