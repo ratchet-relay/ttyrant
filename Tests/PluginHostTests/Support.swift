@@ -41,7 +41,7 @@ final class Rig: Sendable {
         let folder = root.appendingPathComponent("plugin")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var manifest: [String: JSON] = [
-            "id": "test-plugin", "name": "Test", "version": "1.0.0", "api": 1, "program": "program",
+            "id": "test-plugin", "name": "Test", "version": "1.0.0", "api": 1, "program": "program", "logo": "logo",
             "provides": ["test": ["capabilities": ["extra"]]],
         ]
         let program = folder.appendingPathComponent("program")
@@ -53,6 +53,7 @@ final class Rig: Sendable {
             try FileManager.default.copyItem(at: built, to: program)
         }
         manifest.merge(changes) { $1 }
+        try Data("logo".utf8).write(to: folder.appendingPathComponent("logo"))
         try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent(PluginManifest.fileName))
         return try Plugin(folder: folder)
     }

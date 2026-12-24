@@ -42,7 +42,7 @@ let package = Package(
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
         .target(name: "PluginHost", dependencies: ["PluginKit", "SettingFields", "TTYrantKit"]),
         .executableTarget(
-            name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json"]),
+            name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
         .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.

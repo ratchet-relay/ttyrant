@@ -39,6 +39,15 @@ final class WatchedFile {
         reload()
     }
 
+    /// Stops watching, and leaves out what was not saved yet.
+    func stop() {
+        pendingWrite = nil
+        directorySource?.cancel()
+        fileSource?.cancel()
+        directorySource = nil
+        fileSource = nil
+    }
+
     /// Creates the file when there is none, so there is something to open.
     func ensureExists(initial: Data) {
         flush()

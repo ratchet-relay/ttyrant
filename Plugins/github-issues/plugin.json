@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Finds the GitHub issues your agents work on.",
   "maker": "TTYrant",
+  "logo": "logo.png",
   "api": 1,
   "program": "github-issues",
   "accounts": ["github"],

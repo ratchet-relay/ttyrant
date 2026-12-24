@@ -20,8 +20,17 @@ public struct PluginManifest: Equatable, Sendable {
     /// Why a plugin cannot be used, in words for the user.
     public struct Problem: Error, Equatable, CustomStringConvertible {
         public var description: String
+        /// What is wrong with the manifest, for the log: only the plugin's
+        /// developer can put it right, so the user is not bothered with it.
+        public var detail: String?
 
         init(_ description: String) { self.description = description }
+
+        static func invalid(_ detail: String) -> Problem {
+            var problem = Problem("It contains an invalid manifest file.")
+            problem.detail = detail
+            return problem
+        }
     }
 
     public static let fileName = "plugin.json"
@@ -34,8 +43,9 @@ public struct PluginManifest: Equatable, Sendable {
     public var description: String?
     /// Who made it, as they call themselves: nothing checks it.
     public var maker: String?
-    /// A picture in the plugin's folder.
-    public var logo: String?
+    /// A picture in the plugin's folder. Every plugin has to have one: a
+    /// stand-in of the app's would say something of what the plugin does.
+    public var logo: String
     /// The version of the plugin API it is written for.
     public var api: Int
     /// The program, or the script when there is an interpreter, in the plugin's folder.
@@ -56,19 +66,23 @@ public struct PluginManifest: Equatable, Sendable {
         do {
             fields = try JSONDecoder().decode(File.self, from: data)
         } catch DecodingError.keyNotFound(let key, _) {
-            throw Problem("Its \(Self.fileName) has no \"\(key.stringValue)\".")
+            throw key.stringValue == "logo" ? Self.noIcon : .invalid("It has no \"\(key.stringValue)\".")
         } catch DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context) {
             let field = context.codingPath.map(\.stringValue).joined(separator: ".")
-            throw Problem("Its \(Self.fileName) has the wrong kind of value for \"\(field)\".")
+            throw Problem.invalid("It has the wrong kind of value for \"\(field)\".")
         } catch {
-            throw Problem("Its \(Self.fileName) is not valid JSON.")
+            throw Problem.invalid("TTYrant cannot read it.")
         }
+        // First, as the rest may be right for the version it was made for.
+        if fields.api > PluginAPI.supported.upperBound { throw Problem("It needs a newer version of TTYrant.") }
+        if fields.api < PluginAPI.supported.lowerBound { throw Problem("It was made for an older version of TTYrant.") }
         id = fields.id
         name = fields.name
         version = fields.version
         description = Self.text(fields.description)
         maker = Self.text(fields.maker)
-        logo = Self.text(fields.logo)
+        guard let logo = Self.text(fields.logo) else { throw Self.noIcon }
+        self.logo = logo
         api = fields.api
         program = fields.program
         interpreter = fields.interpreter
@@ -76,16 +90,31 @@ public struct PluginManifest: Equatable, Sendable {
             guard case .array(let names) = role["capabilities"] else { return [] }
             return Set(names.compactMap(\.text))
         }
-        ticketPatterns = try TicketPattern.read(fields.provides?["tickets"]?["patterns"])
         accounts = try (fields.accounts ?? []).map {
             guard let account = PluginAccount(rawValue: $0) else {
                 throw Problem("It needs an account this version of TTYrant does not have: \($0).")
             }
             return account
         }
-        settings = try fields.settings.map(PluginSettings.init)
-        try check()
+        do {
+            ticketPatterns = try TicketPattern.read(fields.provides?["tickets"]?["patterns"])
+            settings = try fields.settings.map(PluginSettings.init)
+            try check()
+        } catch let problem as Problem {
+            throw Problem.invalid(problem.description)
+        }
     }
+
+    /// Why it cannot be used, for one that did not come with the app and asks
+    /// for an account. The token can write to all of the user's code, and
+    /// nothing limits what a plugin does with it.
+    public var accountProblem: Problem? {
+        accounts.first.map {
+            Problem("It asks for your \($0.name) account, which only the plugins that come with TTYrant can use.")
+        }
+    }
+
+    private static let noIcon = Problem.invalid("It has no icon, which goes in \"logo\".")
 
     private struct File: Decodable {
         var id: String
@@ -93,7 +122,7 @@ public struct PluginManifest: Equatable, Sendable {
         var version: String
         var description: String?
         var maker: String?
-        var logo: String?
+        var logo: String
         var api: Int
         var program: String
         var interpreter: String?
@@ -117,8 +146,6 @@ public struct PluginManifest: Equatable, Sendable {
         if let interpreter, interpreter.isEmpty || interpreter.contains("/") {
             throw Problem("Its interpreter has to be a name, such as node, not a path.")
         }
-        if api > PluginAPI.supported.upperBound { throw Problem("It needs a newer version of TTYrant.") }
-        if api < PluginAPI.supported.lowerBound { throw Problem("It was made for an older version of TTYrant.") }
     }
 
     /// Whether it can be asked for this. A nil capability is what every
@@ -145,6 +172,9 @@ public struct Plugin: Equatable, Sendable {
         self.folder = folder
         self.programFolder = programFolder
         manifest = try PluginManifest(data)
+        guard logoFile != nil else {
+            throw PluginManifest.Problem.invalid("Its icon, \(manifest.logo), is missing, too large or not in its own folder.")
+        }
     }
 
     static let largestLogo = 1 << 20
@@ -152,13 +182,16 @@ public struct Plugin: Equatable, Sendable {
     /// The logo's file, as it is; nil when there is none that can be used.
     /// Only ever from the plugin's own folder. Not for the main thread.
     public func logo() -> Data? {
-        guard let name = manifest.logo else { return nil }
-        let file = folder.appendingPathComponent(name).resolvingSymlinksInPath()
+        logoFile.flatMap { try? Data(contentsOf: $0) }
+    }
+
+    private var logoFile: URL? {
+        let file = folder.appendingPathComponent(manifest.logo).resolvingSymlinksInPath()
         guard file.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"),
             let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
             values.isRegularFile == true, let size = values.fileSize, size <= Self.largestLogo
         else { return nil }
-        return try? Data(contentsOf: file)
+        return file
     }
 
     /// The program to start and its arguments.
@@ -166,10 +199,10 @@ public struct Plugin: Equatable, Sendable {
         let folder = programFolder ?? folder
         let root = folder.resolvingSymlinksInPath().path
         let program = folder.appendingPathComponent(manifest.program).resolvingSymlinksInPath().path
-        guard program.hasPrefix(root + "/") else { throw PluginManifest.Problem("Its program is not in its own folder.") }
+        guard program.hasPrefix(root + "/") else { throw PluginManifest.Problem.invalid("Its program is not in its own folder.") }
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: program, isDirectory: &isFolder), !isFolder.boolValue else {
-            throw PluginManifest.Problem("Its program, \(manifest.program), is missing.")
+            throw PluginManifest.Problem.invalid("Its program, \(manifest.program), is missing.")
         }
         if let name = manifest.interpreter {
             guard let interpreter = interpreters.find(name) else {
@@ -178,7 +211,7 @@ public struct Plugin: Equatable, Sendable {
             return [interpreter, program]
         }
         guard FileManager.default.isExecutableFile(atPath: program) else {
-            throw PluginManifest.Problem("Its program, \(manifest.program), is not marked as executable.")
+            throw PluginManifest.Problem.invalid("Its program, \(manifest.program), is not marked as executable.")
         }
         return [program]
     }

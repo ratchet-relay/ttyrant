@@ -10,6 +10,7 @@
 		AA0000000000000000000010 /* TTYrantUI in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000011 /* TTYrantUI */; };
 		AA00000000000000000000A0 /* github-issues in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; productRef = AA00000000000000000000A1 /* github-issues */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AA00000000000000000000A2 /* plugin.json in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A3 /* plugin.json */; };
+		AA00000000000000000000A5 /* logo.png in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A6 /* logo.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -21,6 +22,7 @@
 			files = (
 				AA00000000000000000000A0 /* github-issues in Copy the GitHub Issues Plugin */,
 				AA00000000000000000000A2 /* plugin.json in Copy the GitHub Issues Plugin */,
+				AA00000000000000000000A5 /* logo.png in Copy the GitHub Issues Plugin */,
 			);
 			name = "Copy the GitHub Issues Plugin";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -30,6 +32,7 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000020 /* TTYrant.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TTYrant.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000000000000000000A3 /* plugin.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = plugin.json; path = "Plugins/github-issues/plugin.json"; sourceTree = "<group>"; };
+		AA00000000000000000000A6 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = logo.png; path = "Plugins/github-issues/logo.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +60,7 @@
 			children = (
 				AA0000000000000000000030 /* App */,
 				AA00000000000000000000A3 /* plugin.json */,
+				AA00000000000000000000A6 /* logo.png */,
 				AA0000000000000000000051 /* Products */,
 			);
 			sourceTree = "<group>";

@@ -40,17 +40,21 @@ struct PluginSettingsPageTests {
         done
         """
 
+    private static let logo =
+        #"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#
+
     private func folder(_ id: String) -> URL { root.appendingPathComponent("source/\(id)") }
 
     private func addPlugin(_ id: String) throws {
         try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
         let manifest = """
-            {"id": "\(id)", "name": "\(id)", "version": "1", "api": 1, "program": "run.sh", "interpreter": "sh",
+            {"id": "\(id)", "name": "\(id)", "version": "1", "api": 1, "program": "run.sh", "logo": "logo.svg", "interpreter": "sh",
              "provides": {"tickets": {}}, "settings": {"fields": [
                 {"id": "site", "type": "text", "label": "Site"}, {"id": "token", "type": "secret", "label": "Token"},
                 {"id": "account", "type": "status", "label": "Account"}, {"id": "check", "type": "button", "label": "Check"}]}}
             """
         try Data(manifest.utf8).write(to: folder(id).appendingPathComponent("plugin.json"))
+        try Data(Self.logo.utf8).write(to: folder(id).appendingPathComponent("logo.svg"))
         try Data(Self.script.replacingOccurrences(of: "ID", with: id).utf8)
             .write(to: folder(id).appendingPathComponent("run.sh"))
     }
@@ -167,6 +171,80 @@ struct PluginSettingsPageTests {
         #expect(entry.unreadable.isEmpty)
         await store.loadSecrets(of: entry)
         #expect(entry.secrets == ["token": "again"])
+    }
+
+    private func archive(_ id: String) throws -> URL {
+        let file = root.appendingPathComponent("\(id).zip")
+        try? FileManager.default.removeItem(at: file)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = folder(id).deletingLastPathComponent()
+        zip.arguments = ["-qr", file.path, id]
+        try zip.run()
+        zip.waitUntilExit()
+        try FileManager.default.removeItem(at: folder(id))
+        return file
+    }
+
+    @Test func aPluginIsInstalledUpdatedAndRemovedWhileTheAppRuns() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("other")
+        let store = makeStore()
+        defer { store.stopForQuit() }
+        #expect(store.entries.map(\.id) == ["other"])
+
+        try addPlugin("jira")
+        try await store.install(try await store.examine(try archive("jira")))
+        #expect(store.entries.map(\.id) == ["jira", "other"])
+        let first = try #require(store.entries.first)
+        #expect(first.isInstalled && !store.entries[1].isInstalled)
+        store.set("example", for: try field("site", first), of: first)
+        store.set("hunter2", for: try field("token", first), of: first)
+        await store.ask(first)
+        #expect(first.status == .running)
+
+        // An update, with the first still running.
+        try addPlugin("jira")
+        let manifest = folder("jira").appendingPathComponent("plugin.json")
+        try Data(text(manifest).replacingOccurrences(of: #""version": "1""#, with: #""version": "2""#).utf8).write(to: manifest)
+        let update = try await store.examine(try archive("jira"))
+        #expect(update.installed?.version == "1")
+        try await store.install(update)
+        #expect(first.status == .off)
+        let second = try #require(store.entries.first)
+        #expect(store.entries.count == 2 && second !== first && second.version == "2")
+        #expect(second.values == ["site": "example"])
+        await store.ask(second)
+        #expect(second.status == .running)
+        #expect(second.secrets == ["token": "hunter2"])
+        // It is there after a launch too.
+        #expect(makeStore().entries.map(\.version) == ["2", "1"])
+
+        try await store.remove(second)
+        #expect(store.entries.map(\.id) == ["other"])
+        #expect(second.status == .off)
+        #expect(await eventually { secrets.kept.withLock { $0.isEmpty } })
+        // Past the time in which a change of settings would be saved or read.
+        try await Task.sleep(for: .milliseconds(500))
+        for left in ["settings/jira", "state/installed/jira", "state/data/jira", "state/logs/jira.log"] {
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(left).path), "\(left)")
+        }
+
+        // A plugin has to have an icon that can be shown.
+        try addPlugin("jira")
+        try Data("not a picture".utf8).write(to: folder("jira").appendingPathComponent("logo.svg"))
+        let pictureless = try archive("jira")
+        await #expect(throws: PluginManifest.Problem.self) { try await store.examine(pictureless) }
+        await store.problems.prepareToShow()
+        #expect(text(store.problems.url).contains("jira.zip: Its icon, logo.svg, is not a picture TTYrant can show."))
+
+        // One that was not installed from a file stays as it is.
+        try addPlugin("other")
+        let taken = try archive("other")
+        try addPlugin("other")
+        await #expect(throws: PluginManifest.Problem.self) { try await store.examine(taken) }
+        try await store.remove(try #require(store.entries.first))
+        #expect(store.entries.map(\.id) == ["other"])
     }
 
     @Test func settingsShowOnlyWhileThePluginIsOn() throws {

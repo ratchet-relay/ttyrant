@@ -1,5 +1,6 @@
 import PluginHost
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The plugins in a list, with the chosen one's details beside it.
 struct PluginsPane: View {
@@ -12,32 +13,197 @@ struct PluginsPane: View {
     let openFile: (URL) -> Void
 
     @State var chosen: String?
+    @State private var package: PluginPackage?
+    @State private var isBusy = false
+    /// Why a plugin could not be installed or removed.
+    @State private var problem: (title: String, text: String, isLogged: Bool)?
 
     var body: some View {
         let entry = store.entries.first { $0.id == chosen } ?? store.entries.first
         VStack(alignment: .leading, spacing: 0) {
+            // Only text up here: with a toolbar, macOS lays the fade of the scroll views below
+            // over it, which takes the clicks.
             Text(SettingsSection.plugins.title)
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.leading, 20)
                 .frame(height: SettingsView.titleBarHeight)
             if let entry {
                 HStack(spacing: 0) {
-                    PluginList(store: store, chosen: Binding(get: { entry.id }, set: { chosen = $0 }))
-                        .frame(width: Self.listWidth)
+                    VStack(alignment: .leading, spacing: 0) {
+                        PluginList(store: store, chosen: Binding(get: { entry.id }, set: { chosen = $0 }))
+                        Divider()
+                        installButton.padding(10)
+                    }
+                    .frame(width: Self.listWidth)
                     Divider()
                     PluginDetails(
-                        store: store, entry: entry, accounts: accounts, agents: agents, showAccounts: showAccounts,
-                        openFile: openFile)
+                        store: store, entry: entry, accounts: accounts, agents: agents, isBusy: isBusy,
+                        showAccounts: showAccounts, remove: { remove(entry) }, show: show)
                         // So that one plugin's folds and scroll position are not the next one's.
-                        .id(entry.id)
+                        // Not its id: an update is another entry with the same one.
+                        .id(ObjectIdentifier(entry))
                 }
             } else {
-                Text("There are no plugins.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 12) {
+                    Text("There are no plugins.").foregroundStyle(.secondary)
+                    installButton
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: $package) { package in
+            PluginInstallSheet(package: package) { agreed in
+                self.package = nil
+                if agreed { install(package) } else { store.discard(package) }
+            }
+        }
+        .alert(
+            problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
+            actions: {
+                Button("OK") {}
+                if problem?.isLogged == true { Button("Show Log") { show(store.problems) } }
+            },
+            message: { Text(problem?.text ?? "") })
+    }
+
+    private func show(_ log: PluginLog) {
+        Task {
+            await log.prepareToShow()
+            openFile(log.url)
+        }
+    }
+
+    private var installButton: some View {
+        HStack(spacing: 10) {
+            Button("Install from File…", action: chooseFile).disabled(isBusy)
+            if isBusy { ProgressView().controlSize(.small) }
+        }
+    }
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a plugin, as a zip archive."
+        panel.prompt = "Choose"
+        panel.allowedContentTypes = [.zip]
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        run("“\(file.lastPathComponent)” can’t be installed") { package = try await store.examine(file) }
+    }
+
+    private func install(_ package: PluginPackage) {
+        run("\(package.plugin.manifest.name) could not be installed") {
+            try await store.install(package)
+            chosen = package.plugin.manifest.id
+        }
+    }
+
+    private func remove(_ entry: PluginStore.Entry) {
+        run("\(entry.name) could not be removed") { try await store.remove(entry) }
+    }
+
+    private func run(_ failure: String, _ work: @escaping @MainActor () async throws -> Void) {
+        isBusy = true
+        Task {
+            do {
+                try await work()
+            } catch {
+                let known = error as? PluginManifest.Problem
+                problem = (failure, known?.description ?? error.localizedDescription, known?.detail != nil)
+            }
+            isBusy = false
+        }
+    }
+}
+
+/// Asks before a plugin is installed, with what is known of it.
+struct PluginInstallSheet: View {
+    let package: PluginPackage
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        let manifest = package.plugin.manifest
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                PluginLogo(logo: package.plugin.logo().flatMap(NSImage.init(data:)), size: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(package.installed == nil ? "Install \(manifest.name)?" : "Update \(manifest.name)?")
+                        .font(.title2.bold())
+                    Text(facts).foregroundStyle(.secondary)
+                    if let developer = package.developer { SignedBy(developer: developer) }
+                }
+            }
+            if let former = package.formerDeveloper {
+                warning(
+                    "The version you have was signed by \(former.name). This one was \(package.developer.map { "signed by \($0.name)" } ?? "not").")
+            } else if package.developer == nil {
+                // Says nothing of Apple: not even a notarized plugin was looked at by anyone there.
+                warning("TTYrant could not verify who signed this plugin.")
+            }
+            if let summary = manifest.description { Text(summary) }
+            ScrollView { AbilityList(abilities: manifest.abilities(refusals: package.refusals)).padding(12) }
+                .scrollIndicatorsFlash(onAppear: true)
+                .frame(maxHeight: 200)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator) }
+            Text("Install it only if you trust where it came from.")
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { answer(false) }.keyboardShortcut(.cancelAction)
+                Button(package.installed == nil ? "Install" : "Update") { answer(true) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(20)
+        .frame(width: 440)
+        // Closed only by its buttons, so that what was unpacked is always seen to.
+        .interactiveDismissDisabled()
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            IconView(.warning, size: 13).foregroundStyle(.orange)
+        }
+        .fontWeight(.medium)
+    }
+
+    private var facts: String {
+        let manifest = package.plugin.manifest
+        let version =
+            if let old = package.installed?.version, old != manifest.version {
+                "Version \(old) to \(manifest.version)"
+            } else {
+                "Version \(manifest.version)"
+            }
+        return [manifest.maker, version].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Says what is known and no more: the signature is on the plugin's program,
+/// not on its name, icon or description.
+private struct SignedBy: View {
+    let developer: PluginDeveloper
+
+    var body: some View {
+        Badge(
+            title: "Program signed by \(developer.name)",
+            note: "With a valid Apple certificate. It confirms who signed the program, not that the plugin is safe.")
+    }
+}
+
+private struct Badge: View {
+    let title: String
+    let note: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            IconView(.badgeCheck, size: 14).foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -72,7 +238,7 @@ private struct PluginList: View {
             hasFocus = true
         } label: {
             HStack(spacing: 8) {
-                PluginLogo(entry: entry, size: 28).opacity(entry.isOn ? 1 : 0.5)
+                PluginLogo(logo: entry.logo, size: 28).opacity(entry.isOn ? 1 : 0.5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.name).lineLimit(1)
                     if entry.needsAttention {
@@ -107,18 +273,19 @@ private struct PluginList: View {
 }
 
 private struct PluginLogo: View {
-    let entry: PluginStore.Entry
+    let logo: NSImage?
     let size: CGFloat
 
     var body: some View {
-        if let logo = entry.logo {
+        if let logo {
             // On white, as most logos are made for it.
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .fill(.white)
                 .frame(width: size, height: size)
                 .overlay { Image(nsImage: logo).resizable().scaledToFit().padding(size * 0.14) }
         } else {
-            SidebarTile(icon: entry.icon, color: .gray, size: size)
+            // Not read yet, or a plugin that cannot be used.
+            SidebarTile(icon: .plug, color: .gray, size: size)
         }
     }
 }
@@ -128,19 +295,28 @@ private struct PluginDetails: View {
     let entry: PluginStore.Entry
     let accounts: AccountStore
     let agents: AgentStore
+    let isBusy: Bool
     let showAccounts: () -> Void
-    let openFile: (URL) -> Void
+    let remove: () -> Void
+    let show: (PluginLog) -> Void
+
+    @State private var confirmsRemove = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
-                    PluginLogo(entry: entry, size: 48)
+                    PluginLogo(logo: entry.logo, size: 48)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).font(.title2.bold())
                         let facts = [entry.maker, entry.version.map { "Version \($0)" }].compactMap { $0 }
                         if !facts.isEmpty {
                             Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
+                        }
+                        if entry.isOurs {
+                            Badge(title: "Made by TTYrant", note: "It comes with the app.")
+                        } else if let developer = entry.developer {
+                            SignedBy(developer: developer)
                         }
                     }
                     Spacer(minLength: 0)
@@ -160,16 +336,12 @@ private struct PluginDetails: View {
                         .foregroundStyle(entry.needsAttention ? .primary : .secondary)
                 }
 
-                if let supervisor = entry.supervisor {
-                    HStack {
+                HStack {
+                    if let supervisor = entry.supervisor {
                         if entry.canRestart { Button("Restart") { supervisor.restart() } }
-                        Button("Show Log") {
-                            Task {
-                                await supervisor.log.prepareToShow()
-                                openFile(supervisor.log.url)
-                            }
-                        }
                     }
+                    Button("Show Log") { show(entry.supervisor?.log ?? store.problems) }
+                    if entry.isInstalled { Button("Remove…") { confirmsRemove = true }.disabled(isBusy) }
                 }
 
                 ForEach(entry.accounts, id: \.self) { account in
@@ -188,9 +360,9 @@ private struct PluginDetails: View {
                         .padding(.vertical, -10)
                 }
 
-                if !entry.lookedFor.isEmpty {
+                if !entry.abilities.isEmpty {
                     Divider()
-                    LooksForRow(entry: entry)
+                    AbilityList(abilities: entry.abilities)
                 }
             }
             .textSelection(.enabled)
@@ -200,6 +372,11 @@ private struct PluginDetails: View {
             .padding(.bottom, 18)
         }
         .loadsSettings(of: entry.hasSettings ? entry : nil, in: store)
+        .confirmationDialog("Remove \(entry.name)?", isPresented: $confirmsRemove) {
+            Button("Remove", role: .destructive, action: remove)
+        } message: {
+            Text("Its settings, saved passwords and data are deleted too.")
+        }
     }
 }
 
@@ -228,26 +405,19 @@ private struct PluginAccountRow: View {
     }
 }
 
-/// What a plugin has the app look for.
-struct LooksForRow: View {
-    let entry: PluginStore.Entry
-    @State var isExpanded = true
+private struct AbilityList: View {
+    let abilities: [String]
 
     var body: some View {
-        let lookedFor = entry.lookedFor
-        DisclosureGroup("Looks For", isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(lookedFor.indices, id: \.self) { index in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(lookedFor[index].label)
-                        Text(lookedFor[index].refusal ?? lookedFor[index].places)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("This plugin can:").fontWeight(.semibold)
+            ForEach(abilities, id: \.self) { ability in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("•").foregroundStyle(.secondary)
+                    Text(ability)
                 }
             }
-            .padding(.top, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

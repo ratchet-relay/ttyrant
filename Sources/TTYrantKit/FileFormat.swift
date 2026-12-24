@@ -165,6 +165,8 @@ extension FileFormat {
     public static let connections = FileFormat(name: "connections")
     /// `~/.config/ttyrant/plugins/<id>/settings.json`: what the user set for one plugin.
     public static let pluginSettings = FileFormat(name: "plugin settings")
+    /// `plugins/installed/<id>/.ttyrant-install.json`: what was found out about a plugin as it was installed.
+    public static let pluginInstall = FileFormat(name: "installed plugin")
     /// `plugins/running/<pid>.json`: a plugin that is running, for the launch after a crash.
     public static let pluginRun = FileFormat(name: "running plugin")
     /// `state.json`: the windows and panes to open with next time.

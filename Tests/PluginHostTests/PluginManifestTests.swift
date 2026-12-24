@@ -7,6 +7,7 @@ struct PluginManifestTests {
     private func manifest(_ changes: [String: JSON?] = [:]) throws -> PluginManifest {
         var fields: [String: JSON] = [
             "id": "github-issues", "name": "GitHub Issues", "version": "1.0.0", "api": 1, "program": "github-issues",
+            "logo": "logo.svg",
             "provides": ["tickets": ["capabilities": ["search"]]],
         ]
         for (key, value) in changes { fields[key] = value }
@@ -18,7 +19,7 @@ struct PluginManifestTests {
             _ = try manifest(changes)
             return nil
         } catch {
-            return "\(error)"
+            return (error as? PluginManifest.Problem)?.detail ?? "\(error)"
         }
     }
 
@@ -34,11 +35,10 @@ struct PluginManifestTests {
 
     @Test func saysWhatItIsForAndWhoMadeIt() throws {
         let plain = try manifest()
-        #expect(plain.description == nil && plain.maker == nil && plain.logo == nil)
-        let full = try manifest(["description": " Finds issues. ", "maker": "Dana", "logo": ""])
+        #expect(plain.description == nil && plain.maker == nil)
+        let full = try manifest(["description": " Finds issues. ", "maker": "Dana"])
         #expect(full.description == "Finds issues.")
         #expect(full.maker == "Dana")
-        #expect(full.logo == nil)
     }
 
     @Test func readsALogoOnlyFromThePluginsFolder() throws {
@@ -47,7 +47,7 @@ struct PluginManifestTests {
         defer { withExtendedLifetime(rig) {} }
         var plugin = rig.connection.plugin
         let folder = plugin.folder
-        #expect(plugin.logo() == nil)
+        #expect(plugin.logo() != nil)
         let logo = Data("logo".utf8)
         try logo.write(to: folder.appendingPathComponent("logo.png"))
         plugin.manifest.logo = "logo.png"
@@ -74,8 +74,13 @@ struct PluginManifestTests {
     }
 
     @Test func saysWhatIsWrong() {
-        #expect(problem(["program": nil]) == "Its plugin.json has no \"program\".")
-        #expect(problem(["api": "1"]) == "Its plugin.json has the wrong kind of value for \"api\".")
+        #expect(problem(["program": nil]) == "It has no \"program\".")
+        #expect(problem(["api": "1"]) == "It has the wrong kind of value for \"api\".")
+        for logo: JSON? in [nil, "", " "] {
+            #expect(problem(["logo": logo]) == "It has no icon, which goes in \"logo\".")
+        }
+        #expect("\(PluginManifest.Problem.invalid("x"))" == "It contains an invalid manifest file.")
+        #expect(throws: PluginManifest.Problem.invalid("TTYrant cannot read it.")) { try PluginManifest(Data("{oops".utf8)) }
         #expect(problem(["api": 2]) == "It needs a newer version of TTYrant.")
         #expect(problem(["api": 0]) == "It was made for an older version of TTYrant.")
         #expect(problem(["interpreter": "/usr/bin/env"]) != nil)
