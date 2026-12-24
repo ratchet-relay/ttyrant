@@ -77,11 +77,11 @@ struct AgentsPane: View {
                     CopyableCommand(command: command)
                 }
             }
-            Toggle("Tell Claude what happens to the pull requests it opened", isOn: store.setting(\.agentTellsPullRequestNews))
+            Toggle("Notify Claude when a pull request updates", isOn: store.setting(\.agentTellsPullRequestNews))
         } header: {
             Text("Pull Requests")
         } footer: {
-            Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.\n\nWhen told, an idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs Claude Code 2.1.335 or later, and works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
+            Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.\n\nWhen notified, an idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs Claude Code 2.1.335 or later, and works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
         }
     }
 
