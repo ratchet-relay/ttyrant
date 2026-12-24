@@ -549,10 +549,10 @@ import TTYrantKit
         #expect(second.openedPullRequests == [new(3): true])
     }
 
-    /// What the user cleared from before a `/clear` is saved with its
-    /// session, with turns or without, and is still hidden after a relaunch.
+    /// What the user cleared from before a `/clear` is listed again once its
+    /// session was resumed and another `/clear` came, with turns or without.
     @Test(arguments: [true, false])
-    func hiddenPullRequestsStayHiddenAcrossARelaunch(hasTurns: Bool) async throws {
+    func hiddenPullRequestsAreBackOnceTheirSessionWasResumed(hasTurns: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-hidden-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = "https://github.com/o/r/pull/7"
@@ -585,13 +585,17 @@ import TTYrantKit
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: folder))
         #expect(saved.turns.isEmpty == !hasTurns)
         #expect(saved.pullRequests == [url])
-        #expect(saved.hiddenPullRequests == [url])
+        // As 0.4.2 saved it.
+        let file = folder.appendingPathComponent("s1.json")
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["hiddenPullRequests"] = [url]
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
 
         let second = open()
         start("s1", "resume", in: second)
         try await wait { second.roster["p"]?.pullRequests == [url] }
         start("s3", "clear", in: second)
-        #expect(second.roster["p"]?.earlierPullRequests == [])
+        #expect(second.roster["p"]?.earlierPullRequests == [url])
     }
 
     /// What the user removed is saved with its session, with turns or
