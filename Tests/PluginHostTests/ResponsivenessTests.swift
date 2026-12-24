@@ -6,7 +6,7 @@ import Testing
 @testable import PluginHost
 
 /// However a plugin misbehaves, the main thread and the terminals carry on.
-@Suite(.serialized) struct ResponsivenessTests {
+@Suite(.serialized, .endsWhenStuck) struct ResponsivenessTests {
     @Test(arguments: ["freeze", "crash", "floodLines", "floodEmptyLines", "floodOneLine", "floodErrors", "bigStream"])
     func theMainThreadAndATerminalCarryOn(_ name: String) async throws {
         let rig = try Rig()

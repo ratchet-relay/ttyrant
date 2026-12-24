@@ -3,7 +3,7 @@ import PluginKit
 import Testing
 @testable import PluginHost
 
-struct TicketMatcherTests {
+@Suite(.endsWhenStuck) struct TicketMatcherTests {
     private func pattern(_ expression: String, _ places: Set<TicketPattern.Place> = [.prompt]) -> TicketPattern {
         TicketPattern(label: expression, expression: expression, places: places)
     }
@@ -97,7 +97,7 @@ struct TicketMatcherTests {
 }
 
 /// What GitHub Issues looks for, by the manifest it ships with.
-struct GitHubIssuePatternTests {
+@Suite(.endsWhenStuck) struct GitHubIssuePatternTests {
     private let matcher: TicketMatcher
 
     init() throws {

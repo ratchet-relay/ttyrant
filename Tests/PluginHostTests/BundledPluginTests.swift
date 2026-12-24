@@ -5,7 +5,7 @@ import Testing
 
 private final class Here {}
 
-struct BundledPluginTests {
+@Suite(.endsWhenStuck) struct BundledPluginTests {
     /// The program built for the app, with the manifest it ships with.
     @Test(arguments: BundledPlugins.ids) func answersTheGreetingAsItsManifestSays(_ id: String) async throws {
         let root = URL(fileURLWithPath: #filePath)

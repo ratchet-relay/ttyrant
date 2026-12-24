@@ -5,7 +5,7 @@ import Testing
 @testable import PluginHost
 
 /// How the app's accounts reach a plugin that asks for them.
-struct PluginAccountTests {
+@Suite(.endsWhenStuck) struct PluginAccountTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-host-\(UUID().uuidString)")
 
     private static func account(_ token: String) -> [String: JSON] { ["github": ["token": .string(token)]] }

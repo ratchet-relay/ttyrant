@@ -30,7 +30,7 @@ private final class Watched: Sendable {
     }
 }
 
-struct PluginSupervisorTests {
+@Suite(.endsWhenStuck) struct PluginSupervisorTests {
     @Test func startsOnlyWhenItIsNeeded() async throws {
         let watched = try Watched()
         #expect(watched.supervisor.status == .idle)
@@ -126,7 +126,7 @@ struct PluginSupervisorTests {
     }
 }
 
-struct PluginRunsTests {
+@Suite(.endsWhenStuck) struct PluginRunsTests {
     private let runs = PluginRuns(
         folder: FileManager.default.temporaryDirectory.appendingPathComponent("plugin-runs-\(UUID().uuidString)"))
 
@@ -135,6 +135,9 @@ struct PluginRunsTests {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", command]
+        // One left behind must not hold the output of the run open.
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try process.run()
         return process
     }
@@ -162,7 +165,9 @@ struct PluginRunsTests {
         try JSONEncoder().encode(run).write(to: file)
 
         kill(-app.processIdentifier, SIGKILL)
-        app.waitUntilExit()
+        // Not `waitUntilExit()`: it may never return on another thread than the one that
+        // started the process, and this test may be on another one after each `await`.
+        try #require(await eventually { !app.isRunning })
         runs.endLeftovers()
 
         #expect(await eventually { !left.isRunning && !isRunning(child.pid) })
@@ -182,7 +187,7 @@ struct PluginRunsTests {
     }
 }
 
-struct PluginLogTests {
+@Suite(.endsWhenStuck) struct PluginLogTests {
     private func size(_ url: URL) -> Int {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
     }

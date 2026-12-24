@@ -4,7 +4,7 @@ import PluginKit
 import Testing
 @testable import PluginHost
 
-struct PluginConnectionTests {
+@Suite(.endsWhenStuck) struct PluginConnectionTests {
     // MARK: Calls
 
     @Test func startsWithTheFirstCallAndAnswers() async throws {
