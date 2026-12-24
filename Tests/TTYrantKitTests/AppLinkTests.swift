@@ -20,7 +20,7 @@ import Testing
             == .session("6f9619ff-8b86-d011-b42d-00c04fc964ff"))
         #expect(try read("ttyrant://open?path=/some/./folder/") == .open(folder: "/some/folder"))
         #expect(try read("ttyrant://open?path=~/work") == .open(folder: "/Users/me/work"))
-        #expect(try read("ttyrant://settings/ticketing") == .settings(page: "ticketing"))
+        #expect(try read("ttyrant://settings/plugins") == .settings(page: "plugins"))
         #expect(try read("ttyrant://settings") == .settings(page: nil))
         #expect(try read("TTYRANT-DEV://command?c=ls%20-al&d=/some/folder") == .command("ls -al", folder: "/some/folder"))
         #expect(try read("ttyrant://command?c=chmod%20+x%20a%26b") == .command("chmod +x a&b", folder: "/Users/me"))

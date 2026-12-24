@@ -7,7 +7,6 @@ import Testing
 
 struct PluginSettingsTests {
     private static let jira: JSON = [
-        "section": "ticketing",
         "fields": [
             ["id": "site", "type": "text", "label": "Site", "required": true, "placeholder": "such as example.atlassian.net"],
             ["id": "token", "type": "secret", "label": "API Token"],
@@ -34,7 +33,6 @@ struct PluginSettingsTests {
 
     @Test func readsWhatIsDeclaredAndLeavesOutWhatItDoesNotKnow() throws {
         let form = try PluginSettings(Self.jira)
-        #expect(form.section == "ticketing")
         #expect(form.items.map(\.id) == ["site", "token", "via", "port", "checks", "ca", "account", "check"])
         #expect(form.fields[0].isRequired)
         #expect(form.fields[3].range == 1...65535)

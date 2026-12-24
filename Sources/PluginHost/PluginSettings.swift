@@ -45,9 +45,6 @@ public struct PluginSettings: Equatable, Sendable {
         public var items: [Item]
     }
 
-    /// The section of the app's settings they go in, such as `ticketing`; nil
-    /// for a page of the plugin's own.
-    public var section: String?
     public var groups: [Group]
 
     public var items: [Item] { groups.flatMap(\.items) }
@@ -175,7 +172,6 @@ extension PluginSettings {
 extension PluginSettings {
     /// Leaves out an item of a type this build does not know.
     init(_ json: JSON) throws {
-        section = json["section"]?.text
         groups = []
         if case .array(let entries) = json["fields"] {
             try add(entries)

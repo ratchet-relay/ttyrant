@@ -32,6 +32,39 @@ struct PluginManifestTests {
         #expect(!manifest.declares(nil, for: "database"))
     }
 
+    @Test func saysWhatItIsForAndWhoMadeIt() throws {
+        let plain = try manifest()
+        #expect(plain.description == nil && plain.maker == nil && plain.logo == nil)
+        let full = try manifest(["description": " Finds issues. ", "maker": "Dana", "logo": ""])
+        #expect(full.description == "Finds issues.")
+        #expect(full.maker == "Dana")
+        #expect(full.logo == nil)
+    }
+
+    @Test func readsALogoOnlyFromThePluginsFolder() throws {
+        // Its folder goes with it.
+        let rig = try Rig()
+        defer { withExtendedLifetime(rig) {} }
+        var plugin = rig.connection.plugin
+        let folder = plugin.folder
+        #expect(plugin.logo() == nil)
+        let logo = Data("logo".utf8)
+        try logo.write(to: folder.appendingPathComponent("logo.png"))
+        plugin.manifest.logo = "logo.png"
+        #expect(plugin.logo() == logo)
+
+        let outside = folder.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString).png")
+        try logo.write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createSymbolicLink(
+            at: folder.appendingPathComponent("link.png"), withDestinationURL: outside)
+        try Data(count: Plugin.largestLogo + 1).write(to: folder.appendingPathComponent("huge.png"))
+        for name in ["../\(outside.lastPathComponent)", "link.png", "huge.png", "missing.png", "."] {
+            plugin.manifest.logo = name
+            #expect(plugin.logo() == nil, "\(name)")
+        }
+    }
+
     @Test func ignoresWhatItDoesNotKnow() throws {
         let manifest = try manifest([
             "homepage": "https://example.com",

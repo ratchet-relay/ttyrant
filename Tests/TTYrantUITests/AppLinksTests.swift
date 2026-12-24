@@ -171,8 +171,8 @@ import TTYrantKit
     }
 
     @Test func settingsPagesAreFoundByTheirId() {
-        #expect(SettingsSection.named("ticketing", plugins: []) == .ticketing)
-        #expect(SettingsSection.named("keybindings", plugins: []) == .keybindings)
-        #expect(SettingsSection.named("nothing", plugins: []) == nil)
+        #expect(SettingsSection.named("plugins") == .plugins)
+        #expect(SettingsSection.named("keybindings") == .keybindings)
+        #expect(SettingsSection.named("nothing") == nil)
     }
 }

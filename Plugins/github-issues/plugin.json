@@ -2,6 +2,8 @@
   "id": "github-issues",
   "name": "GitHub Issues",
   "version": "1.0.0",
+  "description": "Finds the GitHub issues your agents work on.",
+  "maker": "TTYrant",
   "api": 1,
   "program": "github-issues",
   "provides": {
