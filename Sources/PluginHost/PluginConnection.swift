@@ -59,6 +59,8 @@ public final class PluginConnection: @unchecked Sendable {
     private let limits: Limits
     private let interpreters: PluginInterpreters
     private let events: Events
+    /// Asked before the plugin starts: why it must not, or nil.
+    private let objection: @Sendable () -> String?
 
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
@@ -87,7 +89,8 @@ public final class PluginConnection: @unchecked Sendable {
 
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
-        interpreters: PluginInterpreters = .standard, settings: @escaping Settings = { [:] }, events: Events = Events()
+        interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> String? = { nil },
+        settings: @escaping Settings = { [:] }, events: Events = Events()
     ) {
         self.plugin = plugin
         self.limits = limits
@@ -97,6 +100,7 @@ public final class PluginConnection: @unchecked Sendable {
         self.dataFolder = dataFolder
         self.appVersion = appVersion
         self.settings = settings
+        self.objection = objection
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
     }
@@ -270,6 +274,8 @@ public final class PluginConnection: @unchecked Sendable {
     private func launch(with settings: [String: JSON]) {
         // It may have been stopped meanwhile.
         guard case .starting = state, process == nil else { return }
+        // Last thing before it starts: reading the settings may have taken a while.
+        if let reason = objection() { return end(.unfit(reason)) }
         do {
             let greeting = PluginGreeting(
                 api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path,

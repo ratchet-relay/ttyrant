@@ -56,8 +56,9 @@ struct PluginSettingsPageTests {
     }
 
     private func makeStore() -> PluginStore {
+        let source = root.appendingPathComponent("source")
         let store = PluginStore(
-            sources: [root.appendingPathComponent("source")], folders: PluginFolders(root: root.appendingPathComponent("state")),
+            sources: { PluginStore.plugins(in: source) }, folders: PluginFolders(root: root.appendingPathComponent("state")),
             settingsFolder: root.appendingPathComponent("settings"), secrets: secrets)
         store.start()
         return store

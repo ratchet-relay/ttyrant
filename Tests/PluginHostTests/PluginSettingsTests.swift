@@ -175,6 +175,20 @@ struct PluginSettingsHandoverTests {
         gate.isOpen.withLock { $0 = true }
     }
 
+    /// The Keychain's prompt can be up for long enough to change the app's files.
+    @Test func whetherItMayStartIsAskedAfterTheyAreRead() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = Gate()
+        let supervisor = PluginSupervisor(
+            try Rig.makePlugin(in: root), isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0",
+            objection: { gate.isOpen.withLock { $0 } ? "Changed." : nil }, settings: { await gate.settings() })
+        let call = Task { await failure { try await supervisor.call(method("pid")) } }
+        #expect(await eventually { supervisor.isUp })
+        try await Task.sleep(for: .milliseconds(100))
+        gate.isOpen.withLock { $0 = true }
+        #expect(await call.value == .ended(.unfit("Changed."), .notSent))
+    }
+
     @Test func oneTurnedOffWhileTheyAreReadNeverStarts() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = Gate()

@@ -93,17 +93,22 @@ public struct PluginManifest: Equatable, Sendable {
 public struct Plugin: Equatable, Sendable {
     public var manifest: PluginManifest
     public var folder: URL
+    /// Where its program is, when not in its folder: a development build
+    /// has the bundled ones beside its own.
+    var programFolder: URL?
 
-    public init(folder: URL) throws {
+    public init(folder: URL, programFolder: URL? = nil) throws {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent(PluginManifest.fileName)) else {
             throw PluginManifest.Problem("Its folder has no \(PluginManifest.fileName).")
         }
         self.folder = folder
+        self.programFolder = programFolder
         manifest = try PluginManifest(data)
     }
 
     /// The program to start and its arguments.
     func command(interpreters: PluginInterpreters) throws -> [String] {
+        let folder = programFolder ?? folder
         let root = folder.resolvingSymlinksInPath().path
         let program = folder.appendingPathComponent(manifest.program).resolvingSymlinksInPath().path
         guard program.hasPrefix(root + "/") else { throw PluginManifest.Problem("Its program is not in its own folder.") }

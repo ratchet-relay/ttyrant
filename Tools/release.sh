@@ -70,6 +70,8 @@ done
 [ "$(lipo -archs "$app/Contents/MacOS/TTYrant" | wc -w)" -eq "$(echo $archs | wc -w)" ] ||
     { echo "The app has more than $archs in it." >&2; exit 1; }
 codesign --verify --strict --deep "$app"
+# shellcheck disable=SC2086 # One word an architecture.
+Tools/check-plugins.sh "$app" $archs
 codesign -dv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "The hardened runtime is off." >&2; exit 1; }
 # Xcode adds get-task-allow, which lets a debugger attach, when it signs in a build; Apple
 # refuses to notarize an app that has it. Caught here rather than after the upload.

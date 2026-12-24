@@ -136,6 +136,9 @@ jobs:
           lipo "$binary" -verify_arch x86_64
           codesign -dv "$binary" 2>&1 | grep 'flags=.*runtime'
 
+      - name: Check the plugins in the app
+        run: Tools/check-plugins.sh .build/xcode/Build/Products/Release/TTYrant.app arm64 x86_64
+
   report:
     name: report
     needs: [changes, test, app]
