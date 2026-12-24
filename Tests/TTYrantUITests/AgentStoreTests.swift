@@ -440,6 +440,44 @@ import TTYrantKit
         #expect(listed() == ["edited", "pushed"])
     }
 
+    /// Issue 339: a new session on a branch with a pull request does not have
+    /// it as its own until it works on the branch.
+    @Test func aBranchsPullRequestIsTheSessionsOnceItWorksThere() async throws {
+        let repo = try await repository("branch")
+        let gh = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-gh")
+        defer { for folder in [repo, gh] { try? FileManager.default.removeItem(at: folder) } }
+        try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let store = AgentStore(cli: try fakeGitHub(in: gh))
+        try Data().write(to: gh.appendingPathComponent("feature"))
+        func pulls() throws -> AgentPulls {
+            let agent = try #require(store.roster["pane-1"])
+            return AgentPulls(
+                session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
+                branch: store.git["pane-1"]?.pull, known: store.pulls)
+        }
+
+        store.apply(event("SessionStart", cwd: repo.path))
+        try await wait { store.git["pane-1"]?.pull != nil }
+        #expect(try pulls().branch?.number == 7)
+        #expect(try pulls().session.isEmpty)
+
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: repo.appendingPathComponent("a.txt").path))
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.pullRequests.isEmpty == false }
+        #expect(try pulls().session.map(\.number) == [7])
+        #expect(try pulls().branch == nil)
+
+        // Removed from the session, it is still the branch's.
+        store.remove(pullRequest: try #require(pulls().session.first).url, earlier: false, paneID: "pane-1")
+        #expect(try pulls().session.isEmpty)
+        #expect(try pulls().branch?.number == 7)
+    }
+
     /// Issue 212: GitHub answers a moved repository's old URL with the new
     /// one. The sessions come from disk, one of them from before a `/clear`,
     /// with turns and without, and their files are corrected too.
