@@ -90,7 +90,7 @@ final class Welcome {
 /// Drawn after the disk image's window (`Tools/draw-dmg-background.swift`):
 /// the app, an arrow, and what it goes to. Dark in either appearance, as that is.
 struct WelcomeView: View {
-    static let size = NSSize(width: 760, height: 540)
+    static let size = NSSize(width: 760, height: 464)
 
     let accounts: AccountStore
     let agents: AgentStore
@@ -151,7 +151,7 @@ struct WelcomeView: View {
             actions
         }
         .padding(.top, 48)
-        .padding(.bottom, 26)
+        .padding(.bottom, 30)
         .padding(.horizontal, 48)
         .frame(width: Self.size.width, height: Self.size.height)
         .background { background }
@@ -231,7 +231,7 @@ struct WelcomeView: View {
                 ], startPoint: .top, endPoint: .bottom)
             RadialGradient(
                 colors: [Color(hex: 0xff9f0a, opacity: 0.16), Color(hex: 0xff9f0a, opacity: 0)],
-                center: UnitPoint(x: 0.5, y: 0.42), startRadius: 0, endRadius: 290)
+                center: UnitPoint(x: 0.5, y: 0.47), startRadius: 0, endRadius: 290)
         }
     }
 }
