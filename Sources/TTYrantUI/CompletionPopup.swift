@@ -75,11 +75,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
             width: min(max(widest.rounded(.up), Self.widths.lowerBound), Self.widths.upperBound),
             height: CGFloat(min(completion.items.count, Self.mostRows)) * table.rowHeight + 10)
         table.tableColumns[0].width = size.width - 2
-        var origin = NSPoint(x: anchor.minX - CompletionRow.textStart, y: anchor.minY - size.height - 2)
-        if let screen = (parent.screen ?? .main)?.visibleFrame {
-            if origin.y < screen.minY { origin.y = anchor.maxY + 2 }
-            origin.x = max(min(origin.x, screen.maxX - size.width), screen.minX)
-        }
+        let origin = origin(by: anchor, of: parent, size: size)
         let panel = panel ?? makePanel()
         self.panel = panel
         panel.appearance = parent.effectiveAppearance
@@ -88,6 +84,22 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
             panel.parent?.removeChildWindow(panel)
             parent.addChildWindow(panel, ordered: .above)
         }
+    }
+
+    /// Goes along with the word when typing has scrolled it to `anchor`.
+    func follow(_ anchor: NSRect, of parent: NSWindow) {
+        guard isOpen, let panel else { return }
+        let origin = origin(by: anchor, of: parent, size: panel.frame.size)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    }
+
+    private func origin(by anchor: NSRect, of parent: NSWindow, size: NSSize) -> NSPoint {
+        var origin = NSPoint(x: anchor.minX - CompletionRow.textStart, y: anchor.minY - size.height - 2)
+        if let screen = (parent.screen ?? .main)?.visibleFrame {
+            if origin.y < screen.minY { origin.y = anchor.maxY + 2 }
+            origin.x = max(min(origin.x, screen.maxX - size.width), screen.minX)
+        }
+        return origin
     }
 
     func close() {
@@ -187,6 +199,8 @@ private final class CompletionRow: NSTableRowView {
         case .type: color = colors.typeName
         case .function: icon = CatalogIcon.style(CatalogNode(name: "", kind: "function"))
         case .object(let node): icon = CatalogIcon.style(node)
+        case .folder: icon = .init(icon: .folderSolid, color: colors.keyword)
+        case .file: icon = .init(icon: .document, color: colors.text.withAlphaComponent(0.55))
         }
         if let icon {
             icon.icon.image(size: Self.iconSize, color: icon.color).draw(

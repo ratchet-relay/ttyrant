@@ -242,6 +242,15 @@ public final class PTYProcess: @unchecked Sendable {
 
     public var isRunning: Bool { lock.withLock { !exited } }
 
+    /// Whether the terminal itself shows what is typed. A shell turns that off
+    /// once its line editor reads the keys.
+    public var echoesInput: Bool {
+        lock.withLock {
+            var attributes = termios()
+            return !exited && tcgetattr(master, &attributes) == 0 && attributes.c_lflag & tcflag_t(ECHO) != 0
+        }
+    }
+
     /// True while something other than the program itself holds the terminal,
     /// for example a command the shell started.
     public var hasForegroundJob: Bool { foregroundGroup != nil }

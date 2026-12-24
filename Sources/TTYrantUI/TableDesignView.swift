@@ -425,6 +425,7 @@ private struct DesignPreview: View {
 /// Save in the toolbar of an editor of SQL, in words: beside so much text, an
 /// icon alone is missed. Command-S does the same through the menu.
 struct SaveButton: View {
+    var title = "Save…"
     var help = "Show the SQL, then run it (⌘S)"
     let action: () -> Void
 
@@ -432,7 +433,7 @@ struct SaveButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 IconView(.save, size: 14)
-                Text("Save…")
+                Text(title)
             }
         }
         // In color, for it to look disabled only when it is.
@@ -480,9 +481,8 @@ private struct SQLPreview: NSViewRepresentable {
         view.isRichText = false
         view.usesFindBar = true
         view.textContainerInset = NSSize(width: 8, height: 8)
-        view.isVerticallyResizable = true
-        view.autoresizingMask = [.width]
         let scroll = NSScrollView()
+        view.scrollSideways(in: scroll)
         scroll.documentView = view
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -546,8 +546,7 @@ struct SQLEditor: NSViewRepresentable {
         view.isEditable = isEditable
         if let names { view.names = names }
         if view.assistance != assistance { view.assistance = assistance }
-        view.backgroundColor = background
-        scroll.backgroundColor = background
+        view.standOut(from: background, text: textColor, numbers: view.lineNumbers)
         // Only what changed: coloring it again closes the list of completions.
         var isStale = false
         if view.string != text {

@@ -163,6 +163,58 @@ extension FileFormat {
     public static let config = FileFormat(name: "config")
     /// `~/.config/ttyrant/connections.json`: the saved database connections.
     public static let connections = FileFormat(name: "connections")
+    /// `~/.config/ttyrant/macros.json`: the saved macros.
+    public static let macros = FileFormat(
+        name: "macros",
+        migrations: [
+            // 1 to 2: a command is a script's text with `{$variable}` in it, not a path and
+            // a list of arguments with `{$value}` in each.
+            { file in
+                guard var macros = file["macros"] as? [Any] else { return }
+                for index in macros.indices {
+                    guard var macro = macros[index] as? [String: Any], let command = macro["command"] as? [String: Any],
+                        let script = command["script"] as? String
+                    else { continue }
+                    var parts = [script.trimmingCharacters(in: .whitespaces)]
+                    // A path was quoted when it ran; several commands were not.
+                    let first = parts[0]
+                    if first.hasPrefix("/") || first.hasPrefix("~/"), first.contains(" "), !first.contains(where: { "&|;<>$()'\"".contains($0) }) {
+                        parts = [first.hasPrefix("~/") ? "~/'\(first.dropFirst(2))'" : "'\(first)'"]
+                    }
+                    var arguments: [[String: Any]] = []
+                    var taken: Set<String> = []
+                    for var argument in command["arguments"] as? [[String: Any]] ?? [] {
+                        let template = argument.removeValue(forKey: "template") as? String ?? ""
+                        let isSwitch = !template.contains("{$value}")
+                        if isSwitch, argument["isRequired"] as? Bool == true {
+                            parts.append(template)
+                            continue
+                        }
+                        let words = (argument["name"] as? String ?? "").lowercased()
+                            .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.joined(separator: "_")
+                        let name = words.isEmpty ? "value" : words.first!.isNumber ? "_" + words : words
+                        var variable = name
+                        var number = 2
+                        while !taken.insert(variable).inserted {
+                            variable = "\(name)_\(number)"
+                            number += 1
+                        }
+                        argument["variable"] = variable
+                        if isSwitch {
+                            argument["value"] = "switch"
+                            argument["flag"] = template
+                            parts.append("{$\(variable)}")
+                        } else {
+                            parts.append(template.replacingOccurrences(of: "{$value}", with: "{$\(variable)}"))
+                        }
+                        arguments.append(argument)
+                    }
+                    macro["command"] = ["text": parts.filter { !$0.isEmpty }.joined(separator: " "), "arguments": arguments] as [String: Any]
+                    macros[index] = macro
+                }
+                file["macros"] = macros
+            },
+        ])
     /// `~/.config/ttyrant/plugins/<id>/settings.json`: what the user set for one plugin.
     public static let pluginSettings = FileFormat(name: "plugin settings")
     /// `plugins/installed/<id>/.ttyrant-install.json`: what was found out about a plugin as it was installed.

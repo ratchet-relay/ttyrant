@@ -31,6 +31,8 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleAgentsPanel = "panel.agents"
     case toggleConnectionsPanel = "panel.connections"
     case newConnection = "connection.new"
+    case toggleMacrosPanel = "panel.macros"
+    case newMacro = "macro.new"
     case toggleAgentDetail = "panel.agentDetail"
     case newAgent = "agent.new"
     case nextWaitingAgent = "agent.nextWaiting"
@@ -92,6 +94,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentsPanel: "Agents"
         case .toggleConnectionsPanel: "Connections"
         case .newConnection: "New Connection…"
+        case .toggleMacrosPanel: "Macros"
+        case .newMacro: "New Macro"
         case .toggleAgentDetail: "Agent Detail"
         case .newAgent: "New Agent…"
         case .nextWaitingAgent: "Go to Next Agent That Needs You"
@@ -154,6 +158,8 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleAgentsPanel: "cmd+3"
         case .toggleConnectionsPanel: "cmd+4"
         case .newConnection: nil
+        case .toggleMacrosPanel: "cmd+6"
+        case .newMacro: nil
         case .toggleAgentDetail: "cmd+5"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
@@ -206,10 +212,10 @@ extension ActionID {
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
-        ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
+        ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
-        ("View", [.search, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail]),
+        ("View", [.search, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
     ]
 }

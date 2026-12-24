@@ -15,6 +15,9 @@ struct SQLCompletion: Equatable {
             /// A schema, a table, a view, a column or a routine, or an
             /// argument or a variable of the routine being written.
             case object(CatalogNode)
+            /// In a script's editor.
+            case folder
+            case file
         }
 
         var kind: Kind

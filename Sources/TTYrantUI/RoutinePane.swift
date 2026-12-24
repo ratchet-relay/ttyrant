@@ -479,7 +479,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         guard model.phase == .ready, editor.window != nil else { return hosting }
         return hasFields ? Self.firstField(in: hosting) ?? hosting : editor
     }
-    private static func firstField(in view: NSView) -> NSTextField? {
+    static func firstField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.isEditable { return field }
         return view.subviews.lazy.compactMap { firstField(in: $0) }.first
     }

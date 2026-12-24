@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let agents = AgentStore(defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder())
     /// The saved database connections, for the Connections panel of each window.
     let connections: ConnectionStore
+    /// The saved macros, for the Macros panel of each window.
+    let macros: MacroStore
     let plugins = PluginStore()
     /// The accounts the user signs in to, for Settings.
     let accounts = AccountStore()
@@ -58,14 +60,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastDocks: [DockEdge: Dock]?
 
     /// Tests hand over a store of their own.
-    init(connections: ConnectionStore, panels: PanelStore = PanelStore()) {
+    init(connections: ConnectionStore, panels: PanelStore = PanelStore(), macros: MacroStore = MacroStore(fileURL: nil)) {
         self.connections = connections
+        self.macros = macros
         self.panels = panels
         super.init()
     }
 
     override convenience init() {
-        self.init(connections: ConnectionStore(), panels: PanelStore(defaults: .standard))
+        self.init(connections: ConnectionStore(), panels: PanelStore(defaults: .standard), macros: MacroStore())
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -83,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         applyDatabaseIdleTime()
         connections.start()
+        macros.start()
         plugins.token = { [accounts] in
             switch $0 {
             case .gitHub: await accounts.token()
@@ -247,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.saveNow(synchronously: true)
         saveState(quitting: true)
         connections.stop()
+        macros.stop()
         plugins.stopForQuit()
     }
 
@@ -468,7 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func search(for query: String, over controller: TerminalWindowController?) {
         let model = SearchModel(
-            prompt: "Search agents, sessions, tabs, databases and output", query: query,
+            prompt: "Search agents, sessions, tabs, macros, databases and output", query: query,
             sources: [
                 AgentSearchSource(store: agents) { [weak self] pane, turn in
                     guard let self else { return }
@@ -479,6 +484,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 tabSource(first: controller),
                 PastSessionSearchSource(store: agents) { [weak self] in self?.resume($0, at: $1) },
+                MacroSearchSource(store: macros, connections: connections) { [weak self] id in
+                    guard let self else { return }
+                    let controller = windowForTab()
+                    controller.window?.makeKeyAndOrderFront(nil)
+                    controller.showMacroSheet(id)
+                },
                 // Last: a server can hold many things of one name.
                 DatabaseSearchSource(store: connections, showsSystemSchemas: appearance.connectionsShowSystemSchemas) {
                     [weak self] path, parents in
@@ -766,6 +777,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .toggleConnectionsPanel:
             activeController?.togglePanel(TerminalWindowController.connectionsPanel)
         case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
+        case .toggleMacrosPanel: activeController?.togglePanel(TerminalWindowController.macrosPanel)
+        case .newMacro: (activeController ?? openWindow()).newMacro()
         case .toggleAgentDetail: activeController?.togglePanel(TerminalWindowController.agentDetailPanel)
         case .newAgent: activeController?.newAgent()
         case .clearFinishedTurns: activeController?.clearFinishedTurns()
@@ -982,9 +995,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actionsInMenus = []
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
-        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
+        main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
-        main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, nil, .toggleAgentDetail]))
+        main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())
         let window = menu(
             "Window",
@@ -1060,7 +1073,7 @@ extension AppDelegate: NSMenuItemValidation {
             // A view is saved as itself, not as a query.
             let isSave = item.representedObject as? String == ActionID.saveQuery.rawValue
             if let query = pane as? QueryPane { return query.viewTab == nil || isSave }
-            return pane is any ReviewedPane && isSave
+            return (pane is any ReviewedPane || pane is MacroPane) && isSave
         case ActionID.checkForUpdates.rawValue:
             return Updater.shared.isRunning
         default:

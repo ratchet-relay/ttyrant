@@ -154,7 +154,7 @@ struct WelcomeView: View {
         .padding(.bottom, 30)
         .padding(.horizontal, 48)
         .frame(width: Self.size.width, height: Self.size.height)
-        .background { background }
+        .background { WelcomeBackground() }
         .environment(\.colorScheme, .dark)
         .animation(.easeOut(duration: 0.25), value: login)
         .task { await accounts.check() }
@@ -221,8 +221,11 @@ struct WelcomeView: View {
     private func quiet(_ text: String) -> some View {
         Text(text).font(.system(size: 12)).foregroundStyle(Self.quiet)
     }
+}
 
-    private var background: some View {
+/// What is behind the welcome screen, and the dialogs drawn like it.
+struct WelcomeBackground: View {
+    var body: some View {
         ZStack {
             LinearGradient(
                 stops: [
@@ -262,7 +265,7 @@ private struct BigButton: ButtonStyle {
 }
 
 extension Color {
-    fileprivate init(hex: UInt32, opacity: Double = 1) {
+    init(hex: UInt32, opacity: Double = 1) {
         self.init(
             .sRGB, red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255,
             blue: Double(hex & 0xff) / 255, opacity: opacity)
