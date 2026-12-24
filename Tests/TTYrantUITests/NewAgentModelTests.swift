@@ -103,6 +103,32 @@ import TTYrantKit
         }
     }
 
+    /// The fields a repository brings leave the directory's as wide as it was.
+    @Test func theFieldsKeepTheirWidthInARepository() async throws {
+        try await withRepository { base in
+            let model = NewAgentModel(directory: base)
+            let window = NewAgentSheet.window(model)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            @MainActor func widths() -> [CGFloat] {
+                func fields(_ view: NSView) -> [NSTextField] {
+                    ((view as? NSTextField).map { $0.isEditable || !$0.isEnabled ? [$0] : [] } ?? []) + view.subviews.flatMap(fields)
+                }
+                window.layoutIfNeeded()
+                return window.contentView.map(fields)?.map(\.frame.width) ?? []
+            }
+            await waitUntil { widths().count == 1 }
+            let alone = try #require(widths().first)
+            model.name(directory: base + "/repo")
+            try await looked(model)
+            await waitUntil { widths().count == 3 }
+            let all = widths()
+            try #require(all.count == 3)
+            #expect(all.allSatisfy { abs($0 - alone) < 60 }, "\(alone) alone, then \(all)")
+            #expect(abs(all.min()! - alone) < 1, "\(alone) alone, then \(all)")
+        }
+    }
+
     @Test func aMissingDirectoryIsRefused() {
         let model = NewAgentModel(directory: "/no/such/directory")
         model.onCreate = { _, _ in Issue.record("started") }

@@ -220,7 +220,7 @@ struct NewAgentSheet: View {
                             .help("The new branch starts from \(model.base == "HEAD" ? "the current commit" : model.base)")
                     }
                     GridRow {
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        Text("")
                         Toggle("Choose where the worktree goes", isOn: $model.choosesWorktree)
                             .disabled(!model.makesWorktree)
                     }
