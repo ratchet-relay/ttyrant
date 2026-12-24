@@ -8,16 +8,19 @@ import Testing
     private static let size = CGSize(width: 220, height: 40)
 
     /// The meter as an agent's row shows it, on one of the row's backgrounds.
-    private func meter(fill: Double, on background: some View) -> some View {
+    private func meter(fill: Double, on background: some View, shades: ChromeShades) -> some View {
         ContextMeter(
             gauge: ClearMark.Gauge(fill: fill, mark: 0.6), label: "Clear at 60%",
-            color: Color(nsColor: UsageColor.at(fill / 0.6, in: Appearance.defaultAgentUsageColors))
+            color: Color(nsColor: UsageColor.at(fill / 0.6, in: Appearance.defaultAgentUsageColors)),
+            isLight: shades.isLight
         )
         .frame(width: Self.size.width - 20)
         .frame(width: Self.size.width, height: Self.size.height)
         .background(background)
-        .background(Color(nsColor: ChromeColors.shared.bar))
+        .background(color(shades.bar))
     }
+
+    private func color(_ rgb: RGB) -> Color { Color(nsColor: NSColor(hex: rgb.hex) ?? .black) }
 
     private func luminance(_ color: NSColor) -> Double {
         func linear(_ value: CGFloat) -> Double {
@@ -34,18 +37,16 @@ import Testing
     }
 
     @Test func theUnusedPartShowsToItsEndOnEveryThemeAndRow() throws {
-        defer { ChromeColors.shared.follow(Appearance()) }
-
+        // The app's own colors stay as they are: every panel in the process
+        // is drawn again when they change, under the tests that count that.
         for theme in Theme.all {
-            var appearance = Appearance()
-            appearance.themeID = theme.id
-            ChromeColors.shared.follow(appearance)
+            let shades = ChromeShades(background: try #require(RGB(hex: theme.background)))
             let rows: [(String, Color)] = [
-                ("plain", .clear), ("hovered", Color(nsColor: ChromeColors.shared.tab)),
+                ("plain", .clear), ("hovered", color(shades.tab)),
                 ("selected", Color.accentColor.opacity(0.35)),
             ]
             for (row, background) in rows {
-                let renderer = ImageRenderer(content: meter(fill: 0.25, on: background))
+                let renderer = ImageRenderer(content: meter(fill: 0.25, on: background, shades: shades))
                 renderer.scale = 2
                 let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
                 func color(_ x: Int, _ y: Int) throws -> NSColor {

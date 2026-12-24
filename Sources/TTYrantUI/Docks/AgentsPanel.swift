@@ -686,12 +686,14 @@ struct ContextMeter: View {
     /// Where the mark is, such as `Clear at 60%`.
     let label: String
     let color: Color
+    /// Whether it is on a light theme.
+    var isLight = ChromeColors.shared.isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .monospacedDigit()
-                .foregroundStyle(Color.ink(0.5))
+                .foregroundStyle(ink(0.5))
                 .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -699,7 +701,7 @@ struct ContextMeter: View {
                     // row that is selected or under the pointer. Fainter on a
                     // light theme, where the pale colors would blend into it.
                     Capsule()
-                        .fill(Color.ink(1, opacity: isLight ? 0.05 : 0.16))
+                        .fill(ink(1, opacity: isLight ? 0.05 : 0.16))
                         .overlay(outline)
                     Capsule()
                         .fill(color)
@@ -707,7 +709,7 @@ struct ContextMeter: View {
                         .frame(width: max(6, geometry.size.width * gauge.fill))
                     if let mark = gauge.mark {
                         Rectangle()
-                            .fill(Color.ink(0.85))
+                            .fill(ink(0.85))
                             .frame(width: 2, height: 10)
                             .offset(x: min(geometry.size.width - 2, max(0, geometry.size.width * mark - 1)))
                     }
@@ -720,11 +722,14 @@ struct ContextMeter: View {
         .help("\(Int((gauge.fill * 100).rounded()))% of the context is in use")
     }
 
-    private var isLight: Bool { ChromeColors.shared.isLight }
+    /// A gray as `Color.ink` gives it, for this bar's own theme.
+    private func ink(_ white: Double, opacity: Double = 1) -> Color {
+        Color(white: isLight ? 1 - white : white, opacity: opacity)
+    }
 
     /// The edge of the bar and of its used part.
     private var outline: some View {
-        Capsule().strokeBorder(Color.ink(1, opacity: isLight ? 0.55 : 0.4))
+        Capsule().strokeBorder(ink(1, opacity: isLight ? 0.55 : 0.4))
     }
 }
 
