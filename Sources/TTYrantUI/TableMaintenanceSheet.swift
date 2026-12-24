@@ -15,8 +15,10 @@ final class TableMaintenanceModel {
         /// It was asked to stop, and has not said how that went.
         case stopping
         case succeeded
-        /// Done, but the server warned: it may have skipped the table.
+        /// Done, but the server warned: it may have skipped the table, or a part of it.
         case warned
+        /// The server skipped the table, as the user may not do this to it.
+        case denied
         case failed
     }
 
@@ -49,7 +51,7 @@ final class TableMaintenanceModel {
     var title: String {
         "\(maintenance.name) “\(table.name)”" + (maintenance.variant.map { " (\($0))" } ?? "")
     }
-    var isOver: Bool { [.succeeded, .warned, .failed].contains(phase) }
+    var isOver: Bool { [.succeeded, .warned, .denied, .failed].contains(phase) }
     /// The statement and all the server said to it.
     var report: String {
         ([sql] + messages.map(\.text) + [failure].compactMap { $0 }).joined(separator: "\n\n")
@@ -68,9 +70,7 @@ final class TableMaintenanceModel {
                     self.messages.append($0)
                 }
                 finish(since: sent)
-                phase =
-                    messages.contains { $0.level == .error }
-                    ? .failed : messages.contains { $0.level == .warning } ? .warned : .succeeded
+                phase = Self.outcome(of: messages)
             } catch {
                 // Canceled while connecting: the sheet is gone already.
                 guard phase != .connecting || !Task.isCancelled else { return }
@@ -80,6 +80,15 @@ final class TableMaintenanceModel {
                 phase = .failed
             }
         }
+    }
+
+    /// How a statement that did not throw went.
+    private static func outcome(of messages: [ServerMessage]) -> Phase {
+        let levels = messages.map(\.level)
+        if levels.contains(.error) { return .failed }
+        // Only denials: nothing was done. With others, a part was, such as some of a table's partitions.
+        if !levels.isEmpty, levels.allSatisfy({ $0 == .denied }) { return .denied }
+        return levels.contains { $0 == .warning || $0 == .denied } ? .warned : .succeeded
     }
 
     private func finish(since sent: ContinuousClock.Instant?) {
@@ -93,7 +102,7 @@ final class TableMaintenanceModel {
     func cancel() {
         task?.cancel()
         switch phase {
-        case .connecting, .succeeded, .warned, .failed: onClose()
+        case .connecting, .succeeded, .warned, .denied, .failed: onClose()
         case .running: phase = .stopping
         case .stopping: break
         }
@@ -171,6 +180,7 @@ struct TableMaintenanceSheet: View {
         case .stopping: progress("Stopping…")
         case .succeeded: Label("Succeeded", icon: .checkmarkCircleFilled).foregroundStyle(.green)
         case .warned: Label("Finished with warnings", icon: .warning).foregroundStyle(.orange)
+        case .denied: Label("Not permitted: the table was skipped", icon: .error).foregroundStyle(.red)
         case .failed: Label("Failed", icon: .error).foregroundStyle(.red)
         }
     }

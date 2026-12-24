@@ -578,6 +578,12 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         try body()
     }
 
+    /// The server's own functions that skip a table the user may not vacuum or
+    /// analyze: of 17 and later, and of 12 to 16. Nothing else tells such a
+    /// warning apart: its SQLSTATE is that of any warning, and its text is in
+    /// the server's language. From an older server it is a plain warning.
+    private static let permissionChecks: Set = ["vacuum_is_permitted_for_relation", "vacuum_is_relation_owner"]
+
     private static func message(from notice: OpaquePointer) -> ServerMessage {
         func field(_ code: Character) -> String? {
             let text = text(PQresultErrorField(notice, Int32(code.asciiValue ?? 0)))
@@ -586,8 +592,9 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         // S is the severity in the server's language, V always in English.
         let severity = field("S") ?? "INFO"
         let first = "\(severity): \(field("M") ?? text(PQresultErrorMessage(notice)))"
+        let isWarning = (field("V") ?? severity) == "WARNING"
         return ServerMessage(
-            level: (field("V") ?? severity) == "WARNING" ? .warning : .info,
+            level: !isWarning ? .info : field("R").map(permissionChecks.contains) == true ? .denied : .warning,
             text: [first, field("D"), field("H")].compactMap { $0 }.joined(separator: "\n"))
     }
 

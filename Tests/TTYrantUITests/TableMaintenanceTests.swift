@@ -107,6 +107,21 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.phase == phase)
     }
 
+    /// Skipped is only what it is when nothing else was done.
+    @Test(arguments: [
+        ([ServerMessage.Level.denied], TableMaintenanceModel.Phase.denied), ([.denied, .denied], .denied),
+        ([.info, .denied], .warned), ([.denied, .warning], .warned), ([.denied, .error], .failed), ([], .succeeded),
+    ])
+    func aTableSkippedForLackOfPermissionIsNotDone(levels: [ServerMessage.Level], phase: TableMaintenanceModel.Phase) async {
+        driver.state.withLock { $0.says = levels.map { .init(level: $0, text: "said") } }
+        let (model, closed) = model()
+        model.run()
+        await waitFor { model.isOver }
+        #expect(model.phase == phase && closed() == 0)
+        model.cancel()
+        #expect(closed() == 1)
+    }
+
     @Test func anErrorIsShownAfterWhatCameBeforeIt() async {
         driver.state.withLock {
             $0.says = [.init(text: "INFO: vacuuming")]

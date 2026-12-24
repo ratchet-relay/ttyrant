@@ -1827,6 +1827,31 @@ struct MySQLDriverTests {
         await connection.close()
     }
 
+    /// Unlike a table that is not there, one the user may not touch fails the statement.
+    @Test func maintenanceTheUserMayNotDoIsAnError() async throws {
+        let owner = try await freshDatabase("maintained_denied")
+        _ = try await owner.run(
+            """
+            create table kept (id int primary key); create table other (id int primary key);
+            drop user if exists maintains_denied; create user maintains_denied identified by 'secret';
+            grant select on maintained_denied.other to maintains_denied
+            """, rowLimit: 1)
+        let connection = try await connect {
+            $0["user"] = "maintains_denied"
+            $0["password"] = "secret"
+            $0["database"] = "maintained_denied"
+        }
+        for maintenance in driver.capabilities.maintenance {
+            let refused = await #expect(throws: DatabaseError.self, "\(maintenance.statement)") {
+                try await connection.maintain(maintenance.sql("kept")) { _ in }
+            }
+            #expect(refused?.kind == .query && refused?.message.contains("denied") == true, "\(maintenance.statement)")
+        }
+        await connection.close()
+        _ = try await owner.run("drop user maintains_denied", rowLimit: 1)
+        await owner.close()
+    }
+
     @Test func maintenanceCanBeStopped() async throws {
         let connection = try await freshDatabase("maintained_not")
         _ = try await connection.run("create table kept (id int primary key)", rowLimit: 1)
