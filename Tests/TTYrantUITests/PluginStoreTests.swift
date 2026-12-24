@@ -7,12 +7,12 @@ import Testing
 struct PluginStoreTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-store-\(UUID().uuidString)")
 
-    private func addPlugin(_ id: String, name: String, api: Int = 1, script: String = "") throws {
+    private func addPlugin(_ id: String, name: String, api: Int = 1, script: String = "", provides: String = #"{"test": {}}"#) throws {
         let folder = root.appendingPathComponent("source/\(id)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let manifest = """
             {"id": "\(id)", "name": "\(name)", "version": "1.2.0", "api": \(api), "program": "run.sh", "interpreter": "sh",
-             "provides": {"test": {}}}
+             "provides": \(provides)}
             """
         try Data(manifest.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         try Data(script.utf8).write(to: folder.appendingPathComponent("run.sh"))
@@ -41,6 +41,22 @@ struct PluginStoreTests {
         #expect(store.entries.map(\.name) == ["two", "Zebra"])
         #expect(store.entries.map(\.statusText) == ["It needs a newer version of TTYrant.", "Starts when it is needed"])
         #expect(store.entries.map(\.version) == [nil, "1.2.0"])
+    }
+
+    @Test func saysWhatAPluginLooksForAndWhatIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "One", provides: """
+            {"tickets": {"patterns": [{"label": "Keys", "match": "T-[0-9]+", "in": ["branch", "prompt"]},
+                                      {"label": "All", "match": ".*", "in": ["prompt"]}]}}
+            """)
+        let store = makeStore()
+        store.start()
+        let entry = try #require(store.entries.first)
+        #expect(await eventually { entry.tickets != nil })
+        #expect(entry.lookedFor.map(\.label) == ["Keys", "All"])
+        #expect(entry.lookedFor.map(\.places) == ["In prompts and branch names", "In prompts"])
+        #expect(entry.lookedFor.map(\.refusal) == [nil, "Not used: it matches too much ordinary text."])
+        #expect(entry.tickets?.find(in: "on T-1", at: .prompt).matches == ["T-1"])
     }
 
     @Test func theSwitchIsSavedAndKeepsTheOtherSettings() async throws {
