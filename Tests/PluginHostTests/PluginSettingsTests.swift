@@ -5,7 +5,7 @@ import SettingFields
 import Testing
 @testable import PluginHost
 
-struct PluginSettingsTests {
+@Suite(.endsWhenStuck) struct PluginSettingsTests {
     private static let jira: JSON = [
         "fields": [
             ["id": "site", "type": "text", "label": "Site", "required": true, "placeholder": "such as example.atlassian.net"],
@@ -179,7 +179,7 @@ struct PluginSettingsTests {
 }
 
 /// How settings reach a plugin.
-struct PluginSettingsHandoverTests {
+@Suite(.endsWhenStuck) struct PluginSettingsHandoverTests {
     /// Settings that wait until they are let through, as behind a Keychain prompt.
     private final class Gate: Sendable {
         let isOpen = OSAllocatedUnfairLock(initialState: false)

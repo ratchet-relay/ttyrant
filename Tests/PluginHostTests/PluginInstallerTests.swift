@@ -3,7 +3,7 @@ import PluginKit
 import Testing
 @testable import PluginHost
 
-struct PluginInstallerTests {
+@Suite(.endsWhenStuck) struct PluginInstallerTests {
     /// A folder to make plugins in, their archives, and where they are installed.
     private final class Bench {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-installer-\(UUID().uuidString)")
@@ -18,7 +18,8 @@ struct PluginInstallerTests {
 
         func make(script: String? = nil, manifest: [String: JSON] = [:]) throws {
             try? FileManager.default.removeItem(at: source)
-            _ = try Rig.makePlugin(in: root.appendingPathComponent("source"), script: script, manifest: manifest)
+            _ = try Rig.makePlugin(
+                in: root.appendingPathComponent("source"), script: script, manifest: manifest, hasOwnProgram: true)
         }
 
         func write(_ text: String, to name: String) throws {

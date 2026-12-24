@@ -37,7 +37,12 @@ final class Rig: Sendable {
                 ended: { [endings] ending in endings.withLock { $0.append(ending) } }))
     }
 
-    static func makePlugin(in root: URL, script: String? = nil, manifest changes: [String: JSON] = [:]) throws -> Plugin {
+    /// The test plugin runs from where it was built, unless it `hasOwnProgram`: a copy
+    /// in its folder. macOS checks each new file before it first runs, one after another,
+    /// so with a copy for every test some would not start in time on a busy machine.
+    static func makePlugin(
+        in root: URL, script: String? = nil, manifest changes: [String: JSON] = [:], hasOwnProgram: Bool = false
+    ) throws -> Plugin {
         let folder = root.appendingPathComponent("plugin")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var manifest: [String: JSON] = [
@@ -45,17 +50,23 @@ final class Rig: Sendable {
             "provides": ["test": ["capabilities": ["extra"]]],
         ]
         let program = folder.appendingPathComponent("program")
+        var programFolder: URL?
         if let script {
             manifest["interpreter"] = "sh"
             try Data(script.utf8).write(to: program)
         } else {
-            let built = Bundle(for: Here.self).bundleURL.deletingLastPathComponent().appendingPathComponent("test-plugin")
-            try FileManager.default.copyItem(at: built, to: program)
+            let products = Bundle(for: Here.self).bundleURL.deletingLastPathComponent()
+            if hasOwnProgram {
+                try FileManager.default.copyItem(at: products.appendingPathComponent("test-plugin"), to: program)
+            } else {
+                manifest["program"] = "test-plugin"
+                programFolder = products
+            }
         }
         manifest.merge(changes) { $1 }
         try Data("logo".utf8).write(to: folder.appendingPathComponent("logo"))
         try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent(PluginManifest.fileName))
-        return try Plugin(folder: folder)
+        return try Plugin(folder: folder, programFolder: programFolder)
     }
 
     deinit {
@@ -92,4 +103,42 @@ func failure(_ work: () async throws -> some Any) async -> PluginError? {
     } catch {
         return error as? PluginError
     }
+}
+
+/// Ends the run when a test takes far too long, and says which.
+///
+/// `.timeLimit` is not enough: it cancels the test, and one that blocks its
+/// thread does not notice, so the run would still never end.
+struct EndsWhenStuck: SuiteTrait, TestTrait, TestScoping {
+    private static let running = OSAllocatedUnfairLock(initialState: [UUID: String]())
+    var isRecursive: Bool { true }
+    var seconds = 120
+
+    func provideScope(
+        for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
+    ) async throws {
+        let id = UUID()
+        Self.running.withLock { $0[id] = "\(test.name) (\(test.sourceLocation))" }
+        // On a queue of its own: a stuck test may hold the threads the others run on.
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "plugin-host-tests.stuck"))
+        timer.setEventHandler { [seconds] in
+            let names = Self.running.withLock { $0.values.sorted() }
+            // What was printed before may still be in a buffer.
+            fflush(nil)
+            let message = "\nStuck: a test did not end within \(seconds) seconds. Not ended:\n"
+            FileHandle.standardError.write(Data((message + names.joined(separator: "\n") + "\n").utf8))
+            _exit(1)
+        }
+        timer.schedule(deadline: .now() + .seconds(seconds))
+        timer.resume()
+        defer {
+            timer.cancel()
+            Self.running.withLock { $0[id] = nil }
+        }
+        try await function()
+    }
+}
+
+extension Trait where Self == EndsWhenStuck {
+    static var endsWhenStuck: Self { Self() }
 }

@@ -3,7 +3,7 @@ import PluginKit
 import Testing
 @testable import PluginHost
 
-struct PluginManifestTests {
+@Suite(.endsWhenStuck) struct PluginManifestTests {
     private func manifest(_ changes: [String: JSON?] = [:]) throws -> PluginManifest {
         var fields: [String: JSON] = [
             "id": "github-issues", "name": "GitHub Issues", "version": "1.0.0", "api": 1, "program": "github-issues",
@@ -114,12 +114,13 @@ struct PluginManifestTests {
 
     @Test func theProgramHasToBeInThePluginsFolder() throws {
         for program: JSON in ["../../../../../../bin/sh", "missing", "."] {
-            let rig = try Rig(manifest: ["program": program])
+            let rig = try Rig(script: "", manifest: ["program": program])
             #expect(throws: PluginManifest.Problem.self) {
                 try rig.connection.plugin.command(interpreters: .standard)
             }
         }
-        let rig = try Rig()
+        let rig = try Rig(script: "")
+        #expect(throws: Never.self) { try rig.connection.plugin.command(interpreters: .standard) }
         let link = rig.connection.plugin.folder.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/sh")
         var plugin = rig.connection.plugin
@@ -136,7 +137,7 @@ struct PluginManifestTests {
     }
 }
 
-struct LineSplitterTests {
+@Suite(.endsWhenStuck) struct LineSplitterTests {
     @Test func cutsLinesHoweverTheyArrive() throws {
         var splitter = LineSplitter(limit: 10)
         #expect(try splitter.add(Data("on".utf8)) == [])
