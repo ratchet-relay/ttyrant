@@ -29,6 +29,8 @@ final class ViewSaveModel {
     var isMaterialized: Bool
     private(set) var phase = Phase.asking
     private(set) var failure: String?
+    /// Set once the user tried to save: a form just opened does not complain.
+    private(set) var showsProblems = false
     /// From what the view is to what it will be.
     private(set) var changes = GitDiff()
     /// The view is not what the tab took it for.
@@ -71,7 +73,23 @@ final class ViewSaveModel {
     var canMaterialize: Bool { isNew && driver.template(creating: .materializedView, named: "x") != nil }
     var place: String { ViewTab.sentence(database: database, schema: schema, connection: connection, in: store) }
     var canSave: Bool {
-        phase == .asking && (isNew ? !name.allSatisfy(\.isWhitespace) : current != nil)
+        phase == .asking && (isNew || current != nil)
+    }
+    var nameProblem: String? {
+        isNew && name.allSatisfy(\.isWhitespace) ? "Name is required." : nil
+    }
+    /// What saving does.
+    var action: String {
+        !isNew ? "Save Changes" : isMaterialized ? "Create Materialized View" : "Create View"
+    }
+    var progress: String? {
+        switch phase {
+        case .reading: "Reading the view…"
+        case .asking: nil
+        case .connecting: "Connecting…"
+        case .running: "Saving…"
+        case .stopping: "Stopping…"
+        }
     }
     private var view: CatalogObject {
         CatalogObject(
@@ -102,6 +120,8 @@ final class ViewSaveModel {
 
     func save() {
         guard canSave else { return }
+        showsProblems = true
+        guard nameProblem == nil else { return }
         phase = .connecting
         failure = nil
         let (view, current) = (view, current)
@@ -160,58 +180,43 @@ struct ViewSaveSheet: View {
     @Bindable var model: ViewSaveModel
     @FocusState private var nameHasFocus: Bool
 
-    @MainActor
-    static func window(_ model: ViewSaveModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: ViewSaveSheet(model: model)))
-        window.styleMask = [.titled]
-        return window
+    var body: some View {
+        Dialog(
+            title: model.tab.name.map { "Save the changes to “\($0)”?" } ?? "New View", place: model.place,
+            width: model.isNew ? .standard : .code, outcome: model.failure.map { .failure($0) }, progress: model.progress,
+            action: model.action, canAct: model.canSave, canCancel: model.phase != .stopping, act: { save() },
+            cancel: { model.cancel() }
+        ) {
+            if model.isNew { fields } else { changes }
+        }
+        .onAppear { nameHasFocus = true }
+        // Locking the field took the keyboard from it.
+        .onChange(of: model.phase == .asking) { _, isAsking in
+            if isAsking { Task { nameHasFocus = true } }
+        }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.tab.name.map { "Save the changes to “\($0)”?" } ?? "Save as a new view").font(.headline)
-                Text(model.place).foregroundStyle(.secondary)
-            }
-            if model.isNew { fields } else { changes }
-            if let failure = model.failure {
-                Label(failure, icon: .error)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            HStack {
-                if let progress {
-                    ProgressView().controlSize(.small)
-                    Text(progress).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Cancel") { model.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.phase == .stopping)
-                Button("Save") { model.save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canSave)
-            }
-        }
-        .padding(20)
-        .frame(width: model.isNew ? 400 : 640)
-        .onAppear { nameHasFocus = true }
+    private func save() {
+        model.save()
+        if model.nameProblem != nil { nameHasFocus = true }
     }
 
     private var fields: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Name", text: $model.name, prompt: Text("Name"))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                .focused($nameHasFocus)
-                .accessibilityLabel("View name")
+        DialogFields {
+            DialogRow(label: "Name", problem: model.showsProblems ? model.nameProblem : nil) {
+                TextField("", text: $model.name)
+                    .autocorrectionDisabled()
+                    .focused($nameHasFocus)
+                    .accessibilityLabel("Name")
+            }
             if model.canMaterialize {
-                Toggle("Materialized: keeps its rows until refreshed", isOn: $model.isMaterialized)
+                DialogRow(label: "") {
+                    Toggle("Materialized", isOn: $model.isMaterialized)
+                    DialogNote(
+                        "Keeps its rows until refreshed. It cannot be edited later, so this tab becomes an ordinary query tab.")
+                }
             }
         }
-        .disabled(model.phase != .asking)
     }
 
     @ViewBuilder private var changes: some View {
@@ -232,15 +237,5 @@ struct ViewSaveSheet: View {
         }
         .frame(height: 260)
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-    }
-
-    private var progress: String? {
-        switch model.phase {
-        case .reading: "Reading the view…"
-        case .asking: nil
-        case .connecting: "Connecting…"
-        case .running: "Saving…"
-        case .stopping: "Stopping…"
-        }
     }
 }

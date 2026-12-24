@@ -25,6 +25,14 @@ struct ViewTab: Codable, Equatable {
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
     }
 
+    /// What saving puts before the text, on one line: all but a new one's name,
+    /// which is asked for then.
+    var head: String {
+        if let definition { return definition.head.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        if let name { return "CREATE OR REPLACE VIEW \(name) AS" }
+        return "CREATE \(isMaterialized ? "MATERIALIZED " : "")VIEW (named when you save) AS"
+    }
+
     private static let key = "view"
     private static let uneditedKey = "viewText"
 

@@ -4,6 +4,8 @@ import SwiftUI
 /// The widths a dialog comes in.
 enum DialogWidth: CGFloat {
     case standard = 440
+    /// For one that shows code.
+    case code = 640
     /// For the part beside a sidebar.
     case besideSidebar = 540
 }
@@ -45,7 +47,7 @@ struct Dialog<Fields: View, Extras: View>: View {
             }
             VStack(alignment: .leading, spacing: 14) {
                 fields.disabled(progress != nil)
-                Spacer(minLength: 0)
+                if minHeight != nil { Spacer(minLength: 0) }
                 if let outcome { OutcomeText(outcome: outcome) }
             }
             .frame(minHeight: minHeight)
@@ -66,6 +68,19 @@ struct Dialog<Fields: View, Extras: View>: View {
         }
         .padding(20)
         .frame(width: width.rawValue)
+    }
+}
+
+extension Dialog where Extras == EmptyView {
+    /// One with no other buttons.
+    init(
+        title: String, place: String? = nil, width: DialogWidth = .standard, outcome: DialogOutcome? = nil,
+        progress: String? = nil, action: String, canAct: Bool = true, canCancel: Bool = true, act: @escaping () -> Void,
+        cancel: @escaping () -> Void, @ViewBuilder fields: () -> Fields
+    ) {
+        self.init(
+            title: title, place: place, width: width, outcome: outcome, progress: progress, action: action, canAct: canAct,
+            canCancel: canCancel, act: act, cancel: cancel, fields: fields, extras: { EmptyView() })
     }
 }
 

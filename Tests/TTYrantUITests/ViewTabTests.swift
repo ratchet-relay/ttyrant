@@ -123,9 +123,11 @@ private struct ViewServer: DatabaseDriver {
 
     @Test func aNewViewNeedsOnlyAName() async throws {
         let model = try model(ViewTab(database: "app", schema: "shop"), text: "select 1; -- mine")
-        #expect(model.phase == .asking && !model.canSave && model.canMaterialize && model.place == "In app.shop on S")
+        #expect(model.phase == .asking && !model.showsProblems && model.canMaterialize && model.place == "In app.shop on S")
         model.name = "  "
-        #expect(!model.canSave)
+        model.save()
+        #expect(model.phase == .asking && model.showsProblems && model.nameProblem != nil && ran.isEmpty)
+        #expect(model.action == "Create View")
         model.name = " late "
         var saved: [ViewTab] = []
         var closed = 0
@@ -217,6 +219,7 @@ private struct ViewServer: DatabaseDriver {
         model.save()
         await waitFor { pane.title == "late" }
         #expect(!pane.isEdited && !pane.isSavingView && pane.connectionPicker.isHidden)
+        #expect(controller.window?.attachedSheet == nil && pane.viewTab?.head == "REPLACE")
         #expect(ran == ["CREATE VIEW shop.late AS\nselect 1\n;\n"])
         // It is the view's tab now, not opened again by Edit View.
         #expect(controller.reveal(view: late, database: "app", on: "s"))
@@ -234,11 +237,30 @@ private struct ViewServer: DatabaseDriver {
         controller.saveActiveQuery()
         let sheet = try #require(controller.window?.attachedSheet)
         let model = try #require((sheet.contentViewController as? NSHostingController<ViewSaveSheet>)?.rootView.model)
-        #expect(model.isMaterialized)
+        #expect(model.isMaterialized && model.action == "Create Materialized View")
+        #expect(pane.viewTab?.head == "CREATE MATERIALIZED VIEW (named when you save) AS")
         model.name = "sums"
         model.save()
         await waitFor { pane.viewTab == nil }
         #expect(ran == ["CREATE MATERIALIZED VIEW shop.sums AS\nselect 1\n;\n"] && !pane.isEdited)
+    }
+
+    /// Typing the whole statement is an easy mistake, so it is said in the way.
+    @Test func aWholeStatementIsRefusedWhereItIsSeen() throws {
+        defer { controller.window?.close() }
+        controller.newView("s", database: "app", schema: "shop")
+        let pane = try #require(controller.activePane as? QueryPane)
+        var refusals: [String] = []
+        pane.refuseView = { refusals.append($0) }
+        let editor = try #require(pane.keyView as? QueryTextView)
+        let label = try #require(editor.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(!label.isHidden && label.stringValue == editor.placeholder)
+        #expect(pane.viewTab?.head == "CREATE VIEW (named when you save) AS")
+        type("create view late as select 1", in: pane)
+        #expect(label.isHidden)
+        controller.saveActiveQuery()
+        #expect(refusals.count == 1 && refusals[0].contains("only the view's query"))
+        #expect(!pane.isSavingView && controller.window?.attachedSheet == nil)
     }
 
     @Test func editingAViewOpensItsQueryOnce() async throws {
