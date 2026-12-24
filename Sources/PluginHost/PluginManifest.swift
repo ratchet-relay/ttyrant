@@ -1,6 +1,17 @@
 import Foundation
 import PluginKit
 
+/// An account the app is signed in to, which a plugin can ask for by this name.
+public enum PluginAccount: String, CaseIterable, Sendable {
+    case gitHub = "github"
+
+    public var name: String {
+        switch self {
+        case .gitHub: "GitHub"
+        }
+    }
+}
+
 /// What a plugin says of itself in its `plugin.json`, read without starting it.
 ///
 /// Fields this build does not know are ignored, so that a newer plugin works
@@ -35,6 +46,8 @@ public struct PluginManifest: Equatable, Sendable {
     public var provides: [String: Set<String>]
     /// What its tickets look like, for a plugin that provides them.
     public var ticketPatterns: [TicketPattern]
+    /// The app's accounts it needs. Only for the plugins that come with the app.
+    public var accounts: [PluginAccount]
     /// Nil when there is nothing to set.
     public var settings: PluginSettings?
 
@@ -64,6 +77,12 @@ public struct PluginManifest: Equatable, Sendable {
             return Set(names.compactMap(\.text))
         }
         ticketPatterns = try TicketPattern.read(fields.provides?["tickets"]?["patterns"])
+        accounts = try (fields.accounts ?? []).map {
+            guard let account = PluginAccount(rawValue: $0) else {
+                throw Problem("It needs an account this version of TTYrant does not have: \($0).")
+            }
+            return account
+        }
         settings = try fields.settings.map(PluginSettings.init)
         try check()
     }
@@ -79,6 +98,7 @@ public struct PluginManifest: Equatable, Sendable {
         var program: String
         var interpreter: String?
         var provides: [String: JSON]?
+        var accounts: [String]?
         var settings: JSON?
     }
 

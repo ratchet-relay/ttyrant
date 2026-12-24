@@ -60,6 +60,15 @@ public struct GitHubCLI: Sendable {
         }
     }
 
+    /// The token `gh` is signed in to github.com with, without asking GitHub
+    /// whether it is still good. Blocking.
+    public func token() -> String? {
+        guard let ran = run(["auth", "token", "--hostname", "github.com"], in: NSHomeDirectory()), ran.status == 0
+        else { return nil }
+        let token = String(decoding: ran.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
     /// Runs `gh`, for ten seconds at most. Nil when it could not be started.
     /// `withErrors` adds what it printed as errors to the output.
     func run(_ arguments: [String], in directory: String, withErrors: Bool = false) -> (status: Int32, output: Data)? {

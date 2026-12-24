@@ -31,6 +31,13 @@ struct AccountsPane: View {
             }
             .padding(.vertical, 2)
             if let problem = store.problem { ProblemText(problem).textSelection(.enabled) }
+            // Signing out here does not sign out of the GitHub CLI.
+            if store.gitHub == .signedOut, store.work == nil, agents.gitHub == .ready {
+                Text("The plugins that come with TTYrant use the GitHub CLI's sign-in while you are not signed in here. To end that too, run gh auth logout.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             if case .signedIn = store.gitHub {
                 LabeledContent {
                     Link("Open GitHub…", destination: store.reviewPage)

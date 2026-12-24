@@ -44,6 +44,7 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     public typealias Settings = @Sendable () async -> [String: JSON]
+    public typealias Accounts = @Sendable () async -> [String: JSON]
 
     private enum State {
         case idle, starting, ready
@@ -56,6 +57,8 @@ public final class PluginConnection: @unchecked Sendable {
     /// The plugin's settings, asked for as it starts: a secret may have to be
     /// read first, and macOS may ask the user about that.
     private let settings: Settings
+    /// The accounts its manifest asks for, as they are when this is called.
+    private let accounts: Accounts
     private let limits: Limits
     private let interpreters: PluginInterpreters
     private let events: Events
@@ -65,12 +68,17 @@ public final class PluginConnection: @unchecked Sendable {
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
     private static let greetingID = 0
+    private let lastAccountsAsk = OSAllocatedUnfairLock(initialState: 0)
 
     // On `queue`:
     private var state = State.idle
     private var process: PluginProcess?
     /// Settings changed since it began to start, for a greeting not yet sent.
     private var newerSettings: [String: JSON]?
+    /// The accounts it has, or gets with the greeting.
+    private var knownAccounts: [String: JSON] = [:]
+    /// Which asking they came from: one begun earlier may be answered later.
+    private var accountsAsk = 0
     private var splitter: LineSplitter
     private var calls: [Int: PendingCall] = [:]
     /// Calls made before the plugin was ready, in order.
@@ -90,7 +98,7 @@ public final class PluginConnection: @unchecked Sendable {
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
         interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> String? = { nil },
-        settings: @escaping Settings = { [:] }, events: Events = Events()
+        settings: @escaping Settings = { [:] }, accounts: @escaping Accounts = { [:] }, events: Events = Events()
     ) {
         self.plugin = plugin
         self.limits = limits
@@ -100,6 +108,7 @@ public final class PluginConnection: @unchecked Sendable {
         self.dataFolder = dataFolder
         self.appVersion = appVersion
         self.settings = settings
+        self.accounts = accounts
         self.objection = objection
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
@@ -188,6 +197,25 @@ public final class PluginConnection: @unchecked Sendable {
         }
     }
 
+    /// Tells it of its accounts if they are not what it was last told. A call
+    /// made after this gets to the plugin after them.
+    func updateAccounts() async {
+        guard !plugin.manifest.accounts.isEmpty else { return }
+        let ask = lastAccountsAsk.withLock { last in
+            last += 1
+            return last
+        }
+        let accounts = await accounts()
+        queue.async {
+            guard ask > self.accountsAsk, !self.hasEnded else { return }
+            self.accountsAsk = ask
+            guard accounts != self.knownAccounts else { return }
+            self.knownAccounts = accounts
+            let message = PluginMessage.notification(PluginMessage.accounts, .object(accounts))
+            if let process = self.process, let line = try? message.line() { process.send(line, for: nil) }
+        }
+    }
+
     /// Ends the plugin: closes its input, then asks it to end, then makes it.
     /// `grace` is how long each of the first two gets.
     public func stop(grace: TimeInterval? = nil, onceGone: (@Sendable () -> Void)? = nil) {
@@ -267,6 +295,7 @@ public final class PluginConnection: @unchecked Sendable {
         state = .starting
         Task { [weak self, settings, queue] in
             let settings = await settings()
+            await self?.updateAccounts()
             queue.async { [weak self] in self?.launch(with: settings) }
         }
     }
@@ -279,7 +308,7 @@ public final class PluginConnection: @unchecked Sendable {
         do {
             let greeting = PluginGreeting(
                 api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path,
-                settings: newerSettings ?? settings)
+                settings: newerSettings ?? settings, accounts: knownAccounts)
             let command = try plugin.command(interpreters: interpreters)
             try FileManager.default.createDirectory(atPath: greeting.dataFolder, withIntermediateDirectories: true)
             let process = try PluginProcess(

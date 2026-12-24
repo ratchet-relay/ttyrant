@@ -30,7 +30,7 @@ public actor GitHubAccount {
     private let patience: TimeInterval
 
     private var signIn: GitHubSignIn? {
-        didSet { if Self.standing(of: signIn) != Self.standing(of: oldValue) { onChange() } }
+        didSet { if signIn != oldValue { onChange() } }
     }
     private var onChange: @Sendable () -> Void = {}
     private var isRead = false
@@ -62,7 +62,7 @@ public actor GitHubAccount {
         calls = GitHubSignInCalls(app: app, configuration: configuration)
     }
 
-    /// `tell` hears of every change to `known`, also of one nobody asked for, such as a renewal GitHub refused.
+    /// `tell` hears of every change to `known` and of every new token, also when nobody asked, such as a renewal GitHub refused.
     public func onChange(_ tell: @escaping @Sendable () -> Void) { onChange = tell }
 
     // MARK: Signing in and out

@@ -2,6 +2,7 @@ import Accounts
 import Foundation
 import os
 import Testing
+import TTYrantKit
 @testable import TTYrantUI
 
 /// A Keychain in memory.
@@ -22,10 +23,11 @@ struct AccountStoreTests {
     private static let signedIn = #"{"version":1,"login":"octocat","scopes":["repo"],"token":"t"}"#
 
     private func store(
-        _ vault: MemoryVault = MemoryVault(), secret: String = "s", open: @escaping @Sendable (URL) async -> Bool = { _ in true }
+        _ vault: MemoryVault = MemoryVault(), secret: String = "s", cli: GitHubCLI = GitHubCLI(places: []),
+        open: @escaping @Sendable (URL) async -> Bool = { _ in true }
     ) -> AccountStore {
         let app = GitHubApp(id: "id", secret: secret, site: Self.nowhere, api: Self.nowhere)
-        return AccountStore(account: GitHubAccount(app: app, vault: vault, open: open))
+        return AccountStore(account: GitHubAccount(app: app, vault: vault, open: open), cli: cli)
     }
 
     @Test func beingOfflineIsAProblemAndNotASignOut() async {
@@ -95,6 +97,52 @@ struct AccountStoreTests {
         #expect(store.gitHub == .signedOut)
         #expect(store.problem == nil)
         #expect(try vault.read() == nil)
+    }
+
+    /// The GitHub CLI may be signed in to another account.
+    @Test func theGitHubCLIsTokenIsOnlyForThoseWhoAreNotSignedIn() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("account-gh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("gh")
+        try Data("#!/bin/sh\necho from-gh\n".utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let cli = GitHubCLI(places: [folder.path])
+
+        let signedIn = store(MemoryVault(Self.signedIn), cli: cli)
+        #expect(await signedIn.token() == "t")
+        await signedIn.signOut()
+        #expect(await signedIn.token() == "from-gh")
+        #expect(await store(MemoryVault(#"{"version":1,"login":"octocat","scopes":["repo"]}"#), cli: cli).token() == nil)
+        #expect(await store(MemoryVault("not a sign-in"), cli: cli).token() == nil)
+        #expect(await store().token() == nil)
+    }
+
+    @Test func saysWhoseSignInIsUsed() async {
+        let store = store(MemoryVault(Self.signedIn))
+        #expect(store.use(with: .ready) == .init(text: "Unknown"))
+        await store.check()
+        #expect(store.use(with: .ready) == .init(text: "Signed in as octocat"))
+        await store.signOut()
+        #expect(store.use(with: .ready) == .init(text: "Uses the GitHub CLI's sign-in", needsSignIn: true))
+        #expect(store.use(with: .signedOut) == .init(text: "Not signed in", needsSignIn: true))
+        let expired = self.store(MemoryVault(#"{"version":1,"login":"octocat","scopes":["repo"]}"#))
+        await expired.check()
+        #expect(expired.use(with: .ready).isProblem)
+        #expect(expired.use(with: .ready).needsSignIn)
+    }
+
+    @Test func aNewTokenIsTold() async {
+        let store = store(MemoryVault(Self.signedIn))
+        _ = await store.token()
+        await withCheckedContinuation { told in
+            var isTold = false
+            store.onTokenChanged = {
+                if !isTold { told.resume() }
+                isTold = true
+            }
+            Task { await store.signOut() }
+        }
     }
 
     @Test func buildWithoutTheSecretCannotSignIn() async {

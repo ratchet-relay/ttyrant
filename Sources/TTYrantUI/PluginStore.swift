@@ -65,9 +65,13 @@ final class PluginStore {
     struct Source {
         var folder: URL
         var programFolder: URL?
+        /// Whether it came with the app, which is what gets it the app's accounts.
+        var isBundled = false
         var objection: @Sendable () -> String? = { nil }
     }
 
+    /// The token of an account of the app's; nil when the user is not signed in.
+    @ObservationIgnored var token: (PluginAccount) async -> String? = { _ in nil }
     @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
     @ObservationIgnored private let settingsFolder: URL
@@ -102,7 +106,7 @@ final class PluginStore {
             return BundledPlugins.ids.map {
                 Source(
                     folder: root.appendingPathComponent("Plugins/\($0)"),
-                    programFolder: Bundle.main.executableURL?.deletingLastPathComponent())
+                    programFolder: Bundle.main.executableURL?.deletingLastPathComponent(), isBundled: true)
             }
         }
         #endif
@@ -112,7 +116,7 @@ final class PluginStore {
     static func bundled(in app: URL) -> [Source] {
         BundledPlugins.ids.map {
             Source(
-                folder: BundledPlugins.folder(in: app).appendingPathComponent($0),
+                folder: BundledPlugins.folder(in: app).appendingPathComponent($0), isBundled: true,
                 objection: { BundledPlugins.problem(in: app) })
         }
     }
@@ -178,12 +182,20 @@ final class PluginStore {
     private func makeEntry(_ source: Source) -> Entry {
         do {
             let plugin = try Plugin(folder: source.folder, programFolder: source.programFolder)
+            // The token can write to all of the user's code, and nothing limits
+            // what a plugin does with it. So such a plugin is never started.
+            if !source.isBundled, let account = plugin.manifest.accounts.first {
+                return Entry(
+                    id: plugin.manifest.id, supervisor: nil,
+                    problem: "It asks for your \(account.name) account, which only the plugins that come with TTYrant can use.")
+            }
             // Told of changes on any thread; what the status is by then is read on this one.
             let owner = Owner()
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
             let supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
                 objection: source.objection, settings: { await owner.settings() },
+                accounts: { await owner.accounts() },
                 onChange: { Task { @MainActor in owner.entry?.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
@@ -203,6 +215,15 @@ final class PluginStore {
             guard let entry, let store else { return [:] }
             return await store.handed(to: entry)
         }
+
+        func accounts() async -> [String: JSON] {
+            guard let entry, let store else { return [:] }
+            var accounts: [String: JSON] = [:]
+            for account in entry.supervisor?.plugin.manifest.accounts ?? [] {
+                if let token = await store.token(account) { accounts[account.rawValue] = ["token": .string(token)] }
+            }
+            return accounts
+        }
     }
 
     func turn(_ entry: Entry, on: Bool) {
@@ -210,6 +231,11 @@ final class PluginStore {
         entry.settings["enabled"] = .bool(on)
         entry.save()
         entry.show(isOn: on)
+    }
+
+    /// A token was renewed, or the user signed in or out: tells the plugins that run.
+    func accountsChanged() {
+        for entry in entries { Task { await entry.supervisor?.updateAccounts() } }
     }
 
     // MARK: Settings
@@ -368,6 +394,9 @@ extension PluginStore.Entry {
     var allValues: [String: String] { values.merging(secrets) { _, secret in secret } }
 
     fileprivate var isTicketSource: Bool { supervisor?.plugin.manifest.declares(nil, for: "tickets") ?? false }
+
+    /// The app's accounts it uses. One that is off uses none.
+    var accounts: [PluginAccount] { isOn ? supervisor?.plugin.manifest.accounts ?? [] : [] }
 
     /// Whether there are settings to show. One that is off keeps them out of sight.
     var hasSettings: Bool { isOn && form?.items.isEmpty == false }

@@ -25,6 +25,10 @@ public final class PluginServer: @unchecked Sendable {
         public var dataFolder: String { server.dataFolder }
         /// What the user set, as it is now, by the ids in the plugin's manifest.
         public var settings: JSON { server.settings }
+        /// The token of an account the manifest asks for, as it is now: a call
+        /// that takes long asks again, as a renewed one ends the one before.
+        /// Nil when the user is not signed in.
+        public func token(for account: String) -> String? { server.accounts[account]?["token"]?.text }
 
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
@@ -40,6 +44,7 @@ public final class PluginServer: @unchecked Sendable {
     private var running: [Int: Task<Void, Never>] = [:]
     private var folder = ""
     private var values: JSON = [:]
+    private var signIns: JSON = [:]
 
     public init(id: String, version: String, handlers: [String: Handler]) {
         self.id = id
@@ -49,6 +54,7 @@ public final class PluginServer: @unchecked Sendable {
 
     var dataFolder: String { lock.withLock { folder } }
     var settings: JSON { lock.withLock { values } }
+    var accounts: JSON { lock.withLock { signIns } }
 
     /// Answers calls until the app closes the plugin's input, then exits.
     public func run() -> Never {
@@ -61,6 +67,8 @@ public final class PluginServer: @unchecked Sendable {
                 lock.withLock { running[id] }?.cancel()
             } else if method == PluginMessage.settings {
                 lock.withLock { values = params }
+            } else if method == PluginMessage.accounts {
+                lock.withLock { signIns = params }
             }
         }
         exit(0)
@@ -71,6 +79,7 @@ public final class PluginServer: @unchecked Sendable {
             lock.withLock {
                 folder = params["dataFolder"]?.text ?? ""
                 values = params["settings"] ?? [:]
+                signIns = params["accounts"] ?? [:]
             }
             let introduction = PluginIntroduction(api: PluginAPI.version, id: id, version: version)
             if let result = try? JSON(encoding: introduction) { write(.answer(call, result)) }
