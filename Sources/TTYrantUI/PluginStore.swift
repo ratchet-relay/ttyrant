@@ -34,14 +34,21 @@ final class PluginStore {
 
     private(set) var entries: [Entry] = []
 
-    @ObservationIgnored private let sources: [URL]
+    /// A folder with a plugin in it, and what stands against starting it.
+    struct Source {
+        var folder: URL
+        var programFolder: URL?
+        var objection: @Sendable () -> String? = { nil }
+    }
+
+    @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
     @ObservationIgnored private let settingsFolder: URL
     @ObservationIgnored private let patience: PluginSupervisor.Patience
 
     /// Does nothing until `start`.
     init(
-        sources: [URL] = standardSources,
+        sources: @escaping () -> [Source] = { bundled + added },
         folders: PluginFolders = PluginFolders(root: ShellIntegration.standard.root.appendingPathComponent("plugins")),
         settingsFolder: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/ttyrant/plugins"),
@@ -53,12 +60,39 @@ final class PluginStore {
         self.patience = patience
     }
 
-    /// The folders that hold plugins, each in a folder of its own. None comes
-    /// with the app yet. A debug build takes one from `TTYRANT_PLUGINS_DIR`.
-    nonisolated static var standardSources: [URL] {
+    /// The plugins that come with the app. Goes by their ids, so another put
+    /// in the same folder is not looked at.
+    static var bundled: [Source] {
+        let app = Bundle.main.bundleURL
+        #if DEBUG
+        if app.pathExtension != "app" {
+            // `swift run`: the manifests are in the sources and the programs beside this one.
+            let root = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            return BundledPlugins.ids.map {
+                Source(
+                    folder: root.appendingPathComponent("Plugins/\($0)"),
+                    programFolder: Bundle.main.executableURL?.deletingLastPathComponent())
+            }
+        }
+        #endif
+        return bundled(in: app)
+    }
+
+    static func bundled(in app: URL) -> [Source] {
+        BundledPlugins.ids.map {
+            Source(
+                folder: BundledPlugins.folder(in: app).appendingPathComponent($0),
+                objection: { BundledPlugins.problem(in: app) })
+        }
+    }
+
+    /// A debug build also takes the plugins in the folder `TTYRANT_PLUGINS_DIR`
+    /// names. None can take the place of a bundled one: that comes first.
+    private static var added: [Source] {
         #if DEBUG
         if let folder = ProcessInfo.processInfo.environment["TTYRANT_PLUGINS_DIR"] {
-            return [URL(fileURLWithPath: folder)]
+            return plugins(in: URL(fileURLWithPath: folder))
         }
         #endif
         return []
@@ -67,8 +101,8 @@ final class PluginStore {
     func start() {
         let folders = folders
         DispatchQueue.global(qos: .utility).async { folders.endLeftovers() }
-        for folder in sources.flatMap(Self.pluginFolders) {
-            let entry = makeEntry(folder)
+        for source in sources() {
+            let entry = makeEntry(source)
             // The first of two with one id is the one there is.
             guard !entries.contains(where: { $0.id == entry.id }) else { continue }
             entries.append(entry)
@@ -82,26 +116,27 @@ final class PluginStore {
         entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private static func pluginFolders(in source: URL) -> [URL] {
+    /// The plugins in a folder, each in one of its own.
+    static func plugins(in folder: URL) -> [Source] {
         let found = try? FileManager.default.contentsOfDirectory(
-            at: source, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-        return (found ?? []).filter(\.hasDirectoryPath).sorted { $0.path < $1.path }
+            at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        return (found ?? []).filter(\.hasDirectoryPath).sorted { $0.path < $1.path }.map { Source(folder: $0) }
     }
 
-    private func makeEntry(_ folder: URL) -> Entry {
+    private func makeEntry(_ source: Source) -> Entry {
         do {
-            let plugin = try Plugin(folder: folder)
+            let plugin = try Plugin(folder: source.folder, programFolder: source.programFolder)
             // Told of changes on any thread; what the status is by then is read on this one.
             let changed = Signal()
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
             let supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
-                onChange: { Task { @MainActor in changed.entry?.showStatus() } })
+                objection: source.objection, onChange: { Task { @MainActor in changed.entry?.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             changed.entry = entry
             return entry
         } catch {
-            return Entry(id: folder.lastPathComponent, supervisor: nil, problem: "\(error)")
+            return Entry(id: source.folder.lastPathComponent, supervisor: nil, problem: "\(error)")
         }
     }
 

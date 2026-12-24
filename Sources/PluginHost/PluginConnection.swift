@@ -53,6 +53,8 @@ public final class PluginConnection: @unchecked Sendable {
     private let limits: Limits
     private let interpreters: PluginInterpreters
     private let events: Events
+    /// Asked before the plugin starts: why it must not, or nil.
+    private let objection: @Sendable () -> String?
 
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
@@ -79,13 +81,15 @@ public final class PluginConnection: @unchecked Sendable {
 
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
-        interpreters: PluginInterpreters = .standard, events: Events = Events()
+        interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> String? = { nil },
+        events: Events = Events()
     ) {
         self.plugin = plugin
         self.limits = limits
         grace = limits.stop
         self.interpreters = interpreters
         self.events = events
+        self.objection = objection
         greeting = PluginGreeting(api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path)
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
@@ -236,6 +240,7 @@ public final class PluginConnection: @unchecked Sendable {
 
     private func launch() {
         state = .starting
+        if let reason = objection() { return end(.unfit(reason)) }
         do {
             let command = try plugin.command(interpreters: interpreters)
             try FileManager.default.createDirectory(atPath: greeting.dataFolder, withIntermediateDirectories: true)
