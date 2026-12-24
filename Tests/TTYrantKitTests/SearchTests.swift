@@ -41,6 +41,17 @@ import Testing
 
     private let pull = SessionRecord.Pull(url: "https://github.com/o/r/pull/166", title: "Search it all")
 
+    @Test func aSessionThatOnlyWorkedOnAPullRequestIsNotItsOpener() {
+        func opener(_ opened: Bool?) -> Bool? {
+            SessionRecord(title: "a", pulls: [.init(url: pull.url, title: nil, opened: opened)])
+                .opener(of: "https://github.com/O/R/pull/166")
+        }
+        #expect(opener(true) == true)
+        #expect(opener(nil) == false)
+        #expect(opener(false) == nil)
+        #expect(SessionRecord(title: "a").opener(of: pull.url) == nil)
+    }
+
     @Test func aQueryNamesAPullRequestByNumberOrURL() {
         for text in ["166", " PR 166 ", "pr166", "pull request 166"] {
             #expect(SearchQuery(text).pullRequestNumber == 166, "\(text)")
