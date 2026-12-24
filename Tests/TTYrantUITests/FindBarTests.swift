@@ -12,7 +12,7 @@ import Testing
     }
 
     private func wait(_ what: String, until isTrue: () -> Bool) async throws {
-        for _ in 0..<100 where !isTrue() { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil(isTrue)
         try #require(isTrue(), "\(what)")
     }
 

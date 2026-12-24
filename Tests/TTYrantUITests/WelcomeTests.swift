@@ -36,13 +36,11 @@ final class WelcomeTests {
     }
 
     private func opens(_ welcome: Welcome) async throws -> Bool {
-        for _ in 0..<500 where !welcome.isOpen { try await Task.sleep(for: .milliseconds(10)) }
-        return welcome.isOpen
+        await waitUntil { welcome.isOpen }
     }
 
     private func closes(_ welcome: Welcome) async throws -> Bool {
-        for _ in 0..<500 where welcome.isOpen { try await Task.sleep(for: .milliseconds(10)) }
-        return !welcome.isOpen
+        await waitUntil { !welcome.isOpen }
     }
 
     private func staysClosed(_ welcome: Welcome) async throws -> Bool {

@@ -105,7 +105,7 @@ private final class FieldWindow: NSWindow {
         connection: "s", database: "app", routine: CatalogObject(kind: .function, schema: "shop", name: "sum", signature: "a int"))
 
     private func waitFor(_ condition: () -> Bool) async {
-        for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition())
     }
 

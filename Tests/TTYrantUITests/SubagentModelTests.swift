@@ -5,8 +5,7 @@ import Testing
 
 @MainActor @Suite struct SubagentModelTests {
     private func wait(until done: () -> Bool) async throws {
-        // Counted, not timed: other tests can hold the main thread past any deadline.
-        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(25)) }
+        await waitUntil(done)
     }
 
     private let asked = #"{"type":"user","isSidechain":true,"message":{"role":"user","content":"Find the parser"}}"#

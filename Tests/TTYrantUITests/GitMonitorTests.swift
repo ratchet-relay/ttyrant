@@ -5,12 +5,8 @@ import TTYrantKit
 
 @MainActor
 @Suite struct GitMonitorTests {
-    /// Waits, with the main queue running, until something is true. It counts
-    /// its looks, not the time: other tests can hold the main thread for longer
-    /// than any deadline, and what is waited for needs that thread as well.
     private func wait(until done: () -> Bool) async -> Bool {
-        for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
-        return done()
+        await waitUntil(done)
     }
 
     @Test func reportsARepositoryAndFollowsChangesInIt() async throws {

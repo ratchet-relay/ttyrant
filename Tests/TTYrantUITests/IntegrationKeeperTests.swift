@@ -27,7 +27,7 @@ import TTYrantKit
     }
 
     private func settle(_ check: () -> Bool) async throws {
-        for _ in 0..<150 where !check() { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil(check)
     }
 
     @Test func aDeletedFolderComesBackAndClaudeIsHeard() async throws {

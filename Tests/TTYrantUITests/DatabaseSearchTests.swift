@@ -61,7 +61,7 @@ private struct ShopDriver: DatabaseDriver {
 @MainActor
 @Suite struct DatabaseSearchTests {
     private func wait(until done: () -> Bool) async {
-        for _ in 0..<600 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(done)
         #expect(done())
     }
 

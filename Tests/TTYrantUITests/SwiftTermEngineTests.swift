@@ -42,9 +42,7 @@ import TerminalEngine
                 fed.resume()
             }
         }
-        for _ in 0..<200 where sink.titles.isEmpty || sink.bells == 0 || sink.sent.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !sink.titles.isEmpty && sink.bells != 0 && !sink.sent.isEmpty }
         #expect(sink.titles == ["from afar"])
         #expect(sink.bells == 1)
         #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[1;1R")
@@ -99,9 +97,7 @@ import TerminalEngine
         let sink = Sink()
         engine.delegate = sink
         engine.feed(ArraySlice("\u{1b}]9;4;1;50\u{07}\u{1b}]9;hello\u{07}\u{1b}]777;notify;Build;done; 0 errors\u{1b}\\".utf8))
-        for _ in 0..<200 where sink.notifications.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { sink.notifications.count >= 2 }
         #expect(sink.notifications == ["|hello", "Build|done; 0 errors"])
     }
 

@@ -82,7 +82,7 @@ private struct TreeDriver: DatabaseDriver {
 
 @MainActor
 private func waitFor(_ condition: () -> Bool) async {
-    for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    await waitUntil(condition)
     #expect(condition())
 }
 

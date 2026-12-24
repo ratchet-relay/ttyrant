@@ -76,9 +76,7 @@ import TTYrantKit
         try Data(#"{"description":"Plan it","model":"claude-haiku-5-5"}"#.utf8)
             .write(to: folder.appendingPathComponent("agent-a.meta.json"))
         apply("SubagentStop")
-        for _ in 0..<200 where store.roster["p"]?.turns.first?.subagents.first?.model == nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.roster["p"]?.turns.first?.subagents.first?.model != nil }
         let subagent = try #require(store.roster["p"]?.turns.first?.subagents.first)
         #expect(subagent.description == "Plan it")
         #expect(subagent.model == "Haiku 5.5")
@@ -162,8 +160,7 @@ import TTYrantKit
 
     /// Long enough for git on a busy CI runner; a passing test never waits it out.
     private func wait(until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(60)
-        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        await waitUntil(done)
     }
 
     private func event(_ name: String, cwd: String? = nil, tool: String? = nil, detail: String? = nil) -> AgentEvent {
@@ -939,9 +936,7 @@ import TTYrantKit
         var changes = 0
         store.onChange = { changes += 1 }
         store.apply(try #require(AgentEvent(paneID: "p", payload: Data(payload.utf8))))
-        for _ in 0..<100 where store.roster["p"]?.model == nil {
-            try await Task.sleep(for: .milliseconds(30))
-        }
+        await waitUntil { store.roster["p"]?.model != nil }
         #expect(store.roster["p"]?.model == "Opus 5.5")
         #expect(store.roster["p"]?.contextPercent == 25)
         #expect(changes >= 2)

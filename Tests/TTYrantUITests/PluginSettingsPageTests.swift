@@ -73,8 +73,7 @@ struct PluginSettingsPageTests {
     private var got: String { text(folder("jira").appendingPathComponent("got")) }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
-        return condition()
+        await waitUntil(condition)
     }
 
     private func field(_ id: String, _ entry: PluginStore.Entry) throws -> SettingField {

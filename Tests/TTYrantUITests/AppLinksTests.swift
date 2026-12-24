@@ -33,7 +33,7 @@ import TTYrantKit
 
     private func open(_ texts: String...) async throws {
         links.open(texts.compactMap(URL.init(string:)))
-        for _ in 0..<500 where links.isBusy { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil { !links.isBusy }
         #expect(!links.isBusy)
     }
 
@@ -104,7 +104,7 @@ import TTYrantKit
         try await open("ttyrant://settings/agents")
         #expect(log.lines.isEmpty)
         links.start()
-        for _ in 0..<500 where links.isBusy { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil { !links.isBusy }
         #expect(log.lines == ["settings git"])
     }
 
@@ -162,7 +162,7 @@ import TTYrantKit
         func isTyped() -> Bool {
             pane.engine.lineReader()().contains { $0.text.contains(made.suffix(12)) }
         }
-        for _ in 0..<1000 where !(runs ? isMade() : isTyped()) { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil { runs ? isMade() : isTyped() }
         if !runs {
             #expect(isTyped())
             try await Task.sleep(for: .milliseconds(500))

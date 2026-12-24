@@ -128,7 +128,7 @@ private struct FakeServer: DatabaseDriver {
     }
 
     private func wait(_ location: SourceLocation = #_sourceLocation, for condition: () -> Bool) async {
-        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil(condition)
         #expect(condition(), sourceLocation: location)
     }
 
