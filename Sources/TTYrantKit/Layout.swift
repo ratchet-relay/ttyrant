@@ -514,6 +514,21 @@ extension WindowLayout {
         return shown
     }
 
+    /// The docks as they look without the panels in `absent`, which keep
+    /// their places here for when they are back.
+    public func docks(without absent: Set<String>) -> [DockEdge: Dock] {
+        docks.mapValues { dock in
+            var dock = dock
+            for slot in DockSlot.allCases {
+                var group = dock[slot]
+                if let shown = group.shown, absent.contains(shown) { group.isVisible = false }
+                group.panels.removeAll(where: absent.contains)
+                dock[slot] = group
+            }
+            return dock
+        }
+    }
+
     /// Shows `panel` where it lives, or hides it when it is on show.
     public mutating func togglePanel(_ panel: String) {
         guard let place = place(of: panel) else { return }
@@ -534,9 +549,11 @@ extension WindowLayout {
     }
 
     /// Moves `panel` to `place`, at `index` among the panels there (counted
-    /// without it). A panel on show stays on show in its new place; the slot
-    /// it leaves closes.
-    public mutating func movePanel(_ panel: String, to place: DockPlace, at index: Int) {
+    /// without it, and without those in `absent`). A panel on show stays on
+    /// show in its new place; the slot it leaves closes.
+    public mutating func movePanel(
+        _ panel: String, to place: DockPlace, at index: Int, without absent: Set<String> = []
+    ) {
         guard let from = self.place(of: panel) else { return }
         var source = docks[from.edge]?[from.slot] ?? DockGroup()
         let wasShown = source.shown == panel
@@ -549,7 +566,9 @@ extension WindowLayout {
 
         var dock = docks[place.edge] ?? Dock()
         var target = dock[place.slot]
-        target.panels.insert(panel, at: min(max(index, 0), target.panels.count))
+        let present = target.panels.filter { !absent.contains($0) }
+        let next = present.dropFirst(max(index, 0)).first.flatMap { target.panels.firstIndex(of: $0) }
+        target.panels.insert(panel, at: next ?? target.panels.count)
         if wasShown {
             target.selectedPanel = panel
             target.isVisible = true

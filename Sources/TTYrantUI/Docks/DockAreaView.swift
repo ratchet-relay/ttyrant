@@ -1,15 +1,15 @@
 import AppKit
 import TTYrantKit
 
-/// One panel a dock can show. Panels are hardcoded for now; the declarative
-/// layer will make these from data later.
+/// One panel a dock can show, with this window's view of it.
 @MainActor
 struct DockPanel {
-    let id: String
-    let title: String
-    /// For the panel's button in the strip.
-    let icon: Icon
+    let info: PanelInfo
     let view: NSView
+
+    var id: String { info.id }
+    var title: String { info.title }
+    var icon: Icon { info.icon }
 }
 
 /// Everything between the tab bar and the status bar: a strip of panel
@@ -21,7 +21,7 @@ struct DockPanel {
 /// The bottom dock lies under the center and shows one panel, with a tab for
 /// each of its panels. The left strip holds the left dock's buttons, upper
 /// slot then lower, and the bottom dock's at its foot; the right strip holds
-/// the right dock's and shows only while it has some, or while a button is
+/// the right dock's. A strip shows only while it has buttons, or while one is
 /// dragged. Dragging a button onto a place in either strip moves its panel
 /// there.
 @MainActor
@@ -178,7 +178,7 @@ final class DockAreaView: NSView {
         }
         leftDivider.onDrag = { [weak self] x in
             guard let self else { return }
-            onResize?(.left, Double(clampedLeft(x - Self.stripWidth)))
+            onResize?(.left, Double(clampedLeft(x - leftOuterEdge)))
         }
         rightDivider.onDrag = { [weak self] x in
             guard let self else { return }
@@ -270,7 +270,11 @@ final class DockAreaView: NSView {
             if let id = docks[place.edge]?[place.slot].shown { shown[place] = id }
         }
         let onShow = Set(shown.values)
-        for (id, button) in buttons { button.isOn = onShow.contains(id) }
+        let present = Set(docks.values.flatMap { dock in DockSlot.allCases.flatMap { dock[$0].panels } })
+        for (id, button) in buttons {
+            button.isOn = onShow.contains(id)
+            if !present.contains(id) { button.removeFromSuperview() }
+        }
         for (id, panel) in panels where !onShow.contains(id) { panel.view.removeFromSuperview() }
         for place in Self.places {
             guard let island = islands[place] else { continue }
@@ -299,6 +303,14 @@ final class DockAreaView: NSView {
         [DockSlot.upper, .lower].contains { islands[DockPlace(edge, $0)]?.isHidden == false }
     }
 
+    private var showsLeftStrip: Bool {
+        dragged != nil
+            || !(dock(.left).panels.isEmpty && dock(.left)[.lower].panels.isEmpty && dock(.bottom).panels.isEmpty)
+    }
+
+    /// Where the left dock's island starts: at the strip, or a gap from the window's edge.
+    private var leftOuterEdge: CGFloat { showsLeftStrip ? Self.stripWidth : Self.gap }
+
     private var showsRightStrip: Bool {
         dragged != nil || !(dock(.right).panels.isEmpty && dock(.right)[.lower].panels.isEmpty)
     }
@@ -313,13 +325,13 @@ final class DockAreaView: NSView {
     private var rightWidth: CGFloat { isOpen(.right) ? clampedRight(CGFloat(dock(.right).length)) : 0 }
 
     private func clampedLeft(_ width: CGFloat) -> CGFloat {
-        let room = rightOuterEdge - Self.stripWidth - Self.minimumCenterWidth - Self.gap
+        let room = rightOuterEdge - leftOuterEdge - Self.minimumCenterWidth - Self.gap
         return max(Self.minimumDockWidth, min(width, room)).rounded()
     }
 
     private func clampedRight(_ width: CGFloat) -> CGFloat {
         let left = isOpen(.left) ? dockWidth + Self.gap : 0
-        let room = rightOuterEdge - Self.stripWidth - left - Self.minimumCenterWidth - Self.gap
+        let room = rightOuterEdge - leftOuterEdge - left - Self.minimumCenterWidth - Self.gap
         return max(Self.minimumDockWidth, min(width, room)).rounded()
     }
 
@@ -352,6 +364,7 @@ final class DockAreaView: NSView {
     /// the panes must follow a dragged edge as it moves.
     private func arrange() {
         let height = islandHeight
+        leftStrip.isHidden = !showsLeftStrip
         leftStrip.frame = NSRect(x: 0, y: 0, width: Self.stripWidth, height: height)
         rightStrip.isHidden = !showsRightStrip
         rightStrip.frame = NSRect(x: bounds.width - Self.stripWidth, y: 0, width: Self.stripWidth, height: height)
@@ -359,7 +372,7 @@ final class DockAreaView: NSView {
         arrangeStrip(leftStrip, isRight: false, edge: .left, foot: dock(.bottom).panels)
         arrangeStrip(rightStrip, isRight: true, edge: .right, foot: nil)
 
-        var x = Self.stripWidth
+        var x = leftOuterEdge
         leftDivider.isHidden = !isOpen(.left)
         leftShareDivider.isHidden = true
         if isOpen(.left) {
