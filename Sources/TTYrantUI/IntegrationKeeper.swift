@@ -7,7 +7,7 @@ import TTYrantKit
 final class IntegrationKeeper {
     private let integration: ShellIntegration
     private let listen: () throws -> Void
-    /// What could not be put in place at the last look, to show the user.
+    /// What could not be put in place at the last look, as it is logged.
     private(set) var problem: String?
 
     /// `listen` opens the socket when it is not open or its file is gone.

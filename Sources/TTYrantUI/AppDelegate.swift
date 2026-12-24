@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var integration = IntegrationKeeper(integration: .standard) { [agents] in
         try agents.listen(at: ShellIntegration.standard.agentSocket)
     }
-    private var shownIntegrationProblem: String?
+    private var hasShownIntegrationProblem = false
     /// The docks of the window closed last, for the next window when none is open.
     private var lastDocks: [DockEdge: Dock]?
 
@@ -811,20 +811,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Says once that the shell integration could not be put in place, and
-    /// again only if it fails anew. With no window open it waits for one.
+    /// again only after it has worked in between. With no window open it
+    /// waits for one. The errors themselves are in the log.
     private func reportIntegrationProblem() {
-        guard let problem = integration.problem else {
-            shownIntegrationProblem = nil
+        guard integration.problem != nil else {
+            hasShownIntegrationProblem = false
             return
         }
-        guard problem != shownIntegrationProblem, let window = NSApp.keyWindow ?? controllers.first?.window
+        guard !hasShownIntegrationProblem, let window = NSApp.keyWindow ?? controllers.first?.window
         else { return }
-        shownIntegrationProblem = problem
+        hasShownIntegrationProblem = true
+        let folder = (ShellIntegration.standard.root.path as NSString).abbreviatingWithTildeInPath
         let alert = NSAlert.ttyrant()
-        alert.messageText = "TTYrant cannot follow Claude in its panes"
-        alert.informativeText =
-            problem + "\n\nPanes still work, but Claude sessions may be missing from the Agents panel. "
-            + "TTYrant keeps trying. Check that you can write to \(ShellIntegration.standard.root.path)."
+        alert.messageText = "Claude sessions may not show up"
+        alert.informativeText = """
+            TTYrant can’t set up the files it needs in \(folder). Your terminals still work, but Claude sessions \
+            may be missing from the Agents panel.
+
+            Make sure it’s a folder you can write to and that your disk isn’t full. TTYrant will keep trying.
+            """
+        // Nothing to see: it makes the alert wide enough for the text, which
+        // AppKit would set in a narrow column.
+        alert.accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 0))
         alert.beginSheetModal(for: window)
     }
 
