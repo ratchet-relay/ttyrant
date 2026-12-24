@@ -920,6 +920,26 @@ import TTYrantKit
         #expect(changes >= 2)
     }
 
+    /// Claude may report a turn's end just before it writes the reply.
+    @Test func aReplyWrittenAfterTheTurnsEndStillCounts() async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        try Data().write(to: transcript)
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        for name in ["UserPromptSubmit", "Stop"] {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.transcriptPath = transcript.path
+            store.apply(event)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.roster["p"]?.contextTokens == nil)
+        let reply = #"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_read_input_tokens":49998}}}"#
+        try Data((reply + "\n").utf8).write(to: transcript)
+        try await wait { store.roster["p"]?.contextTokens == 50000 }
+        #expect(store.roster["p"]?.contextTokens == 50000)
+    }
+
     /// What only the hooks say goes into the usage by day, saved at quit.
     @Test func turnsAndTimeGoIntoTheUsageByDay() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString)")
