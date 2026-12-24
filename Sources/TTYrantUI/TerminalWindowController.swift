@@ -33,7 +33,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let workspacesView: NSView
     private let gitModel = GitPanelModel()
     private let diffModel = DiffPanelModel()
-    private let agentsModel: AgentsPanelModel
+    let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
     let macrosModel: MacrosPanelModel
     /// The panels that can have the keyboard, by id: those "Next in Side
@@ -1459,7 +1459,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         defer { focused.flatMap { keyboardPanels[$0] }?.takeKeyboard() }
         switch focused ?? stepping.first {
         case Self.agentsPanel:
-            if let agent = app?.agents.roster.neighbor(of: activePaneName, offset: offset) {
+            if let agent = agentsModel.neighbor(offset: offset) {
                 app?.reveal(pane: agent.paneID)
             }
         case Self.gitPanel:
