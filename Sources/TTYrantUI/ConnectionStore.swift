@@ -36,6 +36,7 @@ final class KeychainSecrets: SecretStore {
     static let standardService =
         ShellIntegration.isInstalledApp ? "TTYrant database connection" : "TTYrant database connection (development)"
     static let pluginService = ShellIntegration.isInstalledApp ? "TTYrant plugin" : "TTYrant plugin (development)"
+    static let accountService = ShellIntegration.isInstalledApp ? "TTYrant account" : "TTYrant account (development)"
 
     private let service: String
 
@@ -60,12 +61,20 @@ final class KeychainSecrets: SecretStore {
         return (found as? Data).flatMap { String(data: $0, encoding: .utf8) }
     }
 
+    func setSecret(_ value: String?, for account: String) {
+        let status = replace(value, for: account)
+        if status != errSecSuccess {
+            Logger(subsystem: "com.ttyrant.TTYrant", category: "connections")
+                .error("A password was not saved in the Keychain: \(status)")
+        }
+    }
+
     /// Replaces the entry: one that is updated keeps its access list, and
     /// with it the prompt when another build made it.
-    func setSecret(_ value: String?, for account: String) {
+    func replace(_ value: String?, for account: String) -> OSStatus {
         let query = query(account)
-        SecItemDelete(query as CFDictionary)
-        guard let value, !value.isEmpty else { return }
+        let removed = SecItemDelete(query as CFDictionary)
+        guard let value, !value.isEmpty else { return removed == errSecItemNotFound ? errSecSuccess : removed }
         let data = Data(value.utf8)
         var added = query
         added[kSecValueData as String] = data
@@ -74,10 +83,7 @@ final class KeychainSecrets: SecretStore {
         if status == errSecDuplicateItem {
             status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         }
-        if status != errSecSuccess {
-            Logger(subsystem: "com.ttyrant.TTYrant", category: "connections")
-                .error("A password was not saved in the Keychain: \(status)")
-        }
+        return status
     }
 }
 
