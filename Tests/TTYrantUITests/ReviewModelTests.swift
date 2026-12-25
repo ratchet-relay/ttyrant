@@ -299,14 +299,14 @@ import Testing
                     // The files are where the new width has them.
                     try #require(await holds { abs(height() - model.view.whole) < 1 && abs(scroll.frame.width - Self.room(in: width)) < 1 })
                     let whole = height()
-                    // Where each file starts, from the heights alone.
+                    // Where each file starts, from the heights alone. A scroll bar that always shows takes some of the width.
                     let heights = DiffHeights()
                     var tops: [CGFloat] = []
                     var top: CGFloat = 0
                     for (path, _) in files {
                         tops.append(top)
                         let key = ReviewModel.key(root: root, path: path)
-                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: scroll.frame.width - 40, font: model.codeFont).height
+                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: scroll.contentView.bounds.width - 40, font: model.codeFont).height
                     }
                     let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
                     model.show(keys[0])
@@ -349,7 +349,7 @@ import Testing
         var found: [ReviewModel.Place: CGFloat] = [:]
         for case .line(let key, let start) in model.madeChunks {
             guard let top = model.view.tops[key], let diff = model.diffs[key] else { continue }
-            let measured = heights.lines(of: diff, key: key, width: scroll.frame.width - 40, font: model.codeFont)
+            let measured = heights.lines(of: diff, key: key, width: scroll.contentView.bounds.width - 40, font: model.codeFont)
             // Its name, a gap and the border come first.
             for index in start..<min(start + ReviewModel.chunkSize, diff.lines.count) {
                 found[.line(key, index)] = top - model.view.offset + 46 + measured.height(0..<index)
