@@ -80,8 +80,8 @@ final class BashTextView: CodeTextView {
     private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
     private var isInserting = false
-    /// While a name is filled in, which is not to open the list again.
-    private var isFillingName = false
+    /// During a change that is not to open the list, such as filling in a name.
+    private var keepsListClosed = false
     /// Where the name starts whose completions were dismissed: they stay away until another is typed.
     private var dismissed: Int?
 
@@ -93,6 +93,7 @@ final class BashTextView: CodeTextView {
             NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: ownUndoManager)
         }
         usesFindBar = true
+        isIncrementalSearchingEnabled = true
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
@@ -131,7 +132,7 @@ final class BashTextView: CodeTextView {
         highlight()
         guard !hasMarkedText() else { return }
         onEdit?()
-        if !isFillingName { complete(isAsked: false) }
+        if !keepsListClosed { complete(isAsked: false) }
     }
 
     /// Undo and redo can change the text without saying so.
@@ -161,18 +162,22 @@ final class BashTextView: CodeTextView {
             if completions.isOpen { return acceptCompletion() }
             if !complete(isAsked: true) { super.doCommand(by: selector) }
         case #selector(insertNewline(_:)):
-            // Return is always a new line, which starts as far in as the one before it.
+            // Always a new line, whatever is listed.
             completions.close()
-            let text = string as NSString
-            let cursor = selectedRange().location
-            let start = text.lineRange(for: NSRange(location: cursor, length: 0)).location
-            let before = text.substring(with: NSRange(location: start, length: cursor - start))
-            insertText("\n" + before.prefix { $0 == " " || $0 == "\t" }, replacementRange: selectedRange())
+            super.doCommand(by: selector)
         default: super.doCommand(by: selector)
         }
     }
 
+    override func insertBacktab(_ sender: Any?) {
+        keepsListClosed = true
+        super.insertBacktab(sender)
+        keepsListClosed = false
+    }
+
     // MARK: Completing
+
+    override func closeCompletions() { completions.close() }
 
     /// Option-Escape or F5.
     override func complete(_ sender: Any?) {
@@ -295,9 +300,9 @@ final class BashTextView: CodeTextView {
         guard NSMaxRange(range) <= (string as NSString).length else { return }
         // Undone by itself, leaving what was typed.
         breakUndoCoalescing()
-        isFillingName = item.kind != .folder && item.kind != .file
+        keepsListClosed = item.kind != .folder && item.kind != .file
         insertText(item.text, replacementRange: range)
-        isFillingName = false
+        keepsListClosed = false
         breakUndoCoalescing()
     }
 

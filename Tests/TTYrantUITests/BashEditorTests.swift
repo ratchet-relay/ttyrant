@@ -163,6 +163,17 @@ import Testing
         #expect(titles.isEmpty)
     }
 
+    @Test func shiftTabDoesNotOpenTheList() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for text in ["\tdo", "\tcat ./d"] {
+            view.string = text
+            view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            view.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+            try await settle()
+            #expect(view.string == String(text.dropFirst()) && !view.completions.isOpen)
+        }
+    }
+
     /// The list is there before the shell has answered, and gets what it says.
     @Test func typingDoesNotWaitForTheShell() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
@@ -232,48 +243,6 @@ import Testing
         names.refresh()
         #expect(await waitUntil { names.programs.count == programs.count })
         return names
-    }
-
-    @Test func optionDeleteStaysInItsLine() {
-        defer { try? FileManager.default.removeItem(at: home) }
-        view.string = "testit() {\n    cd /Applications/;\n\t\n}"
-        view.setSelectedRange(NSRange(location: 35, length: 0))
-        for expected in ["/Applications/;\n\n}", "/Applications/;\n}", "/Applications/\n}", "/Applications\n}", "cd /\n}"] {
-            view.doCommand(by: #selector(NSResponder.deleteWordBackward(_:)))
-            #expect(view.string.hasSuffix(expected), "\(view.string)")
-        }
-    }
-
-    @Test(arguments: [
-        #selector(NSResponder.moveToLeftEndOfLine(_:)), #selector(NSResponder.moveToBeginningOfLine(_:)),
-    ])
-    func theStartOfALineIsItsTextAndThenItsIndentation(_ move: Selector) {
-        defer { try? FileManager.default.removeItem(at: home) }
-        view.string = "if a; then\n  \tls -l\nfi\n    "
-        view.setSelectedRange(NSRange(location: 17, length: 0))
-        for expected in [14, 11, 14] {
-            view.doCommand(by: move)
-            #expect(view.selectedRange() == NSRange(location: expected, length: 0))
-        }
-        for (from, start) in [(22, 20), (27, 23), (4, 0)] {
-            view.setSelectedRange(NSRange(location: from, length: 0))
-            view.doCommand(by: move)
-            #expect(view.selectedRange() == NSRange(location: start, length: 0))
-        }
-    }
-
-    @Test(arguments: [
-        #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
-        #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
-    ])
-    func selectingToTheStartOfALineStopsAtItsText(_ move: Selector) {
-        defer { try? FileManager.default.removeItem(at: home) }
-        view.string = "if a; then\n  \tls -l\nfi"
-        view.setSelectedRange(NSRange(location: 17, length: 0))
-        for expected in [14, 11, 14] {
-            view.doCommand(by: move)
-            #expect(view.selectedRange() == NSRange(location: expected, length: 17 - expected))
-        }
     }
 
     @Test func eachLineHasItsNumber() throws {

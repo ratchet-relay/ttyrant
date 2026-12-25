@@ -892,42 +892,6 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(editor.parameterHint.isOpen)
     }
 
-    @Test(arguments: ["    ", "\t", "\t  ", "  \t "])
-    func returnKeepsTheIndentation(_ indent: String) {
-        let line = "select 1,\n\(indent)2,"
-        editor.string = line
-        editor.setSelectedRange(NSRange(location: (line as NSString).length, length: 0))
-        nextEvent()
-        press(#selector(NSResponder.insertNewline(_:)))
-        #expect(editor.string == line + "\n" + indent)
-        #expect(editor.selectedRange().location == (editor.string as NSString).length)
-        nextEvent()
-        type("3")
-        #expect(editor.string == line + "\n" + indent + "3")
-        nextEvent()
-        editor.undoManager?.undo()
-        #expect(editor.string == line + "\n" + indent)
-        // The line break and its indentation are one step.
-        editor.undoManager?.undo()
-        #expect(editor.string == line)
-    }
-
-    @Test func returnInsideTheIndentationKeepsWhatIsBeforeTheCursor() {
-        func press(at location: Int, length: Int = 0, in text: String) -> String {
-            editor.string = text
-            editor.setSelectedRange(NSRange(location: location, length: length))
-            self.press(#selector(NSResponder.insertNewline(_:)))
-            return editor.string
-        }
-        #expect(press(at: 3, in: "\t   x") == "\t  \n\t   x")
-        #expect(press(at: 0, in: "    x") == "\n    x")
-        // Spaces further on are no indentation, nor are those of another line.
-        #expect(press(at: 8, in: "select  1") == "select  \n1")
-        #expect(press(at: 5, in: "  a,\nb") == "  a,\n\nb")
-        // A selection is replaced.
-        #expect(press(at: 3, length: 2, in: "  abc") == "  a\n  ")
-    }
-
     @Test func returnThatAcceptsACompletionOnlyAcceptsIt() {
         type("  select * from ord")
         press(#selector(NSResponder.insertNewline(_:)))
@@ -943,62 +907,6 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     private nonisolated static let toLineStart = [
         #selector(NSResponder.moveToLeftEndOfLine(_:)), #selector(NSResponder.moveToBeginningOfLine(_:)),
     ]
-    private nonisolated static let selectToLineStart = [
-        #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
-        #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
-    ]
-
-    @Test(arguments: ["    ", "\t", "  \t "], toLineStart)
-    func theStartOfALineIsItsTextAndThenItsIndentation(_ indent: String, _ move: Selector) {
-        editor.string = "select 1,\n\(indent)a, b"
-        let (start, text) = (10, 10 + (indent as NSString).length)
-        editor.setSelectedRange(NSRange(location: text + 4, length: 0))
-        for expected in [text, start, text, start] {
-            press(move)
-            #expect(editor.selectedRange() == NSRange(location: expected, length: 0))
-        }
-        // From inside the indentation as well.
-        editor.setSelectedRange(NSRange(location: text - 1, length: 0))
-        press(move)
-        #expect(editor.selectedRange() == NSRange(location: text, length: 0))
-    }
-
-    @Test(arguments: ["    ", "\t", "  \t "], selectToLineStart)
-    func selectingToTheStartOfALineStopsAtItsText(_ indent: String, _ move: Selector) {
-        editor.string = "select 1,\n\(indent)a, b"
-        let (start, text) = (10, 10 + (indent as NSString).length)
-        let end = text + 4
-        editor.setSelectedRange(NSRange(location: end, length: 0))
-        for expected in [text, start, text] {
-            press(move)
-            #expect(editor.selectedRange() == NSRange(location: expected, length: end - expected))
-        }
-        // The end that moved is the one that goes on moving.
-        press(#selector(NSResponder.moveRightAndModifySelection(_:)))
-        #expect(editor.selectedRange() == NSRange(location: text + 1, length: end - text - 1))
-        // The end of the indentation is no place to select back to.
-        editor.setSelectedRange(NSRange(location: text, length: 0))
-        press(move)
-        #expect(editor.selectedRange() == NSRange(location: start, length: text - start))
-        press(move)
-        #expect(editor.selectedRange() == NSRange(location: start, length: text - start))
-    }
-
-    @Test(arguments: toLineStart)
-    func theStartOfALineWithoutIndentationOrTextIsItsStart(_ move: Selector) {
-        func moved(from location: Int, in text: String) -> Int {
-            editor.string = text
-            editor.setSelectedRange(NSRange(location: location, length: 0))
-            press(move)
-            return editor.selectedRange().location
-        }
-        #expect(moved(from: 5, in: "select 1") == 0)
-        #expect(moved(from: 0, in: "") == 0)
-        #expect(moved(from: 2, in: "a\n") == 2)
-        #expect(moved(from: 5, in: "a\n    \nb") == 2)
-        #expect(moved(from: 4, in: "    ") == 0)
-    }
-
     @Test(arguments: toLineStart)
     func aRowOfALineThatWrapsKeepsItsOwnStart(_ move: Selector) throws {
         editor.string = "    " + Array(repeating: "word", count: 60).joined(separator: " ")
@@ -1008,57 +916,6 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(row > 4)
         press(move)
         #expect(editor.selectedRange().location == row)
-    }
-
-    /// The text after Shift-Tab, with the selection in `[` and `]`, or the
-    /// cursor at `|`.
-    private func backtab(_ marked: String) -> String {
-        let isCursor = marked.contains("|")
-        let start = (marked as NSString).range(of: isCursor ? "|" : "[").location
-        let end = isCursor ? start : (marked as NSString).range(of: "]").location - 1
-        editor.string = marked.filter { !"|[]".contains($0) }
-        editor.setSelectedRange(NSRange(location: start, length: end - start))
-        press(#selector(NSResponder.insertBacktab(_:)))
-        let selected = editor.selectedRange()
-        let text = NSMutableString(string: editor.string)
-        if selected.length > 0 { text.insert("]", at: NSMaxRange(selected)) }
-        text.insert(selected.length > 0 ? "[" : "|", at: selected.location)
-        return text as String
-    }
-
-    @Test func shiftTabTakesOneIndentOff() {
-        #expect(backtab("a\n        b|c") == "a\n    b|c")
-        #expect(backtab("\t\tb|") == "\tb|")
-        #expect(backtab("  b|") == "b|")
-        #expect(backtab("  \t  b|") == "  b|")
-        #expect(backtab("      b|") == "  b|")
-        // The cursor among the spaces, or before them.
-        #expect(backtab("      | b") == "  | b")
-        #expect(backtab("  |    b") == "|  b")
-        #expect(backtab("|    b") == "|b")
-        // With no indent nothing changes.
-        #expect(backtab("    a\nb|") == "    a\nb|")
-        #expect(backtab("|") == "|")
-    }
-
-    @Test func shiftTabTakesOneIndentOffEachSelectedLine() {
-        #expect(backtab("    a\n    b[b\n\n\tc\nd\n      e]e\n    f") == "    a\nb[b\n\nc\nd\n  e]e\n    f")
-        // A line the selection only reaches the start of stays as it is.
-        #expect(backtab("[    a\n]    b") == "[a\n]    b")
-    }
-
-    @Test func shiftTabIsUndoneByItself() {
-        editor.string = "    a\n    b"
-        editor.setSelectedRange(NSRange(location: 11, length: 0))
-        nextEvent()
-        type("c")
-        nextEvent()
-        editor.selectAll(nil)
-        press(#selector(NSResponder.insertBacktab(_:)))
-        #expect(editor.string == "a\nbc")
-        nextEvent()
-        editor.undoManager?.undo()
-        #expect(editor.string == "    a\n    bc")
     }
 
     @Test func shiftTabKeepsTheParenthesisThatWasFilledIn() {

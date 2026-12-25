@@ -1,6 +1,8 @@
 import AppKit
 
-/// How every editor of code moves to the start of a line, and deletes lines and words.
+/// What the keys do in every editor of code: Return, Shift-Tab, and moving
+/// and deleting by the line and the word. An editor adds what is only its own,
+/// such as its completions. `CodeEditorKeysTests` holds them all to it.
 class CodeTextView: NSTextView {
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
@@ -11,6 +13,73 @@ class CodeTextView: NSTextView {
         var end = 0
         (string as NSString).getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: location, length: 0))
         return NSRange(location: start, length: end - start)
+    }
+
+    /// For an editor that lists completions.
+    func closeCompletions() {}
+
+    // MARK: Indentation
+
+    /// Return starts the new line with the spaces and tabs of this one, up to
+    /// the cursor when that is among them.
+    override func insertNewline(_ sender: Any?) {
+        let cursor = selectedRange().location
+        let text = string as NSString
+        guard cursor <= text.length, !hasMarkedText() else { return super.insertNewline(sender) }
+        var end = text.lineRange(for: NSRange(location: cursor, length: 0)).location
+        let start = end
+        while end < cursor, [32, 9].contains(text.character(at: end)) { end += 1 }
+        guard end > start else { return super.insertNewline(sender) }
+        // One change, undone by itself.
+        breakUndoCoalescing()
+        insertText("\n" + text.substring(with: NSRange(location: start, length: end - start)), replacementRange: selectedRange())
+        breakUndoCoalescing()
+    }
+
+    /// The spaces that count as one indent, where no tab says so.
+    private static let indentWidth = 4
+
+    /// Shift-Tab takes one indent off the cursor's line, or off each line
+    /// with something selected.
+    override func insertBacktab(_ sender: Any?) {
+        guard !hasMarkedText() else { return }
+        let text = string as NSString
+        let selected = selectedRange()
+        var ranges: [NSRange] = []
+        var line = text.lineRange(for: NSRange(location: selected.location, length: 0))
+        while true {
+            let length = Self.firstIndent(of: line, in: text)
+            if length > 0 { ranges.append(NSRange(location: line.location, length: length)) }
+            let next = NSMaxRange(line)
+            guard next < NSMaxRange(selected), next > line.location else { break }
+            line = text.lineRange(for: NSRange(location: next, length: 0))
+        }
+        guard !ranges.isEmpty else { return }
+        closeCompletions()
+        // One change, undone by itself.
+        breakUndoCoalescing()
+        guard remove(ranges) else { return }
+        func moved(_ at: Int) -> Int {
+            at - ranges.reduce(0) { $0 + max(0, min(at, NSMaxRange($1)) - $1.location) }
+        }
+        let start = moved(selected.location)
+        setSelectedRange(NSRange(location: start, length: moved(NSMaxRange(selected)) - start))
+        didChangeText()
+        breakUndoCoalescing()
+    }
+
+    /// How long the first indent of a line is: a tab with the few spaces
+    /// before it, or as many spaces as one takes, or those there are.
+    private static func firstIndent(of line: NSRange, in text: NSString) -> Int {
+        var length = 0
+        while length < min(line.length, indentWidth) {
+            switch text.character(at: line.location + length) {
+            case 9: return length + 1
+            case 32: length += 1
+            default: return length
+            }
+        }
+        return length
     }
 
     // MARK: Moving to the start of a line
@@ -50,12 +119,15 @@ class CodeTextView: NSTextView {
     /// Where a move to the start of a line goes instead. It is changed on its
     /// way, as a selection set after it would forget which end was moving.
     private func stoppingAtText(_ ranges: [NSValue]) -> [NSValue] {
-        guard let old = movingToLineStart, ranges.count == 1, let new = ranges.first?.rangeValue, !hasMarkedText(),
-            let text = textStart(ofLineAt: new.location), old.location != text
+        guard let old = movingToLineStart, ranges.count == 1, var new = ranges.first?.rangeValue, !hasMarkedText()
         else { return ranges }
+        // From an empty last line, AppKit goes to the start of the one above.
+        let line = lineOfText(at: old.location).location
+        if new.location < line { new = NSRange(location: line, length: max(0, NSMaxRange(new) - line)) }
+        guard let text = textStart(ofLineAt: new.location), old.location != text else { return [NSValue(range: new)] }
         if new.length == 0 { return [NSValue(range: NSRange(location: text, length: 0))] }
         // A selection made from inside the indentation has no text to stop at.
-        guard NSMaxRange(new) > text else { return ranges }
+        guard NSMaxRange(new) > text else { return [NSValue(range: new)] }
         return [NSValue(range: NSRange(location: text, length: NSMaxRange(new) - text))]
     }
 
@@ -71,6 +143,17 @@ class CodeTextView: NSTextView {
     }
 
     // MARK: Deleting
+
+    /// Takes out `ranges`, in order, as one change that is still to be told of
+    /// with `didChangeText`. False when the text may not change.
+    func remove(_ ranges: [NSRange]) -> Bool {
+        guard shouldChangeText(inRanges: ranges.map { NSValue(range: $0) }, replacementStrings: ranges.map { _ in "" })
+        else { return false }
+        textStorage?.beginEditing()
+        for range in ranges.reversed() { textStorage?.replaceCharacters(in: range, with: "") }
+        textStorage?.endEditing()
+        return true
+    }
 
     override func deleteToBeginningOfLine(_ sender: Any?) {
         if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }
