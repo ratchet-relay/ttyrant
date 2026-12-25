@@ -26,6 +26,11 @@ import TerminalEngine
         func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {}
         func terminalEngineDidRingBell(_ engine: any TerminalEngine) { note(); bells += 1 }
         func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String) { directories.append(path) }
+        var menus: [TerminalMenuContext] = []
+        func terminalEngine(_ engine: any TerminalEngine, menuFor context: TerminalMenuContext) -> NSMenu? {
+            menus.append(context)
+            return NSMenu()
+        }
     }
 
     /// A pane's output is parsed on its own queue, so a flood does not hold
@@ -495,6 +500,135 @@ import TerminalEngine
         await fed
         #expect(counts.count == 10)
         #expect(engine.lineReader()().first { !$0.text.isEmpty }?.text == "line 99 of the flood")
+    }
+
+    /// A click `column` characters into a row of the screen.
+    private func click(
+        _ engine: SwiftTermEngine, _ type: NSEvent.EventType = .rightMouseDown, column: Int, row: Int = 0,
+        flags: NSEvent.ModifierFlags = []
+    ) throws {
+        let terminal = try #require(engine.view as? SelectingTerminalView)
+        let cell = terminal.caretFrame.size
+        let point = NSPoint(
+            x: cell.width * (CGFloat(column) + 0.4),
+            y: terminal.bounds.height - cell.height * (CGFloat(row) + 0.4))
+        let event = try #require(NSEvent.mouseEvent(
+            with: type, location: terminal.convert(point, to: nil), modifierFlags: flags, timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        if type == .rightMouseDown { terminal.rightMouseDown(with: event) } else { terminal.mouseDown(with: event) }
+    }
+
+    private func menuEngine(_ output: String, width: CGFloat = 600) throws -> (SwiftTermEngine, Sink, SelectingTerminalView) {
+        let engine = engine(width: width)
+        let terminal = try #require(engine.view as? SelectingTerminalView)
+        terminal.presentMenu = { _, _ in }
+        let sink = Sink()
+        engine.delegate = sink
+        engine.feed(ArraySlice(output.utf8))
+        return (engine, sink, terminal)
+    }
+
+    @Test func aRightClickSelectsTheAddressUnderIt() throws {
+        let (engine, sink, terminal) = try menuEngine("see https://example.com/a. or me@example.com\r\n")
+        try click(engine, column: 1)
+        #expect(sink.menus.last == TerminalMenuContext())
+        #expect(!terminal.selectionActive)
+        try click(engine, column: 10)
+        let web = DetectedAddress.web(try #require(URL(string: "https://example.com/a")))
+        #expect(sink.menus.last == TerminalMenuContext(address: web, selection: "https://example.com/a", canCopy: true))
+        // Control-click is a right-click too.
+        try click(engine, .leftMouseDown, column: 32, flags: .control)
+        #expect(sink.menus.last == TerminalMenuContext(address: .email("me@example.com"), selection: "me@example.com", canCopy: true))
+        #expect(sink.menus.count == 3)
+    }
+
+    @Test func aRightClickKeepsASelectionThatHoldsTheAddress() throws {
+        let (engine, sink, terminal) = try menuEngine("see https://example.com/a now\r\n")
+        engine.selectAll()
+        let all = terminal.getSelection()
+        try click(engine, column: 10)
+        #expect(sink.menus.last?.address != nil)
+        #expect(terminal.getSelection() == all)
+    }
+
+    /// `zsh` selected in `/bin/zsh` stays, and the menu is for it alone.
+    @Test func aRightClickKeepsASelectedPartOfAnAddress() throws {
+        let (engine, sink, terminal) = try menuEngine("1:23 /bin/zsh -l\r\n")
+        engine.setLinkResolver { link, _ in link == "/bin/zsh" ? link : nil }
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix("1:23") })
+        #expect(engine.reveal(10..<13, of: line))
+        try click(engine, column: 11)
+        #expect(sink.menus.last == TerminalMenuContext(selection: "zsh", canCopy: true))
+        #expect(terminal.getSelection() == "zsh")
+        // Beside the selection, the click is on the path.
+        try click(engine, column: 6)
+        #expect(sink.menus.last?.address == .file("/bin/zsh", isDirectory: false))
+        #expect(terminal.getSelection() == "/bin/zsh")
+    }
+
+    @Test func aWrappedAddressAndAHyperlinkAreSelectedWhole() throws {
+        let link = "https://example.com/" + String(repeating: "abcdefghi/", count: 12)
+        let (engine, sink, terminal) = try menuEngine("\(link)\r\n", width: 400)
+        try click(engine, column: 3, row: 1)
+        #expect(terminal.getSelection() == link)
+        #expect(sink.menus.last?.address == .web(try #require(URL(string: link))))
+
+        let (other, otherSink, otherTerminal) = try menuEngine(
+            "a \u{1b}]8;;https://example.com/x\u{1b}\\\u{754c} the docs\u{1b}]8;;\u{1b}\\ b\r\n")
+        try click(other, column: 6)
+        #expect(otherTerminal.getSelection() == "\u{754c} the docs")
+        #expect(otherSink.menus.last?.address == .web(try #require(URL(string: "https://example.com/x"))))
+    }
+
+    @Test func aFileUnderThePointerIsSelectedWithItsLine() throws {
+        let (engine, sink, terminal) = try menuEngine("hosts:12: error\r\nnothing here")
+        engine.setLinkResolver { link, _ in link == "hosts:12" ? "/etc/hosts" : nil }
+        try click(engine, column: 2)
+        #expect(sink.menus.last?.address == .file("/etc/hosts", isDirectory: false))
+        #expect(terminal.getSelection() == "hosts:12")
+        try click(engine, column: 2, row: 1)
+        #expect(sink.menus.last?.address == nil)
+    }
+
+    @Test func aCommandsOutputIsFoundFromAnywhereInIt() throws {
+        func command(_ name: String, _ output: String) -> String {
+            "\u{1b}]133;A\u{07}$ \(name)\r\n\u{1b}]133;C\u{07}\(output)\u{1b}]133;D;0\u{07}"
+        }
+        let long = String(repeating: "x", count: 100)
+        let (engine, sink, _) = try menuEngine(
+            command("one", "a\r\n\r\nb\r\n") + command("two", "\(long)\r\n") + command("true", "") + "\u{1b}]133;A\u{07}$ ",
+            width: 500)
+        func output(row: Int) throws -> String? {
+            try click(engine, column: 0, row: row)
+            return sink.menus.last?.output.flatMap(engine.text(of:))
+        }
+        #expect(try output(row: 0) == "a\n\nb")
+        #expect(try output(row: 3) == "a\n\nb")
+        #expect(try output(row: 5) == long)
+        // `true` printed nothing; the prompt after it stands for the last that did.
+        let rows = engine.lineReader()().filter { !$0.text.isEmpty }.map(\.row)
+        #expect(try output(row: rows[1]) == nil)
+        #expect(try output(row: rows[0]) == long)
+        // The lines stay the command's when more output pushes them up.
+        let kept = try #require(sink.menus.last?.output)
+        feed(engine, (0..<200).map { "more \($0)" })
+        #expect(engine.text(of: kept) == long)
+        engine.clear()
+        #expect(engine.text(of: kept) == nil)
+    }
+
+    /// The menu comes up over a program that tracks the mouse; with Option
+    /// held, the program gets the click.
+    @Test func optionGivesARightClickToTheProgram() async throws {
+        let (engine, sink, _) = try menuEngine("\u{1b}[?1000h\u{1b}[?1006hhello")
+        try click(engine, column: 1)
+        await reportsArrive()
+        #expect(sink.menus.count == 1)
+        #expect(sink.sent.isEmpty)
+        try click(engine, column: 1, flags: .option)
+        await reportsArrive()
+        #expect(sink.menus.count == 1)
+        #expect(String(decoding: sink.sent, as: UTF8.self).hasPrefix("\u{1b}[<"))
     }
 
     /// A click on the terminal takes the keyboard back from another view. The

@@ -35,6 +35,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         // relative path is one in the shell's directory, not the app's.
         terminalView.linkHighlightMode = .hoverWithModifier
         terminalView.resolvesLinksAgainstShellDirectory = true
+        terminalView.menuProvider = { [weak self] event in self?.menu(for: event) }
         // Find (cmd+F) uses SwiftTerm's own find bar; every match on screen is marked, not only the current one.
         terminalView.highlightsAllSearchMatches = true
         // SwiftTerm keeps OSC 133 marks for itself; this is a copy for the app.
@@ -211,6 +212,45 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.linkResolver = resolver
         terminalView.invalidateLocalLinkResolution()
     }
+
+    public func openLink(_ url: URL) {
+        let request = TerminalLinkRequest(link: url.absoluteString, params: [:], isExplicit: true)
+        terminalView.requestOpenLinkWithCheckedURL(request, delegate: self)
+    }
+
+    public func text(of output: CommandOutput) -> String? { terminalView.ttyrantOutput(ofPrompt: output.promptRow) }
+
+    /// The menu for a right-click. An address or the path of a file under
+    /// the pointer is selected first, whole, unless the click is on a selection.
+    func menu(for event: NSEvent) -> NSMenu? {
+        guard let delegate else { return nil }
+        var context = TerminalMenuContext()
+        if let line = terminalView.ttyrantLine(at: event) {
+            let found: (range: Range<Int>, address: DetectedAddress)?
+            if let link = line.hyperlink {
+                found = DetectedLink.address(ofHyperlink: link.target).map { (link.range, $0) }
+            } else {
+                found = DetectedLink.address(in: line.characters, at: line.index, isLocalFile: isInShellDirectory)
+                    ?? DetectedLink.path(in: line.characters, at: line.index).flatMap { found in
+                        terminalView.linkResolver?(found.path, shellDirectory)
+                            .flatMap(DetectedAddress.init(existingPath:)).map { (found.range, $0) }
+                    }
+            }
+            // With only a part of it selected, as `zsh` in `/bin/zsh`, the
+            // menu is for that part.
+            if let found, terminalView.ttyrantSelect(found.range, of: line) { context.address = found.address }
+        }
+        if terminalView.selectionActive { context.selection = terminalView.getSelection() }
+        context.output = terminalView.ttyrantPromptWithOutput(at: event).map(CommandOutput.init)
+        context.canCopy = terminalView.selectionActive || terminalView.kittyKeyboardActive
+        return delegate.terminalEngine(self, menuFor: context)
+    }
+
+    /// Whether a relative path names something in the shell's directory.
+    private func isInShellDirectory(_ path: String) -> Bool {
+        guard let shellDirectory else { return false }
+        return FileManager.default.fileExists(atPath: (shellDirectory as NSString).appendingPathComponent(path))
+    }
 }
 
 extension SwiftTermEngine: TerminalViewDelegate {
@@ -236,13 +276,7 @@ extension SwiftTermEngine: TerminalViewDelegate {
     /// and a URL with a sentence's period after it, open as web pages; the
     /// rest go the default way, to `requestOpenLink(source:link:params:)`.
     public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
-        let directory = shellDirectory
-        if !request.isExplicit,
-            let url = DetectedLink.webURL(request.link, isLocalFile: { path in
-                guard let directory else { return false }
-                return FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(path))
-            })
-        {
+        if !request.isExplicit, let url = DetectedLink.webURL(request.link, isLocalFile: isInShellDirectory) {
             request.openDefault(url.absoluteString)
             return
         }
@@ -370,13 +404,30 @@ final class SelectingTerminalView: TerminalView {
     override func mouseDown(with event: NSEvent) {
         marksSelectionAsFound = false
         takeKeyboard()
+        // Control-click is the Mac's other right-click.
+        if event.modifierFlags.contains(.control), showsMenu(for: event) { return }
         super.mouseDown(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         marksSelectionAsFound = false
         takeKeyboard()
-        super.rightMouseDown(with: event)
+        if !showsMenu(for: event) { super.rightMouseDown(with: event) }
+    }
+
+    /// The menu for a right-click, and how it is put up; a test replaces the latter.
+    var menuProvider: ((NSEvent) -> NSMenu?)?
+    lazy var presentMenu: (NSMenu, NSEvent) -> Void = { [unowned self] menu, event in
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    /// Shows the menu, also over a program that tracks the mouse (Claude
+    /// does). With Option held such a program gets the click instead.
+    private func showsMenu(for event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.option), ttyrantReportsClicks { return false }
+        guard let menu = menuProvider?(event) else { return false }
+        presentMenu(menu, event)
+        return true
     }
 
     override func otherMouseDown(with event: NSEvent) {
