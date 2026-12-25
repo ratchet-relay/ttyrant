@@ -321,7 +321,7 @@ final class QueryPane: NSObject, Pane {
         let background = appearance.backgroundColor
         padded.edgeColor = background
         editor.apply(appearance)
-        viewStatement.apply(font: appearance.font, text: text, background: background)
+        viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
@@ -1252,6 +1252,8 @@ final class QueryPane: NSObject, Pane {
         viewReload.isHidden = viewTab == nil
         viewStatement.isHidden = viewTab == nil
         viewStatement.text = viewTab?.head ?? ""
+        viewStatement.numbers = editor.lineNumbers
+        viewStatement.needsLayout = true
         viewStatement.superview?.needsLayout = true
         editor.placeholder = viewTab == nil ? nil : "SELECT …  (only the view's query)"
         if let viewTab {
@@ -1595,6 +1597,8 @@ private final class PlaceholderLabel: NSTextField {
 final class StatementHead: NSView {
     private static let top: CGFloat = 6
     private let label = NSTextField(labelWithString: "")
+    /// Those beside the editor, which move its text aside.
+    weak var numbers: LineNumbers?
 
     var text: String {
         get { label.stringValue }
@@ -1627,8 +1631,9 @@ final class StatementHead: NSView {
     override func layout() {
         super.layout()
         // Where the editor's text starts, less what a label adds to its own.
-        let left = PaddedView.padding + 2 + 5 - 2
-        label.frame = NSRect(x: left, y: 0, width: max(bounds.width - 2 * left, 0), height: bounds.height - Self.top)
+        let right = PaddedView.padding + 2 + 5 - 2
+        let left = right + (numbers?.ruleThickness ?? 0)
+        label.frame = NSRect(x: left, y: 0, width: max(bounds.width - left - right, 0), height: bounds.height - Self.top)
     }
 }
 
