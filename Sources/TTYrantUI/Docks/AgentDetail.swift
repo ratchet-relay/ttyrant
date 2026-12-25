@@ -59,49 +59,38 @@ struct AgentDetailView: View {
 
             if let agent = model.detailed {
                 ScrollViewReader { scroller in
-                    ScrollView {
-                        AgentDetailBody(
-                            agent: agent, store: model.store, git: model.store.git[agent.paneID],
-                            pulls: AgentPulls(
-                                session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
-                                branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
-                            gitHubNote: model.store.gitHubNote(for: agent),
-                            isCheckingGitHub: model.store.isCheckingGitHub,
-                            checkGitHub: { model.store.checkGitHub() },
-                            dismissGitHubNote: { model.store.dismissGitHubNote() },
-                            dueClear: model.dueClear(agent), meter: model.meter(agent),
-                            hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
-                            undoClearingPulls: { model.store.undoClearingPullRequests(paneID: agent.paneID) },
-                            removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
-                            refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
-                            answer: { model.store.answer(approval: $0, allow: $1) },
-                            review: { model.onReview(agent.paneID, $0, $1) },
-                            openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
-                            showTicket: { model.onShowTicket($0) },
-                            markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
-                            markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
-                            remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
-                            clearFinished: { model.store.removeFinishedTurns(paneID: agent.paneID) },
-                            undoClearingTurns: { model.store.undoClearingTurns(paneID: agent.paneID) }, font: model.font,
-                            found: model.found, foldFound: model.foldFound,
-                            buildsEveryTurn: model.foundPane == agent.paneID)
-                            .font(font)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 14)
-                            .background {
-                                GeometryReader { geometry in
-                                    let top = geometry.frame(in: .named(ScrollPlace.space)).minY
-                                    Color.clear.onChange(of: top, initial: true) { place.top = top }
-                                }
+                    AgentDetailBody(
+                        agent: agent, store: model.store, git: model.store.git[agent.paneID],
+                        pulls: AgentPulls(
+                            session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
+                            branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
+                        gitHubNote: model.store.gitHubNote(for: agent),
+                        isCheckingGitHub: model.store.isCheckingGitHub,
+                        checkGitHub: { model.store.checkGitHub() },
+                        dismissGitHubNote: { model.store.dismissGitHubNote() },
+                        dueClear: model.dueClear(agent), meter: model.meter(agent),
+                        hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
+                        undoClearingPulls: { model.store.undoClearingPullRequests(paneID: agent.paneID) },
+                        removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
+                        refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
+                        answer: { model.store.answer(approval: $0, allow: $1) },
+                        review: { model.onReview(agent.paneID, $0, $1) },
+                        openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
+                        showTicket: { model.onShowTicket($0) },
+                        markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
+                        markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
+                        remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
+                        clearFinished: { model.store.removeFinishedTurns(paneID: agent.paneID) },
+                        undoClearingTurns: { model.store.undoClearingTurns(paneID: agent.paneID) }, font: model.font,
+                        found: model.found, foldFound: model.foldFound,
+                        buildsEveryTurn: model.foundPane == agent.paneID, place: place)
+                        .font(font)
+                        .task(id: model.foundCount) {
+                            guard model.found != nil else { return }
+                            await ScrollToFound.run(place: { place.top }) {
+                                scroller.scrollTo(FoundWords.id, anchor: .center)
                             }
-                    }
-                    .coordinateSpace(name: ScrollPlace.space)
-                    .task(id: model.foundCount) {
-                        guard model.found != nil else { return }
-                        await ScrollToFound.run(place: { place.top }) {
-                            scroller.scrollTo(FoundWords.id, anchor: .center)
                         }
-                    }
                 }
             } else {
                 VStack(spacing: 6) {
@@ -123,11 +112,11 @@ struct AgentDetailView: View {
     }
 }
 
-/// Where the detail is scrolled to. Not observed, so scrolling draws nothing again.
+/// Where the turns' cards are scrolled to. Not observed, so scrolling draws nothing again.
 @MainActor
 private final class ScrollPlace {
-    static let space = "agent detail"
-    /// The top of the contents, above the panel's own once scrolled.
+    static let space = "agent turns"
+    /// The top of the cards, above their part of the panel once scrolled.
     var top: CGFloat = 0
 }
 
@@ -148,6 +137,26 @@ enum ScrollToFound {
             scroll()
             guard (try? await Task.sleep(for: wait)) != nil, place() == start else { return }
         }
+    }
+}
+
+/// What stays in place over what scrolls under it. The first is as tall as
+/// its contents, up to half the height, and scrolls on its own past that; the
+/// second has the rest. Alone, the first has it all.
+private struct PinnedOver: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let pinned = subviews.first else { return }
+        guard subviews.count > 1 else { return pinned.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+        let contents = pinned.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+        let height = min(contents, (bounds.height / 2).rounded())
+        pinned.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + height),
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height - height))
     }
 }
 
@@ -292,8 +301,27 @@ private struct AgentDetailBody: View {
     /// Whether the cards out of view are built too: only what is built can
     /// be scrolled to, as the search does.
     var buildsEveryTurn = false
+    /// Told where the cards are scrolled to.
+    let place: ScrollPlace
 
     var body: some View {
+        PinnedOver {
+            ScrollView {
+                about
+                    // No less than 0: a line too wide for a narrow panel is cut at its
+                    // end, and does not push the start of every line out of view.
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            if !agent.turns.isEmpty || agent.canUndoClearingTurns { turns }
+        }
+        .textSelection(.enabled)
+    }
+
+    /// Everything over the turns, which stays in place as they scroll.
+    private var about: some View {
         VStack(alignment: .leading, spacing: 14) {
             facts
 
@@ -389,61 +417,73 @@ private struct AgentDetailBody: View {
                 // Folded anew for each session.
                 TicketsBlock(agent: agent, store: store, show: showTicket).id("tickets \(agent.paneID) \(agent.sessionID ?? "")")
             }
-            let undoesTurns = agent.canUndoClearingTurns
-            if !agent.turns.isEmpty || undoesTurns {
-                block("Turns", accessory: {
-                    let finished = agent.turns.count { !$0.isRunning }
-                    if undoesTurns {
-                        let count = agent.clearedTurns.count
-                        HeadingButton(
-                            title: "Undo", icon: .undo,
-                            help: count == 1 ? "Bring back the turn just cleared" : "Bring back the \(count) turns just cleared",
-                            action: undoClearingTurns)
-                    } else if finished > 0 {
-                        HeadingButton(
-                            title: "Clear Finished", icon: .delete,
-                            help: finished == 1 ? "Remove the finished turn" : "Remove the \(finished) finished turns",
-                            action: clearFinished)
+        }
+    }
+
+    /// The turns' heading, which stays in place too, over their cards.
+    private var turns: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            block("Turns", accessory: {
+                let undoesTurns = agent.canUndoClearingTurns
+                let finished = agent.turns.count { !$0.isRunning }
+                if undoesTurns {
+                    let count = agent.clearedTurns.count
+                    HeadingButton(
+                        title: "Undo", icon: .undo,
+                        help: count == 1 ? "Bring back the turn just cleared" : "Bring back the \(count) turns just cleared",
+                        action: undoClearingTurns)
+                } else if finished > 0 {
+                    HeadingButton(
+                        title: "Clear Finished", icon: .delete,
+                        help: finished == 1 ? "Remove the finished turn" : "Remove the \(finished) finished turns",
+                        action: clearFinished)
+                }
+                if agent.toReview > 0 {
+                    Button(action: markAllReviewed) {
+                        Label("Mark All as Reviewed", icon: .checkmark, size: 12)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
+                            .overlay(Capsule().strokeBorder(TurnCard.reviewColor.opacity(0.6)))
+                            .contentShape(Capsule())
                     }
-                    if agent.toReview > 0 {
-                        Button(action: markAllReviewed) {
-                            Label("Mark All as Reviewed", icon: .checkmark, size: 12)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
-                                .overlay(Capsule().strokeBorder(TurnCard.reviewColor.opacity(0.6)))
-                                .contentShape(Capsule())
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(TurnCard.reviewColor)
+                    .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
+                }
+            }) { EmptyView() }
+                .padding(.horizontal, 14)
+            ScrollView {
+                TurnStack(buildsAll: buildsEveryTurn) {
+                    let turns = Array(agent.turns.reversed())
+                    ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                        TurnCard(
+                            pane: agent.paneID, turn: turn, font: font, review: { review(turn.id, $0) },
+                            openSubagent: openSubagent,
+                            markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
+                            found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
+                            .equatable()
+                        // The turn below was asked in a session `/clear` ended.
+                        if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
+                            SessionDivider()
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(TurnCard.reviewColor)
-                            .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
                     }
-                }) {
-                    TurnStack(buildsAll: buildsEveryTurn) {
-                        let turns = Array(agent.turns.reversed())
-                        ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                            TurnCard(
-                                pane: agent.paneID, turn: turn, font: font, review: { review(turn.id, $0) },
-                                openSubagent: openSubagent,
-                                markReviewed: { markReviewed(turn.id, $0) }, remove: { remove(turn.id) },
-                                found: found?.turn == turn.id ? found?.query : nil, fold: foldFound)
-                                .equatable()
-                            // The turn below was asked in a session `/clear` ended.
-                            if index + 1 < turns.count, turns[index + 1].sessionID != turn.sessionID {
-                                SessionDivider()
-                            }
-                        }
+                }
+                // Room under the heading's button.
+                .padding(.top, 4)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
+                .background {
+                    GeometryReader { geometry in
+                        let top = geometry.frame(in: .named(ScrollPlace.space)).minY
+                        Color.clear.onChange(of: top, initial: true) { place.top = top }
                     }
-                    // Room under the heading's button.
-                    .padding(.top, 4)
                 }
             }
+            .coordinateSpace(name: ScrollPlace.space)
         }
-        .textSelection(.enabled)
-        // No less than 0: a line too wide for a narrow panel is cut at its
-        // end, and does not push the start of every line out of view.
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
     /// What the agent is at and where, in a few lines: the pane, the

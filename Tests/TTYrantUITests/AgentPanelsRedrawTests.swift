@@ -130,6 +130,47 @@ import TTYrantKit
         #expect(built < 30)
     }
 
+    /// Scrolling the cards moves nothing over them, and what is over them
+    /// leaves them half the panel however much of it there is.
+    @Test(arguments: [0, 60]) func theCardsScrollUnderWhatStaysInPlace(subagents: Int) async throws {
+        let model = try model(turns: 60)
+        for id in 0..<subagents {
+            try send(
+                #"{"hook_event_name":"SubagentStart","agent_id":"a\#(id)","agent_type":"Explore","session_id":"s"}"#,
+                to: model.store)
+        }
+        #expect(model.store.roster["p"]?.subagents.count == subagents)
+        let view = AgentDetailView.hosted(model)
+        let window = show(view)
+        defer { window.close() }
+        func scrolls(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+        }
+        func fromTop(_ scroll: NSScrollView) -> CGRect {
+            let frame = scroll.convert(scroll.bounds, to: nil)
+            return CGRect(x: frame.minX, y: view.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+        }
+        #expect(await waitUntil { scrolls(in: view).count == 2 })
+        try await Task.sleep(for: .milliseconds(500))
+        view.layoutSubtreeIfNeeded()
+        let found = scrolls(in: view).sorted { fromTop($0).minY < fromTop($1).minY }
+        try #require(found.count == 2)
+        let (pinned, cards) = (found[0], found[1])
+        let before = fromTop(pinned)
+        let contents = try #require(pinned.documentView).frame.height
+        #expect(before.height > 0)
+        #expect(subagents > 0 ? contents > before.height : abs(contents - before.height) <= 1)
+        #expect(fromTop(cards).minY >= before.maxY)
+        #expect(fromTop(cards).height > view.bounds.height / 3)
+
+        cards.contentView.scroll(to: CGPoint(x: 0, y: 400))
+        cards.reflectScrolledClipView(cards.contentView)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(cards.contentView.bounds.minY > 0)
+        #expect(pinned.contentView.bounds.minY == 0)
+        #expect(fromTop(pinned) == before)
+    }
+
     @Test func aNewMessageAndANewFontBuildPreviews() async throws {
         let model = try model()
         for (index, panel) in panels(model).enumerated() {
