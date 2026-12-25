@@ -97,12 +97,17 @@ import Testing
 
     /// A review of a turn that added files, two long ones if not told, in a
     /// repository of its own. Each has its text 30 lines before its end.
-    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], line: ((Int) -> String)? = nil, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], line: ((Int) -> String)? = nil, before old: ((Int) -> String)? = nil, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["init", "--quiet"], in: repo.path) != nil)
+        if let old {
+            for (name, count) in files {
+                try (1...count).map(old).joined(separator: "\n").write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+        }
         let before = try #require(GitSnapshot.take(in: repo.path))
         func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : line?($0) ?? "line \($0)" }.joined(separator: "\n") }
         for (name, count) in files {
@@ -253,8 +258,8 @@ import Testing
             model.draftText = String(repeating: "a comment that wraps ", count: 20)
             model.saveDraft()
             try await shown(model) { window, scroll in
-                func height() -> CGFloat { scroll.documentView?.frame.height ?? 0 }
-                func settle() async throws { try await settled(scroll) }
+                @MainActor func height() -> CGFloat { scroll.documentView?.frame.height ?? 0 }
+                @MainActor func settle() async throws { try await settled(scroll) }
                 try await settle()
                 for width in [800.0, 560] {
                     window.setContentSize(NSSize(width: width, height: 500))
@@ -267,7 +272,7 @@ import Testing
                     for (path, _) in files {
                         tops.append(top)
                         let key = ReviewModel.key(root: root, path: path)
-                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: width - 40, font: model.codeFont).height
+                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: scroll.frame.width - 40, font: model.codeFont).height
                     }
                     model.show(ReviewModel.key(root: root, path: files[0].key))
                     try await settle()
@@ -446,6 +451,131 @@ import Testing
                 model.toggleFolded(b)
                 #expect(model.cursor == nil)
             }
+        }
+    }
+
+    /// Command-Backslash shows the marked file whole and back, with the line
+    /// being read in its place, and a line far from any change takes a comment.
+    @Test func aFileIsShownWholeToCommentOutsideTheDiff() async throws {
+        let files: KeyValuePairs = ["a.txt": 6000, "b.txt": 90]
+        let changed: Set = [100, 300, 5900]
+        try await reviewed(files, line: { "row \($0)" + (changed.contains($0) ? " new" : "") }, before: { "row \($0)" }) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            let brief = try #require(model.diffs[a])
+            #expect(brief.lines.count < 60)
+            try await shown(model) { window, scroll in
+                @MainActor func press(_ key: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) async throws {
+                    let event = try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                    if modifiers.contains(.command) { #expect(window.performKeyEquivalent(with: event)) } else { window.sendEvent(event) }
+                    try await settled(scroll)
+                }
+                @MainActor func whole(_ isWhole: Bool) async throws {
+                    try await press("\\", 42, .command)
+                    try await wait { (model.diffs[a]?.lines.count ?? 0 > 5000) == isWhole }
+                    try await settled(scroll)
+                }
+                window.makeKey()
+                try await settled(scroll)
+                try await press("j", 38)
+                try await press("\r", 36)
+                while case .line(a, let id)? = model.cursor, model.diffs[a]?.lines[id].new != 300 { model.step(1) }
+                try await settled(scroll)
+                try await wait { lines(in: scroll)["row 300 new"].map { (36...440).contains($0) } == true }
+                try await settled(scroll)
+                let y = try #require(lines(in: scroll)["row 300 new"])
+
+                try await whole(true)
+                #expect(model.whole == [a] && model.diffs[b]?.lines.count ?? 0 < 60)
+                // All of its lines, past where a diff is cut.
+                #expect(model.diffs[a]?.lines.filter { $0.new != nil }.count == 6000 && model.diffs[a]?.added == brief.added)
+                #expect(abs(try #require(lines(in: scroll)["row 300 new"]) - y) < 2)
+                guard case .line(a, let at)? = model.cursor else { return #expect(Bool(false), "no cursor") }
+                #expect(model.diffs[a]?.lines[at].new == 300)
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(window.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+
+                for _ in 0..<200 { model.step(1) }
+                try await press("c", 8)
+                model.draftText = "this needs it too"
+                model.saveDraft()
+                try await settled(scroll)
+                #expect(model.comments.map(\.line) == [500] && model.comments.map(\.code) == ["row 500"])
+                #expect(ReviewComment.prompt(model.unsent).contains("a.txt:500 (not in your diff)\n> row 500\nthis needs it too"))
+                // One the diff has, though the file is whole, is not said to be outside it.
+                let all = try #require(model.diffs[a]?.lines)
+                for (number, isOutside) in [(303, false), (304, true)] {
+                    model.startComment(root: root, path: "a.txt", on: try #require(all.first { $0.new == number }))
+                    model.draftText = "x"
+                    model.saveDraft()
+                    let comment = try #require(model.comments.last)
+                    #expect(comment.isOutsideDiff == isOutside, "\(number)")
+                    model.remove(comment)
+                }
+                // A new read keeps it whole.
+                model.load(force: true)
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(model.diffs[a]?.lines.count ?? 0 > 5000)
+
+                // Back at the changes, the keys are at the nearest line, and the comment stays.
+                try await whole(false)
+                #expect(model.diffs[a] == brief && model.whole.isEmpty && model.comments.count == 1)
+                guard case .line(a, let near)? = model.cursor else { return #expect(Bool(false), "no cursor") }
+                #expect(brief.lines[near].new == 303)
+                #expect(lines(in: scroll)["row 303"] != nil)
+            }
+        }
+    }
+
+    /// Command-Shift-Return sends what is written and what waits, and keeps it all while Claude is busy.
+    @Test func aKeySendsTheCommentsWithTheOneBeingWritten() async throws {
+        try await reviewed { old, root in
+            let store = AgentStore()
+            store.apply(AgentEvent(paneID: "p", name: "UserPromptSubmit"))
+            let model = try #require(ReviewModel(saved: old.saved, store: store))
+            var sent: [String] = []
+            model.send = { text, _ in
+                sent.append(text)
+                return true
+            }
+            try await wait { model.diffs.count == 2 }
+            let lines = try #require(model.diffs[ReviewModel.key(root: root, path: "a.txt")]?.lines.filter { $0.kind == .added })
+            try await shown(model) { window, scroll in
+                @MainActor func press() async throws {
+                    let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+                    #expect(window.performKeyEquivalent(with: try #require(event)))
+                    try await settled(scroll)
+                }
+                window.makeKey()
+                try await settled(scroll)
+                // Busy: the comment is kept, and nothing goes.
+                model.startComment(root: root, path: "a.txt", on: lines[0])
+                model.draftText = "first"
+                try await settled(scroll)
+                try await press()
+                #expect(sent.isEmpty && model.draft == nil && model.unsent.map(\.text) == ["first"])
+
+                store.apply(AgentEvent(paneID: "p", name: "Stop"))
+                #expect(model.sendState == .ready)
+                model.startComment(root: root, path: "a.txt", on: lines[1])
+                model.draftText = "second"
+                try await settled(scroll)
+                try await press()
+                #expect(sent.count == 1 && sent.first?.contains("first") == true && sent.first?.contains("second") == true)
+                #expect(model.draft == nil && model.unsent.isEmpty && !model.turn.reviewed)
+                // Nothing is left to send.
+                try await press()
+                #expect(sent.count == 1)
+            }
+            // The model does not keep it.
+            withExtendedLifetime(store) {}
         }
     }
 

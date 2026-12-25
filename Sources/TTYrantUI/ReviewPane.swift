@@ -359,7 +359,7 @@ final class ReviewModel {
             }
         } else if !text.isEmpty {
             let line = draft.line
-            let sign = line.kind == .added ? "+" : line.kind == .deleted ? "-" : " "
+            let sign = line.kind == .added ? "+" : line.kind == .deleted ? "-" : isOutsideDiff(draft) ? "" : " "
             changed.append(
                 ReviewComment(
                     root: draft.root, path: draft.path, line: line.kind == .deleted ? nil : line.new,
@@ -367,6 +367,15 @@ final class ReviewModel {
         }
         cancelDraft()
         update(changed)
+    }
+
+    /// Whether the line written on shows only because its file is shown whole:
+    /// no change is as near as the context git gives.
+    private func isOutsideDiff(_ draft: Draft) -> Bool {
+        let key = Self.key(root: draft.root, path: draft.path)
+        guard whole.contains(key), let lines = diffs[key]?.lines, lines.indices.contains(draft.line.id) else { return false }
+        let context = GitDiff.Options().contextLines
+        return !lines[max(draft.line.id - context, 0)...min(draft.line.id + context, lines.count - 1)].contains { $0.kind == .added || $0.kind == .deleted }
     }
 
     func remove(_ comment: ReviewComment) {
@@ -392,9 +401,10 @@ final class ReviewModel {
     /// when it is submitted too; otherwise typed, until the agent's next
     /// prompt shows whether the user sent them. A turn the agent no longer
     /// holds cannot be told of its next prompt, so its comments count as sent.
-    func sendComments() {
+    /// False when nothing went.
+    @discardableResult func sendComments() -> Bool {
         let waiting = unsent
-        guard !waiting.isEmpty, sendState == .ready, send(ReviewComment.prompt(waiting), submitsComments) else { return }
+        guard !waiting.isEmpty, sendState == .ready, send(ReviewComment.prompt(waiting), submitsComments) else { return false }
         let now = Date()
         let ids = Set(waiting.map(\.id))
         let settled = submitsComments || live == nil
@@ -405,6 +415,14 @@ final class ReviewModel {
             }
             return comment
         })
+        return true
+    }
+
+    /// Sends the comments with the one being written, which is kept even when
+    /// Claude cannot take them now.
+    @discardableResult func saveAndSend() -> Bool {
+        if draft != nil { saveDraft() }
+        return sendComments()
     }
 
     /// The user cleared the typed prompt: the comments wait to be sent again.
@@ -587,6 +605,7 @@ final class ReviewModel {
         loading += 1
         let generation = loading
         let colorsSyntax = colorsSyntax
+        let whole = whole
         Task.detached(priority: .userInitiated) { [weak self] in
             var found: [(String, String?, GitDiff, [Int: [CodeToken]])] = []
             var budget = ReviewModel.fileLimit
@@ -601,19 +620,20 @@ final class ReviewModel {
                 budget -= files.count
                 let diffs = GitSnapshot.diffs(of: files.map(\.path), from: part.before, to: after, in: part.root)
                 for file in files {
-                    let diff = diffs[file.path] ?? GitDiff()
+                    let isWhole = whole.contains(ReviewModel.key(root: part.root, path: file.path))
+                    let diff = (isWhole ? GitSnapshot.wholeFile(file.path, from: part.before, to: after, in: part.root) : diffs[file.path]) ?? GitDiff()
                     let language = colorsSyntax ? CodeLanguage.forPath(file.path) : nil
                     found.append(
                         (ReviewModel.key(root: part.root, path: file.path), part.after, diff, language.map(diff.tokens) ?? [:]))
                 }
                 if let settled = part.after { found.append((part.root, settled, GitDiff(), [:])) }
             }
-            await self?.loaded(found, missing: gone, generation: generation)
+            await self?.loaded(found, missing: gone, whole: whole, generation: generation)
         }
     }
 
     private func loaded(
-        _ found: [(String, String?, GitDiff, [Int: [CodeToken]])], missing gone: Set<String>, generation: Int
+        _ found: [(String, String?, GitDiff, [Int: [CodeToken]])], missing gone: Set<String>, whole: Set<String>, generation: Int
     ) {
         guard generation == loading else { return }
         hasLoaded = true
@@ -624,11 +644,73 @@ final class ReviewModel {
                 if let after { loadedAfter[key] = after }
                 continue
             }
+            // Asked for the other way since: that read has it.
+            if whole.contains(key) != self.whole.contains(key) { continue }
             if diffs[key] != diff { diffs[key] = diff }
             self.tokens[key] = tokens
         }
         if let cursor, !isAtLine(cursor) { self.cursor = nil }
         refreshMatches()
+    }
+
+    // MARK: Whole files
+
+    /// The files shown whole, not only around their changes, by key.
+    private(set) var whole: Set<String> = []
+
+    /// Shows the marked file whole, or only its changes again. False when it
+    /// cannot. `placing` runs as the lines change: it is given the file and
+    /// where each of its old lines has gone, and is to keep the view in place.
+    func toggleWhole(placing: @escaping @MainActor (_ key: String, _ moved: (Int) -> Int?) -> () -> Void) -> Bool {
+        guard draft == nil, let key = marked, !folded.contains(key), diffs[key]?.lines.contains(where: Self.isCode) == true,
+            let item = files.first(where: { Self.key(root: $0.part.root, path: $0.file.path) == key })
+        else { return false }
+        let isWhole = !whole.contains(key)
+        if isWhole { whole.insert(key) } else { whole.remove(key) }
+        let (part, path, colorsSyntax) = (item.part, item.file.path, colorsSyntax)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let after = part.after ?? GitSnapshot.take(in: part.root)
+            let diff = after.flatMap {
+                isWhole
+                    ? GitSnapshot.wholeFile(path, from: part.before, to: $0, in: part.root)
+                    : GitSnapshot.diff(of: path, from: part.before, to: $0, in: part.root)
+            }
+            let tokens = diff.flatMap { diff in (colorsSyntax ? CodeLanguage.forPath(path) : nil).map(diff.tokens) } ?? [:]
+            await self?.show(diff, tokens, of: key, isWhole: isWhole, placing: placing)
+        }
+        return true
+    }
+
+    private func show(
+        _ diff: GitDiff?, _ tokens: [Int: [CodeToken]], of key: String, isWhole: Bool,
+        placing: @MainActor (_ key: String, _ moved: (Int) -> Int?) -> () -> Void
+    ) {
+        guard whole.contains(key) == isWhole else { return }
+        guard let diff, let old = diffs[key] else {
+            // Git could not tell: it stays as it is shown.
+            if isWhole { whole.remove(key) } else { whole.insert(key) }
+            return
+        }
+        // A box opened since is on a line by its place among those shown.
+        if let draft, Self.key(root: draft.root, path: draft.path) == key, let to = Self.line(draft.line, in: diff) { self.draft?.line = diff.lines[to] }
+        let place = placing(key) { old.lines.indices.contains($0) ? Self.line(old.lines[$0], in: diff) : nil }
+        let cursorLine: Int? = if case .line(key, let id)? = cursor { Self.line(old.lines[id], in: diff) } else { nil }
+        let matchLine: Int? = if case .line(key, let id)? = match { Self.line(old.lines[id], in: diff) } else { nil }
+        diffs[key] = diff
+        self.tokens[key] = tokens
+        if let cursorLine { cursor = .line(key, cursorLine) }
+        if let matchLine { match = .line(key, matchLine) }
+        if let cursor, !isAtLine(cursor) { self.cursor = nil }
+        refreshMatches()
+        place()
+    }
+
+    /// Where a line is in another diff of its file: the same one, else the nearest.
+    private static func line(_ line: GitDiff.Line, in diff: GitDiff) -> Int? {
+        if isCode(line), let same = diff.lines.firstIndex(where: { isCode($0) && $0.new == line.new && $0.old == line.old }) { return same }
+        guard let number = line.new ?? line.old else { return diff.lines.firstIndex(where: isCode) }
+        return diff.lines.indices.filter { isCode(diff.lines[$0]) }
+            .min { abs((diff.lines[$0].new ?? diff.lines[$0].old ?? 0) - number) < abs((diff.lines[$1].new ?? diff.lines[$1].old ?? 0) - number) }
     }
 
     // MARK: Reverting
@@ -930,7 +1012,7 @@ final class ReviewPane: NSObject, Pane {
 
     let model: ReviewModel
     private let padded = PaddedView()
-    private let hosting: NSHostingView<ReviewView>
+    private let hosting: ReviewHostingView
 
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
@@ -938,7 +1020,7 @@ final class ReviewPane: NSObject, Pane {
 
     init(model: ReviewModel, appearance: Appearance) {
         self.model = model
-        hosting = NSHostingView(rootView: ReviewView(model: model))
+        hosting = ReviewHostingView(rootView: ReviewView(model: model))
         hosting.sizingOptions = []
         super.init()
         model.onRemoved = { [weak self] in self?.onClose?() }
@@ -1013,6 +1095,20 @@ final class ReviewPane: NSObject, Pane {
     }
 }
 
+/// Sends the comments on Command-Shift-Return. Not a SwiftUI shortcut: Shift
+/// types the same Return, and SwiftUI can take the key for a button's
+/// Command-Return, which only keeps the comment being written.
+private final class ReviewHostingView: NSHostingView<ReviewView> {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard event.type == .keyDown, [36, 76].contains(event.keyCode), modifiers == [.command, .shift] else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if !rootView.model.saveAndSend() { NSSound.beep() }
+        return true
+    }
+}
+
 struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
@@ -1028,7 +1124,12 @@ struct ReviewView: View {
         /// where. It stays made, as only then can it be scrolled to.
         var line: ReviewModel.Place?
         var anchor = UnitPoint.top
+        /// Goes up to have the line put back though the width is the same.
+        var count = 0
     }
+    /// The width of the whole pane: the keys are beside the review when there is room.
+    @State private var paneWidth: CGFloat = 0
+    private var showsKeys: Bool { paneWidth >= 760 }
 
     /// The space of all that scrolls.
     private static let whole = "whole review"
@@ -1049,77 +1150,81 @@ struct ReviewView: View {
             }
             // Its keys are its own: typed in the Find bar, they are text.
             VStack(spacing: 0) {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        // Not lazy: SwiftUI guesses the heights of what a lazy stack has not made,
-                        // so the scroll bar jumps and a scroll misses. Here each file leaves out
-                        // what is far from the screen, and an empty space takes its exact height.
-                        ExactWidth {
-                            VStack(alignment: .leading, spacing: 0) {
-                                header(turn).padding(.bottom, Self.gap)
-                                let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
-                                ForEach(turn.parts) { part in
-                                    if let files = part.files, !files.isEmpty {
-                                        if names {
-                                            Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
-                                                .foregroundStyle(Color.ink(0.6))
-                                                .padding(.top, 6)
-                                                .padding(.bottom, Self.gap)
-                                        }
-                                        ForEach(files) { file in
-                                            fileSection(part, file)
+                HStack(spacing: 0) {
+                    if showsKeys { ReviewKeys(model: model) }
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            // Not lazy: SwiftUI guesses the heights of what a lazy stack has not made,
+                            // so the scroll bar jumps and a scroll misses. Here each file leaves out
+                            // what is far from the screen, and an empty space takes its exact height.
+                            ExactWidth {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    header(turn).padding(.bottom, Self.gap)
+                                    let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
+                                    ForEach(turn.parts) { part in
+                                        if let files = part.files, !files.isEmpty {
+                                            if names {
+                                                Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
+                                                    .foregroundStyle(Color.ink(0.6))
+                                                    .padding(.top, 6)
+                                                    .padding(.bottom, Self.gap)
+                                            }
+                                            ForEach(files) { file in
+                                                fileSection(part, file)
+                                            }
                                         }
                                     }
-                                }
-                                if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
-                                    Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
-                                        .foregroundStyle(Color.ink(0.5))
-                                }
-                                if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        caption("Claude said")
-                                        MarkdownView(
-                                            text: message, font: model.font, codeFont: model.codeFont, found: model.found,
-                                            isTarget: model.match == .message)
-                                            .textSelection(.enabled)
+                                    if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
+                                        Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
+                                            .foregroundStyle(Color.ink(0.5))
                                     }
-                                    .padding(.top, 8)
-                                    .background { spot.mark(.message, of: model) }
-                                    .id(ReviewModel.Place.message)
+                                    if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            caption("Claude said")
+                                            MarkdownView(
+                                                text: message, font: model.font, codeFont: model.codeFont, found: model.found,
+                                                isTarget: model.match == .message)
+                                                .textSelection(.enabled)
+                                        }
+                                        .padding(.top, 8)
+                                        .background { spot.mark(.message, of: model) }
+                                        .id(ReviewModel.Place.message)
+                                    }
+                                }
+                            }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resize(to: $0) }
+                            .padding(20)
+                            .frame(maxWidth: 1100, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .coordinateSpace(name: Self.whole)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: {
+                                model.view.offset = -$0.minY
+                                model.view.whole = $0.height
+                            }
+                        }
+                        .coordinateSpace(name: MatchSpot.space)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.onChange(of: geometry.size.height, initial: true) {
+                                    spot.height = geometry.size.height
+                                    model.view.height = geometry.size.height
                                 }
                             }
                         }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resize(to: $0) }
-                        .padding(20)
-                        .frame(maxWidth: 1100, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .coordinateSpace(name: Self.whole)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: {
-                            model.view.offset = -$0.minY
-                            model.view.whole = $0.height
+                        .task(id: room) { await resized(reader) }
+                        .onChange(of: model.scrollTarget) { scrollToFile(reader, animated: true) }
+                        .onChange(of: model.hasLoaded) { scrollToFile(reader, animated: false) }
+                        .task(id: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { await scrollToCursor(reader) }
+                        .task(id: model.matchCount) {
+                            guard let match = model.match else { return }
+                            await scroll(reader, to: match)
                         }
+                        .onAppear { scrollToFile(reader, animated: false) }
                     }
-                    .coordinateSpace(name: MatchSpot.space)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.onChange(of: geometry.size.height, initial: true) {
-                                spot.height = geometry.size.height
-                                model.view.height = geometry.size.height
-                            }
-                        }
-                    }
-                    .task(id: room) { await resized(reader) }
-                    .onChange(of: model.scrollTarget) { scrollToFile(reader, animated: true) }
-                    .onChange(of: model.hasLoaded) { scrollToFile(reader, animated: false) }
-                    .task(id: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { await scrollToCursor(reader) }
-                    .task(id: model.matchCount) {
-                        guard let match = model.match else { return }
-                        await scroll(reader, to: match)
-                    }
-                    .onAppear { scrollToFile(reader, animated: false) }
                 }
                 footer(turn)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -1140,6 +1245,13 @@ struct ReviewView: View {
             .onKeyPress("c") {
                 guard model.draft == nil else { return .ignored }
                 return model.commentAtCursor() ? .handled : .ignored
+            }
+            .background {
+                Button("Whole File", action: toggleWhole)
+                    .keyboardShortcut("\\", modifiers: .command)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             // The box to write in had the keyboard.
             .onChange(of: model.draft == nil) { _, isClosed in
@@ -1176,8 +1288,36 @@ struct ReviewView: View {
 
     /// Takes a new width, after noting the line at the top of the screen.
     private func resize(to width: CGFloat) {
+        // While the last one is still being put back, it is that line that is being read.
+        guard !spot.isRestoring else {
+            room?.width = width
+            return
+        }
         let top = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
-        room = Room(width: width, line: top?.place, anchor: top?.anchor ?? .top)
+        spot.isRestoring = top != nil
+        room = Room(width: width, line: top?.place, anchor: top?.anchor ?? .top, count: room?.count ?? 0)
+    }
+
+    /// Shows the marked file whole or not, with the line being read in its place.
+    private func toggleWhole() {
+        let isDone = model.toggleWhole { key, moved in
+            // The line the keys are at, or the one at the top of the screen.
+            var line: (place: ReviewModel.Place, anchor: UnitPoint)?
+            if let cursor = spot.cursor, cursor.place == model.cursor, cursor.rect.maxY > 0, cursor.rect.minY < spot.height, spot.height > cursor.rect.height {
+                line = (cursor.place, UnitPoint(x: 0, y: cursor.rect.minY / (spot.height - cursor.rect.height)))
+            } else {
+                line = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
+            }
+            // One of a file above does not move.
+            guard let line, case .line(key, let id) = line.place, let to = moved(id) else { return {} }
+            return {
+                spot.isRestoring = true
+                room?.line = .line(key, to)
+                room?.anchor = line.anchor
+                room?.count += 1
+            }
+        }
+        if !isDone { NSSound.beep() }
     }
 
     /// Puts that line back where it was. A scroll can go by where the line was
@@ -1194,6 +1334,7 @@ struct ReviewView: View {
                 last = now
             }
         }
+        spot.isRestoring = false
         scrollToFile(reader, animated: false)
     }
 
@@ -1208,7 +1349,9 @@ struct ReviewView: View {
     private func scrollToCursor(_ reader: ScrollViewProxy) async {
         guard let line = model.cursor else { return }
         for tries in 0..<30 {
-            if let frame = spot.cursor, frame.place == line {
+            if spot.isRestoring {
+                // It would be brought to where the lines are only for now.
+            } else if let frame = spot.cursor, frame.place == line {
                 let (top, bottom) = (MatchSpot.nameHeight + 8, spot.height - 12)
                 let room = spot.height - frame.rect.height
                 // One taller than the screen shows its start.
@@ -1361,6 +1504,9 @@ struct ReviewView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if model.whole.contains(key) {
+                Text("Whole file").foregroundStyle(Color.ink(0.5)).help("Command-Backslash shows only the changes again")
+            }
             noteStatus(key, root: part.root, path: file.path)
             revertActions(key, root: part.root, path: file.path)
         }
@@ -1448,7 +1594,7 @@ struct ReviewView: View {
     @ViewBuilder private func lines(_ diff: GitDiff, part: Agent.Turn.Part, file: GitSnapshot.File, isNear: Bool) -> some View {
         let key = ReviewModel.key(root: part.root, path: file.path)
         let comments = model.comments(root: part.root, path: file.path)
-        // Comments on lines the diff no longer shows, as a running turn moves on.
+        // Comments on lines the diff does not show: a running turn moved on, or the file was shown whole.
         let stray = comments.filter { comment in !diff.lines.contains { ReviewModel.isShown(comment, on: $0) } }
         let kept = model.keptLines(root: part.root, path: file.path, comments: comments, also: room?.line)
         let measured = heights.lines(of: diff, key: key, width: room?.width ?? 1060, font: model.codeFont)
@@ -1471,13 +1617,13 @@ struct ReviewView: View {
                             }
                         }
                     }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.moved(.init(file: key, lines: chunk), to: $0) }
-                    .onDisappear { spot.left(.init(file: key, lines: chunk)) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.moved(.init(file: key, start: chunk.lowerBound), to: $0) }
+                    .onDisappear { spot.left(.init(file: key, start: chunk.lowerBound)) }
                 }
             }
             if !stray.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    caption("On lines no longer in this diff")
+                    caption("On lines not shown in this diff")
                     ForEach(stray) { CommentCard(model: model, comment: $0, line: nil, spot: spot) }
                 }
                 .textSelection(.enabled)
@@ -1509,7 +1655,7 @@ struct ReviewView: View {
         .id(place)
     }
 
-    /// What the keys do now.
+    /// What the keys do now, in short, for a pane too narrow to list them beside the review.
     private var keys: String {
         if model.cursor != nil { return "j/k lines · c comments · esc files" }
         return model.revertable.isEmpty ? "j/k files · return lines" : "j/k files · x selects · return lines"
@@ -1534,7 +1680,7 @@ struct ReviewView: View {
                     .disabled(model.isReverting)
                     .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
             }
-            Text(keys).lineLimit(1).foregroundStyle(Color.ink(0.4))
+            if !showsKeys { Text(keys).lineLimit(1).foregroundStyle(Color.ink(0.4)) }
             Spacer()
         }
         .foregroundStyle(Color.ink(0.6))
@@ -1575,6 +1721,69 @@ struct ReviewView: View {
         .frame(height: 40)
         .background(Color.ink(1, opacity: 0.04))
         .overlay(alignment: .top) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
+    }
+}
+
+/// The keys, beside the review: those of what the user is at, then those that always work.
+private struct ReviewKeys: View {
+    let model: ReviewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if model.draft != nil {
+                title("Comment")
+                key("⌘↩", "Save")
+                key("⇧⌘↩", "Save and send all")
+                key("esc", "Cancel")
+            } else {
+                if model.cursor != nil {
+                    title("Lines")
+                    key("j", "Next line")
+                    key("k", "Previous line")
+                    key("c", "Comment")
+                    key("esc", "Back to files")
+                } else {
+                    title("Files")
+                    key("j", "Next file")
+                    key("k", "Previous file")
+                    key("↩", "Go into its lines")
+                }
+                title("This file").padding(.top, 10)
+                if !model.revertable.isEmpty { key("x", "Select to revert") }
+                key("⌘\\", model.marked.map(model.whole.contains) == true ? "Only its changes" : "Whole file")
+                title("Review").padding(.top, 10)
+                key("⌘F", "Find")
+                key("⇧⌘↩", "Send comments")
+                key("⌘↩", model.turn.reviewed ? "Not reviewed" : "Mark reviewed")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 20)
+        .frame(width: 184, alignment: .leading)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .clipped()
+        .background(Color.ink(1, opacity: 0.03))
+        .overlay(alignment: .trailing) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(width: 1) }
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).fontWeight(.semibold).foregroundStyle(Color.ink(0.8))
+    }
+
+    private func key(_ key: String, _ does: String) -> some View {
+        HStack(spacing: 8) {
+            Text(key)
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(Color.ink(0.85))
+                .padding(.horizontal, 5)
+                .frame(minWidth: 20, minHeight: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.ink(1, opacity: 0.1)))
+                .frame(width: 48, alignment: .leading)
+            Text(does).foregroundStyle(Color.ink(0.6)).lineLimit(1)
+        }
     }
 }
 
@@ -1703,6 +1912,8 @@ private struct PinnedToTop: ViewModifier {
 private final class MatchSpot {
     static let space = "review"
     var place: ReviewModel.Place?
+    /// Whether a line is being put back in its place, after a new width or a file shown whole.
+    var isRestoring = false
     /// The line the keys are at, and where it is in the scroll view.
     var cursor: (place: ReviewModel.Place, rect: CGRect)?
     /// Room for the name pinned to the top.
@@ -1711,10 +1922,10 @@ private final class MatchSpot {
     var frame: CGRect?
     var height: CGFloat = 0
 
-    /// Lines of a file that are made together.
+    /// Lines of a file that are made together, by the first of them.
     struct Chunk: Hashable {
         var file: String
-        var lines: Range<Int>
+        var start: Int
     }
     /// The chunks of the files near the screen, in the scroll view, and where
     /// each was at the width before: a new width moves them before it is heard of.
@@ -1729,7 +1940,7 @@ private final class MatchSpot {
     func top(of place: ReviewModel.Place) -> CGFloat? {
         guard case .line(let key, let id) = place else { return nil }
         // A line's id is its index: see `GitDiff`.
-        return chunks.first { $0.key.file == key && $0.key.lines.contains(id) }?.value.now.minY
+        return chunks.first { $0.key.file == key && $0.key.start == id - id % ReviewModel.chunkSize }?.value.now.minY
     }
 
     func left(_ chunk: Chunk) { chunks[chunk] = nil }
@@ -1741,13 +1952,14 @@ private final class MatchSpot {
         let edge: CGFloat = 40
         let tops = chunks.compactMapValues { [$0.now, $0.before].compactMap(\.self).first { $0.width == width }?.minY }
         guard let (chunk, top) = tops.filter({ $0.value <= edge }).max(by: { $0.value < $1.value }), let diff = model.diffs[chunk.file],
-            chunk.lines.upperBound <= diff.lines.count
+            chunk.start < diff.lines.count
         else { return nil }
+        let range = chunk.start..<min(chunk.start + ReviewModel.chunkSize, diff.lines.count)
         let lines = heights.lines(of: diff, key: chunk.file, width: width, font: model.codeFont)
-        func y(_ index: Int) -> CGFloat { top + lines.height(chunk.lines.lowerBound..<index) }
+        func y(_ index: Int) -> CGFloat { top + lines.height(range.lowerBound..<index) }
         // Comments are not in the heights: with one in the chunk, only its first line's place is known.
-        let isPlain = !chunk.lines.contains { index in model.comments.contains { ReviewModel.isShown($0, on: diff.lines[index]) } } && model.draft == nil
-        let index = isPlain ? chunk.lines.last { y($0) <= edge } ?? chunk.lines.lowerBound : chunk.lines.lowerBound
+        let isPlain = !range.contains { index in model.comments.contains { ReviewModel.isShown($0, on: diff.lines[index]) } } && model.draft == nil
+        let index = isPlain ? range.last { y($0) <= edge } ?? range.lowerBound : range.lowerBound
         // The same point of the line and of the screen are put together.
         let room = height - lines.height(index..<index + 1)
         guard room > 0 else { return nil }
@@ -1824,8 +2036,8 @@ extension ReviewView {
         switch state {
         case .ready:
             model.submitsComments
-                ? "Send the comments to Claude as one prompt"
-                : "Type the comments into Claude's prompt as one message, for you to send"
+                ? "Send the comments to Claude as one prompt (Command-Shift-Return)"
+                : "Type the comments into Claude's prompt as one message, for you to send (Command-Shift-Return)"
         case .gone: "Claude is no longer running in the agent's pane: resume the session, or copy the comments"
         case .busy: "Claude is busy: send them once it is done, or copy them"
         }

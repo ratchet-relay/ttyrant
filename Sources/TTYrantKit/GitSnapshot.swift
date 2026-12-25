@@ -185,6 +185,15 @@ public enum GitSnapshot {
         return Git.run(arguments + [before, after, "--", path], in: root).map(GitDiff.init)
     }
 
+    /// The whole file, with its change between two snapshots marked in it.
+    public static func wholeFile(_ path: String, from before: String, to after: String, in root: String) -> GitDiff? {
+        Git.run(["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U\(wholeLimit)", before, after, "--", path], in: root)
+            .map { GitDiff($0, limit: wholeLimit) }
+    }
+
+    /// The most lines of a whole file. More than of a change, as it is asked for one file at a time.
+    static let wholeLimit = 50_000
+
     /// Each file's change between two snapshots, by path, as `diff` gives it.
     /// Git runs once for all: a run for each takes seconds for many files.
     public static func diffs(of paths: [String], from before: String, to after: String, in root: String) -> [String: GitDiff] {
