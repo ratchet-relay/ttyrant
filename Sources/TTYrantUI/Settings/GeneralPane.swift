@@ -1,8 +1,9 @@
 import SwiftUI
 import TTYrantKit
 
-/// Settings for the app as a whole: for now, its updates.
+/// Settings for the app as a whole: its updates, and how its tabs work.
 struct GeneralPane: View {
+    let store: AppearanceStore
     var updater = Updater.shared
 
     private var checks: Binding<Bool> {
@@ -49,6 +50,15 @@ struct GeneralPane: View {
                     updater.isRunning
                         ? "TTYrant checks once a day while it runs and tells you when a new version is out. An update installs when you quit, or at once if you ask."
                         : "This build does not update itself; only a released copy does.")
+            }
+            Section {
+                Toggle(
+                    "Return to the last used tab when closing a tab", isOn: store.setting(\.closingReturnsToLastTab))
+            } header: {
+                Text("Tabs")
+            } footer: {
+                Text(
+                    "It may be in another workspace of the same window. When this is off, closing a tab goes back to the one it was opened from, or to the tab beside it if you have switched tabs since.")
             }
         }
     }

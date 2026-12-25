@@ -24,6 +24,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var unseenCommands: [PaneID: CommandOutcome] = [:]
     /// Ticks once a second while the active pane runs a command, to count it up in the status bar.
     private var commandClock: Timer?
+    /// Whether closing the tab on show goes back to the one on show before it.
+    private var closingReturnsToLastTab = false
     let tabBar = TabBarView(frame: .zero)
     private let area: DockAreaView
     private var center: NSView { area.center }
@@ -301,6 +303,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func apply(_ appearance: Appearance) {
         ChromeColors.shared.follow(appearance)
+        closingReturnsToLastTab = appearance.closingReturnsToLastTab
         tabBar.paintChrome()
         area.paintChrome()
         statusBar.paintChrome()
@@ -1203,7 +1206,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func removeTab(_ id: TabID, remember: Bool = false) {
         if remember, let closed = closedTab(id) { app?.remember(closed) }
-        guard let tab = layout.remove(id) else { return }
+        guard let tab = layout.remove(id, toLastUsed: closingReturnsToLastTab) else { return }
         broadcasts[id] = nil
         tab.panes.forEach {
             panes.removeValue(forKey: $0)?.terminate()
@@ -1950,6 +1953,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Makes the window match the layout model.
     private func refresh() {
         guard let tab = layout.selected else { return }
+        layout.noteShown()
         let tree = treeViews[tab.id] ?? makeTreeView(for: tab.id)
         tree.render(tab.root) { [panes] in panes[$0]?.view }
 

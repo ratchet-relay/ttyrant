@@ -318,6 +318,12 @@ public struct WindowLayout: Equatable, Codable, Sendable {
     public private(set) var workspaces: [Workspace]
     public private(set) var selectedWorkspace: WorkspaceID
     public var docks: [DockEdge: Dock] = [:]
+    /// The tabs that were on show, in any workspace, the latest last. Not saved.
+    private var shownTabs: [TabID] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaces, selectedWorkspace, docks
+    }
 
     public init() {
         let first = Workspace(title: "Workspace 1")
@@ -354,13 +360,24 @@ public struct WindowLayout: Equatable, Codable, Sendable {
 
     /// Removes a tab from whichever workspace has it and returns it. The tab
     /// it was opened from becomes selected, or a neighbor when the user has
-    /// switched tabs since. A workspace goes with its last tab, unless
-    /// it is the only workspace.
+    /// switched tabs since. With `toLastUsed`, removing the tab on show
+    /// selects the one that was on show before it, in whichever workspace, if
+    /// there is one. A workspace goes with its last tab, unless it is the
+    /// only workspace.
     @discardableResult
-    public mutating func remove(_ id: TabID) -> Tab? {
+    public mutating func remove(_ id: TabID, toLastUsed: Bool = false) -> Tab? {
+        let wasOnShow = selectedTab == id
         guard let holder = index(holding: id), let tab = workspaces[holder].remove(id) else { return nil }
         if workspaces[holder].tabs.isEmpty { removeWorkspace(workspaces[holder].id) }
+        if toLastUsed, wasOnShow, let last = shownTabs.last(where: { index(holding: $0) != nil }) { select(last) }
         return tab
+    }
+
+    /// Notes that the selected tab is on show. Called once it is, so that one
+    /// selected only on the way to another does not count as used.
+    public mutating func noteShown() {
+        guard let selectedTab, shownTabs.last != selectedTab else { return }
+        shownTabs = shownTabs.filter { $0 != selectedTab && index(holding: $0) != nil } + [selectedTab]
     }
 
     /// Selects a tab, and the workspace it is in.
