@@ -35,7 +35,10 @@ public protocol TerminalEngine: AnyObject, Sendable {
     func scrollToPrompt(forward: Bool) -> Bool
     func setFont(_ font: NSFont)
     /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.
-    func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor])
+    /// `selection` goes behind selected text, which is drawn in `selectedText`.
+    func setColors(
+        foreground: NSColor, background: NSColor, cursor: NSColor?, selection: NSColor, selectedText: NSColor,
+        palette: [NSColor])
     /// The cursor a program gets unless it asks for its own.
     func setCursor(_ cursor: TerminalCursor)
     /// Whether text a program marks as bold is drawn in a heavier font.

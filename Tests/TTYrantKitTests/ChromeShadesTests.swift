@@ -54,12 +54,14 @@ import Testing
 
     @Test func theFilesOwnColorsAreForDarkThemesOnly() throws {
         var appearance = Appearance(
-            json: Data(##"{"colors": {"foreground": "#ffffff", "cursor": "#ff9f0a", "matchSystem": true}}"##.utf8))
+            json: Data(##"{"colors": {"foreground": "#ffffff", "cursor": "#ff9f0a", "selection": "#334455", "matchSystem": true}}"##.utf8))
         #expect(appearance.textHex == "#ffffff")
         #expect(appearance.cursorHex == "#ff9f0a")
+        #expect(appearance.selectionHex == "#334455")
         appearance.systemIsDark = false
         #expect(appearance.textHex == Theme.softLight.foreground)
         #expect(appearance.cursorHex == nil)
+        #expect(appearance.selectionHex == "#cbcbc9")
 
         // Picking a light theme leaves them for the dark one; a dark pick drops them.
         appearance.matchesSystem = false

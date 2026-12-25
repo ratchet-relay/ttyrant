@@ -199,6 +199,7 @@ import Testing
         appearance.fontSize = 14
         appearance.foreground = "#d0d0d0"
         appearance.cursor = "#ff9f0a"
+        appearance.selection = "#334455"
         #expect(Appearance(json: appearance.encoded()) == appearance)
         #expect(Appearance(json: Appearance().encoded()) == Appearance())
     }
@@ -221,7 +222,7 @@ import Testing
         #expect(Set(Theme.all.map(\.id)).count == Theme.all.count)
         #expect(Set(Theme.all.map(\.name)).count == Theme.all.count)
         for theme in Theme.all {
-            let colors = [theme.foreground, theme.background] + theme.palette + (theme.cursor.map { [$0] } ?? [])
+            let colors = [theme.foreground, theme.background] + theme.palette + [theme.cursor, theme.selection].compactMap(\.self)
             #expect(theme.palette.count == 16, "\(theme.id)")
             // Written as the file would write them, so equal colors compare equal.
             #expect(colors.allSatisfy { RGB(hex: $0)?.hex == $0 }, "\(theme.id)")
@@ -247,6 +248,53 @@ import Testing
         let unknown = Appearance(json: Data(##"{"colors": {"theme": "beige"}}"##.utf8))
         #expect(unknown.theme == .standard)
         #expect(unknown.problems.count == 1)
+    }
+
+    @Test func theSelectionTakesTheThemesColorAndTheFilesOwnWinsOverIt() {
+        for theme in Theme.all {
+            var appearance = Appearance()
+            appearance.themeID = theme.id
+            #expect(appearance.selectionHex == theme.selection ?? appearance.selectionHex, "\(theme.id)")
+            // SwiftTerm's own.
+            #expect(appearance.selectionHex != "#00a6b2", "\(theme.id)")
+            #expect(appearance.selectionHex != appearance.backgroundHex, "\(theme.id)")
+        }
+
+        // Soft has none: it is made from the background in use.
+        var soft = Appearance()
+        #expect(soft.selectionHex == "#515356")
+        soft.background = "#000000"
+        #expect(soft.selectionHex == "#404040")
+        soft.background = "#ffffff"
+        #expect(soft.selectionHex == "#d1d1d1")
+
+        var nord = Appearance(json: Data(##"{"colors": {"theme": "nord", "selection": "#FFCC00"}}"##.utf8))
+        #expect(nord.problems.isEmpty)
+        #expect(nord.selectionHex == "#ffcc00")
+        #expect(nord.overridesThemeColors)
+        nord.use(nord.theme)
+        #expect(nord.selectionHex == "#4c566a")
+        #expect(!nord.overridesThemeColors)
+        #expect(!String(decoding: nord.encoded(), as: UTF8.self).contains("selection"))
+
+        let bad = Appearance(json: Data(##"{"colors": {"selection": "teal"}}"##.utf8))
+        #expect(bad.selection == nil)
+        #expect(bad.problems.count == 1)
+    }
+
+    @Test func selectedTextIsBlackOrWhiteWhicheverReadsBetter() {
+        func text(on selection: String) -> String {
+            var appearance = Appearance()
+            appearance.selection = selection
+            return appearance.selectionTextHex
+        }
+        #expect(text(on: "#000000") == "#ffffff")
+        #expect(text(on: "#ffffff") == "#000000")
+        #expect(text(on: "#283457") == "#ffffff")
+        #expect(text(on: "#b3d7ff") == "#000000")
+        // Either side of where the two contrasts meet, both darker than half.
+        #expect(text(on: "#757575") == "#ffffff")
+        #expect(text(on: "#767676") == "#000000")
     }
 
     @Test func pickingAThemeDropsTheColorsTheFileHadOfItsOwn() {
@@ -352,6 +400,7 @@ import Testing
         changed.appFontFamily = "Helvetica Neue"
         changed.fontFamily = "Menlo"
         changed.foreground = "#ffffff"
+        changed.selection = "#334455"
         changed.backgroundOpacity = 0.8
         changed.cursorShape = .bar
         changed.copyOnSelect = true
@@ -372,6 +421,7 @@ import Testing
         let terminal = changed.withDefaultTerminal
         #expect(terminal.fontFamily == nil)
         #expect(terminal.foreground == nil)
+        #expect(terminal.selection == nil)
         #expect(terminal.backgroundOpacity == 1)
         #expect(terminal.cursorShape == .block)
         #expect(!terminal.copyOnSelect)

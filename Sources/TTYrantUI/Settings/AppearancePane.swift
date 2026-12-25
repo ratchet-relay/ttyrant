@@ -265,6 +265,9 @@ struct TerminalSettingsPane: View {
                     ColorPicker(
                         "Background", selection: color(\.background, shown: appearance.backgroundHex),
                         supportsOpacity: false)
+                    ColorPicker(
+                        "Selection", selection: color(\.selection, shown: appearance.selectionHex),
+                        supportsOpacity: false)
                 }
                 .disabled(!appearance.usesOwnColors)
                 if appearance.overridesThemeColors {

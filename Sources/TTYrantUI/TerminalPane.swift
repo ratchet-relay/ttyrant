@@ -193,6 +193,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
             foreground: color(appearance.textHex),
             background: background,
             cursor: appearance.cursorHex.flatMap(NSColor.init(hex:)),
+            selection: color(appearance.selectionHex),
+            selectedText: color(appearance.selectionTextHex),
             palette: appearance.ansiHexes.map(color))
         engine.setCursor(appearance.terminalCursor)
         engine.setDrawsBoldText(appearance.boldFont)
