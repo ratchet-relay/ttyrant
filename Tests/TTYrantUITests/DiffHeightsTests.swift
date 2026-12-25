@@ -1,0 +1,40 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import TTYrantKit
+@testable import TTYrantUI
+
+@MainActor @Suite struct DiffHeightsTests {
+    /// Worked out or drawn, a line is as tall.
+    @Test(arguments: ["Menlo", "Monaco", "Courier New", "Helvetica"]) func aLineIsAsTallAsItsRow(family: String) throws {
+        let font = try #require(NSFont(name: family, size: 12))
+        let words = [
+            "let", "value(of:", "a_much_longer_identifier", "/usr/local/share/x.swift", "->", "\"text\"", "x-y-z", "\t", "  ", "https://example.com/a?b=c&d=e",
+            "caf\u{E9}", "\u{2192}", "\u{65E5}\u{672C}\u{8A9E}", "\u{1F600}", "e\u{301}",
+        ]
+        var lines: [GitDiff.Line] = [
+            .init(id: 0, kind: .hunk, text: "@@ -1,2 +1,2 @@ " + String(repeating: "long ", count: 80)),
+            .init(id: 1, kind: .note, text: String(repeating: "A note that wraps. ", count: 20)), .init(id: 2, kind: .note, text: "Short."),
+            .init(id: 3, kind: .context, text: "", old: 1, new: 1),
+        ]
+        for id in 4..<300 {
+            // Most only of words any font has.
+            let pool = id % 3 == 0 ? words.count : id % 3 == 1 ? 10 : 7
+            let text = (0..<(id * 7 % 40)).map { words[($0 * $0 + $0 * id + id) % pool] }.joined(separator: id % 2 == 0 ? " " : "")
+            lines.append(.init(id: id, kind: id % 5 == 0 ? .added : .context, text: text, old: id % 5 == 0 ? nil : id, new: 1000 + id))
+        }
+        var diff = GitDiff()
+        diff.lines = lines
+        let heights = DiffHeights()
+        let host = NSHostingController(rootView: AnyView(EmptyView()))
+        for width in [380.0, 517, 760, 1060] {
+            let measured = heights.lines(of: diff, key: "a", width: width, font: font)
+            for (index, line) in lines.enumerated() {
+                let row = DiffLineRow(line: line, tokens: nil, colors: CodeColors(Appearance()), numberWidth: measured.numberWidth, wraps: true)
+                host.rootView = AnyView(row.font(Font(font as CTFont)))
+                let drawn = host.sizeThatFits(in: CGSize(width: width, height: 100_000)).height
+                #expect(measured.height(index..<index + 1) == drawn, "\(width) \(line.text.debugDescription)")
+            }
+        }
+    }
+}

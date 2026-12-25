@@ -97,14 +97,14 @@ import Testing
 
     /// A review of a turn that added files, two long ones if not told, in a
     /// repository of its own. Each has its text 30 lines before its end.
-    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], line: ((Int) -> String)? = nil, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["init", "--quiet"], in: repo.path) != nil)
         let before = try #require(GitSnapshot.take(in: repo.path))
-        func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : "line \($0)" }.joined(separator: "\n") }
+        func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : line?($0) ?? "line \($0)" }.joined(separator: "\n") }
         for (name, count) in files {
             try lines(name, count).write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
@@ -197,6 +197,165 @@ import Testing
         }
     }
 
+    /// Shows a review in a window, for as long as `body` runs.
+    private func shown(_ model: ReviewModel, _ body: @MainActor (NSWindow, NSScrollView) async throws -> Void) async throws {
+        let pane = ReviewPane(model: model, appearance: Appearance())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFront(nil)
+        defer { window.close() }
+        func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
+        try await wait { find(pane.view).map { ($0.documentView?.frame.height ?? 0) > 1000 } == true }
+        try await body(window, try #require(find(pane.view)))
+    }
+
+    /// Waits until the view has neither scrolled nor changed its height for a while.
+    private func settled(_ scroll: NSScrollView) async throws {
+        var still = 0
+        var last = (CGFloat.nan, CGFloat.nan)
+        for _ in 0..<400 where still < 5 {
+            try await Task.sleep(for: .milliseconds(30))
+            let now = (scroll.contentView.bounds.minY, scroll.documentView?.frame.height ?? 0)
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+    }
+
+    /// Lines that wrap, with tabs, other alphabets and a note among them.
+    private static func mixed(_ number: Int) -> String {
+        let word = ["alpha", "beta(gamma:", "a_much_longer_identifier", "/usr/local/share/x.swift", "->", "\"text\"", "x-y-z"]
+        let words = (0..<(number * 7 % 45)).map { word[($0 * 3 + number) % word.count] }.joined(separator: " ")
+        return switch number % 9 {
+        case 0: "\t\t" + words + "\tend"
+        case 1: "caf\u{E9} \u{2192} " + words
+        case 2: "\u{65E5}\u{672C}\u{8A9E} \u{1F600} " + words
+        default: "    " + words
+        }
+    }
+
+    /// `]` and `[` put each file's name at the top, however far off, and the
+    /// review is as tall wherever it is scrolled to.
+    @Test func stepsLandOnTheirFileAndTheHeightStays() async throws {
+        let files: KeyValuePairs = ["a.txt": 40, "b.txt": 900, "c.txt": 35, "d.txt": 500, "e.txt": 40, "f.txt": 700, "g.txt": 40, "h.txt": 300]
+        try await reviewed(files, line: Self.mixed) { model, root in
+            let line = try #require(model.diffs[ReviewModel.key(root: root, path: "d.txt")]?.lines.first { $0.new == 250 })
+            model.startComment(root: root, path: "d.txt", on: line)
+            model.draftText = String(repeating: "a comment that wraps ", count: 20)
+            model.saveDraft()
+            try await shown(model) { window, scroll in
+                func height() -> CGFloat { scroll.documentView?.frame.height ?? 0 }
+                func settle() async throws { try await settled(scroll) }
+                try await settle()
+                for width in [800.0, 560] {
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    try await settle()
+                    let whole = height()
+                    // Where each file starts, from the heights alone.
+                    let heights = DiffHeights()
+                    var tops: [CGFloat] = []
+                    var top: CGFloat = 0
+                    for (path, _) in files {
+                        tops.append(top)
+                        let key = ReviewModel.key(root: root, path: path)
+                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: width - 40, font: model.codeFont).height
+                    }
+                    let start = model.files.count
+                    for _ in 0..<start { model.step(-1) }
+                    try await settle()
+                    let first = scroll.contentView.bounds.minY
+                    var places = [first]
+                    for _ in 1..<files.count {
+                        model.step(1)
+                        try await settle()
+                        places.append(scroll.contentView.bounds.minY)
+                        #expect(abs(height() - whole) < 1)
+                    }
+                    // Between two names: the first one, its lines' border and the gaps, the same for each file.
+                    let chrome = places[1] - places[0] - tops[1]
+                    #expect((40...80).contains(chrome))
+                    for index in 1..<files.count {
+                        let comment = index > 3 ? places[4] - places[3] - (tops[4] - tops[3]) - chrome : 0
+                        #expect(abs(places[index] - first - tops[index] - chrome * CGFloat(index) - comment) < 1, "\(width) \(index)")
+                    }
+                    for (index, place) in places.enumerated().reversed() {
+                        model.show(ReviewModel.key(root: root, path: files[index].key))
+                        try await settle()
+                        #expect(abs(scroll.contentView.bounds.minY - place) < 1, "back to \(index)")
+                    }
+                    // From end to end, as by the scroll bar, with every line made on the way.
+                    for y in stride(from: 0, to: whole, by: 2500) {
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                        try await Task.sleep(for: .milliseconds(10))
+                        #expect(abs(height() - whole) < 1, "at \(y)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lines made, by their text, with how far each is from the top. Some are off the screen.
+    private func lines(in scroll: NSScrollView) -> [String: CGFloat] {
+        var found: [String: CGFloat] = [:]
+        func look(_ view: NSView) {
+            if let field = view as? NSTextField, field.stringValue.hasPrefix("row ") {
+                let frame = field.convert(field.bounds, to: scroll)
+                found[field.stringValue] = frame.minY
+            }
+            view.subviews.forEach(look)
+        }
+        look(scroll)
+        return found
+    }
+
+    /// A new width wraps the lines above anew, and the one being read stays.
+    @Test func aResizedReviewStaysAtItsLine() async throws {
+        try await reviewed(["a.txt": 400, "b.txt": 400], line: { "row \($0) " + String(repeating: "word ", count: $0 % 4 == 0 ? 30 : 5) }) { model, _ in
+            try await shown(model) { window, scroll in
+                try await settled(scroll)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: 11_000))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try await settled(scroll)
+                for width in [560.0, 900, 640] {
+                    let before = lines(in: scroll)
+                    let (text, y) = try #require(before.filter { $0.value >= 40 }.min { $0.value < $1.value })
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    try await settled(scroll)
+                    let after = try #require(lines(in: scroll)[text], "\(width): \(text) is gone")
+                    #expect(abs(after - y) < 20, "\(width): \(text) went from \(y) to \(after)")
+                }
+                // A taller one has lines to its end.
+                window.setContentSize(NSSize(width: 640, height: 1400))
+                try await wait { lines(in: scroll).values.contains { $0 > scroll.bounds.height - 40 } }
+                #expect(lines(in: scroll).values.contains { $0 > scroll.bounds.height - 40 })
+            }
+        }
+    }
+
+    /// A file asked for as the tab opens is gone to once every file has its place.
+    @Test func aReviewOpensAtTheFileAskedFor() async throws {
+        try await reviewed(["a.txt": 400, "b.txt": 400], line: { "row \($0)" }) { model, root in
+            let again = try #require(ReviewModel(saved: model.saved, store: nil))
+            again.show(ReviewModel.key(root: root, path: "b.txt"))
+            #expect(!again.hasLoaded)
+            try await shown(again) { _, scroll in
+                try await wait { lines(in: scroll)["row 1"] != nil && scroll.contentView.bounds.minY > 1000 }
+                try await settled(scroll)
+                // Its name, a gap, the border and what git says before the line.
+                let diff = try #require(again.diffs[ReviewModel.key(root: root, path: "b.txt")])
+                let index = try #require(diff.lines.firstIndex { $0.text == "row 1" })
+                let above = DiffHeights().lines(of: diff, key: "b", width: 760, font: again.codeFont).height(0..<index)
+                #expect(abs(try #require(lines(in: scroll)["row 1"]) - above - 46) < 3)
+            }
+        }
+    }
+
+    /// The views in a view, by class.
+    private func classes(in view: NSView) -> [String: Int] {
+        view.subviews.reduce(into: [String(describing: type(of: view)): 1]) { $0.merge(classes(in: $1), uniquingKeysWith: +) }
+    }
+
     /// Looks for each text in turn, until its mark is on screen.
     private func finds(_ texts: [String], in model: ReviewModel) async throws {
         let pane = ReviewPane(model: model, appearance: Appearance())
@@ -236,10 +395,9 @@ import Testing
                 return seen > 0
             }
             #expect(seen > 0, "\(text)")
-            // Of the dozens there are, only the few near the screen are made:
-            // a line takes tens of KB.
-            let made = model.madeChunks.count
-            #expect(made <= 15, "\(text): \(made) chunks made")
+            // Each is a view of its own, and takes tens of KB. All the lines would have thousands.
+            let fields = classes(in: pane.view)["SelectionTextField"] ?? 0
+            #expect((1...600).contains(fields), "\(text): \(fields) lines made")
         }
     }
 

@@ -23,6 +23,8 @@ final class ReviewModel {
     /// The repositories whose snapshots git has since pruned: their
     /// changes can no longer be shown.
     private(set) var missing: Set<String> = []
+    /// Whether the diffs have been read once. Until then no file has its place.
+    private(set) var hasLoaded = false
     /// The files folded away, by key.
     var folded: Set<String> = []
     /// The file to bring into view, and the one last brought there.
@@ -209,63 +211,31 @@ final class ReviewModel {
     private(set) var match: Place?
     private(set) var matchCount = 0
 
-    /// Lines of a file that are made together: the `index`th `chunkSize` of them.
-    struct Chunk: Hashable {
-        var file: String
-        var index: Int
-    }
-
-    /// More than a screenful is made for nothing; fewer makes Find's way longer.
+    /// How many lines of a file are made together.
     static let chunkSize = 40
 
-    /// A file always has a chunk, to say so when it has no lines.
-    static func chunks(of diff: GitDiff, key: String) -> [Chunk] {
-        (0..<max(1, (diff.lines.count + chunkSize - 1) / chunkSize)).map { Chunk(file: key, index: $0) }
-    }
-
-    static func lines(of chunk: Chunk, in diff: GitDiff) -> ArraySlice<GitDiff.Line> {
-        diff.lines.dropFirst(chunk.index * chunkSize).prefix(chunkSize)
+    /// A file's lines in chunks, by index.
+    static func chunks(of diff: GitDiff) -> [Range<Int>] {
+        stride(from: 0, to: diff.lines.count, by: chunkSize).map { $0..<min($0 + chunkSize, diff.lines.count) }
     }
 
     static func isShown(_ comment: ReviewComment, on line: GitDiff.Line) -> Bool {
         line.kind != .hunk && comment.isOn(line: line.new, old: line.old)
     }
 
-    /// The chunk a line or a comment is in; nil for a place outside the lines.
-    func chunk(of place: Place) -> Chunk? {
-        guard let key = place.file, let diff = diffs[key] else { return nil }
-        let index: Int?
-        switch place {
-        case .line(_, let id): index = diff.lines.firstIndex { $0.id == id }
-        case .comment(_, let id):
-            guard let comment = comments.first(where: { $0.id == id }) else { return nil }
-            // On a line no longer shown, it is under the last one.
-            index = diff.lines.firstIndex { Self.isShown(comment, on: $0) } ?? max(diff.lines.count - 1, 0)
-        case .prompt, .message, .path: return nil
+    /// The lines of a file, by id, that are made wherever the view is: those
+    /// with a comment, as only the view knows its height, the one a comment is
+    /// being written on, and those to scroll to: the match Find is at, and `also`.
+    func keptLines(root: String, path: String, comments: [ReviewComment], also: Place? = nil) -> Set<Int> {
+        let key = Self.key(root: root, path: path)
+        var kept: Set<Int> = []
+        if !comments.isEmpty {
+            for line in diffs[key]?.lines ?? [] where comments.contains(where: { Self.isShown($0, on: line) }) { kept.insert(line.id) }
         }
-        return index.map { Chunk(file: key, index: $0 / Self.chunkSize) }
+        if let draft, draft.root == root, draft.path == path { kept.insert(draft.line.id) }
+        for case .line(key, let id)? in [match, also] { kept.insert(id) }
+        return kept
     }
-
-    /// What the view can scroll to, from the top: each file's name, and the
-    /// chunks of those not folded.
-    enum Stop: Equatable {
-        case name(String)
-        case chunk(Chunk)
-    }
-
-    var stops: [Stop] {
-        files.flatMap { item -> [Stop] in
-            let key = Self.key(root: item.part.root, path: item.file.path)
-            guard !folded.contains(key), let diff = diffs[key] else { return [.name(key)] }
-            return [.name(key)] + Self.chunks(of: diff, key: key).map(Stop.chunk)
-        }
-    }
-
-    /// The chunks whose lines the view has made. Not observed: it is only
-    /// asked while Find scrolls.
-    @ObservationIgnored var madeChunks: Set<Chunk> = []
-    /// The files whose names it has made: a folded file has no lines.
-    @ObservationIgnored var madeNames: Set<String> = []
 
     /// What is marked: nil while nothing is looked for.
     var found: SearchQuery? { isFinding && !findText.isEmpty ? SearchQuery(phrase: findText, options: findOptions) : nil }
@@ -499,7 +469,10 @@ final class ReviewModel {
             guard part.files?.isEmpty == false else { return false }
             return force || part.after == nil || loadedAfter[part.root] != part.after
         }
-        guard !parts.isEmpty else { return }
+        guard !parts.isEmpty else {
+            if loading == 0 { hasLoaded = true }
+            return
+        }
         loading += 1
         let generation = loading
         let colorsSyntax = colorsSyntax
@@ -530,6 +503,7 @@ final class ReviewModel {
         _ found: [(String, String?, GitDiff, [Int: [CodeToken]])], missing gone: Set<String>, generation: Int
     ) {
         guard generation == loading else { return }
+        hasLoaded = true
         if missing != gone { missing = gone }
         for (key, after, diff, tokens) in found {
             if !key.contains("\n") {
@@ -929,6 +903,19 @@ struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
     @State private var spot = MatchSpot()
+    @State private var heights = DiffHeights()
+    @State private var room: Room?
+
+    /// How wide the files are; nil until they are laid out. In one with the
+    /// line below, so what is drawn at a width has that width's line.
+    private struct Room: Equatable {
+        var width: CGFloat
+        /// The line that was at the top of the screen as the width changed, and
+        /// where. It stays made, as only then can it be scrolled to.
+        var line: ReviewModel.Place?
+        var anchor = UnitPoint.top
+    }
+
     /// Between the files, and between a file's name and its lines.
     private static let gap: CGFloat = 12
 
@@ -948,40 +935,45 @@ struct ReviewView: View {
             VStack(spacing: 0) {
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            // No spacing, as a file's lines are many children: each brings its own.
-                            header(turn).padding(.bottom, Self.gap)
-                            let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
-                            ForEach(turn.parts) { part in
-                                if let files = part.files, !files.isEmpty {
-                                    if names {
-                                        Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
-                                            .foregroundStyle(Color.ink(0.6))
-                                            .padding(.top, 6)
-                                            .padding(.bottom, Self.gap)
-                                    }
-                                    ForEach(files) { file in
-                                        fileSection(part, file)
+                        // Not lazy: SwiftUI guesses the heights of what a lazy stack has not made,
+                        // so the scroll bar jumps and a scroll misses. Here each file leaves out
+                        // what is far from the screen, and an empty space takes its exact height.
+                        ExactWidth {
+                            VStack(alignment: .leading, spacing: 0) {
+                                header(turn).padding(.bottom, Self.gap)
+                                let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
+                                ForEach(turn.parts) { part in
+                                    if let files = part.files, !files.isEmpty {
+                                        if names {
+                                            Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
+                                                .foregroundStyle(Color.ink(0.6))
+                                                .padding(.top, 6)
+                                                .padding(.bottom, Self.gap)
+                                        }
+                                        ForEach(files) { file in
+                                            fileSection(part, file)
+                                        }
                                     }
                                 }
-                            }
-                            if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
-                                Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
-                                    .foregroundStyle(Color.ink(0.5))
-                            }
-                            if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    caption("Claude said")
-                                    MarkdownView(
-                                        text: message, font: model.font, codeFont: model.codeFont, found: model.found,
-                                        isTarget: model.match == .message)
-                                        .textSelection(.enabled)
+                                if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
+                                    Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
+                                        .foregroundStyle(Color.ink(0.5))
                                 }
-                                .padding(.top, 8)
-                                .background { spot.mark(.message, of: model) }
-                                .id(ReviewModel.Place.message)
+                                if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        caption("Claude said")
+                                        MarkdownView(
+                                            text: message, font: model.font, codeFont: model.codeFont, found: model.found,
+                                            isTarget: model.match == .message)
+                                            .textSelection(.enabled)
+                                    }
+                                    .padding(.top, 8)
+                                    .background { spot.mark(.message, of: model) }
+                                    .id(ReviewModel.Place.message)
+                                }
                             }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resize(to: $0) }
                         .padding(20)
                         .frame(maxWidth: 1100, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -992,21 +984,14 @@ struct ReviewView: View {
                             Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
                         }
                     }
-                    .onChange(of: model.scrollTarget) { _, target in
-                        guard let target else { return }
-                        withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(target, anchor: .top) }
-                        model.scrollTarget = nil
-                    }
+                    .task(id: room) { await resized(reader) }
+                    .onChange(of: model.scrollTarget) { scrollToFile(reader, animated: true) }
+                    .onChange(of: model.hasLoaded) { scrollToFile(reader, animated: false) }
                     .task(id: model.matchCount) {
                         guard let match = model.match else { return }
                         await scroll(reader, to: match)
                     }
-                    .onAppear {
-                        if let target = model.scrollTarget {
-                            DispatchQueue.main.async { reader.scrollTo(target, anchor: .top) }
-                            model.scrollTarget = nil
-                        }
-                    }
+                    .onAppear { scrollToFile(reader, animated: false) }
                 }
                 footer(turn)
             }
@@ -1037,89 +1022,53 @@ struct ReviewView: View {
         .background(model.background)
     }
 
-    /// Brings a match into view. A file out of sight has no rows to go to
-    /// until it is on screen, and a scroll is sometimes lost, so it goes on
-    /// until the match is seen to stay, or for long enough to pass every
-    /// chunk on the way.
-    private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
-        var seen = 0
-        // Whether it was brought to its place. The way there can end with it
-        // at the edge of the screen, with nothing around it to read.
-        var isPlaced = spot.shows(match)
-        for tries in 0..<(40 + model.stops.count) {
-            // A task canceled as its sleep ends would scroll to the old match.
-            guard !Task.isCancelled, model.match == match else { return }
-            // The files around it may still be laid out, and push it away.
-            seen = spot.shows(match) ? seen + 1 : 0
-            if seen == 4 { return }
-            if seen == 0 || !isPlaced {
-                seen = 0
-                isPlaced = step(reader, to: match, tries: tries)
-            }
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+    /// Brings the file asked for to the top, once every file has its place.
+    private func scrollToFile(_ reader: ScrollViewProxy, animated: Bool) {
+        guard let target = model.scrollTarget, model.hasLoaded, room != nil else { return }
+        model.scrollTarget = nil
+        // After the view has the diffs just read, or the file just unfolded.
+        DispatchQueue.main.async {
+            withAnimation(animated ? .easeOut(duration: 0.15) : nil) { reader.scrollTo(target, anchor: .top) }
         }
     }
 
-    /// One scroll towards a match. The first three may jump to what is not
-    /// made yet, by SwiftUI's guess at the heights between. The guess changes
-    /// with each scroll, and more jumps can close in on the match and never
-    /// get there, so the rest go chunk by chunk from the nearest one made, whose
-    /// place is known. True once it went to the match itself.
-    private func step(_ reader: ScrollViewProxy, to match: ReviewModel.Place, tries: Int) -> Bool {
-        let anchor: UnitPoint = if case .path = match { .top } else { .center }
-        let chunk = model.chunk(of: match)
-        let isMade = spot.place == match || chunk.map(model.madeChunks.contains) == true
-        func jump() {
-            // Its row, or the lines around it until they are made.
-            if let chunk, !isMade { return reader.scrollTo(chunk, anchor: anchor) }
-            if case .path(let key) = match { return reader.scrollTo(key, anchor: anchor) }
-            reader.scrollTo(match, anchor: anchor)
-        }
-        if tries < 3 || isMade {
-            jump()
-            return isMade
-        }
-        let stops = model.stops
-        let target: Int
-        switch match {
-        case .prompt: target = -1
-        case .message: target = stops.count
-        case .path(let key):
-            guard let index = stops.firstIndex(of: .name(key)) else { return false }
-            target = index
-        case .line, .comment:
-            guard let chunk, let index = stops.firstIndex(of: .chunk(chunk)) else {
-                jump()
-                return false
+    /// Takes a new width, after noting the line at the top of the screen.
+    private func resize(to width: CGFloat) {
+        let top = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
+        room = Room(width: width, line: top?.place, anchor: top?.anchor ?? .top)
+    }
+
+    /// Puts that line back where it was. A scroll can go by where the line was
+    /// before the files took the new width, so it goes on until one moves nothing.
+    private func resized(_ reader: ScrollViewProxy) async {
+        guard let room else { return }
+        if let line = room.line {
+            var last: CGFloat?
+            for _ in 0..<20 {
+                reader.scrollTo(line, anchor: room.anchor)
+                guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
+                let now = spot.top(of: line)
+                if now != nil, now == last { break }
+                last = now
             }
-            target = index
         }
-        // A name stays pinned while its lines pass under it, so it says
-        // where the view is only when no lines are made.
-        let chunks = stops.indices.filter { if case .chunk(let chunk) = stops[$0] { model.madeChunks.contains(chunk) } else { false } }
-        let names = stops.indices.filter { if case .name(let key) = stops[$0] { model.madeNames.contains(key) } else { false } }
-        guard let near = (chunks.isEmpty ? names : chunks).min(by: { abs($0 - target) < abs($1 - target) }) else {
-            // A jump can end where nothing is made. From there only another
-            // stop is a way out, and not always the nearest: take turns.
-            guard !stops.isEmpty else {
-                jump()
-                return false
+        scrollToFile(reader, animated: false)
+    }
+
+    /// Brings a match into view. A scroll is sometimes lost, so it goes on
+    /// until the match is seen to stay.
+    private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
+        var seen = 0
+        for _ in 0..<40 {
+            // A task canceled as its sleep ends would scroll to the old match.
+            guard !Task.isCancelled, model.match == match else { return }
+            seen = spot.shows(match) ? seen + 1 : 0
+            if seen == 2 { return }
+            if seen == 0 {
+                if case .path(let key) = match { reader.scrollTo(key, anchor: .top) } else { reader.scrollTo(match, anchor: .center) }
             }
-            let nearest = min(max(target, 0), stops.count - 1)
-            switch stops[max(nearest - tries % 3, 0)] {
-            case .name(let key): reader.scrollTo(key, anchor: .top)
-            case .chunk(let chunk): reader.scrollTo(chunk, anchor: .top)
-            }
-            return false
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
         }
-        switch stops[near] {
-        case .name(let key):
-            reader.scrollTo(key, anchor: near <= target ? .top : .bottom)
-        case .chunk(let chunk):
-            // Its end at the top, and what follows comes into view.
-            if near < target { reader.scrollTo(ChunkEdge.end(chunk), anchor: .top) } else { reader.scrollTo(ChunkEdge.start(chunk), anchor: .bottom) }
-        }
-        return false
     }
 
     private func stopFinding() {
@@ -1178,7 +1127,13 @@ struct ReviewView: View {
     private func fileSection(_ part: Agent.Turn.Part, _ file: GitSnapshot.File) -> some View {
         let key = ReviewModel.key(root: part.root, path: file.path)
         let isFolded = model.folded.contains(key)
-        return Section {
+        // As tall as its text or its box, and the same for a name not made.
+        let nameHeight = max(16, ceil(model.font.ascender - model.font.descender + model.font.leading)) + 14
+        return WhenNear { isNear in
+            Group {
+                if isNear { fileName(part, file, key: key, isFolded: isFolded).frame(height: nameHeight) } else { Color.clear.frame(height: nameHeight) }
+            }
+            .modifier(PinnedToTop())
             Color.clear.frame(height: Self.gap)
             if !isFolded {
                 if file.isTooLarge == true {
@@ -1190,53 +1145,54 @@ struct ReviewView: View {
                         .foregroundStyle(Color.ink(0.45))
                         .padding(.horizontal, 10)
                 } else if let diff = model.diffs[key] {
-                    lines(diff, part: part, file: file)
+                    lines(diff, part: part, file: file, isNear: isNear)
                 } else {
                     Text("Loading…").foregroundStyle(Color.ink(0.45)).padding(.horizontal, 10)
                 }
                 Color.clear.frame(height: Self.gap)
             }
-        } header: {
-            HStack(spacing: 8) {
-                revertMark(key)
-                Button {
-                    model.toggleFolded(key)
-                } label: {
-                    HStack(spacing: 8) {
-                        IconView(isFolded ? .chevronRight : .chevronDown, size: 12)
-                            .frame(width: 12)
-                            .foregroundStyle(Color.ink(0.5))
-                            .help(isFolded ? "Show Changes" : "Hide Changes")
-                        Text(marked(file.path, .path(key)))
-                            .fontWeight(.medium)
-                            .foregroundStyle(Color.ink(isReverted(key) ? 0.5 : 0.9))
-                            .strikethrough(isReverted(key), color: Color.ink(0.4))
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                        Spacer(minLength: 8)
-                        if let added = file.added, let deleted = file.deleted {
-                            if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added) }
-                            if deleted > 0 { Text("−\(deleted)").foregroundStyle(DiffColors.deleted) }
-                        } else {
-                            Text(file.isTooLarge == true ? "too large" : "binary").foregroundStyle(Color.ink(0.45))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                noteStatus(key, root: part.root, path: file.path)
-                revertActions(key, root: part.root, path: file.path)
-            }
-            .monospacedDigit()
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 6).fill(model.background))
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: 0.07)).padding(-0.5))
-            .background { spot.mark(.path(key), of: model) }
-            .onAppear { model.madeNames.insert(key) }
-            .onDisappear { model.madeNames.remove(key) }
-            .id(key)
         }
+        .coordinateSpace(name: PinnedToTop.space)
+        .id(key)
+    }
+
+    private func fileName(_ part: Agent.Turn.Part, _ file: GitSnapshot.File, key: String, isFolded: Bool) -> some View {
+        HStack(spacing: 8) {
+            revertMark(key)
+            Button {
+                model.toggleFolded(key)
+            } label: {
+                HStack(spacing: 8) {
+                    IconView(isFolded ? .chevronRight : .chevronDown, size: 12)
+                        .frame(width: 12)
+                        .foregroundStyle(Color.ink(0.5))
+                        .help(isFolded ? "Show Changes" : "Hide Changes")
+                    Text(marked(file.path, .path(key)))
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.ink(isReverted(key) ? 0.5 : 0.9))
+                        .strikethrough(isReverted(key), color: Color.ink(0.4))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                    Spacer(minLength: 8)
+                    if let added = file.added, let deleted = file.deleted {
+                        if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added) }
+                        if deleted > 0 { Text("−\(deleted)").foregroundStyle(DiffColors.deleted) }
+                    } else {
+                        Text(file.isTooLarge == true ? "too large" : "binary").foregroundStyle(Color.ink(0.45))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            noteStatus(key, root: part.root, path: file.path)
+            revertActions(key, root: part.root, path: file.path)
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 10)
+        .frame(maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 6).fill(model.background))
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: 0.07)).padding(-0.5))
+        .background { spot.mark(.path(key), of: model) }
     }
 
     private func isReverted(_ key: String) -> Bool {
@@ -1312,42 +1268,50 @@ struct ReviewView: View {
 
     /// A file's lines, in chunks the view makes as they come near the screen:
     /// a line whose text can be selected takes far more memory than its text.
-    @ViewBuilder private func lines(_ diff: GitDiff, part: Agent.Turn.Part, file: GitSnapshot.File) -> some View {
+    @ViewBuilder private func lines(_ diff: GitDiff, part: Agent.Turn.Part, file: GitSnapshot.File, isNear: Bool) -> some View {
         let key = ReviewModel.key(root: part.root, path: file.path)
         let comments = model.comments(root: part.root, path: file.path)
         // Comments on lines the diff no longer shows, as a running turn moves on.
         let stray = comments.filter { comment in !diff.lines.contains { ReviewModel.isShown(comment, on: $0) } }
-        let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
-        let digits = CGFloat(max(2, String(largest).count))
-        let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
-        let numberWidth = digits * digitWidth + 4
+        let kept = model.keptLines(root: part.root, path: file.path, comments: comments, also: room?.line)
+        let measured = heights.lines(of: diff, key: key, width: room?.width ?? 1060, font: model.codeFont)
         let tokens = model.tokens[key]
-        let chunks = ReviewModel.chunks(of: diff, key: key)
-        // Not lazy within: once a chunk is made, so is every line in it, and Find can go to any.
-        ForEach(chunks, id: \.self) { chunk in
-            let isLast = chunk == chunks.last
-            VStack(alignment: .leading, spacing: 0) {
-                Color.clear.frame(height: 0).id(ChunkEdge.start(chunk))
-                if diff.lines.isEmpty {
-                    Text("No change left in this file.").foregroundStyle(Color.ink(0.45)).padding(10)
-                }
-                ForEach(ReviewModel.lines(of: chunk, in: diff)) { line in
-                    lineRow(line, tokens: tokens?[line.id], comments: comments, numberWidth: numberWidth, part: part, file: file)
-                }
-                if isLast, !stray.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        caption("On lines no longer in this diff")
-                        ForEach(stray) { CommentCard(model: model, comment: $0, line: nil, spot: spot) }
+        VStack(alignment: .leading, spacing: 0) {
+            if diff.lines.isEmpty {
+                Text("No change left in this file.").foregroundStyle(Color.ink(0.45)).padding(10)
+            } else if !isNear, kept.isEmpty {
+                Color.clear.frame(height: measured.height)
+            } else {
+                ForEach(ReviewModel.chunks(of: diff), id: \.lowerBound) { chunk in
+                    ExactWidth {
+                        WhenNear { isNear in
+                            ForEach(LinePiece.pieces(of: diff, in: chunk, isNear: isNear, kept: kept)) { piece in
+                                switch piece {
+                                case .line(let line):
+                                    lineRow(line, tokens: tokens?[line.id], comments: comments, numberWidth: measured.numberWidth, part: part, file: file)
+                                case .space(let range): Color.clear.frame(height: measured.height(range))
+                                }
+                            }
+                        }
                     }
-                    .textSelection(.enabled)
-                    .padding(10)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.moved(.init(file: key, lines: chunk), to: $0) }
+                    .onDisappear { spot.left(.init(file: key, lines: chunk)) }
                 }
-                Color.clear.frame(height: 0).id(ChunkEdge.end(chunk))
             }
-            .font(codeFont)
-            .modifier(ChunkBorder(isFirst: chunk == chunks.first, isLast: isLast))
-            .onAppear { model.madeChunks.insert(chunk) }
-            .onDisappear { model.madeChunks.remove(chunk) }
+            if !stray.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    caption("On lines no longer in this diff")
+                    ForEach(stray) { CommentCard(model: model, comment: $0, line: nil, spot: spot) }
+                }
+                .textSelection(.enabled)
+                .padding(10)
+            }
+        }
+        .font(codeFont)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .overlay {
+            RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ink(1, opacity: 0.06)).allowsHitTesting(false)
         }
     }
 
@@ -1430,31 +1394,81 @@ struct ReviewView: View {
     }
 }
 
-/// A chunk's part of the one border around its file's lines.
-private struct ChunkBorder: ViewModifier {
-    let isFirst: Bool
-    let isLast: Bool
+/// What is in a chunk of a file's lines: lines, and the space of those not made.
+private enum LinePiece: Identifiable {
+    case line(GitDiff.Line)
+    case space(Range<Int>)
 
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, isFirst ? 4 : 0)
-            .padding(.bottom, isLast ? 4 : 0)
-            .overlay {
-                // The ends that are not the file's are drawn past the chunk, and cut off.
-                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ink(1, opacity: 0.06))
-                    .padding(.top, isFirst ? 0 : -10)
-                    .padding(.bottom, isLast ? 0 : -10)
-                    .clipped()
-                    .allowsHitTesting(false)
-            }
+    enum ID: Hashable {
+        case line(Int)
+        case space(Int)
+    }
+
+    var id: ID {
+        switch self {
+        case .line(let line): .line(line.id)
+        case .space(let range): .space(range.lowerBound)
+        }
+    }
+
+    /// Near the screen every line; elsewhere only those kept.
+    static func pieces(of diff: GitDiff, in chunk: Range<Int>, isNear: Bool, kept: Set<Int>) -> [LinePiece] {
+        if isNear { return diff.lines[chunk].map(LinePiece.line) }
+        var pieces: [LinePiece] = []
+        var start = chunk.lowerBound
+        for index in chunk where kept.contains(diff.lines[index].id) {
+            if start < index { pieces.append(.space(start..<index)) }
+            pieces.append(.line(diff.lines[index]))
+            start = index + 1
+        }
+        if start < chunk.upperBound { pieces.append(.space(start..<chunk.upperBound)) }
+        return pieces
     }
 }
 
-/// The ends of a chunk of a file's lines, to scroll to.
-private enum ChunkEdge: Hashable {
-    case start(ReviewModel.Chunk)
-    case end(ReviewModel.Chunk)
+/// A stack that knows whether it is on the screen or close to it.
+private struct WhenNear<Content: View>: View {
+    /// How far from the screen it still counts as near.
+    private static var margin: CGFloat { 600 }
+    @ViewBuilder let content: (_ isNear: Bool) -> Content
+    @State private var isNear = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content(isNear) }
+            .onGeometryChange(for: Bool.self) { geometry in
+                guard let screen = geometry.bounds(of: .scrollView) else { return false }
+                return screen.minY - Self.margin < geometry.size.height && screen.maxY + Self.margin > 0
+            } action: { isNear = $0 }
+    }
+}
+
+/// Takes the width given and no more. Text comes out a fraction of a point
+/// wider than its room, which would then count as the room.
+private struct ExactWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: proposal.width.map { $0.isFinite ? $0 : size.width } ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: proposal.height))
+    }
+}
+
+/// Keeps a file's name at the top of the screen while its lines pass under it.
+private struct PinnedToTop: ViewModifier {
+    /// The file it stays within.
+    static let space = "file"
+
+    func body(content: Content) -> some View {
+        content
+            .visualEffect { content, geometry in
+                let above = -geometry.frame(in: .scrollView).minY
+                let room = (geometry.bounds(of: .named(Self.space))?.maxY ?? 0) - geometry.size.height
+                return content.offset(y: min(max(above, 0), max(room, 0)))
+            }
+            .zIndex(1)
+    }
 }
 
 /// Where the match Find is at has been drawn. Not observed, so scrolling
@@ -1466,6 +1480,49 @@ private final class MatchSpot {
     /// Its place in the scroll view, whose height is `height`.
     var frame: CGRect?
     var height: CGFloat = 0
+
+    /// Lines of a file that are made together.
+    struct Chunk: Hashable {
+        var file: String
+        var lines: Range<Int>
+    }
+    /// The chunks of the files near the screen, in the scroll view, and where
+    /// each was at the width before: a new width moves them before it is heard of.
+    private var chunks: [Chunk: (now: CGRect, before: CGRect?)] = [:]
+
+    func moved(_ chunk: Chunk, to frame: CGRect) {
+        let last = chunks[chunk]
+        chunks[chunk] = (frame, last.flatMap { $0.now.width == frame.width ? $0.before : $0.now })
+    }
+
+    /// Where the chunk that holds a line is now.
+    func top(of place: ReviewModel.Place) -> CGFloat? {
+        guard case .line(let key, let id) = place else { return nil }
+        // A line's id is its index: see `GitDiff`.
+        return chunks.first { $0.key.file == key && $0.key.lines.contains(id) }?.value.now.minY
+    }
+
+    func left(_ chunk: Chunk) { chunks[chunk] = nil }
+
+    /// The line at the top of the screen at a width, and the anchor that scrolls
+    /// it back to where it was. Nil at the very top, and where no lines are.
+    func topLine(of model: ReviewModel, heights: DiffHeights, width: CGFloat) -> (place: ReviewModel.Place, anchor: UnitPoint)? {
+        // Clear of the pinned name.
+        let edge: CGFloat = 40
+        let tops = chunks.compactMapValues { [$0.now, $0.before].compactMap(\.self).first { $0.width == width }?.minY }
+        guard let (chunk, top) = tops.filter({ $0.value <= edge }).max(by: { $0.value < $1.value }), let diff = model.diffs[chunk.file],
+            chunk.lines.upperBound <= diff.lines.count
+        else { return nil }
+        let lines = heights.lines(of: diff, key: chunk.file, width: width, font: model.codeFont)
+        func y(_ index: Int) -> CGFloat { top + lines.height(chunk.lines.lowerBound..<index) }
+        // Comments are not in the heights: with one in the chunk, only its first line's place is known.
+        let isPlain = !chunk.lines.contains { index in model.comments.contains { ReviewModel.isShown($0, on: diff.lines[index]) } } && model.draft == nil
+        let index = isPlain ? chunk.lines.last { y($0) <= edge } ?? chunk.lines.lowerBound : chunk.lines.lowerBound
+        // The same point of the line and of the screen are put together.
+        let room = height - lines.height(index..<index + 1)
+        guard room > 0 else { return nil }
+        return (.line(chunk.file, diff.lines[index].id), UnitPoint(x: 0, y: y(index) / room))
+    }
 
     /// Whether a match is on screen, clear of the pinned file name. One
     /// taller than the screen only has to reach into it.

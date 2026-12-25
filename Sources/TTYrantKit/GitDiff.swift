@@ -20,6 +20,14 @@ public struct GitDiff: Equatable, Sendable {
         /// The line's number in the old file and in the new one.
         public var old: Int?
         public var new: Int?
+
+        public init(id: Int, kind: Kind, text: String, old: Int? = nil, new: Int? = nil) {
+            self.id = id
+            self.kind = kind
+            self.text = text
+            self.old = old
+            self.new = new
+        }
     }
 
     public var lines: [Line] = []
