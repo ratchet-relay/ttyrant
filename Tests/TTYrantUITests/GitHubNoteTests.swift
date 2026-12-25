@@ -1,4 +1,7 @@
+import FakeGitHubAPI
 import Foundation
+import GitHubAPI
+import os
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -9,6 +12,9 @@ import TTYrantKit
         .appendingPathComponent("ttyrant-gh-note-\(UUID().uuidString)")
     private let url = "https://github.com/o/r/pull/7"
 
+    private let state = OSAllocatedUnfairLock(initialState: "OPEN")
+    private let token = OSAllocatedUnfairLock<String?>(initialState: nil)
+
     /// Puts a `gh` that runs `script` in the folder the store looks in.
     private func install(_ script: String) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -17,7 +23,14 @@ import TTYrantKit
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
     }
 
-    private func wait(until done: () -> Bool) async throws {
+    private func store(defaults: UserDefaults? = nil) -> AgentStore {
+        let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
+        return AgentStore(
+            defaults: defaults, client: gitHub.client { [token] in token.withLock { $0 } },
+            cli: GitHubCLI(places: [folder.path]))
+    }
+
+    private func wait(until done: () throws -> Bool) async throws {
         try #require(await waitUntil(done))
     }
 
@@ -47,42 +60,67 @@ import TTYrantKit
 
     @Test func aSessionWithAPullRequestSaysWhatKeepsItFromShowing() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let store = AgentStore(cli: GitHubCLI(places: [folder.path]))
+        let store = store()
         try start(store)
         try await check(store)
         #expect(store.gitHub == .missing)
         // Nothing to show, so nothing is missed.
         #expect(try note(store) == nil)
         try openPullRequest(store)
-        #expect(try note(store) == .missing)
+        try await wait { try note(store) == .missing }
 
         try install("exit 4")
         try await check(store)
         #expect(try note(store) == .signedOut)
 
         // Signed in: the pull request is looked up at once, and replaces the note.
-        try install(#"[ "$1" = api ] || echo '{"number":7,"state":"OPEN","url":"\#(url)","title":"T"}'"#)
+        try install("exit 0")
+        token.withLock { $0 = "from-gh" }
         try await check(store)
         #expect(store.gitHub == .ready)
-        #expect(try note(store) == nil)
         try await wait { store.pulls[url] != nil }
+        #expect(try note(store) == nil)
+    }
+
+    @Test func signingInToGitHubIsEnoughWithoutTheGitHubCLI() async throws {
+        let store = store()
+        try start(store)
+        try openPullRequest(store)
+        try await check(store)
+        try await wait { try note(store) == .missing }
+        token.withLock { $0 = "ours" }
+        store.signInChanged()
+        try await wait { store.pulls[url] != nil }
+        #expect(store.gitHub == .missing)
+        #expect(try note(store) == nil)
+    }
+
+    /// The GitHub CLI's sign-in does not take the place of an expired one.
+    @Test func anExpiredSignInIsSaidWhereItCanBeRenewed() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try install("exit 0")
+        let store = store()
+        try start(store)
+        try openPullRequest(store)
+        try await check(store)
+        store.showSignIn = {}
+        try await wait { try note(store) == .ready }
+        store.showSignIn = nil
+        #expect(try note(store) == nil)
     }
 
     /// After a `/clear`, GitHub is still asked how the earlier session's
     /// pull request stands, and it does not become the new session's.
     @Test func aPullRequestFromBeforeAClearIsKeptCurrent() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        func answer(_ state: String) throws {
-            try install(#"[ "$1" = api ] || echo '{"number":7,"state":"\#(state)","url":"\#(url)","title":"T"}'"#)
-        }
-        try answer("OPEN")
-        let store = AgentStore(cli: GitHubCLI(places: [folder.path]))
+        token.withLock { $0 = "token" }
+        let store = store()
         try start(store)
         try openPullRequest(store)
         try await wait { store.pulls[url] != nil }
         let open = store.pulls[url]
 
-        try answer("MERGED")
+        state.withLock { $0 = "MERGED" }
         try apply(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s2"}"#, to: store)
         try await wait { store.pulls[url] != open }
         let agent = try #require(store.roster["p"])
@@ -98,16 +136,16 @@ import TTYrantKit
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
         }
-        let first = AgentStore(defaults: defaults, cli: GitHubCLI(places: [folder.path]))
+        let first = store(defaults: defaults)
         try start(first)
         try openPullRequest(first)
         try await check(first)
-        #expect(try note(first) == .missing)
+        try await wait { try note(first) == .missing }
         first.dismissGitHubNote()
         #expect(try note(first) == nil)
 
         // The next run remembers.
-        let second = AgentStore(defaults: defaults, cli: GitHubCLI(places: [folder.path]))
+        let second = store(defaults: defaults)
         try start(second)
         try openPullRequest(second)
         try await check(second)
@@ -116,6 +154,6 @@ import TTYrantKit
 
         try install("exit 4")
         try await check(second)
-        #expect(try note(second) == .signedOut)
+        try await wait { try note(second) == .signedOut }
     }
 }

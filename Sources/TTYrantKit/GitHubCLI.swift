@@ -1,9 +1,10 @@
 import Foundation
 import os
 
-/// GitHub's `gh` tool, which pull requests are looked up with.
+/// GitHub's `gh` tool, whose sign-in is used by those who are not signed in
+/// to GitHub in TTYrant.
 public struct GitHubCLI: Sendable {
-    /// How `gh` stands, and so whether pull requests can be looked up.
+    /// How `gh` stands, and so whether its sign-in can be used.
     public enum Standing: String, Equatable, Sendable {
         case missing, signedOut, ready
         /// It is there, but GitHub did not answer, so nothing is known of

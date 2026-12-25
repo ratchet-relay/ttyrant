@@ -1,5 +1,6 @@
 import Accounts
 import AppKit
+import GitHubAPI
 import Observation
 import TTYrantKit
 
@@ -59,7 +60,7 @@ final class AccountStore {
         do {
             return try await account.token()
         } catch AccountError.signedOut {
-            return await Task.detached { [cli] in cli.token() }.value
+            return await cliToken()
         } catch {
             return nil
         }
@@ -76,9 +77,21 @@ final class AccountStore {
     func tokens(withFallback: Bool) async -> Tokens? {
         guard let token = await token() else { return nil }
         guard withFallback else { return Tokens(token: token) }
-        // Not kept: `gh` may put another in its place at any time.
-        let fallback = await Task.detached { [cli] in cli.token() }.value
+        let fallback = await cliToken()
         return Tokens(token: token, fallback: fallback == token ? nil : fallback)
+    }
+
+    /// Not kept: `gh` may put another in its place at any time.
+    private func cliToken() async -> String? {
+        await Task.detached { [cli] in cli.token() }.value
+    }
+
+    /// Asks GitHub with what `token()` gives and, while `fallsBack` says so,
+    /// with the GitHub CLI's where an organization refuses that.
+    func client(fallsBack: @escaping @MainActor @Sendable () -> Bool) -> GitHubClient {
+        GitHubClient(
+            token: { await self.token() },
+            fallback: { await fallsBack() ? await self.cliToken() : nil })
     }
 
     /// Whose sign-in `token()` gives, in words, for where it is used.
