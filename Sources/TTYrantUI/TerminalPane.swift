@@ -20,6 +20,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     var onNotification: ((_ title: String, _ body: String) -> Void)?
     /// The user Command-clicked a directory in the output.
     var onOpenDirectory: ((_ path: String) -> Void)?
+    /// The user asked to split this pane, with a command to run in the new one or none.
+    var onSplit: ((_ axis: SplitAxis, _ command: String?) -> Void)?
     /// The shell is back at its prompt.
     var onPromptStarted: (() -> Void)?
     /// The pane is closing.
@@ -61,6 +63,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onClose = nil
         onNotification = nil
         onOpenDirectory = nil
+        onSplit = nil
         onPromptStarted = nil
         onTerminate = nil
         onCommandChange = nil
@@ -206,7 +209,12 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     /// there and not run is cleared first (Control-U).
     func run(_ command: String, in directory: String) {
         let move = directory == currentDirectory ? "" : "cd \(ShellQuote.escaped(directory)) && "
-        send(text: "\u{15}\(move)\(command)\r")
+        runAtPrompt(move + command)
+    }
+
+    /// Runs a command at the shell's prompt, where the shell is.
+    func runAtPrompt(_ command: String) {
+        send(text: "\u{15}\(command)\r")
     }
 
     func clear() {

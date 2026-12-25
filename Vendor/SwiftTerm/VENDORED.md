@@ -46,6 +46,12 @@ upstream has no public API for.
 - A sideways swipe reaches a program that asked for the mouse, as wheel left and
   right, with each gesture held to one axis (`Mac/TTYrantWheelAxis.swift`).
   Upstream ignores sideways travel on the Mac.
+- A context menu can read the line under the pointer and select a part of it:
+  `TerminalView.ttyrantLine(at:)`, `ttyrantSelect(_:of:)`,
+  `ttyrantPromptWithOutput(at:)`, `ttyrantOutput(ofPrompt:)` and
+  `ttyrantReportsClicks`, in `Mac/TTYrantContextMenu.swift`, with
+  `SelectionService.logicalLineCells` no longer private. Upstream has no
+  context menu on the Mac.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.

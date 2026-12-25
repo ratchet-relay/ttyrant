@@ -930,6 +930,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         guard let pane = pane as? TerminalPane else { return }
         pane.onOpenDirectory = { [weak self] path in self?.newTab(directory: path) }
+        pane.onSplit = { [weak self] axis, command in
+            guard let self, let tab = layout.selected, tab.panes.contains(id) else { return }
+            // The click made it so, but that is noted a moment later.
+            layout.update(tab.id) { $0.activate(id) }
+            split(axis, startupCommand: command)
+        }
         pane.onNotification = { [weak self, weak pane] title, body in
             guard let self, let pane else { return }
             // The user is looking at the pane, where the program has told them.

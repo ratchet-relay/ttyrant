@@ -60,6 +60,40 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// Finds the file a Command-clicked path means, given the path and the
     /// shell's folder: an absolute path, or nil for the engine's own rules.
     func setLinkResolver(_ resolver: (@MainActor (String, String?) -> String?)?)
+    /// Opens a web address or a file from the output, as a Command-click does and with its checks.
+    func openLink(_ url: URL)
+    /// What a command printed, or nil when it is gone from the scrollback.
+    func text(of output: CommandOutput) -> String?
+}
+
+/// The output of one command, by the marks shell integration leaves.
+public struct CommandOutput: Equatable, Sendable {
+    /// Its prompt's row, counted as `TerminalLine.row` is.
+    public var promptRow: Int
+
+    public init(promptRow: Int) { self.promptRow = promptRow }
+}
+
+/// What a right-click in a terminal was on.
+public struct TerminalMenuContext: Equatable, Sendable {
+    /// The address under the pointer, which is now selected.
+    public var address: DetectedAddress?
+    public var selection: String?
+    /// Whether there is something to copy: a selection, or a program that
+    /// makes its own and is handed the key.
+    public var canCopy: Bool
+    /// What the command under the pointer printed; at a prompt with nothing
+    /// run yet, what the last command did.
+    public var output: CommandOutput?
+
+    public init(
+        address: DetectedAddress? = nil, selection: String? = nil, canCopy: Bool = false, output: CommandOutput? = nil
+    ) {
+        self.address = address
+        self.selection = selection
+        self.canCopy = canCopy
+        self.output = output
+    }
 }
 
 /// A line of a terminal's text, whole even where the terminal wrapped it.
@@ -108,4 +142,6 @@ public protocol TerminalEngineDelegate: AnyObject {
     func terminalEngineDidRingBell(_ engine: any TerminalEngine)
     /// The user Command-clicked a directory in the output.
     func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String)
+    /// The user right-clicked: the menu to show, or nil for none.
+    func terminalEngine(_ engine: any TerminalEngine, menuFor context: TerminalMenuContext) -> NSMenu?
 }

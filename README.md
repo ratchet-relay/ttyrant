@@ -47,6 +47,10 @@ It is written in Swift with AppKit, and it runs only on macOS.
   server can, and read what the server says. Create and edit functions and procedures
   the same way, call them from a query tab filled in for you, or drop them. Create, edit, refresh and drop views. MySQL tabs reach MariaDB servers too. A connection can go
   through an SSH tunnel, opened with your own `ssh` and its config.
+- **Right-click.** Open or copy the link or file under the pointer, write to an email
+  address or add it to your contacts, open the man page of a selected command, search
+  the web for a selection, copy all a command printed, or split the pane.
+  In a program that takes the mouse, hold Option to give it the click instead.
 - **Links.** `ttyrant://` links open things from a note, a script or a bookmarklet;
   see [Links](#links).
 - **Plain-text config.** Settings, keybindings and themes live in

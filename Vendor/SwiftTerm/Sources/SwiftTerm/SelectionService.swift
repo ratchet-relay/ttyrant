@@ -1233,7 +1233,8 @@ extension SelectionService {
     static let smartSelectionRowLimit = 100
 
     /// One character of a logical line and where it sits.
-    private struct LineCell {
+    // TTYrant: was private, as was `logicalLineCells`, for `ttyrantLine(at:)`.
+    struct LineCell {
         let character: Character
         let row: Int
         let col: Int
@@ -1266,7 +1267,8 @@ extension SelectionService {
     /// The characters of the logical line through `position`, in order. A
     /// wide character's second cell is left out, and so is an empty last
     /// cell that a wide character skipped when it wrapped.
-    private func logicalLineCells (through position: Position, in buffer: Buffer) -> [LineCell]
+    // TTYrant: was private.
+    func logicalLineCells (through position: Position, in buffer: Buffer) -> [LineCell]
     {
         let lines = buffer.lines
         let limit = SelectionService.smartSelectionRowLimit
