@@ -130,6 +130,22 @@ import TTYrantKit
         close(controller)
     }
 
+    @Test func aTabIsShownByItsPlaceAndTheLastOneByItsOwnAction() throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        controller.newTab(directory: nil)
+        controller.newTab(directory: nil)
+        let tabs = controller.layout.tabs.map(\.id)
+
+        controller.showTab(at: 1)
+        #expect(controller.layout.selectedTab == tabs[1])
+        #expect(controller.activePane?.view.window === controller.window)
+        controller.showTab(at: 7)
+        #expect(controller.layout.selectedTab == tabs[1])
+        controller.showLastTab()
+        #expect(controller.layout.selectedTab == tabs[2])
+    }
+
     @Test func splittingAndClosingKeepsTheTabFilled() throws {
         let controller = makeWindow()
         let first = try #require(controller.activePane)

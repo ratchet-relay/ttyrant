@@ -52,6 +52,47 @@ import Testing
         #expect(bindings.problems.isEmpty)
     }
 
+    @Test func commandWithANumberIsForTabsAndPanelsAddOption() {
+        let bindings = Keybindings()
+        for (position, action) in ActionID.showTab.enumerated() {
+            #expect(bindings.bindings[chord("cmd+\(position + 1)")] == .action(action))
+            #expect(action.tabPosition == position)
+        }
+        #expect(bindings.bindings[chord("cmd+9")] == .action(.showLastTab))
+        let panels: [ActionID] = [
+            .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail,
+            .toggleMacrosPanel,
+        ]
+        for (position, action) in panels.enumerated() {
+            #expect(bindings.chords(for: action) == [chord("cmd+opt+\(position + 1)")])
+        }
+    }
+
+    /// Runs a version 2 file through the upgrade.
+    private func upgraded(_ json: String) -> Keybindings {
+        let read = FileFormat.keybindings.read(Data(json.utf8))
+        #expect(read.status == .upgraded(from: 2))
+        return Keybindings(userJSON: read.body)
+    }
+
+    @Test func aPanelShortcutTurnedOffStaysOffAtItsNewKeys() {
+        let bindings = upgraded(#"{"version": 2, "cmd+2": null, " Command+3": null, "ctrl+g": "panel.git"}"#)
+        #expect(bindings.userEntries == [
+            chord("cmd+opt+2"): .unbind, chord("cmd+opt+3"): .unbind, chord("ctrl+g"): .bind(.action(.toggleGitPanel)),
+        ])
+        #expect(bindings.chord(for: .showTab2) == chord("cmd+2"))
+        #expect(bindings.chords(for: .toggleGitPanel) == [chord("ctrl+g")])
+    }
+
+    @Test func theUpgradeLeavesTheUsersOwnShortcutsAlone() {
+        let bindings = upgraded(
+            #"{"version": 2, "cmd+1": "panel.git", "cmd+2": null, "alt+cmd+2": {"send": "x"}, "cmd+7": {"send": "y"}, "cmd+w": null, "ctrl+4": null}"#)
+        #expect(bindings.userEntries == [
+            chord("cmd+1"): .bind(.action(.toggleGitPanel)), chord("cmd+opt+2"): .bind(.sendText("x")),
+            chord("cmd+7"): .bind(.sendText("y")), chord("cmd+w"): .unbind, chord("ctrl+4"): .unbind,
+        ])
+    }
+
     @Test func userFileOverridesAddsAndRemoves() {
         let json = #"{"cmd+l": "terminal.clear", "cmd+w": null, "ctrl+shift+g": {"send": "git status\n"}}"#
         let bindings = Keybindings(userJSON: Data(json.utf8))

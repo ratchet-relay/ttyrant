@@ -12,6 +12,15 @@ public enum ActionID: String, CaseIterable, Sendable {
     case reopenClosedTab = "tab.reopenClosed"
     case nextTab = "tab.next"
     case previousTab = "tab.previous"
+    case showTab1 = "tab.show1"
+    case showTab2 = "tab.show2"
+    case showTab3 = "tab.show3"
+    case showTab4 = "tab.show4"
+    case showTab5 = "tab.show5"
+    case showTab6 = "tab.show6"
+    case showTab7 = "tab.show7"
+    case showTab8 = "tab.show8"
+    case showLastTab = "tab.showLast"
     case newWorkspace = "workspace.new"
     case nextWorkspace = "workspace.next"
     case previousWorkspace = "workspace.previous"
@@ -81,6 +90,9 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .reopenClosedTab: "Reopen Closed Tab"
         case .nextTab: "Show Next Tab"
         case .previousTab: "Show Previous Tab"
+        case .showTab1, .showTab2, .showTab3, .showTab4, .showTab5, .showTab6, .showTab7, .showTab8:
+            "Show Tab \(tabPosition! + 1)"
+        case .showLastTab: "Show Last Tab"
         case .newWorkspace: "New Workspace"
         // Named for what they did first; they step through the side panel on show.
         case .nextWorkspace: "Next in Side Panel"
@@ -147,6 +159,10 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .reopenClosedTab: "cmd+shift+t"
         case .nextTab: "cmd+shift+]"
         case .previousTab: "cmd+shift+["
+        // Cmd with a number is for tabs alone: no other action has one by default.
+        case .showTab1, .showTab2, .showTab3, .showTab4, .showTab5, .showTab6, .showTab7, .showTab8:
+            "cmd+\(tabPosition! + 1)"
+        case .showLastTab: "cmd+9"
         case .newWorkspace: "cmd+shift+n"
         case .nextWorkspace: "cmd+opt+]"
         case .previousWorkspace: "cmd+opt+["
@@ -155,14 +171,14 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
             .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
             "ctrl+\(workspacePosition! + 1)"
-        case .toggleWorkspacesPanel: "cmd+1"
-        case .toggleGitPanel: "cmd+2"
-        case .toggleAgentsPanel: "cmd+3"
-        case .toggleConnectionsPanel: "cmd+4"
+        case .toggleWorkspacesPanel: "cmd+opt+1"
+        case .toggleGitPanel: "cmd+opt+2"
+        case .toggleAgentsPanel: "cmd+opt+3"
+        case .toggleConnectionsPanel: "cmd+opt+4"
         case .newConnection: nil
-        case .toggleMacrosPanel: "cmd+6"
+        case .toggleMacrosPanel: "cmd+opt+6"
         case .newMacro: nil
-        case .toggleAgentDetail: "cmd+5"
+        case .toggleAgentDetail: "cmd+opt+5"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
         case .clearFinishedTurns: nil
@@ -212,6 +228,14 @@ extension ActionID {
     /// For the actions that show a workspace by place, that place, from 0.
     public var workspacePosition: Int? { Self.showWorkspace.firstIndex(of: self) }
 
+    /// The actions that show a tab by its place in the tab bar, first to eighth.
+    public static let showTab: [ActionID] = [
+        .showTab1, .showTab2, .showTab3, .showTab4, .showTab5, .showTab6, .showTab7, .showTab8,
+    ]
+
+    /// For the actions that show a tab by place, that place, from 0.
+    public var tabPosition: Int? { Self.showTab.firstIndex(of: self) }
+
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .quit]),
@@ -219,7 +243,7 @@ extension ActionID {
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.search, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),
-        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab, .nextWaitingAgent]),
+        ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab] + showTab + [.showLastTab, .nextWaitingAgent]),
     ]
 }
 

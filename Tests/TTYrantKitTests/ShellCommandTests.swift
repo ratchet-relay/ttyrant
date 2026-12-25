@@ -42,7 +42,7 @@ import Testing
     }
 
     @Test func versionTwoKeepsOlderBuildsFromSavingOverCommands() {
-        #expect(FileFormat.keybindings.currentVersion == 2)
+        #expect(FileFormat.keybindings.currentVersion >= 2)
         let old = FileFormat.keybindings.read(Data(#"{"cmd+k": null}"#.utf8))
         #expect(old.status == .upgraded(from: 1))
         #expect(Keybindings(userJSON: old.body).problems.isEmpty)
