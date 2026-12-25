@@ -525,6 +525,10 @@ final class ReviewModel {
             if cursor?.file != oldValue?.file { refreshMarked() }
         }
     }
+    /// The line the keys are at, and where it is in the scroll view, while it is made. Not observed: it changes at every scroll.
+    @ObservationIgnored var cursorFrame: (place: Place, rect: CGRect)?
+    /// The chunks whose lines the view has made, by their first line. Not observed: only the tests ask.
+    @ObservationIgnored var madeChunks: Set<Place> = []
     /// The cursor's line while it is too far from the screen to be made. Apart
     /// from `cursor`, so that a step does not draw every file again.
     var sought: Place?
@@ -1302,7 +1306,7 @@ struct ReviewView: View {
         let isDone = model.toggleWhole { key, moved in
             // The line the keys are at, or the one at the top of the screen.
             var line: (place: ReviewModel.Place, anchor: UnitPoint)?
-            if let cursor = spot.cursor, cursor.place == model.cursor, cursor.rect.maxY > 0, cursor.rect.minY < spot.height, spot.height > cursor.rect.height {
+            if let cursor = model.cursorFrame, cursor.place == model.cursor, cursor.rect.maxY > 0, cursor.rect.minY < spot.height, spot.height > cursor.rect.height {
                 line = (cursor.place, UnitPoint(x: 0, y: cursor.rect.minY / (spot.height - cursor.rect.height)))
             } else {
                 line = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
@@ -1347,10 +1351,10 @@ struct ReviewView: View {
     /// Scrolls as little as shows the cursor's line, clear of the pinned name.
     private func scrollToCursor(_ reader: ScrollViewProxy) async {
         guard let line = model.cursor else { return }
-        for tries in 0..<30 {
+        for tries in 0..<400 {
             if spot.isRestoring {
                 // It would be brought to where the lines are only for now.
-            } else if let frame = spot.cursor, frame.place == line {
+            } else if let frame = model.cursorFrame, frame.place == line {
                 let (top, bottom) = (MatchSpot.nameHeight + 8, spot.height - 12)
                 let room = spot.height - frame.rect.height
                 // One taller than the screen shows its start.
@@ -1373,10 +1377,10 @@ struct ReviewView: View {
     }
 
     /// Brings a match into view. A scroll is sometimes lost, so it goes on
-    /// until the match is seen to stay.
+    /// until the match is seen to stay. Many tries: a busy main thread can take several to draw one.
     private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
         var seen = 0
-        for _ in 0..<40 {
+        for _ in 0..<400 {
             // A task canceled as its sleep ends would scroll to the old match.
             guard !Task.isCancelled, model.match == match else { return }
             seen = spot.shows(match) ? seen + 1 : 0
@@ -1605,8 +1609,9 @@ struct ReviewView: View {
                 Color.clear.frame(height: measured.height)
             } else {
                 ForEach(ReviewModel.chunks(of: diff), id: \.lowerBound) { chunk in
+                    let first = ReviewModel.Place.line(key, chunk.lowerBound)
                     ExactWidth {
-                        WhenNear { isNear in
+                        WhenNear(changed: { if $0 { model.madeChunks.insert(first) } else { model.madeChunks.remove(first) } }) { isNear in
                             ForEach(LinePiece.pieces(of: diff, in: chunk, isNear: isNear, kept: kept)) { piece in
                                 switch piece {
                                 case .line(let line):
@@ -1617,7 +1622,10 @@ struct ReviewView: View {
                         }
                     }
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.moved(.init(file: key, start: chunk.lowerBound), to: $0) }
-                    .onDisappear { spot.left(.init(file: key, start: chunk.lowerBound)) }
+                    .onDisappear {
+                        spot.left(.init(file: key, start: chunk.lowerBound))
+                        model.madeChunks.remove(first)
+                    }
                 }
             }
             if !stray.isEmpty {
@@ -1650,7 +1658,7 @@ struct ReviewView: View {
             if line.kind == .hunk || line.kind == .note { row.textSelection(.enabled) } else { row }
         }
         .background { spot.mark(place, of: model) }
-        .background { CursorPlace(model: model, place: place, spot: spot) }
+        .background { CursorPlace(model: model, place: place) }
         .id(place)
     }
 
@@ -1817,13 +1825,12 @@ private struct CursorMark: View {
 private struct CursorPlace: View {
     let model: ReviewModel
     let place: ReviewModel.Place
-    let spot: MatchSpot
 
     var body: some View {
         if model.cursor == place {
             Color.clear
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.cursor = (place, $0) }
-                .onDisappear { if spot.cursor?.place == place { spot.cursor = nil } }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { model.cursorFrame = (place, $0) }
+                .onDisappear { if model.cursorFrame?.place == place { model.cursorFrame = nil } }
         }
     }
 }
@@ -1864,6 +1871,7 @@ private enum LinePiece: Identifiable {
 private struct WhenNear<Content: View>: View {
     /// How far from the screen it still counts as near.
     private static var margin: CGFloat { 600 }
+    var changed: (_ isNear: Bool) -> Void = { _ in }
     @ViewBuilder let content: (_ isNear: Bool) -> Content
     @State private var isNear = false
 
@@ -1872,7 +1880,10 @@ private struct WhenNear<Content: View>: View {
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let screen = geometry.bounds(of: .scrollView) else { return false }
                 return screen.minY - Self.margin < geometry.size.height && screen.maxY + Self.margin > 0
-            } action: { isNear = $0 }
+            } action: {
+                isNear = $0
+                changed($0)
+            }
     }
 }
 
@@ -1913,8 +1924,6 @@ private final class MatchSpot {
     var place: ReviewModel.Place?
     /// Whether a line is being put back in its place, after a new width or a file shown whole.
     var isRestoring = false
-    /// The line the keys are at, and where it is in the scroll view.
-    var cursor: (place: ReviewModel.Place, rect: CGRect)?
     /// Room for the name pinned to the top.
     static let nameHeight: CGFloat = 36
     /// Its place in the scroll view, whose height is `height`.
