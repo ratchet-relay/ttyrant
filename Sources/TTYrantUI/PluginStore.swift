@@ -34,6 +34,8 @@ final class PluginStore {
         fileprivate(set) var values: [String: String] = [:]
         /// The secret ones, once they were read.
         fileprivate(set) var secrets: [String: String] = [:]
+        /// Whether they were, so that one that is missing is known to be.
+        fileprivate(set) var hasReadSecrets = false
         /// The secret fields macOS did not let the app read.
         fileprivate(set) var unreadable: Set<String> = []
         /// Bumped by every change, so that values gathered before it are not taken for the latest.
@@ -52,6 +54,10 @@ final class PluginStore {
         fileprivate(set) var logo: NSImage?
         /// Finds its tickets in a text; nil until its patterns have been tried.
         fileprivate(set) var tickets: TicketMatcher?
+        /// What the plugin last filled the blanks of its patterns with.
+        @ObservationIgnored fileprivate var blanks: [String: [String]] = [:]
+        /// Has the plugin fill them, and again from time to time.
+        @ObservationIgnored fileprivate var filling: Task<Void, Never>?
 
         fileprivate init(id: String, supervisor: PluginSupervisor?, problem: String?) {
             self.id = id
@@ -177,17 +183,7 @@ final class PluginStore {
                 let data = await Task.detached(priority: .utility) { plugin.logo() }.value
                 entry?.logo = data.flatMap(NSImage.init(data:))
             }
-            let patterns = plugin.manifest.ticketPatterns
-            if !patterns.isEmpty {
-                Task { [weak self, weak entry] in
-                    let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns) }.value
-                    for (index, refusal) in matcher.refusals.sorted(by: { $0.key < $1.key }) {
-                        supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\", which is not used: \(refusal.sentence)")
-                    }
-                    entry?.tickets = matcher
-                    self?.onTicketsReady()
-                }
-            }
+            if !plugin.manifest.ticketPatterns.isEmpty { Task { await prepareMatcher(of: entry) } }
             // Sites and account names are no secrets, but no other account needs them.
             let file = WatchedFile(
                 url: settingsFolder.appendingPathComponent("\(entry.id)/settings.json"), format: .pluginSettings,
@@ -198,7 +194,63 @@ final class PluginStore {
             }
             entry.file = file
             file.start()
+            keepFilled(entry)
         }
+    }
+
+    /// Tries the patterns with what fills their blanks now.
+    private func prepareMatcher(of entry: Entry) async {
+        guard let supervisor = entry.supervisor else { return }
+        let patterns = supervisor.plugin.manifest.ticketPatterns
+        let blanks = entry.blanks
+        let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns, blanks: blanks) }.value
+        // Filled anew since: that one is the one to use.
+        guard blanks == entry.blanks else { return }
+        for (index, refusal) in matcher.refusals.sorted(by: { $0.key < $1.key })
+        where entry.tickets?.refusals[index] != refusal {
+            supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\", which is not used: \(refusal.sentence)")
+        }
+        entry.tickets = matcher
+        onTicketsReady()
+    }
+
+    /// How long what fills the blanks is used before the plugin is asked again.
+    private static let fillDelay: Duration = .seconds(60 * 60)
+
+    /// Has the plugin fill the blanks of its patterns, now and every hour. One
+    /// with an account is left alone until the user has signed in to that.
+    private func keepFilled(_ entry: Entry) {
+        entry.filling?.cancel()
+        entry.filling = nil
+        guard let supervisor = entry.supervisor, let source = TicketSource(supervisor),
+            supervisor.plugin.manifest.ticketPatterns.contains(where: { !$0.blanks.isEmpty })
+        else { return }
+        guard entry.isOn, entry.mayBeSignedIn else { return fill(entry, with: [:]) }
+        entry.filling = Task { [weak self, weak entry] in
+            // Slower each time: a sign-in that is refused is not to be tried every minute.
+            var retry: Duration = .seconds(60)
+            while !Task.isCancelled {
+                var delay = Self.fillDelay
+                do {
+                    let blanks = try await source.blanks()
+                    guard !Task.isCancelled, let self, let entry else { return }
+                    fill(entry, with: blanks)
+                    retry = .seconds(60)
+                } catch {
+                    // Starting it had the secrets read, and there may be none.
+                    guard entry?.mayBeSignedIn == true else { return }
+                    delay = retry
+                    retry = min(retry * 2, Self.fillDelay)
+                }
+                try? await Task.sleep(for: delay)
+            }
+        }
+    }
+
+    private func fill(_ entry: Entry, with blanks: [String: [String]]) {
+        guard blanks != entry.blanks else { return }
+        entry.blanks = blanks
+        Task { await prepareMatcher(of: entry) }
     }
 
     /// The plugins in a folder, each in one of its own.
@@ -258,6 +310,7 @@ final class PluginStore {
     private func change(_ id: String, _ work: @escaping @Sendable () throws -> Void) async throws {
         let old = entries.first { $0.id == id }
         old?.file?.flush()
+        old?.filling?.cancel()
         // Else a change of its settings turns it on again.
         old?.file?.stop()
         old?.file = nil
@@ -329,6 +382,7 @@ final class PluginStore {
         entry.settings["enabled"] = .bool(on)
         entry.save()
         entry.show(isOn: on)
+        keepFilled(entry)
         if on { onTicketsReady() }
     }
 
@@ -386,6 +440,46 @@ final class PluginStore {
                 entry.supervisor?.log.note("TTYrant could not read \"\(field.label)\" from the Keychain.")
             }
         }
+        if !entry.hasReadSecrets { entry.hasReadSecrets = true }
+    }
+
+    // MARK: Its account
+
+    /// Takes what the user signs in with, all at once, so that a secret never
+    /// goes with half of what was typed. Whether it is right, the plugin says.
+    func signIn(to entry: Entry, with values: [String: String]) async {
+        for field in entry.form?.account?.fields ?? [] {
+            // A pasted secret often has a line break after it.
+            let value = (values[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if field.kind == .secret {
+                entry.unreadable.remove(field.id)
+                entry.secrets[field.id] = value
+                _ = secrets.set(value, for: Self.account(entry, field))
+            } else {
+                entry.store(value, for: field)
+            }
+        }
+        await accountChanged(entry)
+    }
+
+    /// Forgets the secrets. The rest stays, for the next sign-in.
+    func signOut(of entry: Entry) async {
+        for field in entry.form?.account?.fields ?? [] where field.kind == .secret {
+            entry.unreadable.remove(field.id)
+            entry.secrets[field.id] = ""
+            _ = secrets.set(nil, for: Self.account(entry, field))
+        }
+        await accountChanged(entry)
+    }
+
+    private func accountChanged(_ entry: Entry) async {
+        entry.revision += 1
+        entry.standing = nil
+        if let supervisor = entry.supervisor, supervisor.isUp { supervisor.update(await handed(to: entry)) }
+        keepFilled(entry)
+        if entry.isSignedIn { await ask(entry) }
+        // What was waiting for it can be asked now.
+        onTicketsReady()
     }
 
     /// The values the plugin is given: its own only, each checked.
@@ -402,6 +496,7 @@ final class PluginStore {
 
     private func changed(_ entry: Entry) {
         entry.revision += 1
+        defer { keepFilled(entry) }
         guard let supervisor = entry.supervisor, supervisor.isUp else { return }
         Task {
             supervisor.update(await handed(to: entry))
@@ -474,7 +569,10 @@ final class PluginStore {
 
     /// Stops them as the app quits. Waits for them, half a second at most.
     func stopForQuit() {
-        for entry in entries { entry.file?.flush() }
+        for entry in entries {
+            entry.filling?.cancel()
+            entry.file?.flush()
+        }
         secrets.flush()
         PluginSupervisor.stopForQuit(entries.compactMap(\.supervisor))
     }
@@ -515,7 +613,21 @@ extension PluginStore.Entry {
     var accounts: [PluginAccount] { isOn ? supervisor?.plugin.manifest.accounts ?? [] : [] }
 
     /// Whether there are settings to show. One that is off keeps them out of sight.
-    var hasSettings: Bool { isOn && form?.items.isEmpty == false }
+    var hasSettings: Bool { isOn && form?.groups.contains { !$0.items.isEmpty } == true }
+
+    /// The account it adds to the Accounts page.
+    var ownAccount: PluginSettings.Account? { isOn ? form?.account : nil }
+
+    /// Whether there is all it takes to sign in to its account. Known once the secrets were read.
+    var isSignedIn: Bool { form?.isSignedIn(allValues) ?? false }
+
+    /// What can be said of that without reading a secret. True of a plugin without an account.
+    fileprivate var mayBeSignedIn: Bool {
+        form?.account?.fields.allSatisfy { field in
+            if field.kind == .secret { return !hasReadSecrets || !field.isRequired || secrets[field.id]?.isEmpty == false }
+            return !field.isRequired || values[field.id]?.isEmpty == false
+        } ?? true
+    }
 
     /// Whether the user should look at it.
     var needsAttention: Bool { problem != nil || canRestart }

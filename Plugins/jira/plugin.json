@@ -1,0 +1,78 @@
+{
+  "id": "jira",
+  "name": "Jira",
+  "version": "1.0.0",
+  "description": "Finds the Jira Cloud tickets your agents work on.",
+  "maker": "TTYrant",
+  "logo": "logo.png",
+  "api": 1,
+  "program": "jira",
+  "provides": {
+    "tickets": {
+      "capabilities": ["search"],
+      "patterns": [
+        {
+          "label": "Links to tickets on your site",
+          "match": "(?i)https?://{site}/(?:browse|issues|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
+          "in": ["prompt", "title", "pasted"]
+        },
+        {
+          "label": "Links to boards on your site with a ticket open",
+          "match": "(?i)https?://{site}/[^\\s?#]*\\?(?:[^\\s#]*&)?selectedIssue=(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
+          "in": ["prompt", "title", "pasted"]
+        },
+        {
+          "label": "Keys of your projects with a number, such as PROJ-123",
+          "match": "(?<![\\w./#&=-]){project}-[1-9][0-9]{0,8}(?![\\w-]|\\.\\w)",
+          "in": ["prompt", "title", "pasted"]
+        },
+        {
+          "label": "Branches such as fix/PROJ-123-login",
+          "match": "(?i)(?:^|[/_-])(?<ticket>{project}-[1-9][0-9]{0,8})(?![0-9a-z]|\\.[0-9])",
+          "in": ["branch"]
+        },
+        {
+          "label": "A key on its own",
+          "match": "(?i)^[a-z][a-z0-9_]+-[1-9][0-9]{0,8}$",
+          "in": ["pasted"]
+        }
+      ]
+    }
+  },
+  "settings": {
+    "account": {
+      "name": "Jira",
+      "description": "TTYrant signs in to Jira Cloud with an API token. One with scopes can do the least, so it is the better choice: give it read:jira-work, write:jira-work and read:jira-user. A token lasts a year at most, and Atlassian revokes one that is not used for 90 days. It is kept in your Keychain and is never given to terminals or agents.",
+      "link": {
+        "label": "Create an API token…",
+        "url": "https://id.atlassian.com/manage-profile/security/api-tokens"
+      },
+      "fields": [
+        {
+          "id": "site",
+          "type": "text",
+          "label": "Site",
+          "placeholder": "example.atlassian.net",
+          "required": true,
+          "pattern": "(?:[Hh][Tt][Tt][Pp][Ss]?://)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+(?:/.*)?",
+          "message": "Site must be the address of your Jira, such as example.atlassian.net."
+        },
+        {
+          "id": "email",
+          "type": "text",
+          "label": "Email",
+          "placeholder": "you@example.com",
+          "required": true,
+          "pattern": "[^@\\s:]+@[^@\\s]+",
+          "message": "Email must be the address you sign in to Atlassian with."
+        },
+        {
+          "id": "token",
+          "type": "secret",
+          "label": "API token",
+          "required": true
+        }
+      ]
+    }
+  }
+}

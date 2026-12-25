@@ -9,8 +9,11 @@
 /* Begin PBXBuildFile section */
 		AA0000000000000000000010 /* TTYrantUI in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000011 /* TTYrantUI */; };
 		AA00000000000000000000A0 /* github-issues in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; productRef = AA00000000000000000000A1 /* github-issues */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		AA00000000000000000000B0 /* jira in Copy the Jira Plugin */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B1 /* jira */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AA00000000000000000000A2 /* plugin.json in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A3 /* plugin.json */; };
+		AA00000000000000000000B2 /* plugin.json in Copy the Jira Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000B3 /* plugin.json */; };
 		AA00000000000000000000A5 /* logo.png in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A6 /* logo.png */; };
+		AA00000000000000000000B5 /* logo.png in Copy the Jira Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000B6 /* logo.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -27,12 +30,27 @@
 			name = "Copy the GitHub Issues Plugin";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA00000000000000000000B4 /* Copy the Jira Plugin */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "Plugins/jira";
+			dstSubfolderSpec = 7;
+			files = (
+				AA00000000000000000000B0 /* jira in Copy the Jira Plugin */,
+				AA00000000000000000000B2 /* plugin.json in Copy the Jira Plugin */,
+				AA00000000000000000000B5 /* logo.png in Copy the Jira Plugin */,
+			);
+			name = "Copy the Jira Plugin";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000020 /* TTYrant.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TTYrant.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000000000000000000A3 /* plugin.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = plugin.json; path = "Plugins/github-issues/plugin.json"; sourceTree = "<group>"; };
+		AA00000000000000000000B3 /* plugin.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = plugin.json; path = "Plugins/jira/plugin.json"; sourceTree = "<group>"; };
 		AA00000000000000000000A6 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = logo.png; path = "Plugins/github-issues/logo.png"; sourceTree = "<group>"; };
+		AA00000000000000000000B6 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = logo.png; path = "Plugins/jira/logo.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -60,7 +78,9 @@
 			children = (
 				AA0000000000000000000030 /* App */,
 				AA00000000000000000000A3 /* plugin.json */,
+				AA00000000000000000000B3 /* plugin.json */,
 				AA00000000000000000000A6 /* logo.png */,
+				AA00000000000000000000B6 /* logo.png */,
 				AA0000000000000000000051 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -84,6 +104,7 @@
 				AA0000000000000000000040 /* Frameworks */,
 				AA0000000000000000000062 /* Resources */,
 				AA00000000000000000000A4 /* Copy the GitHub Issues Plugin */,
+				AA00000000000000000000B4 /* Copy the Jira Plugin */,
 			);
 			buildRules = (
 			);
@@ -96,6 +117,7 @@
 			packageProductDependencies = (
 				AA0000000000000000000011 /* TTYrantUI */,
 				AA00000000000000000000A1 /* github-issues */,
+				AA00000000000000000000B1 /* jira */,
 			);
 			productName = TTYrant;
 			productReference = AA0000000000000000000020 /* TTYrant.app */;
@@ -279,6 +301,10 @@
 		AA00000000000000000000A1 /* github-issues */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = "github-issues";
+		};
+		AA00000000000000000000B1 /* jira */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = jira;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

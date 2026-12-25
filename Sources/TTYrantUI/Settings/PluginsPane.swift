@@ -276,7 +276,7 @@ private struct PluginList: View {
     }
 }
 
-private struct PluginLogo: View {
+struct PluginLogo: View {
     let logo: NSImage?
     let size: CGFloat
 
@@ -353,6 +353,15 @@ private struct PluginDetails: View {
                     PluginAccountRow(account: account, accounts: accounts, agents: agents, showAccounts: showAccounts)
                 }
 
+                if let account = entry.ownAccount {
+                    Divider()
+                    let use = entry.accountUse
+                    AccountRow(
+                        name: account.name, text: use.text, isProblem: use.isProblem, needsSignIn: use.needsSignIn,
+                        showAccounts: showAccounts
+                    ) { PluginLogo(logo: entry.logo, size: 20) }
+                }
+
                 if entry.hasSettings {
                     // The form that scrolls is the page, not this one in it.
                     Form { PluginSettingsRows(store: store, entry: entry) }
@@ -379,7 +388,7 @@ private struct PluginDetails: View {
             .padding(.horizontal, 18)
             .padding(.bottom, 18)
         }
-        .loadsSettings(of: entry.hasSettings ? entry : nil, in: store)
+        .loadsSettings(of: entry.hasSettings || entry.ownAccount != nil ? entry : nil, in: store)
         .confirmationDialog("Remove \(entry.name)?", isPresented: $confirmsRemove) {
             Button("Remove", role: .destructive, action: remove)
         } message: {
@@ -397,19 +406,35 @@ private struct PluginAccountRow: View {
 
     var body: some View {
         let use = accounts.use(with: agents.gitHub)
-        HStack(spacing: 10) {
-            IconView(.gitHub, size: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(account.name).fontWeight(.medium)
-                Text(use.text)
-                    .font(.callout)
-                    .foregroundStyle(use.isProblem ? .red : .secondary)
-            }
-            Spacer(minLength: 0)
-            Button(use.needsSignIn ? "Sign In…" : "Show Account", action: showAccounts)
-        }
+        AccountRow(
+            name: account.name, text: use.text, isProblem: use.isProblem, needsSignIn: use.needsSignIn,
+            showAccounts: showAccounts
+        ) { IconView(.gitHub, size: 20) }
         // Later changes are heard of without asking.
         .task { if accounts.gitHub == nil { await accounts.check() } }
+    }
+}
+
+private struct AccountRow<Logo: View>: View {
+    let name: String
+    let text: String
+    let isProblem: Bool
+    let needsSignIn: Bool
+    let showAccounts: () -> Void
+    @ViewBuilder let logo: Logo
+
+    var body: some View {
+        HStack(spacing: 10) {
+            logo
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).fontWeight(.medium)
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(isProblem ? .red : .secondary)
+            }
+            Spacer(minLength: 0)
+            Button(needsSignIn ? "Sign In…" : "Show Account", action: showAccounts)
+        }
     }
 }
 

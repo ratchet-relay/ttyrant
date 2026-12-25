@@ -30,7 +30,7 @@ final class WelcomeTests {
         let app = GitHubApp(id: "id", secret: secret, site: nowhere, api: nowhere)
         let accounts = AccountStore(account: GitHubAccount(app: app, vault: EmptyVault()) { _ in true })
         let welcome = Welcome(
-            defaults: defaults, accounts: accounts, agents: AgentStore(), host: { [weak self] in self.flatMap { $0.isClear ? $0.host : nil } })
+            defaults: defaults, accounts: accounts, agents: AgentStore(), plugins: PluginStore(sources: { [] }), host: { [weak self] in self.flatMap { $0.isClear ? $0.host : nil } })
         welcome.start(every: 0.01)
         return welcome
     }

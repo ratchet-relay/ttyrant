@@ -138,8 +138,11 @@ struct PluginStoreTests {
         try FileManager.default.createDirectory(at: bundled, withIntermediateDirectories: true)
         let id = try #require(BundledPlugins.ids.first)
         try addPlugin(id, name: "Ours", script: "exit 4")
+        for other in BundledPlugins.ids.dropFirst() { try addPlugin(other, name: "Ours too") }
         let source = root.appendingPathComponent("source")
-        try FileManager.default.moveItem(at: source.appendingPathComponent(id), to: bundled.appendingPathComponent(id))
+        for id in BundledPlugins.ids {
+            try FileManager.default.moveItem(at: source.appendingPathComponent(id), to: bundled.appendingPathComponent(id))
+        }
         let sign = Process()
         sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         sign.arguments = ["--force", "--sign", "-", app.path]
@@ -154,7 +157,7 @@ struct PluginStoreTests {
         try addPlugin(id, name: "Impostor")
         let store = makeStore(PluginStore.bundled(in: app) + PluginStore.plugins(in: source))
         store.start()
-        #expect(store.entries.map(\.name) == ["Ours"])
+        #expect(store.entries.map(\.name) == ["Ours"] + BundledPlugins.ids.dropFirst().map { _ in "Ours too" })
 
         let entry = try #require(store.entries.first)
         try await Task.sleep(for: .milliseconds(300))

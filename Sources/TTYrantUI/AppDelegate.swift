@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
     private lazy var welcome = Welcome(
-        defaults: .standard, accounts: accounts, agents: agents,
+        defaults: .standard, accounts: accounts, agents: agents, plugins: plugins,
         host: { [weak self] in
             guard let self, NSApp.modalWindow == nil, !links.isBusy, !searchPanel.isOpen, !Updater.shared.isShowingUpdate,
                 NSApp.windows.allSatisfy({ $0.attachedSheet == nil })

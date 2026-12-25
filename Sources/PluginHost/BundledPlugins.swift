@@ -7,7 +7,7 @@ import Security
 /// file added or changed since it was signed. So the ids are named here, and
 /// the app's signature, which covers their files, is checked before one starts.
 public enum BundledPlugins {
-    public static let ids = ["github-issues"]
+    public static let ids = ["github-issues", "jira"]
 
     /// Where the app at `bundle` keeps them.
     public static func folder(in bundle: URL) -> URL {

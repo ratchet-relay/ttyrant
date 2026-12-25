@@ -45,9 +45,35 @@ public struct PluginSettings: Equatable, Sendable {
         public var items: [Item]
     }
 
+    /// An account of the plugin's own, which the user signs in to on the
+    /// Accounts page. Its fields are settings like the others, kept and handed
+    /// over the same way, and the plugin says how it stands as it does for a
+    /// status row, by the id `accountStatus`.
+    public struct Account: Equatable, Sendable {
+        public var name: String
+        /// How to sign in, shown under the fields.
+        public var description: String?
+        /// Where to get what the fields ask for.
+        public var link: Link?
+        public var fields: [SettingField]
+    }
+
+    public struct Link: Equatable, Sendable {
+        public var label: String
+        public var url: URL
+    }
+
+    public static let accountStatus = "account"
+
+    public var account: Account?
+    /// All but the account.
     public var groups: [Group]
 
-    public var items: [Item] { groups.flatMap(\.items) }
+    public var items: [Item] {
+        guard let account else { return groups.flatMap(\.items) }
+        return account.fields.map(Item.field) + [.status(Request(id: Self.accountStatus, label: account.name))]
+            + groups.flatMap(\.items)
+    }
 
     public var fields: [SettingField] {
         items.compactMap { if case .field(let field) = $0 { field } else { nil } }
@@ -57,6 +83,14 @@ public struct PluginSettings: Equatable, Sendable {
     public var hasStatus: Bool { items.contains { if case .status = $0 { true } else { false } } }
     var asksPlugin: Bool {
         items.contains { if case .field = $0 { false } else { true } }
+    }
+
+    /// Whether every field the account insists on has a value it can use.
+    public func isSignedIn(_ values: [String: String]) -> Bool {
+        account?.fields.allSatisfy { field in
+            let value = values[field.id] ?? ""
+            return value.isEmpty ? !field.isRequired : field.refusal(of: value) == nil
+        } ?? false
     }
 
     // MARK: Values
@@ -173,9 +207,10 @@ extension PluginSettings {
     /// Leaves out an item of a type this build does not know.
     init(_ json: JSON) throws {
         groups = []
+        account = try json["account"].map(Self.account)
         if case .array(let entries) = json["fields"] {
             try add(entries)
-        } else if json["fields"] != nil || json["groups"] == nil {
+        } else if json["fields"] != nil || (json["groups"] == nil && account == nil) {
             throw PluginManifest.Problem("Its settings have no list of \"fields\".")
         }
         guard let listed = json["groups"] else { return }
@@ -191,6 +226,36 @@ extension PluginSettings {
             }
             try add(entries, title: title, description: group["description"]?.text)
         }
+    }
+
+    private static func account(_ json: JSON) throws -> Account {
+        guard let name = json["name"]?.text, !name.isEmpty else { throw PluginManifest.Problem("Its account has no name.") }
+        guard case .array(let entries) = json["fields"], !entries.isEmpty else {
+            throw PluginManifest.Problem("Its account \"\(name)\" has no list of \"fields\".")
+        }
+        var fields: [SettingField] = []
+        for entry in entries {
+            // The page draws these as a sign-in form, which has no room for more.
+            guard case .field(let field) = try item(entry), [.text, .secret].contains(field.kind), field.condition == nil else {
+                throw PluginManifest.Problem("Its account \"\(name)\" may only have plain text and secret fields.")
+            }
+            guard field.id != accountStatus, !fields.contains(where: { $0.id == field.id }) else {
+                throw PluginManifest.Problem("It has two settings with the id \"\(field.id)\".")
+            }
+            fields.append(field)
+        }
+        // Signing out takes the secrets away, so without one there would be no signing out.
+        guard fields.contains(where: { $0.kind == .secret && $0.isRequired }) else {
+            throw PluginManifest.Problem("Its account \"\(name)\" has no secret that is required.")
+        }
+        var link: Link?
+        if let given = json["link"] {
+            guard let label = given["label"]?.text, !label.isEmpty, let url = given["url"]?.text.flatMap(URL.init(string:)),
+                url.scheme == "https", url.host() != nil
+            else { throw PluginManifest.Problem("The link of its account \"\(name)\" needs a label and an https address.") }
+            link = Link(label: label, url: url)
+        }
+        return Account(name: name, description: json["description"]?.text, link: link, fields: fields)
     }
 
     /// Adds a group. Ids are one of a kind across all of them, and a condition

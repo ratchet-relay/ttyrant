@@ -11,6 +11,8 @@ public struct TicketSource: Sendable {
     static let resolve = PluginMethod(role: role, name: "resolve")
     static let ticket = PluginMethod(role: role, name: "ticket")
     static let search = PluginMethod(role: role, name: "search", capability: "search")
+    /// Only asked of a plugin whose patterns have blanks.
+    static let blanks = PluginMethod(role: role, name: "blanks")
     static let standing = PluginMethod(role: role, name: "standing")
 
     private let supervisor: PluginSupervisor
@@ -39,6 +41,9 @@ public struct TicketSource: Sendable {
         guard results.tickets.allSatisfy(\.isUsable) else { throw BadAnswer() }
         return results
     }
+
+    /// What goes in the blanks of its patterns, by their names.
+    public func blanks() async throws -> [String: [String]] { try await ask(Self.blanks, [:], nil) }
 
     /// Whether it can get at the tickets, those of the remote's repository when there is one.
     public func standing(remote: String?) async throws -> TicketStanding {
