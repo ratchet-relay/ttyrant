@@ -182,6 +182,21 @@ import Testing
         }
     }
 
+    /// Files folded away are passed over, and a comment is found under its line.
+    @Test func findScrollsToCommentsAndPastFoldedFiles() async throws {
+        let files: KeyValuePairs = ["a.txt": 300, "b.txt": 900, "c.txt": 40, "d.txt": 500]
+        try await reviewed(files) { model, root in
+            for (path, number, text) in [("b.txt", 455, "why is this"), ("d.txt", 321, "drop that")] {
+                let line = try #require(model.diffs[ReviewModel.key(root: root, path: path)]?.lines.first { $0.new == number })
+                model.startComment(root: root, path: path, on: line)
+                model.draftText = text
+                model.saveDraft()
+            }
+            model.toggleAllFolded()
+            try await finds(["drop that", "needle of a", "why is this", "c.txt$", "drop that", "add files", "both files"], in: model)
+        }
+    }
+
     /// Looks for each text in turn, until its mark is on screen.
     private func finds(_ texts: [String], in model: ReviewModel) async throws {
         let pane = ReviewPane(model: model, appearance: Appearance())
@@ -221,6 +236,10 @@ import Testing
                 return seen > 0
             }
             #expect(seen > 0, "\(text)")
+            // Of the dozens there are, only the few near the screen are made:
+            // a line takes tens of KB.
+            let made = model.madeChunks.count
+            #expect(made <= 15, "\(text): \(made) chunks made")
         }
     }
 
