@@ -40,4 +40,31 @@ import Testing
         #expect(texts("create table event (begin int); select 1", mysql).count == 2)
         #expect(texts("begin; select 1; commit", mysql).count == 3)
     }
+
+    @Test func aStatementsRangeIsItsOwnTextAndItsSemicolon() {
+        func own(_ sql: String, _ dialect: SQLDialect) -> [String] {
+            SQLScript.statements(in: sql, dialect: dialect).map {
+                String(decoding: Array(sql.utf16)[$0.range], as: UTF16.self)
+            }
+        }
+        #expect(own("-- 😀\nselect 1 ; /* b */ select ';' -- c\n", postgres) == ["select 1 ;", "select ';'"])
+        #expect(own("select 1; -- done;\n", postgres) == ["select 1;"])
+        #expect(own(" /*!40101 set names utf8 */ ;\n/*!50000 select */ 1 -- x", mysql)
+            == ["/*!40101 set names utf8 */ ;", "/*!50000 select */ 1"])
+    }
+
+    @Test func aRestIsOneRoutineOnlyWhereItSurelyEndsWithIt() {
+        func isOne(_ sql: String) -> Bool? { SQLScript.statements(in: sql, dialect: mysql).last?.isOneRoutine }
+        let routine = "create procedure p() begin if x then select 1; end if; begin select 2; end; end"
+        #expect(isOne(routine) == true)
+        #expect(isOne("select 1; " + routine + ";\n-- done") == true)
+        #expect(isOne("create procedure p() a: begin select 1; end a;") == true)
+        #expect(isOne("create procedure p() if x then select 1; end if") == true)
+        #expect(isOne(routine + "; drop table t") == false)
+        #expect(isOne(routine + "; /*!50000 drop table t */") == false)
+        #expect(isOne(routine + "; select 1 end") == false)
+        #expect(isOne(routine + "; " + routine) == false)
+        #expect(isOne("create procedure p() begin select 1;") == false)
+        #expect(isOne("select 1") == false)
+    }
 }

@@ -15,6 +15,13 @@ package enum SQLScript {
         /// in quotes. Where that code ends is not known, so it goes in one
         /// piece and may hold several statements.
         package var isRest = false
+        /// True when all of a rest is known to be the one routine.
+        package var isOneRoutine = false
+        /// Where `text` starts in the script, in UTF-16 units, as an editor counts.
+        package var start: Int
+        /// The statement itself in the script, in UTF-16 units: without the
+        /// space and the comments around it, and with the semicolon that ends it.
+        package var range: Range<Int>
     }
 
     /// Splits at the semicolons between statements: not those in a string, a
@@ -23,17 +30,17 @@ package enum SQLScript {
     package static func statements(in sql: String, dialect: SQLDialect) -> [Statement] {
         let units = Array(sql.utf16)
         var bare = units
-        /// Where a comment starts that MySQL runs: `/*! ... */`.
-        var executable: [Int] = []
+        /// The comments that MySQL runs: `/*! ... */`.
+        var executable: [Range<Int>] = []
         for token in SQLTokenizer.tokens(in: sql, dialect: dialect)
         where [.string, .comment, .quotedIdentifier].contains(token.kind) {
             let range = token.range.location..<min(NSMaxRange(token.range), units.count)
-            if token.kind == .comment, units[range].starts(with: "/*!".utf16) { executable.append(range.lowerBound) }
+            if token.kind == .comment, units[range].starts(with: "/*!".utf16) { executable.append(range) }
             // Something other than a space, so that `'a'` still counts as text.
             for index in range { bare[index] = token.kind == .comment ? 0x20 : 0x27 }
         }
 
-        var found: [(range: Range<Int>, words: [String], isRest: Bool)] = []
+        var found: [(range: Range<Int>, own: Range<Int>, words: [String], isRest: Bool)] = []
         var start = 0
         var words: [String] = []
         var parentheses = 0
@@ -42,9 +49,11 @@ package enum SQLScript {
         var hasAtomicBody = false
 
         func close(at end: Int, isRest: Bool = false) {
-            let isBlank = String(decoding: bare[start..<end], as: UTF16.self).allSatisfy(\.isWhitespace)
-            if !isBlank || executable.contains(where: (start..<end).contains) {
-                found.append((start..<end, words, isRest))
+            let run = executable.filter { (start..<end).contains($0.lowerBound) }
+            let firsts = [bare[start..<end].firstIndex { !isSpace($0) }, run.first?.lowerBound].compactMap { $0 }
+            let lasts = [bare[start..<end].lastIndex { !isSpace($0) }.map { $0 + 1 }, run.last?.upperBound].compactMap { $0 }
+            if let first = firsts.min(), let last = lasts.max() {
+                found.append((start..<end, first..<(end < units.count ? end + 1 : last), words, isRest))
             } else if end == units.count, let last = found.indices.last {
                 found[last].range = found[last].range.lowerBound..<end
             }
@@ -93,19 +102,42 @@ package enum SQLScript {
             Statement(
                 text: String(decoding: units[piece.range], as: UTF16.self),
                 offset: String(decoding: units[..<piece.range.lowerBound], as: UTF16.self).unicodeScalars.count,
-                words: piece.words, isRest: piece.isRest)
+                words: piece.words, isRest: piece.isRest,
+                isOneRoutine: piece.isRest && isOneRoutine(bare[piece.own])
+                    && !executable.contains { piece.own.contains($0.lowerBound) },
+                start: piece.range.lowerBound, range: piece.own)
         }
     }
 
     /// Whether a statement, read up to a semicolon, makes a routine whose code
     /// is several statements without quotes, as MySQL's are.
     private static func hasBareBody(_ words: [String]) -> Bool {
+        makesRoutine(words) && !Set(["begin", "then", "loop", "while", "repeat"]).isDisjoint(with: words)
+    }
+
+    private static func makesRoutine(_ words: [String]) -> Bool {
         guard words.first == "create" || words.first == "alter" else { return false }
         let routines: Set = ["function", "procedure", "trigger", "event"]
         let others: Set = ["table", "view", "index", "database", "schema", "user", "role", "server", "tablespace"]
-        guard let kind = words.first(where: { routines.contains($0) || others.contains($0) }), routines.contains(kind)
-        else { return false }
-        return !Set(["begin", "then", "loop", "while", "repeat"]).isDisjoint(with: words)
+        return words.first { routines.contains($0) || others.contains($0) }.map(routines.contains) ?? false
+    }
+
+    /// Whether a rest, which starts with a routine, is nothing but that one.
+    /// Only a routine's code has an `END` right after a semicolon, and no
+    /// routine makes another: when the last piece is such an `END` and no
+    /// other piece makes a routine, nothing comes after the first. False when
+    /// that cannot be told.
+    private static func isOneRoutine(_ bare: ArraySlice<UInt16>) -> Bool {
+        let pieces = bare.split(separator: 0x3B).map { piece in
+            piece.split { !isWordUnit($0) }.map { String(decoding: $0, as: UTF16.self).lowercased() }
+        }.filter { !$0.isEmpty }
+        // `end`, or with a label, or `end if`.
+        guard let last = pieces.last, last.first == "end", last.count <= 2 else { return false }
+        return !pieces.dropFirst().contains(where: makesRoutine)
+    }
+
+    private static func isSpace(_ unit: UInt16) -> Bool {
+        UnicodeScalar(unit).map(Character.init)?.isWhitespace ?? false
     }
 
     private static func isWordUnit(_ unit: UInt16) -> Bool {

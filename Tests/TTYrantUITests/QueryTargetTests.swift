@@ -304,6 +304,58 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    @Test func withoutASelectionTheStatementAtTheCursorRunsAndFlashes() async throws {
+        let pane = pane(["connection": "t"])
+        let editor = try #require(pane.keyView as? QueryTextView)
+        editor.string = "a;\nb 1;\nc;"
+        func flashed() -> NSRange? {
+            var range = NSRange()
+            for at in 0..<(editor.string as NSString).length
+            where editor.textStorage?.attribute(.backgroundColor, at: at, longestEffectiveRange: &range,
+                in: NSRange(location: 0, length: (editor.string as NSString).length)) != nil { return range }
+            return nil
+        }
+        editor.setSelectedRange(NSRange(location: 7, length: 0))
+        pane.run()
+        #expect(flashed() == NSRange(location: 3, length: 4))
+        #expect(editor.selectedRange() == NSRange(location: 7, length: 0))
+        await settle(pane)
+        await editor.flashing?.value
+        #expect(flashed() == nil)
+
+        editor.setSelectedRange(NSRange(location: 0, length: 7))
+        pane.run()
+        #expect(flashed() == nil)
+        await settle(pane)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        pane.runAll()
+        #expect(flashed() == nil)
+        await settle(pane)
+        #expect(log.runs == ["b 1; @ app.public", "a;\nb 1; @ app.public", "a;\nb 1;\nc; @ app.public"])
+
+        // An edit takes the flash away with it.
+        pane.run()
+        #expect(flashed() != nil)
+        editor.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        #expect(flashed() == nil)
+        await settle(pane)
+        pane.terminate()
+    }
+
+    @Test func whereARoutineEndsUnclearlyOnlyASelectionRuns() async throws {
+        let pane = pane(["connection": "t"])
+        let editor = try #require(pane.keyView as? QueryTextView)
+        editor.string = "create procedure p() begin a; end; drop table t"
+        editor.setSelectedRange(NSRange(location: 40, length: 0))
+        pane.run()
+        #expect(!pane.isBusy && log.runs.isEmpty)
+        editor.setSelectedRange(NSRange(location: 0, length: 34))
+        pane.run()
+        await settle(pane)
+        #expect(log.runs == ["create procedure p() begin a; end; @ app.public"])
+        pane.terminate()
+    }
+
     @Test func aSchemaThatIsNotThereRunsNothing() async {
         let gone = pane(["connection": "t", "schema": "gone"])
         await run("q", in: gone)

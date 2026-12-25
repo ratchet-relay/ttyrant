@@ -4,8 +4,8 @@ import Foundation
 /// What the query tab works out from text alone: what to send, what to
 /// say about it, and where an error points.
 enum QueryText {
-    /// What Command-Return sends: the selection when there is one, else the
-    /// whole text. Nil when that is only blank. The offset is where it starts
+    /// What a run of the selection sends, or of the whole text when there is
+    /// none. Nil when that is only blank. The offset is where it starts
     /// in the editor, in UTF-16 units, for pointing at an error.
     static func toRun(_ text: String, selection: NSRange) -> (sql: String, offset: Int)? {
         let whole = text as NSString
@@ -13,6 +13,47 @@ enum QueryText {
         let sql = whole.substring(with: range)
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return (sql, range.location)
+    }
+
+    /// What Command-Return sends when nothing is selected.
+    enum AtCursor: Equatable {
+        /// The offset is as in `toRun`. `range` is the statement in the
+        /// editor, without the comments before it that are sent with it.
+        case statement(sql: String, offset: Int, range: NSRange)
+        /// The cursor is in or after a routine or a `DELIMITER`, and where its code ends
+        /// cannot be told: anything sent might be a part of it, or too much.
+        case unclear
+    }
+
+    /// The statement the cursor is in, or right after the semicolon of. From
+    /// between statements it is one on the cursor's line, the one before the
+    /// cursor first, else the last one before that line, else the first there
+    /// is. Nil when there is none.
+    static func atCursor(_ cursor: Int, in text: String, dialect: SQLDialect) -> AtCursor? {
+        let statements = SQLScript.statements(in: text, dialect: dialect)
+        let whole = text as NSString
+        let line = whole.lineRange(for: NSRange(location: min(cursor, whole.length), length: 0))
+        let before = statements.last { $0.range.upperBound < cursor }
+        let after = statements.first { $0.range.lowerBound > cursor }
+        let found: SQLScript.Statement?
+        if let at = statements.first(where: { $0.range.lowerBound <= cursor && cursor <= $0.range.upperBound }) {
+            found = at
+        } else if let after, after.range.lowerBound < NSMaxRange(line), (before?.range.upperBound ?? 0) <= line.location {
+            found = after
+        } else {
+            found = before ?? after
+        }
+        guard let found else { return nil }
+        if found.isRest && !found.isOneRoutine { return .unclear }
+        // `DELIMITER` is for MySQL's own client: from there on, a semicolon
+        // need not end a statement.
+        if statements.contains(where: { $0.start <= found.start && $0.words.first == "delimiter" }) { return .unclear }
+        // With the comments before it, as some are hints to the server.
+        var start = found.start
+        while start < found.range.lowerBound, let unit = UnicodeScalar(whole.character(at: start)),
+            CharacterSet.whitespacesAndNewlines.contains(unit) { start += 1 }
+        return .statement(
+            sql: whole.substring(with: NSRange(start..<found.range.upperBound)), offset: start, range: NSRange(found.range))
     }
 
     /// Where an error's 1-based position falls in the editor, one character
@@ -79,12 +120,15 @@ enum QueryText {
     }
 
     /// The error as the user reads it, with the line and column it points at.
-    static func describe(_ error: DatabaseError, in sql: String) -> String {
+    /// `before` is what the editor has before `sql`, so that the line is the
+    /// editor's.
+    static func describe(_ error: DatabaseError, in sql: String, after before: String = "") -> String {
         var lines = [error.kind == .canceled ? "Canceled." : error.message]
         if error.kind != .canceled {
             if let detail = error.detail { lines.append("Detail: \(detail)") }
             if let hint = error.hint { lines.append("Hint: \(hint)") }
-            if let position = error.position, let (line, column) = lineAndColumn(position, in: sql) {
+            if let position = error.position, position >= 1,
+                let (line, column) = lineAndColumn(before.unicodeScalars.count + position, in: before + sql) {
                 lines.append("At line \(line), column \(column).")
             }
         }

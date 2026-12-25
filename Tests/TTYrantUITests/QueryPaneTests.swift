@@ -25,6 +25,80 @@ import TTYrantKit
         #expect(QueryText.toRun(text, selection: NSRange(location: 9, length: 1)) == nil)
     }
 
+    /// What runs with the cursor at each `|`, which is not part of the text.
+    private func atCursor(_ marked: String, _ dialect: SQLDialect = .postgres) throws -> QueryText.AtCursor? {
+        let cursor = (marked as NSString).range(of: "|").location
+        try #require(cursor != NSNotFound)
+        let text = marked.replacingOccurrences(of: "|", with: "")
+        let found = QueryText.atCursor(cursor, in: text, dialect: dialect)
+        if case .statement(let sql, let offset, let range) = found {
+            #expect((text as NSString).substring(with: NSRange(location: offset, length: (sql as NSString).length)) == sql)
+            #expect(NSMaxRange(range) == offset + (sql as NSString).length)
+        }
+        return found
+    }
+
+    private func sql(_ marked: String, _ dialect: SQLDialect = .postgres) throws -> String? {
+        guard case .statement(let sql, _, _) = try atCursor(marked, dialect) else { return nil }
+        return sql
+    }
+
+    @Test(arguments: [
+        ("sel|ect 1;\nselect 2;", "select 1;"),
+        ("select 1;|\nselect 2;", "select 1;"),
+        ("select 1;\n|select 2;", "select 2;"),
+        ("select 1;\nselect\n  2\n|from t\nwhere a;\nselect 3", "select\n  2\nfrom t\nwhere a;"),
+        // On one line: the one it is in, or that has just ended.
+        ("select 1; sel|ect 2;", "select 2;"),
+        ("select 1;|select 2;", "select 1;"),
+        ("select 1; | select 2;", "select 1;"),
+        // In the indentation.
+        ("select 1;\n | select 2;", "select 2;"),
+        // Between statements: the one before, or the first when there is none.
+        ("select 1;\n|\nselect 2;", "select 1;"),
+        ("select 1;\n-- ab|out 2\nselect 2;", "select 1;"),
+        ("|\n\nselect 1; select 2", "select 1;"),
+        ("select 1;\nselect 2 -- the ; end|", "select 2"),
+        ("select 1;\nselect 2;\n\n|", "select 2;"),
+        // Semicolons that end nothing.
+        ("select ';|', \";\" /* ; */, $a$;$a$; select 2", "select ';', \";\" /* ; */, $a$;$a$;"),
+        ("select 1; do $$ begin perform 1;| end $$; select 2", "do $$ begin perform 1; end $$;"),
+        ("select 1; -- 😀\nselect '😀'|; select 3", "-- 😀\nselect '😀';"),
+    ])
+    func theStatementAtTheCursorRuns(marked: String, expected: String) throws {
+        #expect(try sql(marked) == expected)
+    }
+
+    @Test func aCommentBeforeAStatementIsSentButNotPartOfIt() throws {
+        let found = try atCursor("select 1;\n/*+ SeqScan(t) */ select| 2;")
+        #expect(found == .statement(
+            sql: "/*+ SeqScan(t) */ select 2;", offset: 10, range: NSRange(location: 28, length: 9)))
+        #expect(try atCursor(" \n|") == nil)
+        #expect(try atCursor("-- not|hing") == nil)
+    }
+
+    @Test func noPartOfARoutineRunsByItself() throws {
+        let atomic = "create function f() returns int begin atomic select 1; select 2; end;"
+        #expect(try sql("select 0; " + atomic.replacingOccurrences(of: "1;", with: "1;|") + " select 3") == atomic)
+
+        let routine = "create procedure p() begin select 1; select 2; end;"
+        let inside = routine.replacingOccurrences(of: "1;", with: "1;|")
+        #expect(try sql("select 0;\n" + inside, .mysql) == routine)
+        #expect(try sql(routine + "\n\n|", .mysql) == routine)
+        #expect(try atCursor(inside + "\ndrop table t;", .mysql) == .unclear)
+        #expect(try atCursor(routine + "\ndrop| table t;", .mysql) == .unclear)
+        #expect(try sql("select| 0;\n" + routine + "\ndrop table t;", .mysql) == "select 0;")
+        let script = "select 0;\ndelimiter //\ncreate procedure p() begin select 1; sel|ect 2; end //\ndelimiter ;"
+        #expect(try atCursor(script, .mysql) == .unclear)
+        #expect(try sql("|" + script.replacingOccurrences(of: "|", with: ""), .mysql) == "select 0;")
+    }
+
+    @Test func anErrorsLineIsTheEditors() {
+        let error = DatabaseError(kind: .query, message: "no", position: 8)
+        #expect(QueryText.describe(error, in: "select x", after: "select '😀';\n\n") == "no\nAt line 3, column 8.")
+        #expect(QueryText.describe(error, in: "select x", after: "select 1; ") == "no\nAt line 1, column 18.")
+    }
+
     /// The database counts code points from 1; the editor counts UTF-16 units from 0.
     @Test func anErrorPositionPointsAtItsCharacterInTheEditor() {
         let sql = "select '😀', bad"
