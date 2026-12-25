@@ -12,6 +12,18 @@ public enum PluginAccount: String, CaseIterable, Sendable {
     }
 }
 
+/// What a plugin can be to the app, by its name in `provides`.
+public enum PluginRole: String, CaseIterable, Sendable {
+    case tickets
+
+    /// Whether it takes a running plugin. One that is only data does not.
+    var needsProgram: Bool {
+        switch self {
+        case .tickets: true
+        }
+    }
+}
+
 /// What a plugin says of itself in its `plugin.json`, read without starting it.
 ///
 /// Fields this build does not know are ignored, so that a newer plugin works
@@ -49,7 +61,8 @@ public struct PluginManifest: Equatable, Sendable {
     /// The version of the plugin API it is written for.
     public var api: Int
     /// The program, or the script when there is an interpreter, in the plugin's folder.
-    public var program: String
+    /// Nil for a plugin that is only data: nothing of it ever runs.
+    public var program: String?
     /// The name of the program that runs the script, such as `node`.
     public var interpreter: String?
     /// The capabilities it has, by the role they belong to, such as `tickets`.
@@ -74,7 +87,7 @@ public struct PluginManifest: Equatable, Sendable {
             throw Problem.invalid("TTYrant cannot read it.")
         }
         // First, as the rest may be right for the version it was made for.
-        if fields.api > PluginAPI.supported.upperBound { throw Problem("It needs a newer version of TTYrant.") }
+        if fields.api > PluginAPI.supported.upperBound { throw Self.needsNewerApp }
         if fields.api < PluginAPI.supported.lowerBound { throw Problem("It was made for an older version of TTYrant.") }
         id = fields.id
         name = fields.name
@@ -85,6 +98,8 @@ public struct PluginManifest: Equatable, Sendable {
         self.logo = logo
         api = fields.api
         program = fields.program
+        // Before the rest is looked at, which may be right for a newer version.
+        if program == nil { try Self.checkRolesWithoutProgram(fields.provides ?? [:]) }
         interpreter = fields.interpreter
         provides = (fields.provides ?? [:]).mapValues { role in
             guard case .array(let names) = role["capabilities"] else { return [] }
@@ -97,7 +112,7 @@ public struct PluginManifest: Equatable, Sendable {
             return account
         }
         do {
-            ticketPatterns = try TicketPattern.read(fields.provides?["tickets"]?["patterns"])
+            ticketPatterns = try TicketPattern.read(fields.provides?[PluginRole.tickets.rawValue]?["patterns"])
             settings = try fields.settings.map(PluginSettings.init)
             try check()
         } catch let problem as Problem {
@@ -114,6 +129,7 @@ public struct PluginManifest: Equatable, Sendable {
         }
     }
 
+    private static let needsNewerApp = Problem("It needs a newer version of TTYrant.")
     private static let noIcon = Problem.invalid("It has no icon, which goes in \"logo\".")
 
     private struct File: Decodable {
@@ -124,7 +140,7 @@ public struct PluginManifest: Equatable, Sendable {
         var maker: String?
         var logo: String
         var api: Int
-        var program: String
+        var program: String?
         var interpreter: String?
         var provides: [String: JSON]?
         var accounts: [String]?
@@ -137,12 +153,28 @@ public struct PluginManifest: Equatable, Sendable {
         return text.isEmpty ? nil : text
     }
 
+    private static func checkRolesWithoutProgram(_ provides: [String: JSON]) throws {
+        for role in PluginRole.allCases where role.needsProgram && provides[role.rawValue] != nil {
+            throw Problem.invalid("It names no program, which its \"\(role.rawValue)\" need.")
+        }
+        // Whether such a role needs a program is for a version that knows it to say.
+        guard provides.keys.allSatisfy({ PluginRole(rawValue: $0) != nil }) else { throw needsNewerApp }
+    }
+
     private func check() throws {
         guard !id.isEmpty, id.count <= 64, id.first != "-",
             id.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
         else { throw Problem("Its id may have only lowercase letters, digits and hyphens.") }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Problem("It has no name.") }
-        guard !program.isEmpty else { throw Problem("It names no program.") }
+        if let program {
+            guard !program.isEmpty else { throw Problem("Its program has no name.") }
+        } else {
+            guard settings?.asksPlugin != true else {
+                throw Problem("It names no program, which the status and buttons in its settings need.")
+            }
+            guard interpreter == nil else { throw Problem("It names an interpreter, but no program.") }
+            guard accounts.isEmpty else { throw Problem("It asks for an account, but names no program to use it.") }
+        }
         if let interpreter, interpreter.isEmpty || interpreter.contains("/") {
             throw Problem("Its interpreter has to be a name, such as node, not a path.")
         }
@@ -196,22 +228,23 @@ public struct Plugin: Equatable, Sendable {
 
     /// The program to start and its arguments.
     func command(interpreters: PluginInterpreters) throws -> [String] {
+        guard let name = manifest.program else { throw PluginManifest.Problem("It has no program to start.") }
         let folder = programFolder ?? folder
         let root = folder.resolvingSymlinksInPath().path
-        let program = folder.appendingPathComponent(manifest.program).resolvingSymlinksInPath().path
+        let program = folder.appendingPathComponent(name).resolvingSymlinksInPath().path
         guard program.hasPrefix(root + "/") else { throw PluginManifest.Problem.invalid("Its program is not in its own folder.") }
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: program, isDirectory: &isFolder), !isFolder.boolValue else {
-            throw PluginManifest.Problem.invalid("Its program, \(manifest.program), is missing.")
+            throw PluginManifest.Problem.invalid("Its program, \(name), is missing.")
         }
-        if let name = manifest.interpreter {
-            guard let interpreter = interpreters.find(name) else {
-                throw PluginManifest.Problem("It needs \(name), which was not found on this Mac.")
+        if let wanted = manifest.interpreter {
+            guard let interpreter = interpreters.find(wanted) else {
+                throw PluginManifest.Problem("It needs \(wanted), which was not found on this Mac.")
             }
             return [interpreter, program]
         }
         guard FileManager.default.isExecutableFile(atPath: program) else {
-            throw PluginManifest.Problem.invalid("Its program, \(manifest.program), is not marked as executable.")
+            throw PluginManifest.Problem.invalid("Its program, \(name), is not marked as executable.")
         }
         return [program]
     }

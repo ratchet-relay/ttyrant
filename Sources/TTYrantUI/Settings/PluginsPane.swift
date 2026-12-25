@@ -135,16 +135,20 @@ struct PluginInstallSheet: View {
             if let former = package.formerDeveloper {
                 warning(
                     "The version you have was signed by \(former.name). This one was \(package.developer.map { "signed by \($0.name)" } ?? "not").")
-            } else if package.developer == nil {
+            } else if package.developer == nil, manifest.program != nil {
                 // Says nothing of Apple: not even a notarized plugin was looked at by anyone there.
                 warning("TTYrant could not verify who signed this plugin.")
             }
             if let summary = manifest.description { Text(summary) }
-            ScrollView { AbilityList(abilities: manifest.abilities(refusals: package.refusals)).padding(12) }
-                .scrollIndicatorsFlash(onAppear: true)
-                .frame(maxHeight: 200)
-                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator) }
+            if manifest.program == nil {
+                Text(PluginManifest.runsNothing)
+            } else {
+                ScrollView { AbilityList(abilities: manifest.abilities(refusals: package.refusals)).padding(12) }
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .frame(maxHeight: 200)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator) }
+            }
             Text("Install it only if you trust where it came from.")
             HStack {
                 Spacer()
@@ -360,9 +364,13 @@ private struct PluginDetails: View {
                         .padding(.vertical, -10)
                 }
 
-                if !entry.abilities.isEmpty {
+                if let manifest = entry.supervisor?.plugin.manifest {
                     Divider()
-                    AbilityList(abilities: entry.abilities)
+                    if manifest.program == nil {
+                        Text(PluginManifest.runsNothing)
+                    } else {
+                        AbilityList(abilities: entry.abilities)
+                    }
                 }
             }
             .textSelection(.enabled)
@@ -403,6 +411,11 @@ private struct PluginAccountRow: View {
         // Later changes are heard of without asking.
         .task { if accounts.gitHub == nil { await accounts.check() } }
     }
+}
+
+extension PluginManifest {
+    /// Said of a plugin without a program, in place of what it can do.
+    fileprivate static let runsNothing = "This plugin has no program, so it runs nothing on your Mac."
 }
 
 private struct AbilityList: View {

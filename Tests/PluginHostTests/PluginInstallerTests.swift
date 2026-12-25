@@ -136,6 +136,28 @@ import Testing
         #expect(bench.isTidy)
     }
 
+    @Test func installsAPluginThatIsOnlyDataAndStillChecksWhatIsInIt() throws {
+        let bench = try Bench(script: "")
+        let data: [String: JSON] = ["program": .null, "interpreter": .null, "provides": [:]]
+        try bench.make(manifest: data)
+        // One left in the archive has to be signed too, but says nothing of the rest.
+        let program = bench.source.appendingPathComponent("program")
+        try codesign("--force", "--sign", "-", file: program)
+        bench.installer.signer = { _ in PluginDeveloper(name: "Dana", team: "D") }
+        bench.installer.isNotarized = { _ in true }
+        let package = try bench.installer.examine(try bench.archive())
+        #expect(package.developer == nil)
+        try bench.installer.install(package)
+        #expect(try Plugin(folder: bench.installed).manifest.program == nil)
+        try bench.installer.remove("test-plugin")
+        #expect(!FileManager.default.fileExists(atPath: bench.installed.path))
+
+        bench.installer.signer = PluginSignature.developer
+        try codesign("--remove-signature", file: program)
+        #expect(bench.problem(try bench.archive())?.contains("“program”, without a code signature") == true)
+        #expect(bench.isTidy)
+    }
+
     // MARK: Signatures
 
     @Test func takesAnAdHocSignatureWithoutAMark() throws {

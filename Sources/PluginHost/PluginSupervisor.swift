@@ -179,6 +179,7 @@ public final class PluginSupervisor: @unchecked Sendable {
 
     /// At the user's word: forgets the crashes and starts it, also when it is running.
     public func restart() {
+        guard plugin.manifest.program != nil else { return }
         let (old, new) = state.withLock { state -> (PluginConnection?, PluginConnection?) in
             guard state.status != .off else { return (nil, nil) }
             let old = state.connection
