@@ -106,7 +106,7 @@ final class MacroRunModel {
     var marks: [(NSRange, NSColor)] {
         guard let colors else { return [] }
         guard let place else {
-            return BashText(line).marks.map { ($0.range, colors.color($0.kind)) }
+            return BashSyntax().read(line).map { ($0.range, colors.color($0.kind)) }
         }
         guard let dialect = place.driver?.dialect else { return [] }
         return SQLTokenizer.tokens(in: line, dialect: dialect).map { ($0.range, colors.color($0.kind)) }

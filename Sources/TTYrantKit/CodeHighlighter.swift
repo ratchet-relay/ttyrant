@@ -11,10 +11,19 @@ public struct CodeToken: Equatable, Sendable {
         case string
         case number
         case comment
+        /// A name in quotes that make it one, such as SQL's `"Order"`.
+        case quotedName
+        /// Where a value goes in, such as SQL's `$1` or a macro's `{$name}`.
+        case parameter
+        case variable
+        /// A program or function that a script runs.
+        case command
+        /// What a command is told with a dash, such as `--silent`.
+        case option
     }
 
     public let kind: Kind
-    /// In UTF-16 units of the line.
+    /// In UTF-16 units of the line, or of the text where that says so.
     public let range: NSRange
 
     public init(kind: Kind, range: NSRange) {

@@ -82,6 +82,10 @@ struct CodeColors: Equatable {
         case .string: string
         case .number: number
         case .comment: comment
+        // Not in a diff, whose tokenizer does not tell these.
+        case .command: typeName
+        case .quotedName: string
+        case .parameter, .variable, .option: number
         }
     }
 }

@@ -283,7 +283,7 @@ private struct FakeServer: DatabaseDriver {
     @Test func anErrorsMarkGoesWithTheErrorItMarked() async throws {
         let pane = pane(["connection": "t", "schema": "sales"])
         let editor = try #require(pane.keyView as? NSTextView)
-        func isMarked() -> Bool { editor.textStorage?.attribute(.underlineStyle, at: 0, effectiveRange: nil) != nil }
+        func isMarked() -> Bool { editor.drawn(.underlineStyle, at: 0) != nil }
         await run("orders", in: pane)
         #expect(isMarked())
         pane.choose(schema: "public")
@@ -311,7 +311,7 @@ private struct FakeServer: DatabaseDriver {
         func flashed() -> NSRange? {
             var range = NSRange()
             for at in 0..<(editor.string as NSString).length
-            where editor.textStorage?.attribute(.backgroundColor, at: at, longestEffectiveRange: &range,
+            where editor.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: at, longestEffectiveRange: &range,
                 in: NSRange(location: 0, length: (editor.string as NSString).length)) != nil { return range }
             return nil
         }

@@ -1771,20 +1771,27 @@ final class QueryTextView: CodeTextView {
     var dialect: SQLDialect? {
         didSet {
             closeCompletions()
-            highlight()
+            readAgain()
         }
     }
     var colors: SQLColors? {
         didSet {
             closeCompletions()
+            if let colors { coloring.setBase([.foregroundColor: colors.text]) }
+            coloring.colors = colors
             highlight()
         }
     }
     private(set) var lineNumbers: LineNumbers?
-    override var string: String { didSet { lineNumbers?.textChanged() } }
+    override var string: String {
+        didSet {
+            lineNumbers?.textChanged()
+            highlight()
+        }
+    }
     override var font: NSFont? { didSet { lineNumbers?.textChanged() } }
     /// Whether each `{$name}` is colored, in a macro's query.
-    var marksMacroValues = false
+    var marksMacroValues = false { didSet { readAgain() } }
     var assistance = EditorAssistance() {
         didSet {
             closeCompletions()
@@ -1833,8 +1840,8 @@ final class QueryTextView: CodeTextView {
     private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
     private var isInserting = false
-    /// The text as of the last change that was told of.
-    private var told: String?
+    /// The version of the text that was last told of.
+    private var told = 0
     /// Where the name starts whose completions were dismissed: they stay
     /// away until another is typed.
     private var dismissed: Int?
@@ -1883,7 +1890,7 @@ final class QueryTextView: CodeTextView {
     override func didChangeText() {
         super.didChangeText()
         isEditing = false
-        told = string
+        told = coloring.document.version
         lineNumbers?.textChanged()
         highlight()
         onEdit?()
@@ -1893,7 +1900,7 @@ final class QueryTextView: CodeTextView {
 
     /// Undo and redo can change the text without saying so.
     @objc private func undidOrRedid(_ notification: Notification) {
-        guard let undoManager, notification.object as? UndoManager === undoManager, string != told else { return }
+        guard let undoManager, notification.object as? UndoManager === undoManager, coloring.document.version != told else { return }
         didChangeText()
     }
 
@@ -2235,17 +2242,22 @@ final class QueryTextView: CodeTextView {
     /// runs again or the tab runs somewhere else.
     /// The cursor and the selection stay where they are.
     func markError(_ range: NSRange) {
-        guard let storage = textStorage, NSMaxRange(range) <= storage.length, range.length > 0 else { return }
-        storage.addAttributes(
-            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], range: range)
+        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
+        layoutManager.addTemporaryAttributes(
+            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], forCharacterRange: range)
+        hasErrorMark = true
         scrollRangeToVisible(range)
     }
 
+    private var hasErrorMark = false
+
     func clearErrorMark() {
-        guard let storage = textStorage else { return }
-        let whole = NSRange(location: 0, length: storage.length)
-        storage.removeAttribute(.underlineStyle, range: whole)
-        storage.removeAttribute(.underlineColor, range: whole)
+        guard hasErrorMark else { return }
+        hasErrorMark = false
+        let whole = NSRange(location: 0, length: string.utf16.count)
+        for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
+            layoutManager?.removeTemporaryAttribute(key, forCharacterRange: whole)
+        }
     }
 
     /// Takes the flash off again; kept for tests to wait on.
@@ -2254,8 +2266,9 @@ final class QueryTextView: CodeTextView {
     /// Lights up what runs for half a second, or until the text changes.
     func flash(_ range: NSRange) {
         clearFlash()
-        guard let storage = textStorage, NSMaxRange(range) <= storage.length, range.length > 0 else { return }
-        storage.addAttribute(.backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), range: range)
+        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
+        layoutManager.addTemporaryAttribute(
+            .backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), forCharacterRange: range)
         flashing = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             if !Task.isCancelled { self?.clearFlash() }
@@ -2266,31 +2279,21 @@ final class QueryTextView: CodeTextView {
         guard flashing != nil else { return }
         flashing?.cancel()
         flashing = nil
-        guard let storage = textStorage else { return }
-        storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
+        layoutManager?.removeTemporaryAttribute(
+            .backgroundColor, forCharacterRange: NSRange(location: 0, length: string.utf16.count))
     }
 
-    /// Colors all of it again, and drops an error's mark. Attributes are set
-    /// on the storage directly, so they are no step to undo.
-    func highlight() {
-        guard let storage = textStorage, let colors else { return }
-        let whole = NSRange(location: 0, length: storage.length)
-        storage.beginEditing()
+    /// For another dialect, or other things to mark.
+    private func readAgain() {
+        coloring.document.syntax = .byText(SQLSyntax(dialect: dialect, marksMacroValues: marksMacroValues))
+        highlight()
+    }
+
+    /// Colors what changed, and drops an error's mark.
+    private func highlight() {
         clearErrorMark()
         clearFlash()
-        storage.addAttribute(.foregroundColor, value: colors.text, range: whole)
-        if let dialect {
-            for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect, opensBodies: true) {
-                storage.addAttribute(.foregroundColor, value: colors.color(token.kind), range: token.range)
-            }
-        }
-        if marksMacroValues {
-            for place in MacroPlaceholder.all(in: storage.string) {
-                storage.addAttribute(.foregroundColor, value: colors.parameter, range: place.range)
-            }
-        }
-        storage.endEditing()
-        typingAttributes[.foregroundColor] = colors.text
+        coloring.update()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
