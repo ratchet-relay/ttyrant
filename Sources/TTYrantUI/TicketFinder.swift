@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import PluginHost
 import PluginKit
@@ -7,6 +7,7 @@ import TTYrantKit
 /// A plugin that is on and has tickets, as the finder asks it.
 struct TicketPlugin: Sendable {
     var id: String
+    var name = ""
     var matcher: TicketMatcher
     /// The ticket a matched text stands for, with the place it was in and the repository's remote.
     var resolve: @Sendable (String, TicketPattern.Place, String?) async throws -> TicketAnswer
@@ -14,6 +15,10 @@ struct TicketPlugin: Sendable {
     var ticket: @Sendable (String) async throws -> TicketAnswer
     /// Writes a line to the plugin's log.
     var note: @Sendable (String) -> Void = { _ in }
+    /// The comments on a ticket, by the plugin's own id for it. Nil for a plugin that reads none.
+    var comments: (@Sendable (String) async throws -> TicketComments)?
+    /// What went wrong when it was asked, for the user.
+    var describe: @MainActor @Sendable (any Error) -> String = { $0.localizedDescription }
 }
 
 /// Finds the tickets of the agents' sessions: matches what the plugins look
@@ -46,6 +51,8 @@ final class TicketFinder {
 
     /// The plugins to ask now.
     @ObservationIgnored var plugins: () -> [TicketPlugin] = { [] }
+    /// The mark of a plugin, by its id; nil for one that has none or is gone.
+    @ObservationIgnored var mark: (String) -> NSImage? = { _ in nil }
     @ObservationIgnored var agents: () -> [Agent] = { [] }
     @ObservationIgnored var change: ((inout AgentRoster) -> Void) -> Void = { _ in }
 
@@ -233,13 +240,37 @@ final class TicketFinder {
 
     // MARK: By hand
 
+    /// A plugin that would be asked for what the user is typing.
+    struct Taker: Equatable, Identifiable, Sendable {
+        /// The plugin's.
+        var id: String
+        var name: String
+        /// What it takes the text for, in its own words.
+        var labels: [String] = []
+    }
+
+    /// The plugins that take a text for a ticket, without asking them; all of them while there is none.
+    func takers(of text: String) async -> [Taker] {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plugins = plugins()
+        guard !text.isEmpty else { return plugins.map { Taker(id: $0.id, name: $0.name) } }
+        return await Task.detached(priority: .userInitiated) {
+            plugins.compactMap { plugin in
+                let labels = plugin.matcher.find(in: text, at: .pasted).labels
+                return labels.isEmpty ? nil : Taker(id: plugin.id, name: plugin.name, labels: labels)
+            }
+        }.value
+    }
+
+    static let noTicket = "This does not look like a ticket."
+
     /// Links the tickets in what the user pasted to the pane's session. Gives
     /// what to tell them when that did not work.
     func add(pasted text: String, pane: String) async -> String? {
         guard let agent = agents().first(where: { $0.paneID == pane }), let session = agent.sessionID else { return nil }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let questions = await Self.questions(in: [(text, .folder(agent.directory))], reason: .pasted, plugins: plugins())
-        guard !questions.isEmpty else { return "This does not look like a ticket." }
+        guard !questions.isEmpty else { return Self.noTicket }
         change { $0.change(ticketsOf: session, paneID: pane) { $0.ask(questions) } }
         var problem: String?
         var isFound = false

@@ -58,6 +58,39 @@ private final class Here {}
         #expect(await failure { try await source.search("x", remote: nil) } == .notDeclared)
     }
 
+    private static let readsComments: JSON = ["tickets": ["capabilities": ["comments.read"]]]
+
+    @Test func commentsAreReadWithWhatTheyAnswer() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = """
+            {"comments":[{"id":"1","author":{"name":"dana"},"body":"One"},{"id":"2","parent":"1","body":"Two"}],"omitted":3}
+            """
+        let source = try #require(try makeSource(answering: result, provides: Self.readsComments))
+        #expect(source.readsComments)
+        let answer = try await source.comments(on: "P-1")
+        #expect(answer.comments == [
+            TicketComment(id: "1", author: .init(name: "dana"), body: "One"), TicketComment(id: "2", parent: "1", body: "Two"),
+        ])
+        #expect(answer.omitted == 3)
+        #expect(asked.contains("tickets/comments"))
+    }
+
+    @Test(arguments: [
+        #"{"comments":[{"id":"1","body":"One"},{"id":"1","body":"Two"}]}"#, #"{"comments":[{"id":"","body":"One"}]}"#, "{}",
+    ])
+    func commentsThatCannotBeToldApartAreNotTaken(_ result: String) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: result, provides: Self.readsComments))
+        await #expect(throws: TicketSource.BadAnswer.self) { try await source.comments(on: "1") }
+    }
+
+    @Test func commentsAreOnlyForThoseThatDeclareThem() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: #"{"comments":[]}"#))
+        #expect(!source.readsComments)
+        #expect(await failure { try await source.comments(on: "1") } == .notDeclared)
+    }
+
     @Test func aPluginWithoutTicketsIsNoSource() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         #expect(try makeSource(answering: "{}", provides: ["other": [:]]) == nil)
@@ -87,6 +120,7 @@ private final class Here {}
         #expect(try await source.resolve("#1", from: .prompt, remote: remote).standing?.state == .signedOut)
         #expect(try await source.ticket("octo/app#1").standing?.state == .signedOut)
         #expect(try await source.search("login", remote: remote).standing?.state == .signedOut)
+        #expect(try await source.comments(on: "octo/app#1").standing?.state == .signedOut)
         #expect(try await source.resolve("#1", from: .prompt, remote: nil) == TicketAnswer())
     }
 }

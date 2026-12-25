@@ -61,7 +61,7 @@ import Testing
         #expect(bindings.bindings[chord("cmd+9")] == .action(.showLastTab))
         let panels: [ActionID] = [
             .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleAgentDetail,
-            .toggleMacrosPanel,
+            .toggleMacrosPanel, .toggleTicketsPanel,
         ]
         for (position, action) in panels.enumerated() {
             #expect(bindings.chords(for: action) == [chord("cmd+opt+\(position + 1)")])

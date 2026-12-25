@@ -76,6 +76,7 @@ struct AgentDetailView: View {
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
                         openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
+                        showTicket: { model.onShowTicket($0) },
                         markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
                         markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
                         remove: { model.store.remove(turn: $0, paneID: agent.paneID) },
@@ -281,6 +282,7 @@ private struct AgentDetailBody: View {
     var review: (Int, String?) -> Void = { _, _ in }
     /// Opens a subagent, by its id, in a tab of its own.
     var openSubagent: (String) -> Void = { _ in }
+    var showTicket: (AgentTicket) -> Void = { _ in }
     /// Marks a turn, by its number, reviewed or not.
     var markReviewed: (Int, Bool) -> Void = { _, _ in }
     /// Marks every turn that waits for review reviewed.
@@ -413,7 +415,7 @@ private struct AgentDetailBody: View {
             }
             if TicketsBlock.isShown(for: agent, finder: store.tickets) {
                 // Folded anew for each session.
-                TicketsBlock(agent: agent, store: store).id("tickets \(agent.paneID) \(agent.sessionID ?? "")")
+                TicketsBlock(agent: agent, store: store, show: showTicket).id("tickets \(agent.paneID) \(agent.sessionID ?? "")")
             }
         }
     }
