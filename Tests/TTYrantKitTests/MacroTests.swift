@@ -115,6 +115,19 @@ import Testing
         ])
     }
 
+    @Test func wordsThatSetAVariable() {
+        func read(_ text: String) -> [String] {
+            let script = BashText(text)
+            return script.marks.filter { $0.kind == .variable }.map { (text as NSString).substring(with: $0.range) } + ["|"]
+                + script.variables
+        }
+        #expect(read("a=1 _b9+=2 c=") == ["a", "_b9+", "c", "|", "a", "_b9", "c"])
+        for text in ["9a=1", "a+", "a+b=1", "a", "é=1", "-a=1", "=1", "a[1", "a[1]x=2"] { #expect(read(text) == ["|"], "\(text)") }
+        #expect(read("export a b=1 c[1]=2 d[x]+=3 e[1] f+ g[1 9h i-j=1") == ["|", "a", "b", "c", "d", "e"])
+        // The shell reads the sign, and leaves the accent to the value.
+        #expect(read("a=\u{301}") == ["a", "|", "a"])
+    }
+
     /// Half-written text is what the editor has most of the time.
     @Test func anyTextCanBeRead() {
         let whole = "x \"$(a `b` ${c:-'d'} $((1+2)))\" <<-'E' $'f\\'' {$g} \\\n\tE\ncase h in i) j;; esac; k() { l; }"
