@@ -27,8 +27,8 @@ public struct PluginPackage: Identifiable, Sendable {
     }
 }
 
-/// Installs plugins from archives. A plugin is code that runs as the user, so
-/// `examine` starts none of it, and `install` is for after the user agreed.
+/// Installs plugins from archives. Most plugins are code that runs as the user,
+/// so `examine` starts none of it, and `install` is for after the user agreed.
 /// Everything here reads and writes files: not for the main thread.
 public struct PluginInstaller: Sendable {
     static let receiptName = ".ttyrant-install.json"
@@ -66,7 +66,9 @@ public struct PluginInstaller: Sendable {
             guard !taken.contains(id) else {
                 throw PluginManifest.Problem("TTYrant already has a plugin with the id \(id), which a file cannot replace.")
             }
-            let program = URL(fileURLWithPath: try plugin.command(interpreters: interpreters).last ?? "")
+            let program =
+                plugin.manifest.program == nil
+                ? nil : try plugin.command(interpreters: interpreters).last.map(URL.init(fileURLWithPath:))
             return PluginPackage(
                 plugin: plugin, developer: try check(folder, program: program, isScript: plugin.manifest.interpreter != nil),
                 refusals: TicketMatcher(plugin.manifest.ticketPatterns).refusals, installed: installed(id), staging: staging)
@@ -109,7 +111,7 @@ public struct PluginInstaller: Sendable {
 
     /// Refuses links that lead out and native programs that are not signed or
     /// were changed since. Returns who made it, when Apple vouches for that.
-    private func check(_ folder: URL, program: URL, isScript: Bool) throws -> PluginDeveloper? {
+    private func check(_ folder: URL, program: URL?, isScript: Bool) throws -> PluginDeveloper? {
         let root = folder.resolvingSymlinksInPath().path
         var signers: [PluginDeveloper?] = []
         var programs: [URL] = []
@@ -139,8 +141,8 @@ public struct PluginInstaller: Sendable {
                 }
             }
         }
-        // A signature on a library says nothing of the script that uses it.
-        guard !isScript, PluginSignature.isNative(program), let first = signers.first, let developer = first,
+        // A signature on a library says nothing of the script that uses it, or of a plugin that is only data.
+        guard !isScript, let program, PluginSignature.isNative(program), let first = signers.first, let developer = first,
             signers.allSatisfy({ $0?.team == developer.team }), programs.allSatisfy(isNotarized)
         else { return nil }
         return developer

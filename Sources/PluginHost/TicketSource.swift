@@ -7,7 +7,7 @@ public struct TicketSource: Sendable {
     /// The plugin's answer is not what was asked for.
     public struct BadAnswer: Error, Equatable {}
 
-    static let role = "tickets"
+    static let role = PluginRole.tickets.rawValue
     static let resolve = PluginMethod(role: role, name: "resolve")
     static let ticket = PluginMethod(role: role, name: "ticket")
     static let search = PluginMethod(role: role, name: "search", capability: "search")

@@ -60,6 +60,46 @@ struct PluginStoreTests {
         #expect(entry.tickets?.find(in: "on T-1", at: .prompt).matches == ["T-1"])
     }
 
+    @Test func aPluginWithoutAProgramIsInstalledSwitchedAndRemovedAndNeverStarted() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"id": "one", "name": "One", "version": "1", "api": 1, "logo": "logo.svg"}"#.utf8)
+            .write(to: folder.appendingPathComponent("plugin.json"))
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#.utf8)
+            .write(to: folder.appendingPathComponent("logo.svg"))
+        let archive = root.appendingPathComponent("one.zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = root
+        zip.arguments = ["-qr", archive.path, "data"]
+        try zip.run()
+        zip.waitUntilExit()
+
+        let store = makeStore([])
+        store.start()
+        try await store.install(try await store.examine(archive))
+        let entry = try #require(store.entries.first)
+        #expect(entry.isInstalled && entry.name == "One")
+        #expect(entry.statusText == "On" && !entry.needsAttention && entry.abilities.isEmpty)
+        store.turn(entry, on: false)
+        #expect(entry.statusText == "Off")
+        store.turn(entry, on: true)
+        #expect(entry.statusText == "On")
+
+        let supervisor = try #require(entry.supervisor)
+        for role in ["test", "tickets", "settings"] {
+            await #expect(throws: PluginError.self) { try await supervisor.call(PluginMethod(role: role, name: "x")) }
+        }
+        supervisor.restart()
+        #expect(entry.statusText == "On" && supervisor.status == .idle)
+        // Made as a plugin starts.
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("state/data/one").path))
+
+        try await store.remove(entry)
+        #expect(store.entries.isEmpty)
+    }
+
     @Test func theSwitchIsSavedAndKeepsTheOtherSettings() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try addPlugin("one", name: "One")

@@ -74,7 +74,8 @@ import Testing
     }
 
     @Test func saysWhatIsWrong() {
-        #expect(problem(["program": nil]) == "It has no \"program\".")
+        #expect(problem(["version": nil]) == "It has no \"version\".")
+        #expect(problem(["program": ""]) == "Its program has no name.")
         #expect(problem(["api": "1"]) == "It has the wrong kind of value for \"api\".")
         for logo: JSON? in [nil, "", " "] {
             #expect(problem(["logo": logo]) == "It has no icon, which goes in \"logo\".")
@@ -85,6 +86,43 @@ import Testing
         #expect(problem(["api": 0]) == "It was made for an older version of TTYrant.")
         #expect(problem(["interpreter": "/usr/bin/env"]) != nil)
         for id: JSON in ["", "../evil", "GitHub", "a b", "-a", "é"] { #expect(problem(["id": id]) != nil) }
+    }
+
+    @Test func needsNoProgramWhenItIsOnlyData() throws {
+        let plain = try manifest(["program": nil, "provides": nil])
+        #expect(plain.program == nil)
+        #expect(try manifest(["program": nil, "provides": [:]]).program == nil)
+        let field: JSON = ["id": "size", "label": "Size", "type": "text"]
+        #expect(try manifest(["program": nil, "provides": nil, "settings": ["fields": [field]]]).settings?.fields.count == 1)
+    }
+
+    @Test func needsAProgramForWhatOnlyARunningPluginCanDo() {
+        #expect(problem(["program": nil]) == "It names no program, which its \"tickets\" need.")
+        // Whatever else it has that is not known.
+        #expect(
+            problem(["program": nil, "provides": ["tickets": [:], "weather": [:]]])
+                == "It names no program, which its \"tickets\" need.")
+        for type: JSON in ["status", "button"] {
+            let item: JSON = ["id": "account", "label": "Account", "type": type]
+            #expect(
+                problem(["program": nil, "provides": nil, "settings": ["fields": [item]]])
+                    == "It names no program, which the status and buttons in its settings need.")
+        }
+        #expect(
+            problem(["program": nil, "provides": nil, "interpreter": "node"]) == "It names an interpreter, but no program.")
+        #expect(
+            problem(["program": nil, "provides": nil, "accounts": ["github"]])
+                == "It asks for an account, but names no program to use it.")
+    }
+
+    @Test func aRoleThatIsNotKnownNeedsANewerAppOnlyWithoutAProgram() throws {
+        #expect(try manifest(["provides": ["weather": [:]]]).declares(nil, for: "weather"))
+        // Also when the rest makes no sense to this version.
+        for settings: JSON? in [nil, "later"] {
+            #expect(throws: PluginManifest.Problem("It needs a newer version of TTYrant.")) {
+                try manifest(["program": nil, "provides": ["weather": [:]], "settings": settings])
+            }
+        }
     }
 
     private func patterns(_ patterns: JSON) -> [String: JSON?] {

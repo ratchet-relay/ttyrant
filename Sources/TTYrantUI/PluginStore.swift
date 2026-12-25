@@ -513,7 +513,7 @@ extension PluginStore.Entry {
         if let problem { return problem }
         return switch status {
         case .off: "Off"
-        case .idle: "Starts when it is needed"
+        case .idle: supervisor?.plugin.manifest.program == nil ? "On" : "Starts when it is needed"
         case .starting: "Starting…"
         case .running: "Running"
         case .stopped(.unfit(let reason)): reason
@@ -527,10 +527,11 @@ extension PluginStore.Entry {
 }
 
 extension PluginManifest {
-    /// What it can do, in a few words each. `refusals` has the patterns the app
+    /// What its program can do, in a few words each; empty without one. `refusals` has the patterns the app
     /// does not use, by their index.
     func abilities(refusals: [Int: TicketMatcher.Refusal] = [:]) -> [String] {
-        // True of every plugin, whatever it declares: nothing holds it back.
+        guard program != nil else { return [] }
+        // True of every program, whatever the plugin declares: nothing holds it back.
         var abilities = ["Read and change your files, and use the network"]
         guard declares(nil, for: "tickets") else { return abilities }
         let places = ticketPatterns.enumerated().filter { refusals[$0.offset] == nil }
