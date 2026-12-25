@@ -746,8 +746,10 @@ private struct SchemaRow: View {
         HStack(spacing: 4) {
             Chevron(model: model, row: row)
             HStack(spacing: 4) {
-                // Lit while open, in its own color: open is not connected.
-                LampIcon(icon: .cube, lamp: row.isOpen ? .on : .off, onColor: CatalogIcon.schemaColor)
+                // Always in its own color: gray would say it is not connected.
+                IconView(.cube)
+                    .frame(width: 18)
+                    .foregroundStyle(Color(nsColor: CatalogIcon.schemaColor))
                     .help(CatalogIcon.meaning(node))
                 RowTitle(text: node.name, isSelected: model.selected == row.id)
                 Spacer(minLength: 0)
@@ -997,8 +999,6 @@ enum Lamp: Equatable {
 struct LampIcon: View {
     let icon: Icon
     let lamp: Lamp
-    /// Lit in its own color, for a row that should not read as connected.
-    var onColor: NSColor = Lamp.on.color
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1015,7 +1015,7 @@ struct LampIcon: View {
     private var glyph: some View {
         IconView(icon)
             .frame(width: 18)
-            .foregroundStyle(Color(nsColor: lamp == .on ? onColor : lamp.color))
+            .foregroundStyle(Color(nsColor: lamp.color))
             .animation(.easeOut(duration: 0.2), value: lamp)
     }
 }

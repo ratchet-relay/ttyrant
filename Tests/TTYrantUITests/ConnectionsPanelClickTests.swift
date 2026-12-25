@@ -124,6 +124,33 @@ private struct OneTableDriver: DatabaseDriver {
         #expect(database < limit)
     }
 
+    /// How many pixels of a schema's icon have a color, rather than gray.
+    private func coloredPixelsOfTheSchemaIcon() throws -> Int {
+        let view = try #require(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        let scale = Double(image.pixelsWide) / view.bounds.width
+        var count = 0
+        for x in Int(54 * scale)..<Int(74 * scale) {
+            for y in Int((Row.schema - 9) * scale)..<Int((Row.schema + 9) * scale) {
+                if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                    color.alphaComponent > 0.5, color.saturationComponent > 0.4 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    /// Gray is for what is not connected, which a collapsed schema is not.
+    @Test func aCollapsedSchemaKeepsTheColorOfItsIcon() async throws {
+        let open = try coloredPixelsOfTheSchemaIcon()
+        #expect(open > 20)
+        model.expanded = ["s/app"]
+        // Past the end of any fade.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(try coloredPixelsOfTheSchemaIcon() == open)
+    }
+
     @Test func aClickSelectsAndADoubleClickOpens() async {
         var opened: [String] = []
         model.onOpenTable = { opened.append([$0, $1 ?? "", $2 ?? "", $3].joined(separator: "/")) }
