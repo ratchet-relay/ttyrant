@@ -1,62 +1,97 @@
+import FakeGitHubAPI
 import Foundation
+import GitHubAPI
+import os
 import Testing
 @testable import TTYrantKit
 
 @Suite struct PullRequestTests {
-    @Test func readsWhatTheToolPrints() throws {
-        let json = """
-            {"isDraft":false,"number":19,"reviewDecision":"APPROVED","state":"OPEN",
-             "statusCheckRollup":[
-               {"__typename":"CheckRun","conclusion":"SUCCESS","name":"build","status":"COMPLETED"},
-               {"__typename":"StatusContext","context":"lint","state":"SUCCESS"}],
-             "title":"Hold a lost copy","url":"https://github.com/o/r/pull/19"}
-            """
-        let pull = try #require(PullRequest(json: Data(json.utf8)))
-        #expect(pull.number == 19)
-        #expect(pull.title == "Hold a lost copy")
-        #expect(pull.url == "https://github.com/o/r/pull/19")
-        #expect(pull.state == .open)
-        #expect(!pull.isDraft)
-        #expect(pull.review == "APPROVED")
-        #expect(pull.checks == .passing)
+    private let url = "https://github.com/o/r/pull/7"
 
-        // No checks and no review asked for; nothing that is not a pull request.
-        let bare = try #require(PullRequest(json: Data(#"{"number":4,"state":"MERGED","url":"u","reviewDecision":""}"#.utf8)))
-        #expect(bare.state == .merged)
-        #expect(bare.checks == nil)
-        #expect(bare.review == nil)
-        #expect(PullRequest(json: Data("no pull requests found".utf8)) == nil)
-        #expect(PullRequest(json: Data(#"{"number":4,"state":"ODD","url":"u"}"#.utf8)) == nil)
+    private func find(_ pull: String) async throws -> PullRequest? {
+        try await PullRequest.find(url: url, with: FakeGitHub(pulls: { _ in [pull] }).client())
     }
 
-    @Test func readsWhenItWasMergedOrClosed() throws {
-        func ended(_ state: String, _ closedAt: String) throws -> Date? {
-            let json = #"{"number":4,"state":"\#(state)","url":"u","closedAt":\#(closedAt)}"#
-            return try #require(PullRequest(json: Data(json.utf8))).ended
+    /// Check runs and commit statuses, as GitHub lists them.
+    private static func commits(_ checks: String, next: String? = nil) -> String {
+        let page = "{\"hasNextPage\":\(next != nil),\"endCursor\":\(next.map { "\"\($0)\"" } ?? "null")}"
+        return "{\"nodes\":[{\"commit\":{\"statusCheckRollup\":{\"contexts\":{\"nodes\":[\(checks)],\"pageInfo\":\(page)}}}}]}"
+    }
+
+    @Test func readsWhatGitHubSays() async throws {
+        let checks = """
+            {"name":"build","conclusion":"SUCCESS","startedAt":"2026-12-24T20:56:37Z",
+             "checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}},
+            {"name":"scan","conclusion":"NEUTRAL","startedAt":null,"checkSuite":{"workflowRun":null}},
+            {"context":"lint","state":"SUCCESS"}
+            """
+        let gitHub = FakeGitHub(pulls: { _ in
+            [FakeGitHub.pull(7, title: "Hold a lost copy", with: [
+                "reviewDecision": "\"APPROVED\"", "headRefOid": "\"abc\"", "commits": Self.commits(checks)])]
+        })
+        let pull = try #require(try await PullRequest.find(url: url, with: gitHub.client()))
+        #expect(pull.number == 7)
+        #expect(pull.title == "Hold a lost copy")
+        #expect(pull.url == url)
+        #expect(pull.state == .open)
+        #expect(!pull.isDraft)
+        #expect(pull.commit == "abc")
+        #expect(pull.review == "APPROVED")
+        #expect(pull.checks == .passing)
+        #expect(pull.ended == nil)
+        #expect(pull.queue == nil)
+        // One question for all of it.
+        #expect(gitHub.requests.map(\.variables) == [["owner": "o", "name": "r", "number": "7"]])
+
+        let ended = try #require(try await find(FakeGitHub.pull(7, "MERGED", with: ["closedAt": "\"1970-01-01T01:00:00Z\""])))
+        #expect(ended.state == .merged)
+        #expect(ended.ended == Date(timeIntervalSince1970: 3600))
+        #expect(ended.checks == nil)
+        #expect(ended.review == nil)
+        #expect(try await find(FakeGitHub.pull(7, "ODD")) == nil)
+        #expect(try await find("null") == nil)
+    }
+
+    @Test func checksThatDoNotFitInOneAnswerAreAskedFor() async throws {
+        let passed = "{\"context\":\"a\",\"state\":\"SUCCESS\"}", failed = "{\"context\":\"b\",\"state\":\"FAILURE\"}"
+        let gitHub = FakeGitHub { request in
+            switch request.variables["after"] {
+            case nil:
+                let pull = FakeGitHub.pull(7, with: ["commits": Self.commits(passed, next: "1")])
+                return .init(body: "{\"data\":{\"repository\":{\"pullRequest\":\(pull)}}}")
+            case "1": return .init(body: "{\"data\":{\"node\":{\"commits\":\(Self.commits(passed, next: "2"))}}}")
+            default: return .init(body: "{\"data\":{\"node\":{\"commits\":\(Self.commits(failed))}}}")
+            }
         }
-        #expect(try ended("MERGED", #""1970-01-01T01:00:00Z""#) == Date(timeIntervalSince1970: 3600))
-        #expect(try ended("CLOSED", #""1970-01-01T01:00:00Z""#) == Date(timeIntervalSince1970: 3600))
-        #expect(try ended("OPEN", "null") == nil)
-        #expect(PullRequest.fields.split(separator: ",").contains("closedAt"))
+        #expect(try await PullRequest.find(url: url, with: gitHub.client())?.checks == .failing)
+        #expect(gitHub.requests.count == 3)
+    }
+
+    @Test func whatIsNotThereIsNoneAndTroubleIsThrown() async throws {
+        let missing = FakeGitHub("{\"data\":{\"repository\":null},\"errors\":[{\"type\":\"NOT_FOUND\",\"message\":\"No\"}]}")
+        #expect(try await PullRequest.find(url: url, with: missing.client()) == nil)
+        await #expect(throws: GitHubError.unreachable) {
+            try await PullRequest.find(url: url, with: FakeGitHub { _ in .init(isOffline: true) }.client())
+        }
+        await #expect(throws: GitHubError.signedOut) {
+            try await PullRequest.find(url: url, with: missing.client { nil })
+        }
+        // Not asked of GitHub at all.
+        #expect(try await PullRequest.find(url: "https://example.com/o/r/pull/7", with: missing.client { nil }) == nil)
+    }
+
+    private func run(_ outcome: String?, at started: String? = nil, of name: String = "label", in workflow: String = "Labels") -> PullRequest.CheckRun {
+        .init(workflow: workflow, name: name, started: started, outcome: outcome)
     }
 
     @Test func oneFailedCheckFailsThemAllAndOneUnfinishedKeepsThemRunning() {
-        let passed: [String: Any] = ["conclusion": "SUCCESS", "status": "COMPLETED"]
-        let skipped: [String: Any] = ["conclusion": "SKIPPED", "status": "COMPLETED"]
-        let going: [String: Any] = ["conclusion": "", "status": "IN_PROGRESS"]
-        let pending: [String: Any] = ["state": "PENDING"]
-        let failed: [String: Any] = ["conclusion": "FAILURE", "status": "COMPLETED"]
-        #expect(PullRequest.checks([[String: Any]]()) == nil)
+        let passed = run("SUCCESS", of: "a"), skipped = run("SKIPPED", of: "b"), failed = run("FAILURE", of: "c")
+        let going = run(nil, of: "d"), pending = run("PENDING", of: "e")
+        #expect(PullRequest.checks([]) == nil)
         #expect(PullRequest.checks([passed, skipped]) == .passing)
         #expect(PullRequest.checks([passed, going]) == .running)
         #expect(PullRequest.checks([pending]) == .running)
         #expect(PullRequest.checks([going, failed, passed]) == .failing)
-    }
-
-    private func run(_ outcome: String, at started: String?, of name: String = "label", in workflow: String = "Labels") -> [String: Any] {
-        var check: [String: Any] = ["workflowName": workflow, "name": name, "conclusion": outcome]
-        check["startedAt"] = started
-        return check
     }
 
     @Test func onlyTheNewestRunOfACheckCounts() {
@@ -77,69 +112,44 @@ import Testing
 
     @Test func aRunThatHasNotStartedIsTheNewest() {
         let failed = run("FAILURE", at: "2026-12-24T20:56:37Z")
-        // `gh` prints the year 1 for a time GitHub does not have.
-        for started in ["0001-01-01T00:00:00Z", "", nil] {
-            #expect(PullRequest.checks([run("", at: started), failed]) == .running)
-            #expect(PullRequest.checks([failed, run("", at: started)]) == .running)
-        }
+        #expect(PullRequest.checks([run(nil), failed]) == .running)
+        #expect(PullRequest.checks([failed, run(nil)]) == .running)
     }
 
-    private func entry(_ pull: String) -> PullRequest.QueueEntry? {
-        PullRequest.QueueEntry(json: Data(#"{"data":{"resource":\#(pull)}}"#.utf8))
+    private func queued(_ entry: String, _ state: String = "OPEN", isDraft: Bool = false) async throws -> PullRequest.QueueEntry? {
+        try #require(try await find(FakeGitHub.pull(
+            7, state, with: ["isInMergeQueue": "true", "mergeQueueEntry": entry, "isDraft": "\(isDraft)"]))).queue
     }
 
-    @Test func readsAPlaceInTheMergeQueue() throws {
-        let waiting = try #require(entry("""
-            {"isInMergeQueue":true,"mergeQueueEntry":{"position":2,"state":"AWAITING_CHECKS",
-             "headCommit":{"statusCheckRollup":{"state":"PENDING"}}}}
-            """))
+    @Test func readsAPlaceInTheMergeQueue() async throws {
+        let waiting = try #require(try await queued(
+            #"{"position":2,"state":"AWAITING_CHECKS","headCommit":{"statusCheckRollup":{"state":"PENDING"}}}"#))
         #expect(waiting.position == 2)
         #expect(!waiting.isUnmergeable)
         #expect(waiting.checks == .running)
 
-        let refused = try #require(entry("""
-            {"isInMergeQueue":true,"mergeQueueEntry":{"position":1,"state":"UNMERGEABLE",
-             "headCommit":{"statusCheckRollup":{"state":"FAILURE"}}}}
-            """))
+        let refused = try #require(try await queued(
+            #"{"position":1,"state":"UNMERGEABLE","headCommit":{"statusCheckRollup":{"state":"FAILURE"}}}"#))
         #expect(refused.isUnmergeable)
         #expect(refused.checks == .failing)
 
         // Just joined: the queue has not made its commit yet.
-        let new = try #require(entry(
-            #"{"isInMergeQueue":true,"mergeQueueEntry":{"position":3,"state":"QUEUED","headCommit":null}}"#))
-        #expect(new.checks == nil)
+        let new = #"{"position":3,"state":"QUEUED","headCommit":null}"#
+        #expect(try #require(try await queued(new)).checks == nil)
 
-        #expect(entry(#"{"isInMergeQueue":false,"mergeQueueEntry":null}"#) == nil)
-        #expect(entry("null") == nil)
-        #expect(PullRequest.QueueEntry(json: Data(#"{"errors":[{"message":"no"}]}"#.utf8)) == nil)
+        #expect(try await queued(new, isDraft: true) == nil)
+        #expect(try await queued(new, "MERGED") == nil)
     }
 
-    /// Looks a pull request up with a `gh` that answers `pull` about it and
-    /// runs `queue` when asked about the merge queue.
-    private func find(_ pull: String, queue: String) throws -> PullRequest? {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-queue-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let tool = folder.appendingPathComponent("gh")
-        try "#!/bin/sh\nif [ \"$1\" = api ]; then\n\(queue)\nelse\necho '\(pull)'\nfi\n"
-            .write(to: tool, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-        return PullRequest.find(url: "https://github.com/o/r/pull/7", with: GitHubCLI(places: [folder.path]))
-    }
-
-    @Test func onlyAnOpenPullRequestIsLookedForInTheQueue() throws {
-        let queued = #"""
-            [ "$2 $3 $4" = "graphql --hostname github.com" ] || exit 1
-            echo '{"data":{"resource":{"isInMergeQueue":true,"mergeQueueEntry":{"position":1,"state":"QUEUED"}}}}'
-            """#
-        func pull(_ state: String, isDraft: Bool = false) -> String {
-            #"{"number":7,"state":"\#(state)","isDraft":\#(isDraft),"url":"https://github.com/o/r/pull/7"}"#
+    @Test func aRemovalFromTheQueueIsNamedUnlessItWasMerged() async throws {
+        func removal(_ reason: String, _ state: String = "OPEN") async throws -> String? {
+            try await find(FakeGitHub.pull(
+                7, state, with: ["timelineItems": "{\"nodes\":[{\"id\":\"R1\",\"reason\":\"\(reason)\"}]}"]))?.queueRemoval
         }
-        #expect(try find(pull("OPEN"), queue: queued)?.queue?.position == 1)
-        #expect(try #require(try find(pull("OPEN", isDraft: true), queue: queued)).queue == nil)
-        #expect(try #require(try find(pull("MERGED"), queue: queued)).queue == nil)
-        // An answer that fails takes nothing else away.
-        #expect(try #require(try find(pull("OPEN"), queue: "exit 1")).queue == nil)
+        #expect(try await removal("failed_checks") == "R1")
+        #expect(try await removal("merged") == nil)
+        #expect(try await removal("failed_checks", "MERGED") == nil)
+        #expect(try await find(FakeGitHub.pull(7, with: ["timelineItems": "{\"nodes\":[]}"]))?.queueRemoval == nil)
     }
 
     @Test func aBranchIsMeasuredAgainstTheRemotesDefault() throws {

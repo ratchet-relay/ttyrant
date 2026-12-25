@@ -1,4 +1,6 @@
+import FakeGitHubAPI
 import Foundation
+import os
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -366,21 +368,13 @@ import TTYrantKit
         #expect(!agent.sessionRoots.contains { $0.hasSuffix("-theirs") })
     }
 
-    /// A `gh` that has a pull request for each branch named in `folder`.
-    private func fakeGitHub(in folder: URL) throws -> GitHubCLI {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let tool = folder.appendingPathComponent("gh")
-        let script = """
-            #!/bin/sh
-            [ "$1" = api ] && exit 0
-            branch="${3##*/}"
-            [ -f "\(folder.path)/$branch" ] || exit 1
-            echo "{\\"number\\":7,\\"state\\":\\"OPEN\\",\\"url\\":\\"https://github.com/o/$branch/pull/7\\",\\"title\\":\\"T\\"}"
-
-            """
-        try script.write(to: tool, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-        return GitHubCLI(places: [folder.path])
+    /// A GitHub that has a pull request for each of `branches`, in a
+    /// repository named after it.
+    private func gitHub(_ branches: OSAllocatedUnfairLock<Set<String>>) -> FakeGitHub {
+        FakeGitHub(pulls: { request in
+            let branch = request.variables["branch"] ?? request.variables["name"] ?? ""
+            return branches.withLock { $0.contains(branch) } ? [FakeGitHub.pull(7, in: "o/\(branch)")] : []
+        })
     }
 
     /// Issue 188: looking into other sessions' worktrees does not list their
@@ -388,18 +382,18 @@ import TTYrantKit
     /// worktree it edits or pushes from, are listed.
     @Test func onlyWorktreesTheSessionWorkedInBringTheirPullRequests() async throws {
         let repo = try await repository("main")
-        let gh = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-gh")
+        let open = OSAllocatedUnfairLock(initialState: Set<String>())
+        try #require(await git(["remote", "add", "origin", "https://github.com/o/r.git"], in: repo.path) != nil)
         func tree(_ name: String) -> URL { URL(fileURLWithPath: repo.path + "-" + name) }
         let trees = ["open", "later", "edited", "pushed"]
-        defer { for folder in [repo, gh] + trees.map(tree) { try? FileManager.default.removeItem(at: folder) } }
+        defer { for folder in [repo] + trees.map(tree) { try? FileManager.default.removeItem(at: folder) } }
         try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try #require(await git(["add", "."], in: repo.path) != nil)
         try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
         for name in trees {
             try #require(await git(["worktree", "add", "--quiet", "-b", name, tree(name).path], in: repo.path) != nil)
         }
-        let store = AgentStore(cli: try fakeGitHub(in: gh))
-        func open(_ branch: String) throws { try Data().write(to: gh.appendingPathComponent(branch)) }
+        let store = AgentStore(client: gitHub(open).client())
         func run(_ command: String) {
             for name in ["PreToolUse", "PostToolUse"] {
                 var bash = event(name, cwd: repo.path, tool: "Bash", detail: command)
@@ -412,7 +406,7 @@ import TTYrantKit
         }
         func path(_ name: String) -> String { "../" + tree(name).lastPathComponent }
 
-        for name in ["open", "edited", "pushed"] { try open(name) }
+        open.withLock { $0 = ["open", "edited", "pushed"] }
         store.apply(event("UserPromptSubmit", cwd: repo.path))
         try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
         run("cd \(path("open")) && git status --short && git diff")
@@ -428,7 +422,7 @@ import TTYrantKit
         try await wait { listed().count >= 2 }
 
         // Another session opens one from a worktree this one looked into.
-        try open("later")
+        open.withLock { _ = $0.insert("later") }
         store.apply(event("UserPromptSubmit", cwd: repo.path))
         try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
         store.apply(event("Stop", cwd: repo.path))
@@ -441,14 +435,15 @@ import TTYrantKit
     /// it as its own until it works on the branch.
     @Test func aBranchsPullRequestIsTheSessionsOnceItWorksThere() async throws {
         let repo = try await repository("branch")
-        let gh = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-gh")
-        defer { for folder in [repo, gh] { try? FileManager.default.removeItem(at: folder) } }
+        let open = OSAllocatedUnfairLock(initialState: Set<String>())
+        try #require(await git(["remote", "add", "origin", "https://github.com/o/r.git"], in: repo.path) != nil)
+        defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
         try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try #require(await git(["add", "."], in: repo.path) != nil)
         try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
-        let store = AgentStore(cli: try fakeGitHub(in: gh))
-        try Data().write(to: gh.appendingPathComponent("feature"))
+        let store = AgentStore(client: gitHub(open).client())
+        open.withLock { $0 = ["feature"] }
         func pulls() throws -> AgentPulls {
             let agent = try #require(store.roster["pane-1"])
             return AgentPulls(
@@ -483,16 +478,9 @@ import TTYrantKit
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-moved-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let tool = folder.appendingPathComponent("gh")
-        let script = """
-            #!/bin/sh
-            [ "$1" = api ] && exit 0
-            number="${3##*/}"
-            echo "{\\"number\\":$number,\\"state\\":\\"MERGED\\",\\"url\\":\\"https://github.com/new/r/pull/$number\\",\\"title\\":\\"Now\\"}"
-
-            """
-        try script.write(to: tool, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let gitHub = FakeGitHub(pulls: { request in
+            [FakeGitHub.pull(Int(request.variables["number"] ?? "") ?? 0, "MERGED", in: "new/r", title: "Now")]
+        })
         func old(_ number: Int) -> String { "https://github.com/old/r/pull/\(number)" }
         func new(_ number: Int) -> String { "https://github.com/new/r/pull/\(number)" }
 
@@ -517,7 +505,7 @@ import TTYrantKit
             sessionID: "s2", transcriptPath: nil, turns: turns("s2"), pullRequests: [old(3)], openedPullRequests: [old(3): true]
         ).save(in: archive)
 
-        let store = AgentStore(archive: archive, cli: GitHubCLI(places: [folder.path]))
+        let store = AgentStore(archive: archive, client: gitHub.client())
         func start(_ session: String, _ reason: String) {
             var event = event("SessionStart", pane: "p")
             event.sessionID = session
@@ -553,8 +541,8 @@ import TTYrantKit
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-hidden-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = "https://github.com/o/r/pull/7"
-        // No `gh` in the folder: nothing is asked of GitHub.
-        func open() -> AgentStore { AgentStore(archive: folder, cli: GitHubCLI(places: [folder.path])) }
+        // Not signed in: nothing is asked of GitHub.
+        func open() -> AgentStore { AgentStore(archive: folder) }
         func start(_ session: String, _ reason: String, in store: AgentStore) {
             var event = event("SessionStart", pane: "p")
             event.sessionID = session
@@ -602,8 +590,8 @@ import TTYrantKit
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-removed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = "https://github.com/o/r/pull/7", other = "https://github.com/o/r/pull/8"
-        // No `gh` in the folder: nothing is asked of GitHub.
-        func open() -> AgentStore { AgentStore(archive: folder, cli: GitHubCLI(places: [folder.path])) }
+        // Not signed in: nothing is asked of GitHub.
+        func open() -> AgentStore { AgentStore(archive: folder) }
         func apply(_ name: String, _ reason: String? = nil, in store: AgentStore) {
             var event = event(name, pane: "p")
             event.sessionID = "s1"
@@ -635,22 +623,12 @@ import TTYrantKit
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-fold-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let tool = folder.appendingPathComponent("gh")
-        func answer(_ state: String) throws {
-            let script = """
-                #!/bin/sh
-                [ "$1" = api ] && exit 0
-                echo "{\\"number\\":7,\\"state\\":\\"\(state)\\",\\"url\\":\\"https://github.com/o/r/pull/7\\",\\"title\\":\\"T\\"}"
-
-                """
-            try script.write(to: tool, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-        }
+        let state = OSAllocatedUnfairLock(initialState: "OPEN")
+        let gitHub = FakeGitHub(pulls: { _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
         let url = "https://github.com/o/r/pull/7"
         let archive = folder.appendingPathComponent("turns")
         try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: [url]).save(in: archive)
-        try answer("OPEN")
-        let store = AgentStore(archive: archive, cli: GitHubCLI(places: [folder.path]))
+        let store = AgentStore(archive: archive, client: gitHub.client())
         var start = event("SessionStart", pane: "p")
         start.sessionID = "s1"
         start.reason = "resume"
@@ -660,7 +638,7 @@ import TTYrantKit
         }
         try await wait { fold().rows.count == 1 }
         #expect(fold().folded.isEmpty)
-        try answer("MERGED")
+        state.withLock { $0 = "MERGED" }
         store.loadPulls(pane: "p", now: true)
         try await wait { fold().folded.count == 1 }
         #expect(fold().rows.isEmpty)
@@ -669,11 +647,11 @@ import TTYrantKit
         #expect(fold().folded.isEmpty)
     }
 
-    @Test func theFoldCountsMergedAndClosedApart() throws {
-        func pull(_ number: Int, _ state: String) throws -> PullRequest {
-            try #require(PullRequest(json: Data(#"{"number":\#(number),"url":"u\#(number)","state":"\#(state)"}"#.utf8)))
+    @Test func theFoldCountsMergedAndClosedApart() {
+        func pull(_ number: Int, _ state: PullRequest.State) -> PullRequest {
+            PullRequest(number: number, title: "", url: "u\(number)", state: state)
         }
-        let pulls = try [pull(1, "MERGED"), pull(2, "OPEN"), pull(3, "CLOSED"), pull(4, "MERGED")]
+        let pulls = [pull(1, .merged), pull(2, .open), pull(3, .closed), pull(4, .merged)]
         let fold = PullRequestFold(pulls, at: Date())
         #expect(fold.rows.map(\.number) == [2])
         #expect(fold.folded.map(\.number) == [1, 3, 4])
@@ -683,17 +661,15 @@ import TTYrantKit
     }
 
     /// Issue 343: one that merges while it is waited for stays where it is.
-    @Test(arguments: ["MERGED", "CLOSED"])
-    func onePullRequestJustDoneStaysInItsRowForAnHour(state: String) throws {
-        func pull(_ number: Int, _ state: String, closedAt: String) throws -> PullRequest {
-            let json = #"{"number":\#(number),"url":"u\#(number)","state":"\#(state)","closedAt":\#(closedAt)}"#
-            return try #require(PullRequest(json: Data(json.utf8)))
+    @Test(arguments: [PullRequest.State.merged, .closed])
+    func onePullRequestJustDoneStaysInItsRowForAnHour(state: PullRequest.State) {
+        func pull(_ number: Int, _ state: PullRequest.State, ended: Date? = nil) -> PullRequest {
+            var pull = PullRequest(number: number, title: "", url: "u\(number)", state: state)
+            pull.ended = ended
+            return pull
         }
         let ended = Date(timeIntervalSince1970: 1_000_000)
-        let pulls = try [
-            pull(1, "OPEN", closedAt: "null"), pull(2, state, closedAt: "\"\(ended.formatted(.iso8601))\""),
-            pull(3, "OPEN", closedAt: "null"),
-        ]
+        let pulls = [pull(1, .open), pull(2, state, ended: ended), pull(3, .open)]
         // GitHub's clock may be ahead of this one.
         for passed in [-30, 0, 3599] as [TimeInterval] {
             let fold = PullRequestFold(pulls, at: ended + passed)

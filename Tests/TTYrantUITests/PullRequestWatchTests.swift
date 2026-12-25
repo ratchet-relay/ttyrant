@@ -1,33 +1,27 @@
+import FakeGitHubAPI
 import Foundation
+import os
 import Testing
 @testable import TTYrantKit
 @testable import TTYrantUI
 
-/// What an idle session's waiting hook is answered, with a `gh` of our own.
+/// What an idle session's waiting hook is answered, with a GitHub of our own.
 ///
 /// The time limit is for a hook never hung up on. It is far more than the
 /// tests need, as it counts their wait too: every UI test waits its turn on
 /// the main thread, which on a busy machine can take over a minute.
 @MainActor
 @Suite(.timeLimit(.minutes(5))) final class PullRequestWatchTests {
-    private let folder = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ttyrant-watch-\(UUID().uuidString)")
+    private let state = OSAllocatedUnfairLock(initialState: "OPEN")
     private let url = "https://github.com/o/r/pull/7"
     private var agents = AgentRoster()
 
-    deinit { try? FileManager.default.removeItem(at: folder) }
-
-    private func gitHub(says state: String) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let tool = folder.appendingPathComponent("gh")
-        try "#!/bin/sh\n[ \"$1\" = pr ] || exit 1\necho '{\"number\":7,\"title\":\"Do as I say\",\"state\":\"\(state)\",\"url\":\"\(url)\"}'\n"
-            .write(to: tool, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-    }
+    private func gitHub(says state: String) { self.state.withLock { $0 = state } }
 
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
+        let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 }, title: "Do as I say")] })
         let watch = PullRequestWatch(
-            cli: GitHubCLI(places: [folder.path]), defaults: defaults, delay: .zero, interval: .milliseconds(50))
+            client: gitHub.client(), defaults: defaults, delay: .zero, interval: .milliseconds(50))
         watch.agent = { [weak self] in self?.agents[$0] }
         watch.isOn = true
         return watch
@@ -74,7 +68,7 @@ import Testing
     }
 
     @Test func aMergeIsToldOnceAndInOurWords() async throws {
-        try gitHub(says: "OPEN")
+        gitHub(says: "OPEN")
         try finishATurn()
         let watch = watch()
         watch.opened([url])
@@ -83,7 +77,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(300))
         #expect(watch.waitingPanes == ["p"])
 
-        try gitHub(says: "MERGED")
+        gitHub(says: "MERGED")
         let said = await heard(first.end)
         #expect(said == PullRequestNews.message([.init(number: 7, event: .merged)]) + "\n")
         #expect(!said.contains("Do as I say"))
@@ -96,7 +90,7 @@ import Testing
     }
 
     @Test func offOrWithNothingOpenedNoHookWaits() async throws {
-        try gitHub(says: "OPEN")
+        gitHub(says: "OPEN")
         try finishATurn(opening: false)
         let watch = watch()
         let none = try hook()
@@ -116,7 +110,7 @@ import Testing
 
     /// The hook outlives a `/clear`, and would wake the new session.
     @Test func aClearedSessionsHookIsHungUpOn() async throws {
-        try gitHub(says: "OPEN")
+        gitHub(says: "OPEN")
         try finishATurn()
         let watch = watch()
         let waiting = try hook()
@@ -127,7 +121,7 @@ import Testing
     }
 
     @Test func aWorkingSessionIsToldOnceItsTurnEnds() async throws {
-        try gitHub(says: "MERGED")
+        gitHub(says: "MERGED")
         try finishATurn()
         let watch = watch()
         watch.opened([url])
@@ -142,7 +136,7 @@ import Testing
 
     /// Met for the first time, such as after the setting is turned on.
     @Test func whatHappenedBeforeItWasWatchedIsNotNews() async throws {
-        try gitHub(says: "MERGED")
+        gitHub(says: "MERGED")
         try finishATurn()
         let watch = watch()
         let waiting = try hook()
@@ -154,7 +148,7 @@ import Testing
         let name = "ttyrant-watch-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        try gitHub(says: "MERGED")
+        gitHub(says: "MERGED")
         try finishATurn()
         let before = watch(defaults: defaults)
         before.opened([url])
