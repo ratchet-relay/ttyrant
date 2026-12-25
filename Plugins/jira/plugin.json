@@ -10,20 +10,20 @@
   "program": "jira",
   "provides": {
     "tickets": {
-      "capabilities": ["search"],
+      "capabilities": ["search", "comments.read"],
       "patterns": [
         {
-          "label": "Links to tickets on your site",
+          "label": "Link to a ticket",
           "match": "(?i)https?://{site}/(?:browse|issues|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
           "in": ["prompt", "title", "pasted"]
         },
         {
-          "label": "Links to boards on your site with a ticket open",
+          "label": "Link to a board with a ticket open",
           "match": "(?i)https?://{site}/[^\\s?#]*\\?(?:[^\\s#]*&)?selectedIssue=(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
           "in": ["prompt", "title", "pasted"]
         },
         {
-          "label": "Keys of your projects with a number, such as PROJ-123",
+          "label": "Ticket key",
           "match": "(?<![\\w./#&=-]){project}-[1-9][0-9]{0,8}(?![\\w-]|\\.\\w)",
           "in": ["prompt", "title", "pasted"]
         },
@@ -33,7 +33,7 @@
           "in": ["branch"]
         },
         {
-          "label": "A key on its own",
+          "label": "Ticket key",
           "match": "(?i)^[a-z][a-z0-9_]+-[1-9][0-9]{0,8}$",
           "in": ["pasted"]
         }

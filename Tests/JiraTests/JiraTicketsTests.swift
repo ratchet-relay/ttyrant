@@ -157,6 +157,33 @@ import Testing
         #expect(jira.requests.last?.path == "/rest/api/3/issue/10042")
     }
 
+    // MARK: Comments
+
+    @Test func commentsComeOldestFirstWithWhatTheyAnswer() async throws {
+        func comment(_ id: Int, _ text: String, _ more: String = "") -> String {
+            """
+            {"id":"\(id)","author":{"displayName":"Dana Smith"},"created":"2026-12-24T01:40:5\(id).120+0000",\(more)
+            "body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"\(text)"}]}]}}
+            """
+        }
+        let body = #"{"total":5,"comments":[\#(comment(3, "Reply", #""parentId":1,"#)),\#(comment(2, "Two")),\#(comment(1, "One"))]}"#
+        let jira = FakeJira { $0.path.hasSuffix("/issue/10042/comment") ? .init(body: body) : nil }
+        let answer = try await tickets(jira).comments(on: "example.atlassian.net/10042")
+        #expect(answer.comments.map(\.id) == ["1", "2", "3"])
+        #expect(answer.comments.map(\.parent) == [nil, nil, "1"])
+        #expect(
+            answer.comments.first
+                == TicketComment(id: "1", author: .init(name: "Dana Smith"), body: "One", created: "2026-12-24T01:40:51.120+00:00"))
+        #expect(answer.omitted == 2)
+        #expect(jira.requests.last?.query["orderBy"] == "-created")
+    }
+
+    @Test func commentsThatCannotBeReadSayWhy() async throws {
+        #expect(try await tickets(FakeJira()).comments(on: "example.atlassian.net/10042") == TicketComments())
+        #expect(try await tickets(FakeJira()).comments(on: "other.atlassian.net/10042") == TicketComments())
+        #expect(try await tickets(FakeJira(.bad)).comments(on: "example.atlassian.net/10042").standing?.state == .signedOut)
+    }
+
     // MARK: Searching
 
     @Test func aSearchFindsAKeyAndWords() async throws {

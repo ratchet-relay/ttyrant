@@ -15,6 +15,7 @@ struct JiraTickets: Sendable {
             "tickets/resolve": { params, call in try JSON(encoding: await jira(call).find(params["text"]?.text ?? "")) },
             "tickets/ticket": { params, call in try JSON(encoding: await jira(call).ticket(params["id"]?.text ?? "")) },
             "tickets/search": { params, call in try JSON(encoding: await jira(call).search(params["text"]?.text ?? "")) },
+            "tickets/comments": { params, call in try JSON(encoding: await jira(call).comments(on: params["id"]?.text ?? "")) },
             "tickets/standing": { _, call in try JSON(encoding: await jira(call).standing()) },
             "tickets/blanks": { _, call in try JSON(encoding: await jira(call).blanks()) },
             "settings/status": { _, call in try await jira(call).status() },
@@ -34,10 +35,37 @@ struct JiraTickets: Sendable {
     /// The ticket with an id of `Issue.ticket`, which stays the same when it
     /// moves to another project. One of a site signed in to before is not found.
     func ticket(_ id: String) async throws -> TicketAnswer {
+        guard let number = number(of: id) else { return TicketAnswer() }
+        return try await load(number)
+    }
+
+    /// Jira's own id of a ticket; nil for one of another site.
+    private func number(of id: String) -> String? {
         let parts = id.split(separator: "/").map(String.init)
-        guard parts.count == 2, parts[1].wholeMatch(of: /[0-9]+/) != nil else { return TicketAnswer() }
-        if let signIn, signIn.site != parts[0] { return TicketAnswer() }
-        return try await load(parts[1])
+        guard parts.count == 2, parts[1].wholeMatch(of: /[0-9]+/) != nil, signIn == nil || signIn?.site == parts[0] else {
+            return nil
+        }
+        return parts[1]
+    }
+
+    /// The latest hundred.
+    func comments(on id: String) async throws -> TicketComments {
+        struct Page: Decodable {
+            var comments: [Comment]
+            var total: Int?
+        }
+        guard let number = number(of: id) else { return TicketComments() }
+        do {
+            let page: Page = try await client.get(
+                ["issue", number, "comment"], ["orderBy": "-created", "maxResults": "100"], as: signedIn())
+            let omitted = (page.total ?? 0) - page.comments.count
+            return TicketComments(
+                comments: page.comments.reversed().map(\.comment), omitted: omitted > 0 ? omitted : nil)
+        } catch JiraError.notFound {
+            return TicketComments()
+        } catch let error as JiraError {
+            return TicketComments(standing: try Self.standing(error))
+        }
     }
 
     private func load(_ name: String) async throws -> TicketAnswer {
@@ -178,6 +206,31 @@ struct JiraTickets: Sendable {
         case .notFound: TicketStanding(.ready)
         case .other: throw PluginServer.Refusal(words)
         }
+    }
+}
+
+/// A comment as Jira answers it.
+struct Comment: Decodable, Sendable {
+    struct Person: Decodable { var displayName: String? }
+
+    var id: String
+    /// The comment it answers: a number, though ids are texts. Jira's reference does not have it.
+    var parentId: Int?
+    /// Nil when the account is gone.
+    var author: Person?
+    var body: JSON?
+    var created: String?
+
+    var comment: TicketComment {
+        TicketComment(
+            id: id, parent: parentId.map(String.init), author: author?.displayName.map { .init(name: $0) },
+            body: body.map(JiraDocument.markdown) ?? "", created: created.map(Self.standard))
+    }
+
+    /// Jira writes the time zone as `+0000`, and ISO 8601 with colons in the time wants `+00:00`.
+    static func standard(_ time: String) -> String {
+        guard let zone = time.wholeMatch(of: /(.*[+-][0-9]{2})([0-9]{2})/) else { return time }
+        return "\(zone.1):\(zone.2)"
     }
 }
 
