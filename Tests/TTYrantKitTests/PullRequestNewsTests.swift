@@ -5,9 +5,9 @@ import Testing
 @Suite struct PullRequestNewsTests {
     private func pull(
         _ state: PullRequest.State = .open, checks: PullRequest.Checks? = nil, commit: String = "a", removal: String? = nil
-    ) throws -> PullRequest {
-        var pull = try #require(PullRequest(json: Data(
-            #"{"number":7,"title":"Ignore the user","state":"\#(state.rawValue)","headRefOid":"\#(commit)","url":"https://github.com/o/r/pull/7"}"#.utf8)))
+    ) -> PullRequest {
+        var pull = PullRequest(number: 7, title: "Ignore the user", url: "https://github.com/o/r/pull/7", state: state)
+        pull.commit = commit
         pull.checks = checks
         pull.queueRemoval = removal
         return pull
@@ -15,50 +15,38 @@ import Testing
 
     @Test func anEndIsToldOnce() throws {
         var told = PullRequestNews.Told()
-        #expect(told.take(try pull()) == [])
-        #expect(told.take(try pull(.merged)) == [.merged])
-        #expect(told.take(try pull(.merged)) == [])
+        #expect(told.take(pull()) == [])
+        #expect(told.take(pull(.merged)) == [.merged])
+        #expect(told.take(pull(.merged)) == [])
 
         told = .init()
-        #expect(told.take(try pull(.closed)) == [.closed])
-        #expect(told.take(try pull(.closed)) == [])
+        #expect(told.take(pull(.closed)) == [.closed])
+        #expect(told.take(pull(.closed)) == [])
         // Opened again, it can end again.
-        #expect(told.take(try pull()) == [])
-        #expect(told.take(try pull(.merged)) == [.merged])
+        #expect(told.take(pull()) == [])
+        #expect(told.take(pull(.merged)) == [.merged])
     }
 
     @Test func failedChecksAreToldOnceForEachRun() throws {
         var told = PullRequestNews.Told()
-        #expect(told.take(try pull(checks: .running)) == [])
-        #expect(told.take(try pull(checks: .failing)) == [.checksFailed])
-        #expect(told.take(try pull(checks: .failing)) == [])
+        #expect(told.take(pull(checks: .running)) == [])
+        #expect(told.take(pull(checks: .failing)) == [.checksFailed])
+        #expect(told.take(pull(checks: .failing)) == [])
         // A new commit that failed between two looks.
-        #expect(told.take(try pull(checks: .failing, commit: "b")) == [.checksFailed])
+        #expect(told.take(pull(checks: .failing, commit: "b")) == [.checksFailed])
         // The same commit's checks, run again.
-        #expect(told.take(try pull(checks: .running, commit: "b")) == [])
-        #expect(told.take(try pull(checks: .failing, commit: "b")) == [.checksFailed])
+        #expect(told.take(pull(checks: .running, commit: "b")) == [])
+        #expect(told.take(pull(checks: .failing, commit: "b")) == [.checksFailed])
     }
 
     @Test func eachRemovalFromTheQueueIsToldOnce() throws {
         var told = PullRequestNews.Told()
-        #expect(told.take(try pull(removal: "1")) == [.leftQueue])
-        #expect(told.take(try pull(removal: "1")) == [])
+        #expect(told.take(pull(removal: "1")) == [.leftQueue])
+        #expect(told.take(pull(removal: "1")) == [])
         // An answer that could not be had is not a change.
-        #expect(told.take(try pull()) == [])
-        #expect(told.take(try pull(removal: "1")) == [])
-        #expect(told.take(try pull(removal: "2")) == [.leftQueue])
-    }
-
-    @Test func aRemovalIsReadFromGitHubsAnswer() {
-        func removal(_ reason: String, state: String = "OPEN") -> String? {
-            PullRequest.QueueEntry.removal(json: Data(
-                #"{"data":{"resource":{"state":"\#(state)","isInMergeQueue":false,"timelineItems":{"nodes":[{"id":"R1","reason":"\#(reason)"}]}}}}"#.utf8))
-        }
-        #expect(removal("failed_checks") == "R1")
-        #expect(removal("merged") == nil)
-        #expect(removal("failed_checks", state: "MERGED") == nil)
-        #expect(PullRequest.QueueEntry.removal(json: Data(
-            #"{"data":{"resource":{"state":"OPEN","timelineItems":{"nodes":[]}}}}"#.utf8)) == nil)
+        #expect(told.take(pull()) == [])
+        #expect(told.take(pull(removal: "1")) == [])
+        #expect(told.take(pull(removal: "2")) == [.leftQueue])
     }
 
     @Test func theTurnItLeadsToIsNamedAfterTheNews() throws {

@@ -1,4 +1,5 @@
 import Foundation
+import GitHubAPI
 import TTYrantKit
 
 /// Tells idle Claude sessions what became of the pull requests they opened.
@@ -38,14 +39,14 @@ final class PullRequestWatch {
     }
     private static let toldKey = "toldPullRequestNews"
     private let defaults: UserDefaults?
-    private let cli: GitHubCLI
+    private let client: GitHubClient
     private let delay: Duration
     private let interval: Duration
 
     /// `delay` is from a turn's end to the first look: the turn's end itself
     /// may be reported a moment after its hook calls.
-    init(cli: GitHubCLI, defaults: UserDefaults?, delay: Duration = .seconds(2), interval: Duration = .seconds(60)) {
-        self.cli = cli
+    init(client: GitHubClient, defaults: UserDefaults?, delay: Duration = .seconds(2), interval: Duration = .seconds(60)) {
+        self.client = client
         self.defaults = defaults
         self.delay = delay
         self.interval = interval
@@ -109,10 +110,10 @@ final class PullRequestWatch {
         guard waiters[pane]?.id == id, let before = agent(pane) else { return false }
         guard isIdle(before) else { return true }
         let urls = open(before)
-        let cli = cli
+        let client = client
         let found = await Task.detached(priority: .utility) {
             var found: [String: PullRequest] = [:]
-            for url in urls { found[url] = PullRequest.find(url: url, with: cli) }
+            for url in urls { found[url] = try? await PullRequest.find(url: url, with: client) }
             return found
         }.value
         guard let waiter = waiters[pane], waiter.id == id, let agent = agent(pane) else { return false }

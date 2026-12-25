@@ -4,15 +4,15 @@ import Foundation
 public struct GitHubClient: Sendable {
     private let api: URL
     private let session: URLSession
-    private let token: @Sendable () -> String?
-    private let fallback: @Sendable () -> String?
+    private let token: @Sendable () async -> String?
+    private let fallback: @Sendable () async -> String?
 
     /// `token` is asked at each request, as a renewed one ends the one before.
     /// `fallback` gives that of another sign-in, tried when an organization
     /// refuses the first, and only if both are the same user's.
     public init(
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
-        token: @escaping @Sendable () -> String?, fallback: @escaping @Sendable () -> String? = { nil }
+        token: @escaping @Sendable () async -> String?, fallback: @escaping @Sendable () async -> String? = { nil }
     ) {
         self.api = api
         self.session = session
@@ -23,7 +23,7 @@ public struct GitHubClient: Sendable {
     public static let session = URLSession(configuration: configuration)
 
     /// Keeps nothing on disk: answers have private code and issues in them.
-    static var configuration: URLSessionConfiguration {
+    package static var configuration: URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 25
@@ -60,10 +60,10 @@ public struct GitHubClient: Sendable {
 
     /// The reply, and the token it was given to.
     private func ask<Answer: Decodable>(_ body: Data) async throws -> (Reply<Answer>, String) {
-        guard let first = token() else { throw GitHubError.signedOut }
+        guard let first = await token() else { throw GitHubError.signedOut }
         let reply: Reply<Answer> = try await send(body, first)
         // It may have been renewed while this was on its way.
-        guard reply.error == .signedOut, let second = token(), second != first else { return (reply, first) }
+        guard reply.error == .signedOut, let second = await token(), second != first else { return (reply, first) }
         return (try await send(body, second), second)
     }
 
@@ -72,7 +72,7 @@ public struct GitHubClient: Sendable {
     private func second<Answer: Decodable>(
         _ body: Data, insteadOf refused: String, as type: Answer.Type
     ) async throws -> Reply<Answer>? {
-        guard let other = fallback(), other != refused else { return nil }
+        guard let other = await fallback(), other != refused else { return nil }
         async let ours = user(of: refused)
         async let theirs = user(of: other)
         guard let user = try await ours, try await theirs == user else { return nil }
