@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
-/// What the New Agent sheet asks: the directory the agent works in, in a
+/// What the New Agent dialog asks: the directory the agent works in, in a
 /// repository a branch to give it a new working tree for, and whether it gets
 /// a tab of its own.
 @MainActor
@@ -22,11 +22,22 @@ final class NewAgentModel {
     /// The new working tree's branch. With none, the agent works in the
     /// directory itself.
     var branch = "" {
-        didSet { suggestWorktree() }
+        didSet {
+            // A field writes its text again when it is locked.
+            guard branch != oldValue else { return }
+            failure = nil
+            suggestWorktree()
+        }
     }
     /// Where the new working tree goes: named by the repository and the
     /// branch until the user says otherwise.
-    private(set) var worktree = ""
+    private(set) var worktree = "" {
+        didSet {
+            guard worktree != oldValue else { return }
+            worktreeProblem = nil
+            failure = nil
+        }
+    }
     /// Whether the user says where the working tree goes.
     var choosesWorktree = false {
         didSet {
@@ -40,15 +51,19 @@ final class NewAgentModel {
     /// The directory chosen to hold the working tree; nil for beside the repository.
     private var parent: String?
 
-    /// Why the agent cannot start in the terminal the sheet was opened from;
+    /// Why the agent cannot start in the terminal the dialog was opened from;
     /// nil when it can.
     let needsNewTab: String?
     /// The user's choice, which counts only while there is one.
     var wantsNewTab = true
     var opensNewTab: Bool { needsNewTab != nil || wantsNewTab }
 
-    var isWorking = false
-    var problem: String?
+    /// Whether the new working tree is being made.
+    private(set) var isWorking = false
+    private(set) var directoryProblem: String?
+    private(set) var worktreeProblem: String?
+    /// Why git did not make the working tree.
+    private(set) var failure: String?
 
     /// Called with the directory to start `claude` in, and whether in a new tab.
     @ObservationIgnored var onCreate: (_ directory: String, _ inNewTab: Bool) -> Void = { _, _ in }
@@ -74,7 +89,8 @@ final class NewAgentModel {
     func name(directory text: String) {
         guard text != directory else { return }
         directory = text
-        problem = nil
+        directoryProblem = nil
+        failure = nil
         look()
     }
 
@@ -152,10 +168,12 @@ final class NewAgentModel {
 
     func create() {
         guard canCreate else { return }
-        problem = nil
+        directoryProblem = nil
+        worktreeProblem = nil
+        failure = nil
         let directory = Self.fullPath(directory)
         guard Self.isDirectory(directory) else {
-            problem = "There is no directory at \(self.directory)."
+            directoryProblem = "There is no directory at \(self.directory)."
             return
         }
         guard makesWorktree, let mainWorktree else {
@@ -164,7 +182,7 @@ final class NewAgentModel {
         }
         let worktree = Self.fullPath(worktree)
         guard worktree.hasPrefix("/") else {
-            problem = "Give the worktree's full path."
+            worktreeProblem = "Give the worktree's full path."
             return
         }
         isWorking = true
@@ -178,7 +196,7 @@ final class NewAgentModel {
     private func finished(_ worktree: String, _ refusal: String?) {
         isWorking = false
         if let refusal {
-            problem = refusal
+            failure = refusal
         } else {
             onCreate(worktree, opensNewTab)
         }
@@ -187,49 +205,50 @@ final class NewAgentModel {
 
 struct NewAgentSheet: View {
     @Bindable var model: NewAgentModel
+    @FocusState private var focus: Field?
+    /// The field that last had the keyboard, to give it back once the fields
+    /// are unlocked.
+    @State private var lastFocus: Field?
 
-    /// The sheet as a window, for `beginSheet`.
-    @MainActor
-    static func window(_ model: NewAgentModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: NewAgentSheet(model: model)))
-        window.styleMask = [.titled]
-        return window
-    }
+    private enum Field { case directory, branch, worktree }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New Agent")
-                .font(.headline)
-
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow {
-                    Text("Directory").gridColumnAlignment(.trailing)
+        Dialog(
+            title: "New Agent", outcome: model.failure.map { .failure($0) },
+            progress: model.isWorking ? "Creating the worktree…" : nil, action: "Start Claude", canAct: model.canCreate,
+            canCancel: !model.isWorking, act: { create() }, cancel: { model.onCancel() }
+        ) {
+            DialogFields {
+                DialogRow(label: "Directory", problem: model.directoryProblem) {
                     HStack {
                         TextField(
                             "Where Claude works",
                             text: Binding(get: { model.directory }, set: { model.name(directory: $0) }))
+                            .focused($focus, equals: .directory)
+                            .accessibilityLabel("Directory")
                         Button(action: chooseDirectory) { IconView(.folder) }
                             .help("Choose the directory")
                             .accessibilityLabel("Choose Directory")
                     }
                 }
                 if model.mainWorktree != nil {
-                    GridRow {
-                        Text("Branch")
+                    DialogRow(label: "Branch") {
                         TextField("Optional, for a new worktree", text: $model.branch)
                             .help("The new branch starts from \(model.base == "HEAD" ? "the current commit" : model.base)")
+                            .focused($focus, equals: .branch)
+                            .accessibilityLabel("Branch")
                     }
-                    GridRow {
-                        Text("")
+                    DialogRow(label: "") {
                         Toggle("Choose where the worktree goes", isOn: $model.choosesWorktree)
                             .disabled(!model.makesWorktree)
                     }
-                    GridRow {
-                        Text("Worktree")
+                    DialogRow(label: "Worktree", problem: model.worktreeProblem) {
                         HStack {
                             TextField(
                                 "Named by the branch",
                                 text: Binding(get: { model.worktree }, set: { model.type(worktree: $0) }))
+                                .focused($focus, equals: .worktree)
+                                .accessibilityLabel("Worktree")
                             Button(action: chooseWorktreeParent) { IconView(.folder) }
                                 .help("Choose the directory to put the worktree in")
                                 .accessibilityLabel("Choose Worktree Directory")
@@ -237,38 +256,27 @@ struct NewAgentSheet: View {
                         .disabled(!model.choosesWorktree || !model.makesWorktree)
                     }
                 }
-            }
-            .textFieldStyle(.roundedBorder)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(
-                    "Launch in a new tab",
-                    isOn: Binding(get: { model.opensNewTab }, set: { model.wantsNewTab = $0 }))
-                    .disabled(model.needsNewTab != nil)
-                if let reason = model.needsNewTab {
-                    Text(reason).font(.callout).foregroundStyle(.secondary)
+                DialogRow(label: "") {
+                    Toggle(
+                        "Launch in a new tab",
+                        isOn: Binding(get: { model.opensNewTab }, set: { model.wantsNewTab = $0 }))
+                        .disabled(model.needsNewTab != nil)
+                    if let reason = model.needsNewTab { DialogNote(reason) }
                 }
             }
-
-            if let problem = model.problem {
-                Text(problem)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            HStack {
-                if model.isWorking { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel") { model.onCancel() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Start Claude") { model.create() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canCreate)
-            }
         }
-        .padding(20)
-        .frame(width: 480)
+        .onAppear { focus = .directory }
+        .onChange(of: focus) { if let focus { lastFocus = focus } }
+        .onChange(of: model.isWorking) {
+            guard !model.isWorking, let lastFocus else { return }
+            Task { focus = lastFocus }
+        }
+    }
+
+    private func create() {
+        model.create()
+        if model.directoryProblem != nil { focus = .directory }
+        if model.worktreeProblem != nil { focus = .worktree }
     }
 
     private func chooseDirectory() {

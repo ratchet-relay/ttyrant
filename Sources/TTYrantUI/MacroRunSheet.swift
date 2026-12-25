@@ -112,6 +112,8 @@ final class MacroRunModel {
         return SQLTokenizer.tokens(in: line, dialect: dialect).map { ($0.range, colors.color($0.kind)) }
     }
 
+    var title: String { macro.name.isEmpty ? "New Macro" : macro.name }
+
     /// Where a query runs.
     var placeTitle: String? {
         place.map { [$0.connection?.name, $0.query.database, $0.query.schema].compactMap { $0 }.joined(separator: " · ") }
@@ -122,20 +124,12 @@ struct MacroRunSheet: View {
     @Bindable var model: MacroRunModel
     @FocusState private var focus: String?
 
-    @MainActor
-    static func window(_ model: MacroRunModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: MacroRunSheet(model: model)))
-        window.styleMask = [.titled]
-        return window
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.macro.name.isEmpty ? "New Macro" : model.macro.name).font(.headline)
-                if let place = model.placeTitle { Text(place).foregroundStyle(.secondary) }
-            }
-
+        Dialog(
+            title: model.title, place: model.placeTitle, width: .code, outcome: model.placeProblem.map { .failure($0) },
+            action: model.isTrial ? "Run" : model.runsNow ? "Run this macro" : "Paste this macro", act: { model.run() },
+            cancel: { model.onCancel() }
+        ) {
             if !model.fields.isEmpty {
                 // Many arguments scroll, and the buttons stay in reach.
                 AsTallAsItsContent(upTo: 380) {
@@ -149,7 +143,6 @@ struct MacroRunSheet: View {
                 Text(model.place == nil ? "Script" : "Query").font(.callout).foregroundStyle(.secondary)
                 AsTallAsItsContent(upTo: 220) { ScrollView { MacroCode(text: model.line, marks: model.marks) } }
             }
-            ProblemText(model.placeProblem)
 
             if !model.isTrial {
                 Toggle("Run immediately", isOn: $model.runsNow)
@@ -162,18 +155,9 @@ struct MacroRunSheet: View {
                         .help("Choosing the macro will do the same as now. You can change this in the macro’s editor.")
                 }
             }
-
-            HStack {
-                if !model.isTrial { Button("Edit this macro") { model.onEdit() } }
-                Spacer()
-                Button("Cancel") { model.onCancel() }
-                    .keyboardShortcut(.cancelAction)
-                Button(model.isTrial ? "Run" : model.runsNow ? "Run this macro" : "Paste this macro") { model.run() }
-                    .keyboardShortcut(.defaultAction)
-            }
+        } extras: {
+            if !model.isTrial { Button("Edit this macro") { model.onEdit() } }
         }
-        .padding(20)
-        .frame(width: 520)
         .onAppear { focus = model.fields.first { !$0.isSwitch }?.id }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -70,9 +71,71 @@ import TTYrantKit
             #expect(model.worktree == base + "/repo-feature-12-do-it")
             model.create()
             await waitUntil { !model.isWorking }
-            #expect(model.problem == nil)
+            #expect(model.failure == nil)
             #expect(started == [base + "/repo-feature-12-do-it"])
             #expect(FileManager.default.fileExists(atPath: base + "/repo-feature-12-do-it/.git"))
+        }
+    }
+
+    @Test func whatIsWrongIsSaidWhereItIs() async throws {
+        try await withRepository { base in
+            let model = NewAgentModel(directory: base + "/repo")
+            model.onCreate = { _, _ in Issue.record("started") }
+            try await looked(model)
+            model.branch = "one"
+            model.choosesWorktree = true
+            model.type(worktree: "not/full")
+            model.create()
+            #expect(model.worktreeProblem != nil && model.failure == nil && !model.isWorking)
+            model.type(worktree: base + "/repo-one")
+            #expect(model.worktreeProblem == nil)
+
+            // Git's own refusal is about the whole.
+            model.branch = "not a branch"
+            model.create()
+            #expect(model.isWorking && !model.canCreate)
+            await waitUntil { !model.isWorking }
+            #expect(model.failure != nil && model.worktreeProblem == nil && model.directoryProblem == nil)
+            model.branch = "one"
+            #expect(model.failure == nil)
+        }
+    }
+
+    /// Locking the fields has the one with the keyboard write its text again,
+    /// which is no change to clear the failure for.
+    @Test func theDialogKeepsWhatGitSaid() async throws {
+        try await withRepository { base in
+            let parent = NSWindow(
+                contentRect: NSRect(x: -4000, y: 0, width: 1000, height: 800), styleMask: .titled, backing: .buffered,
+                defer: false)
+            parent.isReleasedWhenClosed = false
+            let model = NewAgentModel(directory: base + "/repo")
+            try await looked(model)
+            model.branch = "not a branch"
+            let dialog = try #require(DialogSheet.show(NewAgentSheet(model: model), titled: "New Agent", on: parent))
+            defer { dialog.close() }
+            let sheet = try #require(parent.attachedSheet)
+            @MainActor func branchField() -> NSTextField? {
+                func fields(_ view: NSView) -> [NSTextField] {
+                    ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields)
+                }
+                return sheet.contentView.map(fields)?.first { $0.isEditable && $0.stringValue == "not a branch" }
+            }
+            @MainActor func branchHasFocus() -> Bool {
+                (sheet.firstResponder as? NSTextView)?.delegate === branchField() && branchField() != nil
+            }
+            await waitUntil { branchField() != nil }
+            // The dialog gives the keyboard to the directory as it opens.
+            await waitUntil { sheet.firstResponder is NSTextView }
+            sheet.makeFirstResponder(try #require(branchField()))
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(branchHasFocus())
+            model.create()
+            await waitUntil { !model.isWorking }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(model.failure != nil)
+            await waitUntil { branchHasFocus() }
+            #expect(branchHasFocus())
         }
     }
 
@@ -107,7 +170,7 @@ import TTYrantKit
     @Test func theFieldsKeepTheirWidthInARepository() async throws {
         try await withRepository { base in
             let model = NewAgentModel(directory: base)
-            let window = NewAgentSheet.window(model)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: NewAgentSheet(model: model)))
             window.isReleasedWhenClosed = false
             defer { window.close() }
             @MainActor func widths() -> [CGFloat] {
@@ -133,7 +196,7 @@ import TTYrantKit
         let model = NewAgentModel(directory: "/no/such/directory")
         model.onCreate = { _, _ in Issue.record("started") }
         model.create()
-        #expect(model.problem?.contains("/no/such/directory") == true)
+        #expect(model.directoryProblem?.contains("/no/such/directory") == true)
     }
 
     @Test func aTerminalInUseAlwaysMeansANewTab() {

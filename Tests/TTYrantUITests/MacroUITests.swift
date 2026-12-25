@@ -256,7 +256,7 @@ private final class NoSecrets: SecretStore {
         func height(_ count: Int) throws -> CGFloat {
             let arguments = (0..<count).map { MacroArgument(id: "\($0)", name: "Value \($0)", variable: "v\($0)") }
             let model = MacroRunModel(macro: Macro(name: "x", command: MacroCommand(text: "ls", arguments: arguments)))
-            let sheet = MacroRunSheet.window(model)
+            let sheet = NSWindow(contentViewController: NSHostingController(rootView: MacroRunSheet(model: model)))
             sheet.layoutIfNeeded()
             return try #require(sheet.contentView).fittingSize.height
         }
@@ -635,20 +635,20 @@ private final class NoSecrets: SecretStore {
         for (name, view, size) in [
             ("editor-light", MacroPane(model: MacroEditorModel(id: nil, draft: shown, store: nil), appearance: light).view, NSSize(width: 1000, height: 700)),
             ("editor", editor.view, NSSize(width: 1000, height: 1000)),
-            ("run", NSHostingView(rootView: MacroRunSheet(model: run)), NSSize(width: 520, height: 400)),
+            ("run", NSHostingView(rootView: MacroRunSheet(model: run)), NSSize(width: 640, height: 400)),
             ("editor-one", oneArgument.view, NSSize(width: 1000, height: 800)),
             ("editor-low", MacroPane(model: editor.model, appearance: Appearance()).view, NSSize(width: 1000, height: 500)),
             ("query", small.view, NSSize(width: 1000, height: 800)),
             ("query-many", large.view, NSSize(width: 1000, height: 800)),
-            ("run-query", NSHostingView(rootView: MacroRunSheet(model: runQuery)), NSSize(width: 520, height: 400)),
-            ("new", NSHostingView(rootView: NewMacroSheet(choose: { _ in }, cancel: {})), NewMacroSheet.size),
-            ("run-plain", NSHostingView(rootView: MacroRunSheet(model: runPlain)), NSSize(width: 520, height: 230)),
+            ("run-query", NSHostingView(rootView: MacroRunSheet(model: runQuery)), NSSize(width: 640, height: 400)),
+            ("new", NSHostingView(rootView: NewMacroChooser(choose: { _ in }, cancel: {})), NSSize(width: 640, height: 420)),
+            ("run-plain", NSHostingView(rootView: MacroRunSheet(model: runPlain)), NSSize(width: 640, height: 230)),
             ("editor-plain", MacroPane(model: MacroEditorModel(id: nil, draft: plain, store: nil), appearance: Appearance()).view, NSSize(width: 800, height: 400)),
             ("editor-new", MacroPane(model: MacroEditorModel(id: nil, store: nil), appearance: Appearance()).view, NSSize(width: 1000, height: 600)),
             ("query-plain", MacroPane(model: MacroEditorModel(id: nil, draft: plainQuery, store: nil, connections: app.connections), appearance: Appearance()).view, NSSize(width: 800, height: 400)),
             ("query-new", MacroPane(model: MacroEditorModel(id: nil, kind: .query, store: nil, connections: app.connections), appearance: Appearance()).view, NSSize(width: 950, height: 650)),
             ("panel-empty", MacrosPanelView.hosted(MacrosPanelModel(store: MacroStore(fileURL: nil))), NSSize(width: 360, height: 300)),
-            ("trial", NSHostingView(rootView: MacroRunSheet(model: trial)), NSSize(width: 520, height: 300)),
+            ("trial", NSHostingView(rootView: MacroRunSheet(model: trial)), NSSize(width: 640, height: 300)),
             ("panel", MacrosPanelView.hosted(panel), NSSize(width: 300, height: 240)),
         ] as [(String, NSView, NSSize)] {
             let window = NSWindow(

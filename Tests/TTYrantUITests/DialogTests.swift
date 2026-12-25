@@ -39,6 +39,27 @@ import TTYrantKit
         try await press("\u{1B}", code: 53, in: sheet) { parent.attachedSheet == nil }
     }
 
+    @Test func returnAndEscapeWorkInNewAgent() async throws {
+        let parent = window()
+        let model = NewAgentModel(directory: "/no/such/directory")
+        let dialog = try #require(DialogSheet.show(NewAgentSheet(model: model), titled: "New Agent", on: parent))
+        model.onCancel = { dialog.close() }
+        let sheet = try #require(parent.attachedSheet)
+        try await press("\r", code: 36, in: sheet) { model.directoryProblem != nil }
+        try await press("\u{1B}", code: 53, in: sheet) { parent.attachedSheet == nil }
+    }
+
+    @Test func returnAndEscapeWorkInNewMacro() async throws {
+        let parent = window()
+        var chosen: Macro.Kind?
+        var dialog: DialogSheet?
+        let chooser = NewMacroChooser(choose: { chosen = $0 }, cancel: { dialog?.close() })
+        dialog = DialogSheet.show(chooser, titled: "New Macro", on: parent)
+        let sheet = try #require(parent.attachedSheet)
+        try await press("\r", code: 36, in: sheet) { chosen == .command }
+        try await press("\u{1B}", code: 53, in: sheet) { parent.attachedSheet == nil }
+    }
+
     @Test func aSecondDialogDoesNotGoOnTheSameWindow() throws {
         let parent = window()
         let first = try #require(DialogSheet.show(Text("1"), titled: "1", on: parent))
