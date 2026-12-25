@@ -359,7 +359,7 @@ private struct PluginDetails: View {
                     AccountRow(
                         name: account.name, text: use.text, isProblem: use.isProblem, needsSignIn: use.needsSignIn,
                         showAccounts: showAccounts
-                    ) { PluginLogo(logo: entry.logo, size: 20) }
+                    ) { PluginAccountMark(entry: entry, size: 20) }
                 }
 
                 if entry.hasSettings {

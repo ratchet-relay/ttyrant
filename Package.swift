@@ -47,7 +47,7 @@ let package = Package(
         .executableTarget(
             name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png"]),
         .executableTarget(
-            name: "jira", dependencies: ["PluginKit"], path: "Plugins/jira", exclude: ["plugin.json", "logo.png"]),
+            name: "jira", dependencies: ["PluginKit"], path: "Plugins/jira", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
         .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.

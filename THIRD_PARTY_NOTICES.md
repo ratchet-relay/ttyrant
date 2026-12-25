@@ -13,6 +13,7 @@ license, and all of them are compatible with the GPL-3.0.
 | [Swift Markdown](https://github.com/swiftlang/swift-markdown) | 0.9.0 | Apache License 2.0, with its NOTICE | Swift package, compiled into the app | [LICENSE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/LICENSE.txt) and [NOTICE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/NOTICE.txt) at 0.9.0 |
 | [cmark-gfm](https://github.com/swiftlang/swift-cmark) (swift-cmark) | 0.9.0 | BSD 2-Clause, with MIT parts | Swift package Swift Markdown uses, compiled into the app | [COPYING at 0.9.0](https://github.com/swiftlang/swift-cmark/blob/0.9.0/COPYING) |
 | [Iconaut](https://github.com/iconaut-design/icons) | 2.8.0 | MIT | `Sources/TTYrantUI/Resources/Icons`, the app's icons | [`Vendor/iconaut/LICENSE`](Vendor/iconaut/LICENSE) |
+| [Simple Icons](https://github.com/simple-icons/simple-icons) | 16.41.0 | CC0 1.0 | `Plugins/jira/mark.svg`, the Jira mark. Jira is a trademark of Atlassian, which has nothing to do with TTYrant | [LICENSE.md at 16.41.0](https://github.com/simple-icons/simple-icons/blob/16.41.0/LICENSE.md) |
 
 How SwiftTerm differs from upstream is described in
 [`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). OpenSSL and libpq

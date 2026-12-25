@@ -24,6 +24,8 @@ for folder in "$plugins"/*/; do
     [ "$id" = "$(basename "$folder")" ] || fail "$folder holds the plugin $id."
     [ -x "$program" ] || fail "No program at $program"
     [ -f "$folder$(plutil -extract logo raw -o - "$folder/plugin.json")" ] || fail "$id has no icon."
+    mark=$(plutil -extract mark raw -o - "$folder/plugin.json" 2>/dev/null) || mark=
+    [ -z "$mark" ] || [ -f "$folder$mark" ] || fail "$id has no mark."
 
     # lipo checks one architecture a call.
     for one in "$@"; do

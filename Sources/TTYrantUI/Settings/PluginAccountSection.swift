@@ -24,7 +24,7 @@ struct PluginAccountSection: View {
     var body: some View {
         Section {
             HStack(spacing: 10) {
-                PluginLogo(logo: entry.logo, size: 24)
+                PluginAccountMark(entry: entry, size: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).fontWeight(.medium)
                     Text(use.text)
@@ -115,6 +115,20 @@ struct PluginAccountSection: View {
         Task {
             await work()
             isWorking = false
+        }
+    }
+}
+
+/// Stands for a plugin's account as GitHub's mark does for that one: the plugin's mark, or its logo without one.
+struct PluginAccountMark: View {
+    let entry: PluginStore.Entry
+    let size: CGFloat
+
+    var body: some View {
+        if let mark = entry.mark {
+            Image(nsImage: mark).renderingMode(.template).resizable().scaledToFit().frame(width: size, height: size)
+        } else {
+            PluginLogo(logo: entry.logo, size: size)
         }
     }
 }

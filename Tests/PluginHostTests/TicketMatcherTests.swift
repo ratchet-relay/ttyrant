@@ -178,6 +178,12 @@ import Testing
         #expect(matcher.find(in: name, at: .branch).matches == expected)
     }
 
+    @Test func itBringsAMark() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        #expect(try Plugin(folder: root.appendingPathComponent("Plugins/jira")).mark() != nil)
+    }
+
     /// Nobody who does not use Jira hears of it.
     @Test func beforeTheSignInOnlyAKeyPastedAloneIsFound() {
         let matcher = TicketMatcher(patterns)

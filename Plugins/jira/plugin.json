@@ -5,6 +5,7 @@
   "description": "Finds the Jira Cloud tickets your agents work on.",
   "maker": "TTYrant",
   "logo": "logo.png",
+  "mark": "mark.svg",
   "api": 1,
   "program": "jira",
   "provides": {
