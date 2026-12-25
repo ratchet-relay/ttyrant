@@ -441,6 +441,15 @@ import Testing
         #expect(read.problems.count == 2)
     }
 
+    @Test func returningToTheLastTabIsOffUntilChosen() {
+        let plain = Appearance()
+        #expect(!plain.closingReturnsToLastTab)
+        #expect(!String(decoding: plain.encoded(), as: UTF8.self).contains("\"tabs\""))
+        var changed = plain
+        changed.closingReturnsToLastTab = true
+        #expect(Appearance(json: changed.encoded()) == changed)
+    }
+
     /// Settings once had a switch for the line under each workspace.
     @Test func theOldWorkspacesSettingIsIgnoredAndDropped() {
         let read = Appearance(json: Data(#"{"workspaces": {"summary": false}}"#.utf8))

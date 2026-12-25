@@ -52,6 +52,38 @@ import TTYrantKit
         controllers.forEach { $0.window?.close() }
     }
 
+    @Test func closingATabReturnsToTheLastOneShownWhenSetTo() throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        for _ in 0..<4 { controller.newTab(directory: nil) }
+        let tabs = controller.layout.tabs.map(\.id)
+        let bar = controller.tabBar
+        var appearance = Appearance()
+        for (isOn, expected) in [(false, tabs[4]), (true, tabs[1])] {
+            appearance.closingReturnsToLastTab = isOn
+            controller.apply(appearance)
+            controller.tabBar(bar, select: tabs[1])
+            controller.tabBar(bar, select: tabs[3])
+            var copy = controller.layout
+            copy.remove(tabs[3], toLastUsed: isOn)
+            #expect(copy.selectedTab == expected)
+            if isOn { controller.closeActivePane() }
+        }
+        #expect(controller.layout.selectedTab == tabs[1])
+
+        // Reopening a tab selects its workspace's own on the way: that one was not used.
+        let home = controller.layout.selectedWorkspace
+        controller.newWorkspace(directory: nil)
+        let away = try #require(controller.layout.selectedTab)
+        controller.tabBar(bar, select: tabs[1])
+        let closed = ClosedTab(tab: Tab(pane: PaneID()), panes: [], workspace: home, index: 0, transcripts: [:])
+        controller.tabBar(bar, select: away)
+        controller.reopen(closed)
+        #expect(controller.layout.selectedTab == closed.tab.id)
+        controller.closeActivePane()
+        #expect(controller.layout.selectedTab == away)
+    }
+
     /// Claude may work in another working tree than the shell it was
     /// started from: git follows Claude there, and the shell elsewhere.
     @Test func gitFollowsThePanesAgentIntoItsRepository() throws {
@@ -282,7 +314,10 @@ import TTYrantKit
 
         let copy = TerminalWindowController(app: app)
         #expect(copy.restore(reread))
-        #expect(copy.layout == source.layout)
+        // All of the layout but the tabs used before, which are not saved.
+        #expect(copy.layout.workspaces == source.layout.workspaces)
+        #expect(copy.layout.selectedWorkspace == source.layout.selectedWorkspace)
+        #expect(copy.layout.docks == source.layout.docks)
         #expect(copy.layout.docks[.left]?.length == 312)
         #expect(copy.layout.place(of: TerminalWindowController.gitPanel) == DockPlace(.bottom))
         #expect(copy.layout.place(of: TerminalWindowController.agentsPanel) == DockPlace(.right, .lower))

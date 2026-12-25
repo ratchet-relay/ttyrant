@@ -35,7 +35,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     var summary: String {
         switch self {
         case .general:
-            "Updates, and settings for the app as a whole."
+            "Updates, tabs, and settings for the app as a whole."
         case .accounts:
             "Sign in to the services TTYrant works with."
         case .appearance:
@@ -236,7 +236,7 @@ struct SettingsView: View {
             SettingsSidebar(section: $place.section, query: $query)
             Group {
                 switch section {
-                case .general: GeneralPane()
+                case .general: GeneralPane(store: appearance)
                 case .accounts: AccountsPane(store: accounts, agents: agents)
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)

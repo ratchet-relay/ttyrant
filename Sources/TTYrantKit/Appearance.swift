@@ -18,6 +18,9 @@ public struct Appearance: Equatable, Sendable {
     /// The font of the app's own text.
     public var appFontFamily: String?
     public var appFontSize = Appearance.defaultAppFontSize
+    /// Whether closing the tab on show goes back to the one that was on show
+    /// before it, in whichever workspace of the window.
+    public var closingReturnsToLastTab = false
     /// The font of the code in the Diff panel, monospaced or not.
     public var diffFontFamily = Appearance.defaultDiffFontFamily
     public var diffFontSize = Appearance.defaultDiffFontSize
@@ -228,6 +231,9 @@ public struct Appearance: Equatable, Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
             problems.append("The config file is not a JSON object; using the defaults.")
             return
+        }
+        if let tabs = object["tabs"] as? [String: Any] {
+            if let returns = tabs["returnToLastUsed"] as? Bool { closingReturnsToLastTab = returns }
         }
         if let agents = object["agents"] as? [String: Any] {
             if let percent = agents["clearAt"] as? Double {
@@ -533,6 +539,9 @@ public struct Appearance: Equatable, Sendable {
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
         if !appFont.isEmpty { object["app"] = ["font": appFont] }
         let defaults = Appearance()
+        if closingReturnsToLastTab != defaults.closingReturnsToLastTab {
+            object["tabs"] = ["returnToLastUsed": closingReturnsToLastTab]
+        }
         var diffFont: [String: Any] = [:]
         if diffFontFamily != defaults.diffFontFamily { diffFont["family"] = diffFontFamily }
         if diffFontSize != defaults.diffFontSize { diffFont["size"] = diffFontSize }

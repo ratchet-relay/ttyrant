@@ -208,6 +208,81 @@ import Testing
         #expect(layout.selectedTab == tabs[1])
     }
 
+    /// Selects tabs in turn, each on show for a while.
+    private func visit(_ ids: [TabID], in layout: inout WindowLayout) {
+        for id in ids {
+            layout.select(id)
+            layout.noteShown()
+        }
+    }
+
+    @Test func closingCanGoBackToTheLastTabUsed() {
+        var layout = WindowLayout()
+        let tabs = (0..<9).map { _ in Tab(pane: PaneID()) }
+        for tab in tabs { layout.insert(tab) }
+        let ids = tabs.map(\.id)
+        // Straight from the third to the eighth.
+        visit([ids[0], ids[2], ids[7]], in: &layout)
+        var clicked = layout
+        clicked.remove(ids[7], toLastUsed: true)
+        #expect(clicked.selectedTab == ids[2])
+        clicked.noteShown()
+        clicked.remove(ids[2], toLastUsed: true)
+        #expect(clicked.selectedTab == ids[0])
+        // With no more to go back to, a neighbor.
+        clicked.noteShown()
+        clicked.remove(ids[0], toLastUsed: true)
+        #expect(clicked.selectedTab == ids[1])
+        // Without the setting, the neighbor.
+        layout.remove(ids[7])
+        #expect(layout.selectedTab == ids[8])
+
+        // One tab at a time goes back the same way.
+        var stepped = WindowLayout()
+        for tab in tabs { stepped.insert(tab) }
+        visit(Array(ids[2...7]), in: &stepped)
+        for at in [7, 6, 5] {
+            stepped.remove(ids[at], toLastUsed: true)
+            #expect(stepped.selectedTab == ids[at - 1])
+            stepped.noteShown()
+        }
+    }
+
+    @Test func theLastTabUsedMayBeInAnotherWorkspace() {
+        var (layout, tabs) = threeTabs()
+        let home = layout.selectedWorkspace
+        layout.noteShown()
+        let other = layout.addWorkspace()
+        let (first, second) = (Tab(pane: PaneID()), Tab(pane: PaneID()))
+        layout.insert(first)
+        layout.insert(second)
+        layout.noteShown()
+
+        // One out of view is closed without a switch.
+        var kept = layout
+        kept.remove(tabs[1], toLastUsed: true)
+        #expect(kept.selectedTab == second.id)
+        // The one gone back to may be gone itself; `first` was never on show.
+        kept.remove(second.id, toLastUsed: true)
+        #expect(kept.selectedTab == first.id && kept.selectedWorkspace == other)
+
+        layout.remove(second.id, toLastUsed: true)
+        #expect(layout.selectedTab == tabs[1] && layout.selectedWorkspace == home)
+        // The last tab of a workspace takes it along.
+        layout.noteShown()
+        visit([first.id], in: &layout)
+        layout.remove(first.id, toLastUsed: true)
+        #expect(layout.selectedTab == tabs[1] && layout.workspaces.map(\.id) == [home])
+    }
+
+    @Test func theTabsUsedAreNotSaved() throws {
+        var (layout, _) = threeTabs()
+        layout.noteShown()
+        let data = try JSONEncoder().encode(layout)
+        #expect(!String(decoding: data, as: UTF8.self).contains("shownTabs"))
+        #expect(try JSONDecoder().decode(WindowLayout.self, from: data).selectedTab == layout.selectedTab)
+    }
+
     @Test func whereATabWasOpenedFromIsNotSaved() throws {
         var (layout, _) = threeTabs()
         layout.insert(Tab(pane: PaneID()))
