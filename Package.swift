@@ -41,8 +41,10 @@ let package = Package(
         .target(name: "PluginKit"),
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
         .target(name: "PluginHost", dependencies: ["PluginKit", "SettingFields", "TTYrantKit"]),
+        // Asks GitHub's API, with a token it is given. No AppKit, and nothing of plugins.
+        .target(name: "GitHubAPI"),
         .executableTarget(
-            name: "github-issues", dependencies: ["PluginKit"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png"]),
+            name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
         .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.
@@ -88,6 +90,7 @@ let package = Package(
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues"]),
+        .testTarget(name: "GitHubIssuesTests", dependencies: ["github-issues", "GitHubAPI", "PluginKit"]),
         .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),

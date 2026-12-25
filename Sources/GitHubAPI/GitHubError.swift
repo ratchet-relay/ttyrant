@@ -1,0 +1,59 @@
+import Foundation
+
+/// Why GitHub did not give what it was asked for.
+public enum GitHubError: Error, Equatable, Sendable {
+    /// There is no token, or GitHub does not take it.
+    case signedOut
+    /// It is not there, or the user may not see it: GitHub does not say which.
+    case notFound
+    case refused(GitHubRefusal)
+    /// Too much was asked in a short time.
+    case limited
+    /// It could not be reached, or was not well.
+    case unreachable
+    /// GitHub's own words, on something else.
+    case other(String)
+}
+
+/// An organization that keeps the app out, though the user may go in.
+public struct GitHubRefusal: Equatable, Sendable {
+    public enum Reason: Equatable, Sendable {
+        /// An owner of the organization has to approve the app.
+        case approval
+        /// The user has to go through the organization's single sign-on.
+        case singleSignOn
+    }
+
+    public var reason: Reason
+    public var organization: String?
+    /// The id of the OAuth app the token was made by.
+    public var app: String?
+
+    public init(_ reason: Reason, organization: String? = nil, app: String? = nil) {
+        self.reason = reason
+        self.organization = organization
+        self.app = app
+    }
+
+    /// The token may be the one `gh` signed in with.
+    public var isGitHubCLI: Bool { app == "178c6fc778ccc68e1d6a" }
+
+    /// Where the user can ask an organization to approve the app, or grant it access.
+    public var page: URL? {
+        guard let app, app.wholeMatch(of: /[A-Za-z0-9.]+/) != nil else { return nil }
+        return URL(string: "https://github.com/settings/connections/applications/\(app)")
+    }
+
+    /// Goes by GitHub's words, as it has no code for either. Nil when it is about something else.
+    init?(message: String, app: String?) {
+        if message.range(of: "access restrictions", options: .caseInsensitive) != nil {
+            reason = .approval
+        } else if message.range(of: "SAML", options: .caseInsensitive) != nil {
+            reason = .singleSignOn
+        } else {
+            return nil
+        }
+        organization = message.firstMatch(of: /`([A-Za-z0-9-]+)`/).map { String($0.1) }
+        self.app = app
+    }
+}

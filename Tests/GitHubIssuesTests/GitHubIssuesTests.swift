@@ -1,0 +1,205 @@
+import Foundation
+import GitHubAPI
+import os
+import PluginKit
+import Testing
+@testable import github_issues
+
+/// The answers are as GitHub gave them on 2026-12-24, but for the refusals of organizations.
+@Suite(.timeLimit(.minutes(1))) struct GitHubIssuesTests {
+    private let app = GitHubRepository(owner: "octo", name: "app")
+
+    private static var issue: String {
+        """
+        {"__typename":"Issue","number":12,"title":"Login fails","url":"https://github.com/octo/app/issues/12",
+        "state":"OPEN","stateReason":null,"issueType":null,"repository":{"nameWithOwner":"octo/app"},
+        "assignees":{"nodes":[]},"labels":{"nodes":[]},"milestone":null}
+        """
+    }
+
+    private static func found(_ thing: String) -> String {
+        "{\"data\":{\"repository\":{\"issueOrPullRequest\":\(thing)}}}"
+    }
+
+    private static func failure(_ type: String, _ message: String, data: String = "{\"repository\":null}") -> String {
+        "{\"data\":\(data),\"errors\":[{\"type\":\"\(type)\",\"path\":[\"repository\"],\"message\":\"\(message)\"}]}"
+    }
+
+    private static let restricted =
+        "Although you appear to have the correct authorization credentials, the `octo` organization has enabled OAuth App access restrictions, meaning that data access to third-parties is limited."
+    private static let singleSignOn =
+        "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."
+
+    // MARK: Finding
+
+    @Test func anIssueIsATicket() async throws {
+        let full = """
+            {"__typename":"Issue","number":12,"title":"Login fails","url":"https://github.com/octo/app/issues/12",
+            "state":"CLOSED","stateReason":"NOT_PLANNED","issueType":{"name":"Bug"},"body":"It **fails**.",
+            "repository":{"nameWithOwner":"octo/app"},"assignees":{"nodes":[{"login":"dana"},{"login":"sam"}]},
+            "labels":{"nodes":[{"name":"bug"},{"name":"ui"}]},"milestone":{"title":"1.0"}}
+            """
+        let gitHub = FakeGitHub(Self.found(full))
+        let answer = try await GitHubIssues(client: gitHub.client()).find("#12", in: app)
+        #expect(
+            answer.ticket
+                == Ticket(
+                    id: "octo/app#12", key: "octo/app#12", title: "Login fails", url: "https://github.com/octo/app/issues/12",
+                    status: .init(name: "Closed as not planned", category: .done), type: "Bug",
+                    assignee: .init(name: "dana, sam"), description: "It **fails**.",
+                    extra: [.init(label: "Labels", value: "bug, ui"), .init(label: "Milestone", value: "1.0")]))
+        #expect(answer.standing == nil)
+        let request = try #require(gitHub.requests.first)
+        #expect(request.path == "/graphql")
+        #expect(request.token == "token")
+        #expect(request.variables == ["owner": "octo", "name": "app", "number": "12"])
+    }
+
+    @Test func oneWithNothingButWhatItMustHave() async throws {
+        let gitHub = FakeGitHub(Self.found(Self.issue))
+        let ticket = try #require(try await GitHubIssues(client: gitHub.client()).find("12", in: app).ticket)
+        #expect(ticket.status == .init(name: "Open", category: .toDo))
+        #expect(ticket.type == nil && ticket.assignee == nil && ticket.description == nil && ticket.extra == nil)
+    }
+
+    @Test(arguments: [
+        found("{\"__typename\":\"PullRequest\"}"),
+        failure("NOT_FOUND", "Could not resolve to an issue or pull request with the number of 12."),
+    ])
+    func aPullRequestAndWhatIsNotThereAreNoTickets(_ body: String) async throws {
+        #expect(try await GitHubIssues(client: FakeGitHub(body).client()).find("#12", in: app) == TicketAnswer())
+    }
+
+    @Test func gitHubIsNotAskedWhenThereIsNothingToAsk() async throws {
+        let gitHub = FakeGitHub("")
+        #expect(try await GitHubIssues(client: gitHub.client()).find("#12", in: nil) == TicketAnswer())
+        #expect(gitHub.requests.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("https://github.com/Octo/my.app/issues/7", "Octo", "my.app", 7),
+        ("http://www.github.com/octo/app/issues/7?x=1#issuecomment-5", "octo", "app", 7),
+        ("other/thing#7", "other", "thing", 7),
+        ("#7", "here", "repo", 7),
+        ("7", "here", "repo", 7),
+    ])
+    func whatAnIssueIsCalled(_ text: String, _ owner: String, _ name: String, _ number: Int) throws {
+        let reference = try #require(IssueReference(text, in: GitHubRepository(owner: "here", name: "repo")))
+        #expect(reference.repository == GitHubRepository(owner: owner, name: name))
+        #expect(reference.number == number)
+    }
+
+    @Test(arguments: ["", "#0", "#x", "12a", "https://github.com/octo/app/pull/7", "https://example.com/octo/app/issues/7", "#1234567890"])
+    func whatIsNoIssue(_ text: String) {
+        #expect(IssueReference(text, in: GitHubRepository(owner: "here", name: "repo")) == nil)
+    }
+
+    @Test(arguments: [
+        "git@github.com:octo/my.app.git", "https://github.com/octo/my.app", "https://github.com/octo/my.app.git/",
+        "https://user:secret@github.com/octo/my.app.git", "ssh://git@github.com/octo/my.app.git",
+        "ssh://git@ssh.github.com:443/octo/my.app.git", "git@GitHub.com:octo/my.app\n",
+    ])
+    func remotesOnGitHub(_ remote: String) {
+        #expect(GitHubRepository(remote: remote) == GitHubRepository(owner: "octo", name: "my.app"))
+    }
+
+    @Test(arguments: ["", "git@gitlab.com:octo/app.git", "https://notgithub.com/octo/app", "https://github.com.example.com/octo/app", "/Users/me/app"])
+    func otherRemotes(_ remote: String) {
+        #expect(GitHubRepository(remote: remote) == nil)
+    }
+
+    // MARK: Searching
+
+    @Test func aSearchLeavesOutWhatIsNoIssue() async throws {
+        let gitHub = FakeGitHub("{\"data\":{\"search\":{\"nodes\":[\(Self.issue),null,{\"__typename\":\"PullRequest\"}]}}}")
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.search("login", in: app).tickets.map(\.key) == ["octo/app#12"])
+        #expect(try await issues.search("login", in: nil).tickets.count == 1)
+        #expect(gitHub.requests.map { $0.variables["text"] } == ["is:issue repo:octo/app login", "is:issue involves:@me login"])
+    }
+
+    /// One closed organization must not hide what the others have.
+    @Test func aSearchOfAllShowsWhatItGot() async throws {
+        let body = Self.failure("FORBIDDEN", Self.restricted, data: "{\"search\":{\"nodes\":[\(Self.issue),null]}}")
+        let issues = GitHubIssues(client: FakeGitHub(body).client())
+        #expect(try await issues.search("login", in: nil).tickets.count == 1)
+        let ofOne = try await issues.search("login", in: app)
+        #expect(ofOne.tickets.isEmpty)
+        #expect(ofOne.standing?.state == .notAuthorized)
+    }
+
+    // MARK: What stands in the way
+
+    /// Both ways GitHub may say it: with an answer to the query, and without.
+    @Test(arguments: [200, 403]) func anOrganizationThatHasNotApprovedTheAppIsNamed(_ status: Int) async throws {
+        let body = status == 200 ? Self.failure("FORBIDDEN", Self.restricted) : "{\"message\":\"\(Self.restricted)\"}"
+        let gitHub = FakeGitHub(body, status: status, headers: ["X-OAuth-Client-Id": "Ov23abc"])
+        let issues = GitHubIssues(client: gitHub.client())
+        let expected = TicketStanding(
+            .notAuthorized, message: "An owner of octo has to approve TTYrant on GitHub. You can ask for it there.",
+            url: "https://github.com/settings/connections/applications/Ov23abc")
+        #expect(try await issues.find("#12", in: app) == TicketAnswer(standing: expected))
+        #expect(try await issues.standing(in: app) == expected)
+    }
+
+    @Test func theSignInMayBeThatOfTheGitHubCLI() async throws {
+        let gitHub = FakeGitHub(
+            Self.failure("FORBIDDEN", Self.singleSignOn), headers: ["X-OAuth-Client-Id": "178c6fc778ccc68e1d6a"])
+        let standing = try await GitHubIssues(client: gitHub.client()).standing(in: app)
+        #expect(standing.state == .notAuthorized)
+        #expect(
+            standing.message
+                == "octo uses single sign-on. Give the GitHub CLI access to it on GitHub. TTYrant uses its sign-in.")
+    }
+
+    @Test func withoutATokenGitHubIsNotAsked() async throws {
+        let gitHub = FakeGitHub("")
+        let issues = GitHubIssues(client: gitHub.client { nil })
+        #expect(try await issues.standing(in: nil).state == .signedOut)
+        #expect(try await issues.find("#12", in: app).standing?.state == .signedOut)
+        #expect(gitHub.requests.isEmpty)
+    }
+
+    @Test(arguments: [
+        (FakeGitHub.Reply(status: 401, body: "{\"message\":\"Bad credentials\"}"), TicketStanding.State.signedOut),
+        (.init(status: 502, body: "<html>"), .unreachable),
+        (.init(status: 429), .unreachable),
+        (.init(status: 403, headers: ["Retry-After": "60"], body: "{\"message\":\"Slow down\"}"), .unreachable),
+        (.init(body: "{\"errors\":[{\"type\":\"RATE_LIMITED\",\"message\":\"API rate limit exceeded\"}]}"), .unreachable),
+        (.init(isOffline: true), .unreachable),
+        (.init(body: "{\"data\":{\"viewer\":{\"login\":\"octocat\"}}}"), .ready),
+    ])
+    func howItStands(_ reply: FakeGitHub.Reply, _ state: TicketStanding.State) async throws {
+        let issues = GitHubIssues(client: FakeGitHub { _ in reply }.client())
+        #expect(try await issues.standing(in: nil).state == state)
+    }
+
+    @Test func aTokenRenewedMeanwhileIsTried() async throws {
+        let token = OSAllocatedUnfairLock(initialState: "old")
+        let gitHub = FakeGitHub { request in
+            guard request.token == "old" else { return .init(body: Self.found(Self.issue)) }
+            token.withLock { $0 = "new" }
+            return .init(status: 401, body: "{\"message\":\"Bad credentials\"}")
+        }
+        let issues = GitHubIssues(client: gitHub.client { token.withLock { $0 } })
+        #expect(try await issues.find("#12", in: app).ticket != nil)
+        #expect(gitHub.requests.map(\.token) == ["old", "new"])
+    }
+
+    @Test func anythingElseIsAnErrorInGitHubsWords() async throws {
+        let gitHub = FakeGitHub(Self.failure("OTHER", "Something broke."))
+        let error = await #expect(throws: PluginServer.Refusal.self) {
+            try await GitHubIssues(client: gitHub.client()).find("#12", in: app)
+        }
+        #expect(error?.message == "GitHub answered: Something broke.")
+    }
+
+    @Test func aCanceledCallIsNoFailureOfGitHubs() async throws {
+        let gitHub = FakeGitHub { _ in .init(hangs: true) }
+        let issues = GitHubIssues(client: gitHub.client())
+        let call = Task { try await issues.find("#12", in: app) }
+        while gitHub.requests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        call.cancel()
+        await #expect(throws: CancellationError.self) { try await call.value }
+    }
+}
