@@ -127,6 +127,7 @@ and run the script from another terminal.
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
 | `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
+| `Sources/GitHubAPI` | Asks GitHub's API, for the GitHub Issues plugin |
 | `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |
 | `Plugins` | The plugins that come with the app, each a program of its own |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |

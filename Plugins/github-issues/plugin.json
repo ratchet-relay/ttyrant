@@ -10,7 +10,7 @@
   "accounts": ["github"],
   "provides": {
     "tickets": {
-      "capabilities": [],
+      "capabilities": ["search"],
       "patterns": [
         {
           "label": "Links to issues on github.com",
