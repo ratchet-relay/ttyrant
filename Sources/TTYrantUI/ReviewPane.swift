@@ -447,16 +447,45 @@ final class ReviewModel {
         if folded.contains(key) { folded.remove(key) } else { folded.insert(key) }
     }
 
-    /// Brings the next file, or the one before, into view.
+    /// Where the view is, for `step`. Not observed: it is only asked then.
+    @ObservationIgnored var view = ViewPlace()
+
+    struct ViewPlace {
+        /// Where each file starts in the whole of the review, by key.
+        var tops: [String: CGFloat] = [:]
+        /// How far down the review is scrolled, how tall it is, and how much of it shows.
+        var offset: CGFloat = 0
+        var whole: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    /// When a file was last gone to: the scroll there takes a moment.
+    @ObservationIgnored private var shown: ContinuousClock.Instant?
+
+    /// Whether the view is at the file last gone to, or on its way there. One
+    /// near the end of the review cannot come up to the top.
+    private func isAtCurrent(_ keys: [String]) -> Bool {
+        guard let current, keys.indices.contains(current) else { return false }
+        if let shown, .now - shown < .milliseconds(400) { return true }
+        guard let top = view.tops[keys[current]] else { return true }
+        return abs(view.offset - max(min(top, view.whole - view.height), 0)) < 2
+    }
+
+    /// Goes to the next file, or back to the start of the one at the top of
+    /// the screen and then to the one before it.
     func step(_ offset: Int) {
         let keys = files.map { Self.key(root: $0.part.root, path: $0.file.path) }
-        guard !keys.isEmpty else { return }
-        let next = current.map { min(max($0 + offset, 0), keys.count - 1) } ?? (offset > 0 ? 0 : keys.count - 1)
+        let next: Int? =
+            if let current, isAtCurrent(keys) { current + offset }
+            else if offset > 0 { keys.firstIndex { view.tops[$0].map { $0 > view.offset + 1 } ?? true } }
+            else { keys.lastIndex { view.tops[$0].map { $0 < view.offset - 1 } ?? false } }
+        guard let next, keys.indices.contains(next) else { return }
         show(keys[next])
     }
 
     func show(_ key: String) {
         current = files.firstIndex { Self.key(root: $0.part.root, path: $0.file.path) == key }
+        shown = .now
         folded.remove(key)
         scrollTarget = key
     }
@@ -918,6 +947,8 @@ struct ReviewView: View {
         var anchor = UnitPoint.top
     }
 
+    /// The space of all that scrolls.
+    private static let whole = "whole review"
     /// Between the files, and between a file's name and its lines.
     private static let gap: CGFloat = 12
 
@@ -979,11 +1010,19 @@ struct ReviewView: View {
                         .padding(20)
                         .frame(maxWidth: 1100, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .coordinateSpace(name: Self.whole)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: {
+                            model.view.offset = -$0.minY
+                            model.view.whole = $0.height
+                        }
                     }
                     .coordinateSpace(name: MatchSpot.space)
                     .background {
                         GeometryReader { geometry in
-                            Color.clear.onChange(of: geometry.size.height, initial: true) { spot.height = geometry.size.height }
+                            Color.clear.onChange(of: geometry.size.height, initial: true) {
+                                spot.height = geometry.size.height
+                                model.view.height = geometry.size.height
+                            }
                         }
                     }
                     .task(id: room) { await resized(reader) }
@@ -1009,12 +1048,12 @@ struct ReviewView: View {
                 stopFinding()
                 return .handled
             }
-            .onKeyPress("]") {
+            .onKeyPress("j") {
                 guard model.draft == nil else { return .ignored }
                 model.step(1)
                 return .handled
             }
-            .onKeyPress("[") {
+            .onKeyPress("k") {
                 guard model.draft == nil else { return .ignored }
                 model.step(-1)
                 return .handled
@@ -1155,6 +1194,7 @@ struct ReviewView: View {
             }
         }
         .coordinateSpace(name: PinnedToTop.space)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.whole)).minY } action: { model.view.tops[key] = $0 }
         .id(key)
     }
 
@@ -1352,7 +1392,7 @@ struct ReviewView: View {
                     .disabled(model.isReverting)
                     .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
             }
-            Text("[ and ] move between files").foregroundStyle(Color.ink(0.4))
+            Text("j and k move between files").foregroundStyle(Color.ink(0.4))
             Spacer()
         }
         .foregroundStyle(Color.ink(0.6))

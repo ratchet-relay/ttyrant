@@ -234,7 +234,7 @@ import Testing
         }
     }
 
-    /// `]` and `[` put each file's name at the top, however far off, and the
+    /// `j` and `k` put each file's name at the top, however far off, and the
     /// review is as tall wherever it is scrolled to.
     @Test func stepsLandOnTheirFileAndTheHeightStays() async throws {
         let files: KeyValuePairs = ["a.txt": 40, "b.txt": 900, "c.txt": 35, "d.txt": 500, "e.txt": 40, "f.txt": 700, "g.txt": 40, "h.txt": 300]
@@ -260,8 +260,7 @@ import Testing
                         let key = ReviewModel.key(root: root, path: path)
                         top += heights.lines(of: try #require(model.diffs[key]), key: key, width: width - 40, font: model.codeFont).height
                     }
-                    let start = model.files.count
-                    for _ in 0..<start { model.step(-1) }
+                    model.show(ReviewModel.key(root: root, path: files[0].key))
                     try await settle()
                     let first = scroll.contentView.bounds.minY
                     var places = [first]
@@ -307,6 +306,63 @@ import Testing
         }
         look(scroll)
         return found
+    }
+
+    /// They go by the file on screen, not by the one last gone to.
+    @Test func stepsGoFromTheFileOnScreen() async throws {
+        let files: KeyValuePairs = ["a.txt": 200, "b.txt": 200, "c.txt": 200, "d.txt": 3, "e.txt": 3]
+        try await reviewed(files) { model, root in
+            let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
+            try await shown(model) { _, scroll in
+                // As by the wheel: SwiftUI can undo a scroll it is not told of.
+                @MainActor func scrolled(to y: CGFloat) async throws {
+                    let way = Int32((scroll.contentView.bounds.minY - y).rounded())
+                    let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
+                    scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+                    try await settled(scroll)
+                    #expect(abs(scroll.contentView.bounds.minY - y) < 2)
+                }
+                @MainActor func stepped(_ offset: Int) async throws -> CGFloat {
+                    model.step(offset)
+                    try await settled(scroll)
+                    // Long enough that it no longer counts as on its way.
+                    try await Task.sleep(for: .milliseconds(450))
+                    return scroll.contentView.bounds.minY
+                }
+                try await settled(scroll)
+                let tops = try keys.map { try #require(model.view.tops[$0]) }
+                let end = (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height
+
+                // At the very top there is none before.
+                var y = try await stepped(-1)
+                #expect(y == 0 && model.current == nil)
+                y = try await stepped(1)
+                #expect(abs(y - tops[0]) < 1)
+                // Within the third file: back to its start, then to the second.
+                try await scrolled(to: tops[2] + 900)
+                y = try await stepped(-1)
+                #expect(abs(y - tops[2]) < 1)
+                y = try await stepped(-1)
+                #expect(abs(y - tops[1]) < 1)
+                try await scrolled(to: tops[0] + 900)
+                y = try await stepped(1)
+                #expect(abs(y - tops[1]) < 1)
+                // The last ones cannot come to the top, and are gone through all the same.
+                try await scrolled(to: tops[2] + 10)
+                for index in [3, 4, 4] {
+                    y = try await stepped(1)
+                    #expect(abs(y - end) < 1 && model.current == index)
+                }
+                _ = try await stepped(-1)
+                #expect(model.current == 3)
+                // Faster than the scroll, each press still counts.
+                model.show(keys[0])
+                model.step(1)
+                model.step(1)
+                try await settled(scroll)
+                #expect(abs(scroll.contentView.bounds.minY - tops[2]) < 1)
+            }
+        }
     }
 
     /// A new width wraps the lines above anew, and the one being read stays.
