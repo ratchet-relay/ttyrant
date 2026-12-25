@@ -54,6 +54,62 @@ import TerminalEngine
         #expect(!sink.calledOffTheMainThread)
     }
 
+    /// A terminal in a tab that is not selected would keep tens of MB of
+    /// frame buffers. They go after a while, and Metal is back with the tab.
+    @Test func aTerminalOutOfItsWindowLetsItsMetalViewGo() async throws {
+        let engine = SwiftTermEngine()
+        let view = try #require(engine.view as? SelectingTerminalView)
+        view.metalReleaseDelay = .milliseconds(50)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        func metalLayers() -> Int { view.subviews.filter { $0.layer is CAMetalLayer }.count }
+        content.addSubview(view)
+        engine.viewDidAttach()
+        // No Metal on this Mac, as on some CI machines: nothing to let go.
+        guard view.isUsingMetalRenderer else { return }
+        #expect(metalLayers() == 1)
+
+        view.removeFromSuperview()
+        await waitUntil { !view.isUsingMetalRenderer }
+        #expect(metalLayers() == 0)
+        engine.feed(Array("while hidden\r\n".utf8)[...])
+
+        content.addSubview(view)
+        engine.viewDidAttach()
+        #expect(view.isUsingMetalRenderer)
+        #expect(metalLayers() == 1)
+        // The first frame is drawn already, not at the next tick.
+        #expect(view.subviews.contains { ($0.layer as? CAMetalLayer)?.contents != nil })
+        #expect(engine.transcript(maxLines: 10)?.contains("while hidden") == true)
+    }
+
+    /// Changing the splits of a tab takes its panes out of the window and puts
+    /// them back at once, which must not cost them their renderer.
+    @Test func aTerminalBackInItsWindowInTimeKeepsItsMetalView() async throws {
+        let engine = SwiftTermEngine()
+        let view = try #require(engine.view as? SelectingTerminalView)
+        view.metalReleaseDelay = .milliseconds(200)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        content.addSubview(view)
+        engine.viewDidAttach()
+        guard view.isUsingMetalRenderer else { return }
+        let layer = try #require(view.subviews.first { $0.layer is CAMetalLayer })
+
+        view.removeFromSuperview()
+        content.addSubview(view)
+        engine.viewDidAttach()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(view.isUsingMetalRenderer)
+        #expect(layer.superview === view)
+    }
+
     /// A broadcast bar hands its keys to panes that do not have the
     /// keyboard: each encodes them, and the keyboard stays in the bar.
     @Test func aKeyFromElsewhereIsEncodedHereAndTheKeyboardStays() throws {

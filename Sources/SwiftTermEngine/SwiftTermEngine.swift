@@ -57,9 +57,13 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
 
     public func viewDidAttach() {
         guard terminalView.window != nil else { return }
+        let hadMetal = terminalView.isUsingMetalRenderer
         // Falls back to CoreGraphics drawing by itself when Metal is not available.
         try? terminalView.setUseMetal(true)
         keepStaleFramesUnscaled()
+        // A new Metal view is empty until its first frame. Drawn now, a tab
+        // that comes back does not show blank for an instant.
+        if !hadMetal { terminalView.drawMetalFrameNow() }
     }
 
     /// Until the renderer draws at a new size, Core Animation shows the last
@@ -349,6 +353,29 @@ final class SelectingTerminalView: TerminalView {
         let own = ownSelectionColors
         selectedTextBackgroundColor = marksSelectionAsFound ? .findHighlightColor : own.background
         selectedTextForegroundColor = marksSelectionAsFound ? .black : own.text
+    }
+
+    /// How long the view is out of a window before its Metal renderer goes.
+    /// Going back and forth between two tabs then builds nothing anew, and a
+    /// pane that only moves within its window keeps its renderer.
+    var metalReleaseDelay: Duration = .seconds(5)
+    private var metalRelease: Task<Void, Never>?
+
+    /// Out of its window, as in a tab that is not selected, the terminal draws
+    /// nothing, but its Metal layer would keep up to three frame buffers of the
+    /// view's size. `viewDidAttach` turns Metal on again.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        metalRelease?.cancel()
+        metalRelease = nil
+        guard window == nil, isUsingMetalRenderer else { return }
+        metalRelease = Task { [weak self, metalReleaseDelay] in
+            try? await Task.sleep(for: metalReleaseDelay)
+            guard !Task.isCancelled, let self, self.window == nil else { return }
+            // Fails only while a frame is still being drawn; the buffers then
+            // stay until the next time the view is hidden.
+            try? self.setUseMetal(false)
+        }
     }
 
     /// Set while a key pressed elsewhere is typed here.
