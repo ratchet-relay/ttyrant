@@ -1,0 +1,104 @@
+import AppKit
+import TTYrantKit
+
+/// Colors the text of an editor, only where its tokens changed. The colors
+/// are temporary attributes of the layout manager: AppKit does not lay the
+/// text out again for those, as it does for any in the text itself.
+@MainActor
+final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
+    /// How long reading may hold up a key.
+    private static let budget = Duration.milliseconds(4)
+
+    private weak var view: NSTextView?
+    /// Follows every change to the text, whoever makes it.
+    let document: CodeDocument
+    /// The lines colored last; for tests.
+    private(set) var colored = IndexSet()
+    private var isWaiting = false
+
+    /// Without them the text stays plain.
+    var colors: SQLColors? {
+        didSet { if colors != oldValue { color(IndexSet(integersIn: 0..<document.count)) } }
+    }
+
+    init(_ view: NSTextView) {
+        self.view = view
+        document = CodeDocument(view.string)
+        super.init()
+        // Asking for it puts the view on the older layout, the one with
+        // temporary attributes.
+        _ = view.layoutManager
+        view.textStorage?.delegate = self
+    }
+
+    // MARK: The text's own attributes
+
+    /// What all of the text has, under the colors.
+    private var base: [NSAttributedString.Key: NSObject] = [:]
+
+    /// Gives all of the text these, and what is typed from now on.
+    func setBase(_ attributes: [NSAttributedString.Key: NSObject]) {
+        base = attributes
+        guard let view, let storage = view.textStorage else { return }
+        view.typingAttributes.merge(attributes) { $1 }
+        storage.beginEditing()
+        applyBase(to: NSRange(location: 0, length: storage.length), of: storage)
+        storage.endEditing()
+    }
+
+    /// Only where it is not so already, as any change is laid out again.
+    private func applyBase(to range: NSRange, of storage: NSTextStorage) {
+        for (key, value) in base {
+            var others: [NSRange] = []
+            storage.enumerateAttribute(key, in: range) { found, part, _ in
+                if !value.isEqual(found) { others.append(part) }
+            }
+            for part in others { storage.addAttribute(key, value: value, range: part) }
+        }
+    }
+
+    // Before AppKit gives characters the font lacks one of their own, which
+    // is to stay.
+    func textStorage(
+        _ storage: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength change: Int
+    ) {
+        guard mask.contains(.editedCharacters) else { return }
+        document.edit(
+            NSRange(location: range.location, length: range.length - change), with: storage.mutableString.substring(with: range))
+        // Undoing brings back the text of an older theme.
+        applyBase(to: range, of: storage)
+    }
+
+    // MARK: Colors
+
+    /// Colors what changed since the last time. What takes too long to read
+    /// follows by itself, in parts, with keys in between.
+    func update() {
+        color(document.update(within: Self.budget))
+        guard !document.isUpToDate, !isWaiting else { return }
+        isWaiting = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isWaiting = false
+            self?.update()
+        }
+    }
+
+    private func color(_ lines: IndexSet) {
+        colored = lines
+        guard let colors, let layout = view?.layoutManager else { return }
+        for part in lines.rangeView {
+            let start = document.range(of: part.lowerBound).location
+            let whole = NSRange(location: start, length: NSMaxRange(document.range(of: part.upperBound - 1)) - start)
+            guard whole.length > 0 else { continue }
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
+            for line in part {
+                let start = document.range(of: line).location
+                for token in document.tokens(of: line) {
+                    layout.addTemporaryAttribute(
+                        .foregroundColor, value: colors.color(token.kind),
+                        forCharacterRange: NSRange(location: start + token.range.location, length: token.range.length))
+                }
+            }
+        }
+    }
+}

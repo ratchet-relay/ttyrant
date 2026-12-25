@@ -471,3 +471,27 @@ private struct Scanner {
         if start < after { mark(.string, start, at: position) }
     }
 }
+
+/// Bash as the editors read it.
+public struct BashSyntax: TextSyntax {
+    public init() {}
+
+    public func read(_ text: String) -> [CodeToken] {
+        BashText(text).marks.map { CodeToken(kind: .init($0.kind), range: $0.range) }
+    }
+}
+
+extension CodeToken.Kind {
+    init(_ kind: BashText.Mark.Kind) {
+        self =
+            switch kind {
+            case .keyword: .keyword
+            case .command: .command
+            case .flag: .option
+            case .string: .string
+            case .variable: .variable
+            case .comment: .comment
+            case .placeholder: .parameter
+            }
+    }
+}

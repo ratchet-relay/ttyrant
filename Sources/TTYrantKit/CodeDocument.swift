@@ -1,0 +1,216 @@
+import Foundation
+
+/// Reads a language a line at a time, as a grammar does.
+public protocol LineSyntax {
+    /// What a line leaves open for the next one, such as a comment.
+    associatedtype State: Equatable
+    /// The tokens are in UTF-16 units of the line, which comes without its
+    /// line break. The first line has no state before it.
+    func read(_ line: String, after state: State?) -> (tokens: [CodeToken], end: State)
+}
+
+/// Reads a whole text at once, for a language where what a line is can
+/// depend on what comes after it.
+public protocol TextSyntax {
+    /// In UTF-16 units of the text. A token lies over those before it.
+    func read(_ text: String) -> [CodeToken]
+}
+
+public enum CodeSyntax {
+    case byLine(any LineSyntax)
+    case byText(any TextSyntax)
+}
+
+/// A text being edited, by line, with the tokens of each. After an edit only
+/// what it may have changed is read again, and `update` says which lines are
+/// to be colored again.
+public final class CodeDocument {
+    private struct Line {
+        /// In UTF-16 units of the text.
+        var start: Int
+        var tokens: [CodeToken] = []
+        /// The state the line after it was read with, if that was read.
+        var end: (any Equatable)?
+        /// Whether its tokens are to be read again.
+        var isStale = true
+        /// Whether its text was edited since it was last given out.
+        var isEdited = true
+    }
+
+    private var units: [UInt16]
+    private var lines: [Line] = []
+    /// No line before it is stale.
+    private var firstStale = 0
+    /// Goes up with every edit.
+    public private(set) var version = 0
+
+    /// Another one reads the whole text again.
+    public var syntax: CodeSyntax? {
+        didSet {
+            for line in lines.indices {
+                lines[line].isStale = true
+                lines[line].end = nil
+            }
+            firstStale = 0
+        }
+    }
+
+    public init(_ text: String = "", syntax: CodeSyntax? = nil) {
+        units = Array(text.utf16)
+        self.syntax = syntax
+        lines = starts(in: 0..<units.count).map { Line(start: $0) }
+    }
+
+    // MARK: The text
+
+    public var text: String { text(0..<units.count) }
+
+    // Much faster than decoding them as UTF-16, which a key waits for.
+    private func text(_ range: Range<Int>) -> String {
+        units[range].withUnsafeBufferPointer { part in
+            part.baseAddress.map { String(utf16CodeUnits: $0, count: part.count) } ?? ""
+        }
+    }
+
+    /// At least one: a text with nothing in it has an empty line.
+    public var count: Int { lines.count }
+
+    /// The line that `location` is in.
+    public func line(at location: Int) -> Int {
+        var (low, high) = (0, lines.count)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if lines[middle].start <= location { low = middle } else { high = middle }
+        }
+        return low
+    }
+
+    /// Where a line is, without its line break.
+    public func range(of line: Int) -> NSRange {
+        let start = lines[line].start
+        guard line + 1 < lines.count else { return NSRange(location: start, length: units.count - start) }
+        var end = lines[line + 1].start - 1
+        if end > start, units[end] == 10, units[end - 1] == 13 { end -= 1 }
+        return NSRange(location: start, length: end - start)
+    }
+
+    public func text(of line: Int) -> String {
+        let range = range(of: line)
+        return text(range.location..<NSMaxRange(range))
+    }
+
+    /// In UTF-16 units of the line, as last read.
+    public func tokens(of line: Int) -> [CodeToken] { lines[line].tokens }
+
+    /// Where the lines start in a part of the text that starts with one, with
+    /// the one right after the part if a line break ends it.
+    private func starts(in part: Range<Int>) -> [Int] {
+        var found = [part.lowerBound]
+        for at in part {
+            switch units[at] {
+            case 10, 0x85, 0x2028, 0x2029: found.append(at + 1)
+            case 13 where at + 1 == units.count || units[at + 1] != 10: found.append(at + 1)
+            default: break
+            }
+        }
+        return found
+    }
+
+    // MARK: Editing
+
+    /// Puts `text` in place of `range`, which is in UTF-16 units.
+    public func edit(_ range: NSRange, with text: String) {
+        version += 1
+        var first = line(at: range.location)
+        // A `\r` that ended the line above may now be one break with a `\n`.
+        if first > 0, range.location == lines[first].start, units[range.location - 1] == 13 { first -= 1 }
+        let last = line(at: NSMaxRange(range))
+        let before = units.count
+        units.replaceSubrange(range.location..<NSMaxRange(range), with: text.utf16)
+        let change = units.count - before
+        let isFollowed = last + 1 < lines.count
+        let end = isFollowed ? lines[last + 1].start + change : units.count
+        var made = starts(in: lines[first].start..<end).map { Line(start: $0) }
+        // That one is there already.
+        if isFollowed { made.removeLast() }
+        // The line after was read with this state, and is right for as long
+        // as reading comes to the same one.
+        made[made.count - 1].end = lines[last].end
+        if change != 0 {
+            for line in lines.indices[(last + 1)...] { lines[line].start += change }
+        }
+        lines.replaceSubrange(first...last, with: made)
+        firstStale = min(firstStale, first)
+    }
+
+    // MARK: Reading
+
+    /// Whether everything was read since the last edit.
+    public var isUpToDate: Bool { nextStale() == nil }
+
+    private func nextStale() -> Int? {
+        lines[min(firstStale, lines.count)...].firstIndex { $0.isStale }
+    }
+
+    /// Reads what is out of date, and stops once `budget` is over; the rest is
+    /// for the next call. A syntax that reads the whole text always does so.
+    /// Gives the lines to color again: those whose tokens are others now, and
+    /// those that were edited.
+    public func update(within budget: Duration) -> IndexSet {
+        guard !isUpToDate else { return [] }
+        switch syntax {
+        case .byLine(let syntax): return read(by: syntax, within: budget)
+        case .byText(let syntax): return take(syntax.read(text))
+        case nil: return take([])
+        }
+    }
+
+    private func read<Syntax: LineSyntax>(by syntax: Syntax, within budget: Duration) -> IndexSet {
+        var changed = IndexSet()
+        let clock = ContinuousClock()
+        let end = clock.now + budget
+        while let line = nextStale() {
+            let read = syntax.read(text(of: line), after: line > 0 ? lines[line - 1].end as? Syntax.State : nil)
+            if set(read.tokens, of: line) { changed.insert(line) }
+            if line + 1 < lines.count, lines[line].end as? Syntax.State != read.end { lines[line + 1].isStale = true }
+            lines[line].end = read.end
+            firstStale = line + 1
+            if clock.now >= end { break }
+        }
+        return changed
+    }
+
+    /// Takes the tokens of the whole text.
+    private func take(_ tokens: [CodeToken]) -> IndexSet {
+        var fresh = [[CodeToken]](repeating: [], count: lines.count)
+        var line = 0
+        for token in tokens {
+            // Mostly the line of the one before, or one soon after.
+            if token.range.location < lines[line].start { line = self.line(at: token.range.location) }
+            while line + 1 < lines.count, lines[line + 1].start <= token.range.location { line += 1 }
+            // One may go on over several lines.
+            var part = line
+            while part < lines.count, lines[part].start < NSMaxRange(token.range) {
+                let within = NSIntersectionRange(token.range, range(of: part))
+                if within.length > 0 {
+                    let range = NSRange(location: within.location - lines[part].start, length: within.length)
+                    fresh[part].append(CodeToken(kind: token.kind, range: range))
+                }
+                part += 1
+            }
+        }
+        var changed = IndexSet()
+        for line in lines.indices where set(fresh[line], of: line) { changed.insert(line) }
+        firstStale = lines.count
+        return changed
+    }
+
+    /// Whether the line is to be colored again.
+    private func set(_ tokens: [CodeToken], of line: Int) -> Bool {
+        let isChanged = lines[line].isEdited || lines[line].tokens != tokens
+        if isChanged { lines[line].tokens = tokens }
+        lines[line].isEdited = false
+        lines[line].isStale = false
+        return isChanged
+    }
+}

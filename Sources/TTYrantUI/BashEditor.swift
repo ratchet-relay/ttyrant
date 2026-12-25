@@ -51,7 +51,15 @@ final class BashTextView: CodeTextView {
     }
 
     var onEdit: (() -> Void)?
-    var look: Look? { didSet { if look != oldValue || string != colored { highlight() } } }
+    var look: Look? {
+        didSet {
+            guard let look, look != oldValue else { return }
+            coloring.setBase([.font: look.font, .foregroundColor: look.text])
+            coloring.colors = look.colors
+            highlight()
+        }
+    }
+    override var string: String { didSet { highlight() } }
     private(set) var lineNumbers: LineNumbers?
     /// Where `~` is; tests have their own.
     var home = NSHomeDirectory()
@@ -60,8 +68,8 @@ final class BashTextView: CodeTextView {
     /// the script and bash have is offered.
     var shellNames: ShellNames?
 
-    /// The text as last colored.
-    private var colored: String?
+    /// The version of the text that was last told of.
+    private var told = 0
     // Undoing here is not to undo what was typed in a field beside it.
     private let ownUndoManager = UndoManager()
     override var undoManager: UndoManager? { ownUndoManager }
@@ -89,6 +97,7 @@ final class BashTextView: CodeTextView {
     func fill(_ scroll: NSScrollView) {
         isRichText = false
         allowsUndo = true
+        coloring.document.syntax = .byText(BashSyntax())
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: ownUndoManager)
         }
@@ -129,6 +138,7 @@ final class BashTextView: CodeTextView {
     override func didChangeText() {
         super.didChangeText()
         isEditing = false
+        told = coloring.document.version
         highlight()
         guard !hasMarkedText() else { return }
         onEdit?()
@@ -136,18 +146,10 @@ final class BashTextView: CodeTextView {
     }
 
     /// Undo and redo can change the text without saying so.
-    @objc private func undidOrRedid(_ notification: Notification) { if string != colored { didChangeText() } }
+    @objc private func undidOrRedid(_ notification: Notification) { if coloring.document.version != told { didChangeText() } }
 
     private func highlight() {
-        guard let storage = textStorage, let look, !hasMarkedText() else { return }
-        storage.beginEditing()
-        storage.setAttributes([.font: look.font, .foregroundColor: look.text], range: NSRange(location: 0, length: storage.length))
-        for mark in BashText(string).marks where NSMaxRange(mark.range) <= storage.length {
-            storage.addAttribute(.foregroundColor, value: look.colors.color(mark.kind), range: mark.range)
-        }
-        storage.endEditing()
-        typingAttributes = [.font: look.font, .foregroundColor: look.text]
-        colored = string
+        coloring.update()
         lineNumbers?.textChanged()
     }
 
@@ -404,20 +406,5 @@ final class FolderListing {
             return Entry(name: url.lastPathComponent, isFolder: isFolder)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-}
-
-extension SQLColors {
-    /// The same palette for a script.
-    func color(_ kind: BashText.Mark.Kind) -> NSColor {
-        switch kind {
-        case .keyword: keyword
-        case .command: typeName
-        case .flag: quotedIdentifier
-        case .string: string
-        case .variable: number
-        case .comment: comment
-        case .placeholder: parameter
-        }
     }
 }

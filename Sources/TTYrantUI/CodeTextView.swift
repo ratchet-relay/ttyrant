@@ -4,6 +4,7 @@ import AppKit
 /// and deleting by the line and the word. An editor adds what is only its own,
 /// such as its completions. `CodeEditorKeysTests` holds them all to it.
 class CodeTextView: NSTextView {
+    private(set) lazy var coloring = CodeColoring(self)
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
 

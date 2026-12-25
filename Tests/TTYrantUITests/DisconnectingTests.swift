@@ -320,7 +320,7 @@ private struct FakeServer: DatabaseDriver {
         #expect(pane.title == "orders · DDL" && text.string == "select * from orders")
         #expect(!text.isEditable && text.isSelectable)
         // Colored as the driver's SQL.
-        let keyword = text.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let keyword = text.drawn(.foregroundColor, at: 0) as? NSColor
         #expect(keyword == text.colors?.keyword)
         text.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
         text.setSelectedRange(NSRange(location: 6, length: 0))

@@ -220,9 +220,8 @@ import TTYrantKit
         let pane = QueryPane(settings: ["text": "select 1"], appearance: Appearance())
         let editor = try #require(pane.keyView as? QueryTextView)
         let colors = try #require(editor.colors)
-        let storage = try #require(editor.textStorage)
-        #expect(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == colors.keyword)
-        #expect(storage.attribute(.foregroundColor, at: 7, effectiveRange: nil) as? NSColor == colors.number)
+        #expect(editor.drawn(.foregroundColor, at: 0) as? NSColor == colors.keyword)
+        #expect(editor.drawn(.foregroundColor, at: 7) as? NSColor == colors.number)
         // An undo manager comes with a window.
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = pane.view
@@ -232,7 +231,7 @@ import TTYrantKit
         editor.setSelectedRange(NSRange(location: 8, length: 0))
         editor.insertText(" -- why", replacementRange: editor.selectedRange())
         undo.endUndoGrouping()
-        #expect(storage.attribute(.foregroundColor, at: 10, effectiveRange: nil) as? NSColor == colors.comment)
+        #expect(editor.drawn(.foregroundColor, at: 10) as? NSColor == colors.comment)
         undo.undo()
         #expect(editor.string == "select 1")
         // Coloring is no step of its own: one undo took the typing away, and there is nothing left.
@@ -259,8 +258,8 @@ import TTYrantKit
         editor.setSelectedRange(NSRange(location: 18, length: 0))
         editor.markError(NSRange(location: 14, length: 4))
         #expect(editor.selectedRange() == NSRange(location: 18, length: 0))
-        #expect(editor.textStorage?.attribute(.underlineStyle, at: 15, effectiveRange: nil) != nil)
+        #expect(editor.drawn(.underlineStyle, at: 15) != nil)
         editor.insertText(";", replacementRange: editor.selectedRange())
-        #expect(editor.textStorage?.attribute(.underlineStyle, at: 15, effectiveRange: nil) == nil)
+        #expect(editor.drawn(.underlineStyle, at: 15) == nil)
     }
 }
