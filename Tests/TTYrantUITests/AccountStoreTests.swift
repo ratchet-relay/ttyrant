@@ -111,9 +111,13 @@ struct AccountStoreTests {
 
         let signedIn = store(MemoryVault(Self.signedIn), cli: cli)
         #expect(await signedIn.token() == "t")
+        #expect(await signedIn.tokens(withFallback: false) == .init(token: "t"))
+        #expect(await signedIn.tokens(withFallback: true) == .init(token: "t", fallback: "from-gh"))
         await signedIn.signOut()
         #expect(await signedIn.token() == "from-gh")
+        #expect(await signedIn.tokens(withFallback: true) == .init(token: "from-gh"))
         #expect(await store(MemoryVault(#"{"version":1,"login":"octocat","scopes":["repo"]}"#), cli: cli).token() == nil)
+        #expect(await store(MemoryVault(#"{"version":1,"login":"octocat","scopes":["repo"]}"#), cli: cli).tokens(withFallback: true) == nil)
         #expect(await store(MemoryVault("not a sign-in"), cli: cli).token() == nil)
         #expect(await store().token() == nil)
     }

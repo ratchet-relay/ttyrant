@@ -41,11 +41,14 @@ final class FakeGitHub: Sendable {
 
     var requests: [Request] { seen.withLock { $0 } }
 
-    func client(token: @escaping @Sendable () -> String? = { "token" }) -> GitHubClient {
+    func client(
+        fallback: String? = nil, token: @escaping @Sendable () -> String? = { "token" }
+    ) -> GitHubClient {
         let configuration = GitHubClient.configuration
         configuration.protocolClasses = [Wire.self]
         return GitHubClient(
-            api: URL(string: "https://\(host)")!, session: URLSession(configuration: configuration), token: token)
+            api: URL(string: "https://\(host)")!, session: URLSession(configuration: configuration), token: token,
+            fallback: { fallback })
     }
 
     private final class Wire: URLProtocol, @unchecked Sendable {

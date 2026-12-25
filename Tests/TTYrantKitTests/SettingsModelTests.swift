@@ -500,6 +500,15 @@ import Testing
         #expect(Appearance(json: changed.encoded()) == changed)
     }
 
+    @Test func theGitHubCLIIsTheFallbackUntilTurnedOff() {
+        let plain = Appearance()
+        #expect(plain.gitHubFallsBackToCLI)
+        #expect(!String(decoding: plain.encoded(), as: UTF8.self).contains("\"accounts\""))
+        var changed = plain
+        changed.gitHubFallsBackToCLI = false
+        #expect(Appearance(json: changed.encoded()) == changed)
+    }
+
     /// Settings once had a switch for the line under each workspace.
     @Test func theOldWorkspacesSettingIsIgnoredAndDropped() {
         let read = Appearance(json: Data(#"{"workspaces": {"summary": false}}"#.utf8))

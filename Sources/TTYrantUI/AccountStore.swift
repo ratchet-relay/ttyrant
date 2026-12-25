@@ -65,6 +65,28 @@ final class AccountStore {
         }
     }
 
+    struct Tokens: Equatable {
+        var token: String
+        /// The GitHub CLI's, when `token` is not. It may be another user's.
+        var fallback: String?
+    }
+
+    /// What `token()` gives and, `withFallback`, the GitHub CLI's for an
+    /// organization that has approved that and not TTYrant.
+    func tokens(withFallback: Bool) async -> Tokens? {
+        guard let token = await token() else { return nil }
+        guard withFallback else { return Tokens(token: token) }
+        // Asked at every call to a plugin, and it starts `gh`.
+        if cliToken.map({ $0.readAt + Self.cliTokenLife < .now }) ?? true {
+            cliToken = (await Task.detached { [cli] in cli.token() }.value, .now)
+        }
+        let fallback = cliToken?.token
+        return Tokens(token: token, fallback: fallback == token ? nil : fallback)
+    }
+
+    private static let cliTokenLife: Duration = .seconds(60)
+    @ObservationIgnored private var cliToken: (token: String?, readAt: ContinuousClock.Instant)?
+
     /// Whose sign-in `token()` gives, in words, for where it is used.
     struct Use: Equatable {
         var text: String

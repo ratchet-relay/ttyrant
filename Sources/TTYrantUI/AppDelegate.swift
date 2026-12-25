@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try agents.listen(at: ShellIntegration.standard.agentSocket)
     }
     private var hasShownIntegrationProblem = false
+    /// `gitHubFallsBackToCLI` as the plugins were last told.
+    private var gitHubFellBack = true
     /// The docks of the window closed last, for the next window when none is open.
     private var lastDocks: [DockEdge: Dock]?
 
@@ -82,15 +84,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for controller in controllers { controller.apply(appearance) }
             applyDatabaseIdleTime()
             agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
+            // Turned off, a plugin that runs must not keep the token.
+            if gitHubFellBack != appearance.gitHubFallsBackToCLI {
+                gitHubFellBack = appearance.gitHubFallsBackToCLI
+                plugins.accountsChanged()
+            }
         }
         appearanceStore.start()
+        gitHubFellBack = appearance.gitHubFallsBackToCLI
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         applyDatabaseIdleTime()
         connections.start()
         macros.start()
-        plugins.token = { [accounts] in
+        plugins.tokens = { [accounts, appearanceStore] in
             switch $0 {
-            case .gitHub: await accounts.token()
+            case .gitHub: await accounts.tokens(withFallback: appearanceStore.appearance.gitHubFallsBackToCLI)
             }
         }
         accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }

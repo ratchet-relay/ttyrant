@@ -30,6 +30,9 @@ public final class PluginServer: @unchecked Sendable {
         /// Nil when the user is not signed in.
         public func token(for account: String) -> String? { server.accounts[account]?["token"]?.text }
 
+        /// The token of another sign-in, for when the first is refused. It may be another user's.
+        public func fallbackToken(for account: String) -> String? { server.accounts[account]?["fallbackToken"]?.text }
+
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
             server.write(.notification(PluginMessage.stream, ["id": .integer(id), "items": .array(items)]))

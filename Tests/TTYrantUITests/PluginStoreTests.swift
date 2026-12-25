@@ -143,7 +143,7 @@ struct PluginStoreTests {
             try? String(contentsOf: source.appendingPathComponent("\(id)/greeting"), encoding: .utf8)
         }
         func start(_ store: PluginStore) async {
-            store.token = { _ in "s3cret" }
+            store.tokens = { _ in .init(token: "s3cret") }
             store.start()
             for entry in store.entries { _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything")) }
         }
