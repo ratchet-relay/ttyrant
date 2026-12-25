@@ -46,6 +46,20 @@ private func texts(
 }
 
 @Suite struct SQLCompletionTests {
+    @Test func onlyTheWordsOfOneStatementAreGiven() {
+        func words(_ sql: String, _ statements: SQLWords.Statements) -> [String]? {
+            SQLWords.words(in: Array(sql.utf16), dialect: .postgres, of: statements)?.map {
+                (sql as NSString).substring(with: $0.range)
+            }
+        }
+        let sql = "a \"b;\" ';' /* ; */; c; d -- ;\n e"
+        #expect(words(sql, .all) == ["a", "\"b;\"", "';'", ";", "c", ";", "d", "e"])
+        #expect(words(sql, .first) == ["a", "\"b;\"", "';'"])
+        #expect(words(sql, .last) == [";", "d", "e"])
+        #expect(words("a", .first) == ["a"] && words("a", .last) == ["a"])
+        #expect(words("a; b -- c", .first) == nil && words("a; b -- c", .last) == nil)
+    }
+
     /// The Connections panel leaves them out, but they are called by hand.
     @Test func anExtensionsFunctionsAreOffered() {
         let crypt = CatalogNode(

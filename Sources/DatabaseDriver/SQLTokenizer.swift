@@ -35,7 +35,10 @@ package enum SQLTokenizer {
     /// procedure or a `DO` block is split into that code's own tokens, with
     /// a string token for each of its delimiters.
     package static func tokens(in text: String, dialect: SQLDialect, opensBodies: Bool = false) -> [SQLToken] {
-        let units = Array(text.utf16)
+        tokens(in: Array(text.utf16), dialect: dialect, opensBodies: opensBodies)
+    }
+
+    package static func tokens(in units: [UInt16], dialect: SQLDialect, opensBodies: Bool = false) -> [SQLToken] {
         var scanner = Scanner(units: units, within: 0..<units.count, words: Words(dialect), opensBodies: opensBodies)
         scanner.run()
         return scanner.tokens

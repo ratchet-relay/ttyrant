@@ -71,6 +71,12 @@ import Testing
         #expect(offered("echo \"$(do¦\ndouble() { :; }") == ["double", "do", "done"])
     }
 
+    @Test func aFunctionIsOfferedOnceAndOnlyWhenItsNameIsPlain() {
+        #expect(offered("zap() { :; }\nzap() { :; }\nzé() { :; }\nz+a() { :; }\nz/b() { :; }\nz¦") == ["z+a", "zap"])
+        for name in ["a", "_a", "1", "a.b+@:%-"] { #expect(BashName.isPlain(name), "\(name)") }
+        for name in ["", ".a", "-a", "a b", "a/b", "é", "ae\u{301}", "a\n"] { #expect(!BashName.isPlain(name), "\(name)") }
+    }
+
     @Test func variablesOfTheScriptComeBeforeExportedOnes() {
         #expect(offered("b=1\nA=2 c+=3\necho $¦\nd=(1 2)", exported: ["b", "HOME"]) == ["A", "b", "c", "d", "HOME"])
         for (line, names) in [

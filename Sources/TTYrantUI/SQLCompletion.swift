@@ -87,7 +87,7 @@ struct SQLCompletion: Equatable {
         // In the middle of a word there is no telling what is to be replaced.
         if cursor < units.count, SQLWords.isWord(units[cursor]) { return nil }
         // Each side on its own: a quote still open would take in all the rest.
-        guard var before = SQLWords.words(in: Array(units[..<cursor]), dialect: dialect) else { return nil }
+        guard var before = SQLWords.words(in: Array(units[..<cursor]), dialect: dialect, of: .last) else { return nil }
         var rest = cursor
         var range = NSRange(location: cursor, length: 0)
         var typed = ""
@@ -133,8 +133,8 @@ struct SQLCompletion: Equatable {
         guard isAsked || isQuoted || !typed.isEmpty || !qualifiers.isEmpty else { return nil }
 
         before = Array(before[(before.lastIndex { $0.isMark(";") }.map { $0 + 1 } ?? 0)...])
-        let after = (SQLWords.words(in: Array(units[rest...]), dialect: dialect) ?? []).prefix { !$0.isMark(";") }
-        let place = SQLPlace(before: before, after: Array(after), dialect: dialect)
+        let after = SQLWords.words(in: Array(units[rest...]), dialect: dialect, of: .first) ?? []
+        let place = SQLPlace(before: before, after: after, dialect: dialect)
         var finder = Finder(typed: typed, isQuoted: isQuoted, dialect: dialect, names: names, place: place)
         finder.locals = names.routineSyntax.flatMap { RoutineLocal.known(at: cursor, in: text, dialect: dialect, syntax: $0) }
         finder.hasParenthesis = rest < units.count && units[rest] == 40
@@ -186,21 +186,33 @@ enum SQLWords {
 
     static func isWord(_ unit: UInt16) -> Bool { isWordStart(unit) || (48...57).contains(unit) || unit == 36 }
 
+    /// Which statements to give the words of.
+    enum Statements {
+        case all
+        /// Up to the first `;`, without it.
+        case first
+        /// From the last `;` on, with it.
+        case last
+    }
+
     /// Nil when the text ends in a comment.
-    static func words(in units: [UInt16], dialect: SQLDialect) -> [SQLWord]? {
-        var tokens = SQLTokenizer.tokens(in: String(decoding: units, as: UTF16.self), dialect: dialect, opensBodies: true)[...]
+    static func words(in units: [UInt16], dialect: SQLDialect, of statements: Statements = .all) -> [SQLWord]? {
+        let tokens = SQLTokenizer.tokens(in: units, dialect: dialect, opensBodies: true)
         if let last = tokens.last, last.kind == .comment, NSMaxRange(last.range) >= units.count { return nil }
-        var words: [SQLWord] = []
+        // Strings are made at the end, only for the words that are asked for.
+        enum Piece { case bare, quoted, mark(Character), other }
+        var pieces: [(piece: Piece, range: Range<Int>)] = []
         var index = 0
-        func add(_ kind: SQLWord.Kind, to end: Int) {
-            words.append(SQLWord(kind: kind, range: NSRange(location: index, length: end - index)))
+        var next = 0
+        func add(_ piece: Piece, to end: Int) {
+            pieces.append((piece, index..<end))
             index = end
         }
         while index < units.count {
-            while let token = tokens.first, token.range.location < index { tokens.removeFirst() }
-            if let token = tokens.first, token.range.location == index, token.range.length > 0 {
-                let end = min(NSMaxRange(token.range), units.count)
-                switch token.kind {
+            while next < tokens.count, tokens[next].range.location < index { next += 1 }
+            if next < tokens.count, tokens[next].range.location == index, tokens[next].range.length > 0 {
+                let end = min(NSMaxRange(tokens[next].range), units.count)
+                switch tokens[next].kind {
                 case .comment:
                     index = end
                     continue
@@ -208,9 +220,7 @@ enum SQLWords {
                     add(.other, to: end)
                     continue
                 case .quotedIdentifier:
-                    let written = String(decoding: units[index..<end], as: UTF16.self)
-                    let (name, isOpen) = unquoted(written, dialect)
-                    add(.name(name, quoted: true, isOpen: isOpen), to: end)
+                    add(.quoted, to: end)
                     continue
                 case .keyword, .typeName:
                     break
@@ -219,14 +229,30 @@ enum SQLWords {
             if isWordStart(units[index]) {
                 var end = index
                 while end < units.count, isWord(units[end]) { end += 1 }
-                add(.name(String(decoding: units[index..<end], as: UTF16.self), quoted: false, isOpen: false), to: end)
+                add(.bare, to: end)
             } else if let mark = UnicodeScalar(units[index]).map(Character.init), !mark.isWhitespace {
+                if mark == ";" {
+                    if statements == .first { break }
+                    if statements == .last { pieces.removeAll(keepingCapacity: true) }
+                }
                 add(.mark(mark), to: index + 1)
             } else {
                 index += 1
             }
         }
-        return words
+        return pieces.map { piece, range in
+            var text: String { String(decoding: units[range], as: UTF16.self) }
+            let kind: SQLWord.Kind
+            switch piece {
+            case .bare: kind = .name(text, quoted: false, isOpen: false)
+            case .quoted:
+                let (name, isOpen) = unquoted(text, dialect)
+                kind = .name(name, quoted: true, isOpen: isOpen)
+            case .mark(let mark): kind = .mark(mark)
+            case .other: kind = .other
+            }
+            return SQLWord(kind: kind, range: NSRange(range))
+        }
     }
 
     private static func unquoted(_ written: String, _ dialect: SQLDialect) -> (name: String, isOpen: Bool) {
