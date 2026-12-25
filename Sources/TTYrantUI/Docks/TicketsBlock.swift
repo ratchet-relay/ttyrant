@@ -112,7 +112,8 @@ private struct TicketField: View {
                 TicketTakers(takers: takers, mark: finder.mark)
             }
         }
-        .onAppear { isFocused = true }
+        // A turn later: asked at once, the terminal kept the keyboard in the app, though not in a test's window.
+        .onAppear { Task { isFocused = true } }
         .task(id: text) {
             let found = await finder.takers(of: text)
             if !Task.isCancelled { takers = found }
