@@ -276,7 +276,7 @@ private struct PluginList: View {
     }
 }
 
-struct PluginLogo: View {
+private struct PluginLogo: View {
     let logo: NSImage?
     let size: CGFloat
 

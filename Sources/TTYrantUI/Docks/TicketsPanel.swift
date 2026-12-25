@@ -20,8 +20,8 @@ struct TicketsPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                if let logo = model.shown.flatMap({ model.finder.logo($0.listed.plugin) }) {
-                    PluginLogo(logo: logo, size: 18).accessibilityHidden(true)
+                if let shown = model.shown {
+                    TicketMark(mark: model.finder.mark(shown.listed.plugin), size: 16).foregroundStyle(Color.ink(0.72))
                 }
                 Text(model.shown?.listed.key ?? "Tickets")
                     .font(font.weight(.semibold))

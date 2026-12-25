@@ -50,6 +50,8 @@ final class PluginStore {
 
         /// Nil until it was read, and when its manifest cannot be used.
         fileprivate(set) var logo: NSImage?
+        /// Stands for it at the size of text, in the color of that; nil for one that has none.
+        fileprivate(set) var mark: NSImage?
         /// Finds its tickets in a text; nil until its patterns have been tried.
         fileprivate(set) var tickets: TicketMatcher?
 
@@ -174,8 +176,9 @@ final class PluginStore {
                 }
             }
             Task { [weak entry] in
-                let data = await Task.detached(priority: .utility) { plugin.logo() }.value
-                entry?.logo = data.flatMap(NSImage.init(data:))
+                let (logo, mark) = await Task.detached(priority: .utility) { (plugin.logo(), plugin.mark()) }.value
+                entry?.logo = logo.flatMap(NSImage.init(data:))
+                entry?.mark = mark.flatMap(NSImage.init(data:)).flatMap { $0.isValid ? $0 : nil }
             }
             let patterns = plugin.manifest.ticketPatterns
             if !patterns.isEmpty {

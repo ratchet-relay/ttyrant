@@ -51,8 +51,8 @@ final class TicketFinder {
 
     /// The plugins to ask now.
     @ObservationIgnored var plugins: () -> [TicketPlugin] = { [] }
-    /// The logo of a plugin, by its id; nil for one that is gone.
-    @ObservationIgnored var logo: (String) -> NSImage? = { _ in nil }
+    /// The mark of a plugin, by its id; nil for one that has none or is gone.
+    @ObservationIgnored var mark: (String) -> NSImage? = { _ in nil }
     @ObservationIgnored var agents: () -> [Agent] = { [] }
     @ObservationIgnored var change: ((inout AgentRoster) -> Void) -> Void = { _ in }
 

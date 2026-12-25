@@ -140,6 +140,6 @@ import Testing
         #expect(matcher.find(in: "hello", at: .pasted).labels == [])
         // The number in it is found by another pattern, which does not count.
         #expect(matcher.find(in: "a/b#49", at: .pasted).labels == ["Numbers after a #, with or without the repository before it"])
-        #expect(matcher.find(in: "49", at: .pasted).labels == ["A number on its own, for an issue in the folder's repository"])
+        #expect(matcher.find(in: "49", at: .pasted).labels == ["Issue number in this folder's repository"])
     }
 }

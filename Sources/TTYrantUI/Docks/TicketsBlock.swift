@@ -30,7 +30,7 @@ struct TicketsBlock: View {
                 TicketField(finder: finder) { await finder.add(pasted: $0, pane: agent.paneID) } close: { isAdding = false }
             }
             ForEach(agent.tickets) { ticket in
-                TicketRow(ticket: ticket, logo: finder.logo(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: false) })
+                TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: false) })
             }
             if !agent.mentionedTickets.isEmpty {
                 MentionedTickets(
@@ -72,7 +72,7 @@ struct TicketsBlock: View {
             .font(.system(size: 10, weight: .semibold))
             .padding(.top, 4)
             ForEach(tickets) { ticket in
-                TicketRow(ticket: ticket, logo: finder.logo(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: true) })
+                TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: true) })
             }
         }
     }
@@ -96,7 +96,7 @@ private struct TicketField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             TextField("Paste a ticket", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
@@ -109,7 +109,7 @@ private struct TicketField: View {
                     .foregroundStyle(Agent.warningColor)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let takers {
-                TicketTakers(takers: takers, logo: finder.logo)
+                TicketTakers(takers: takers, mark: finder.mark)
             }
         }
         .onAppear { isFocused = true }
@@ -130,27 +130,44 @@ private struct TicketField: View {
     }
 }
 
-/// The plugins that would be asked for a ticket, and what each takes it for.
+/// The plugins that would be asked for a ticket, and what each takes it for: a line each.
 struct TicketTakers: View {
     let takers: [TicketFinder.Taker]
-    let logo: (String) -> NSImage?
+    let mark: (String) -> NSImage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             if takers.isEmpty { Text(TicketFinder.noTicket) }
             ForEach(takers) { taker in
-                HStack(alignment: .top, spacing: 6) {
-                    PluginLogo(logo: logo(taker.id), size: 16)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(taker.name).foregroundStyle(Color.ink(0.75))
-                        ForEach(taker.labels, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
-                    }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    TicketMark(mark: mark(taker.id), size: 12)
+                    Text(([taker.name] + taker.labels).joined(separator: " · ")).fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }
         }
+        .font(.system(size: 11))
         .foregroundStyle(Color.ink(0.5))
+        .padding(.leading, 2)
         .textSelection(.disabled)
+    }
+}
+
+/// The mark of a ticket's plugin in the color around it, or a ticket for a plugin that has none.
+struct TicketMark: View {
+    let mark: NSImage?
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let mark {
+                Image(nsImage: mark).renderingMode(.template).resizable().scaledToFit().frame(width: size, height: size)
+                    .alignmentGuide(.firstTextBaseline) { $0.height * 0.85 }
+            } else {
+                IconView(.ticket, size: size)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -180,7 +197,7 @@ private struct MentionedTickets: View {
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
         if isOpen {
             ForEach(tickets) { ticket in
-                TicketRow(ticket: ticket, logo: finder.logo(ticket.plugin), show: { show(ticket) }, link: { link(ticket) }, remove: { remove(ticket) })
+                TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, link: { link(ticket) }, remove: { remove(ticket) })
             }
             .padding(.leading, 16)
         }
@@ -190,8 +207,8 @@ private struct MentionedTickets: View {
 /// A ticket's key and how it stands, with its title below: a key can be long.
 private struct TicketRow: View {
     let ticket: AgentTicket
-    /// Its plugin's; nil when that is gone.
-    let logo: NSImage?
+    /// Its plugin's.
+    let mark: NSImage?
     let show: () -> Void
     /// Nil for one that is linked.
     var link: (() -> Void)?
@@ -201,10 +218,10 @@ private struct TicketRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            if let logo { PluginLogo(logo: logo, size: 16).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 1) {
                 Button(action: show) {
                     HStack(spacing: 6) {
+                        TicketMark(mark: mark, size: 13).foregroundStyle(Color.ink(0.55))
                         Text(ticket.key)
                             .underline(isOverKey)
                             .monospacedDigit()

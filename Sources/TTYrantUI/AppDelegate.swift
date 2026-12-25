@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if accounts.canSignIn { agents.showSignIn = { [weak self] in _ = self?.showSettings(page: "accounts") } }
         agents.tickets.plugins = { [plugins] in plugins.ticketPlugins }
-        agents.tickets.logo = { [plugins] id in plugins.entries.first { $0.id == id }?.logo }
+        agents.tickets.mark = { [plugins] id in plugins.entries.first { $0.id == id }?.mark }
         plugins.onTicketsReady = { [agents] in agents.tickets.retry(now: true) }
         plugins.start()
         accounts.onSignedIn = { [weak self] place in
