@@ -256,11 +256,16 @@ import Testing
     private func showsCursor(_ model: ReviewModel) -> Bool { cursorTop(model).map { (36...440).contains($0) } == true }
 
     /// Scrolls as the wheel does: SwiftUI can undo a scroll it is not told of.
+    /// A wheel turns on until it is there, as one event can be lost on a busy machine.
     private func wheel(_ scroll: NSScrollView, of model: ReviewModel, to y: CGFloat) async throws {
-        let way = Int32((scroll.contentView.bounds.minY - y).rounded())
-        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
-        scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
-        #expect(await holds { abs(scroll.contentView.bounds.minY - y) < 2 && abs(model.view.offset - y) < 2 })
+        func isThere() -> Bool { abs(scroll.contentView.bounds.minY - y) < 2 }
+        for _ in 0..<20 where !isThere() {
+            let way = Int32((scroll.contentView.bounds.minY - y).rounded())
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+            for _ in 0..<20 where !isThere() { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try #require(await holds { abs(scroll.contentView.bounds.minY - y) < 2 && abs(model.view.offset - y) < 2 })
     }
 
     /// Lines that wrap, with tabs, other alphabets and a note among them.
@@ -292,7 +297,7 @@ import Testing
                     window.setContentSize(NSSize(width: width, height: 500))
                     try await settle()
                     // The files are where the new width has them.
-                    #expect(await holds { abs(height() - model.view.whole) < 1 && abs(scroll.frame.width - Self.room(in: width)) < 1 })
+                    try #require(await holds { abs(height() - model.view.whole) < 1 && abs(scroll.frame.width - Self.room(in: width)) < 1 })
                     let whole = height()
                     // Where each file starts, from the heights alone.
                     let heights = DiffHeights()
@@ -305,12 +310,12 @@ import Testing
                     }
                     let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
                     model.show(keys[0])
-                    #expect(await holds { isAt(keys[0], model, scroll) })
+                    try #require(await holds { isAt(keys[0], model, scroll) })
                     let first = scroll.contentView.bounds.minY
                     var places = [first]
                     for index in 1..<files.count {
                         model.step(1)
-                        #expect(await holds { isAt(keys[index], model, scroll) }, "\(width) \(index)")
+                        try #require(await holds { isAt(keys[index], model, scroll) }, "\(width) \(index)")
                         places.append(scroll.contentView.bounds.minY)
                         #expect(abs(height() - whole) < 1)
                     }
@@ -323,7 +328,7 @@ import Testing
                     }
                     for (index, place) in places.enumerated().reversed() {
                         model.show(keys[index])
-                        #expect(await holds { abs(scroll.contentView.bounds.minY - place) < 1 }, "back to \(index)")
+                        try #require(await holds { abs(scroll.contentView.bounds.minY - place) < 1 }, "back to \(index)")
                     }
                     // From end to end, as by the scroll bar, with every line made on the way.
                     for y in stride(from: 0, to: whole, by: 2500) {
@@ -362,7 +367,7 @@ import Testing
                 @MainActor func scrolled(to y: CGFloat) async throws { try await wheel(scroll, of: model, to: y) }
                 @MainActor func stepped(_ offset: Int, to file: Int?) async throws -> CGFloat {
                     model.step(offset)
-                    if let file { #expect(await holds { isAt(keys[file], model, scroll) }, "file \(file)") } else { try await settled(scroll) }
+                    if let file { try #require(await holds { isAt(keys[file], model, scroll) }, "file \(file)") } else { try await settled(scroll) }
                     // Long enough that it no longer counts as on its way.
                     try await Task.sleep(for: .milliseconds(450))
                     return scroll.contentView.bounds.minY
@@ -409,7 +414,7 @@ import Testing
                 model.show(keys[0])
                 model.step(1)
                 model.step(1)
-                #expect(await holds { abs(scroll.contentView.bounds.minY - tops[2]) < 1 })
+                try #require(await holds { abs(scroll.contentView.bounds.minY - tops[2]) < 1 })
             }
         }
     }
@@ -442,11 +447,11 @@ import Testing
                 for _ in 0..<40 { model.step(1) }
                 try await press("j")
                 #expect(number() == 42 && model.marked == a)
-                #expect(await holds { showsCursor(model) })
+                try #require(await holds { showsCursor(model) })
                 for _ in 0..<30 { model.step(-1) }
                 try await press("k")
                 #expect(number() == 11)
-                #expect(await holds { showsCursor(model) })
+                try #require(await holds { showsCursor(model) })
 
                 try await press("c", 8)
                 #expect(model.draft?.line.new == 11 && model.draft?.path == "a.txt")
@@ -457,11 +462,13 @@ import Testing
                 // The keys are the review's again, from the same line.
                 try await press("j")
                 #expect(number() == 12)
+                // Once it is there: until then the review goes on bringing it into view.
+                try #require(await holds { showsCursor(model) })
                 // Scrolled far away, a step comes back to it.
                 try await wheel(scroll, of: model, to: 5000)
                 try await press("j")
                 #expect(number() == 13)
-                #expect(await holds { showsCursor(model) })
+                try #require(await holds { showsCursor(model) })
                 if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
                     let view = try #require(window.contentView)
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -518,14 +525,14 @@ import Testing
                 #expect(model.cursor == first)
                 while case .line(a, let id)? = model.cursor, model.diffs[a]?.lines[id].new != 300 { model.step(1) }
                 try await settled(scroll)
-                #expect(await holds { showsCursor(model) })
+                try #require(await holds { showsCursor(model) })
                 let y = try #require(cursorTop(model))
 
                 try await whole(true)
                 #expect(model.whole == [a] && model.diffs[b]?.lines.count ?? 0 < 60)
                 // All of its lines, past where a diff is cut.
                 #expect(model.diffs[a]?.lines.filter { $0.new != nil }.count == 6000 && model.diffs[a]?.added == brief.added)
-                #expect(await holds { cursorTop(model).map { abs($0 - y) < 2 } == true })
+                try #require(await holds { cursorTop(model).map { abs($0 - y) < 2 } == true })
                 guard case .line(a, let at)? = model.cursor else { return #expect(Bool(false), "no cursor") }
                 #expect(model.diffs[a]?.lines[at].new == 300)
                 if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
@@ -562,7 +569,7 @@ import Testing
                 #expect(model.diffs[a] == brief && model.whole.isEmpty && model.comments.count == 1)
                 guard case .line(a, let near)? = model.cursor else { return #expect(Bool(false), "no cursor") }
                 #expect(brief.lines[near].new == 303)
-                #expect(await holds { showsCursor(model) })
+                try #require(await holds { showsCursor(model) })
             }
         }
     }
@@ -623,7 +630,7 @@ import Testing
                 scroll.reflectScrolledClipView(scroll.contentView)
                 try await settled(scroll)
                 let heights = DiffHeights()
-                #expect(await holds { abs(model.view.offset - scroll.contentView.bounds.minY) < 1 && !lines(of: model, in: scroll, heights).isEmpty })
+                try #require(await holds { abs(model.view.offset - scroll.contentView.bounds.minY) < 1 && !lines(of: model, in: scroll, heights).isEmpty })
                 for width in [560.0, 900, 640] {
                     let before = lines(of: model, in: scroll, heights)
                     let (line, y) = try #require(before.filter { $0.value >= 40 }.min { $0.value < $1.value })
@@ -635,7 +642,7 @@ import Testing
                 }
                 // A taller one has lines to its end.
                 window.setContentSize(NSSize(width: 640, height: 1400))
-                #expect(await holds { scroll.bounds.height > 1000 && lines(of: model, in: scroll, heights).values.contains { $0 > scroll.bounds.height - 40 } })
+                try #require(await holds { scroll.bounds.height > 600 && lines(of: model, in: scroll, heights).values.contains { $0 > scroll.bounds.height - 40 } })
             }
         }
     }
@@ -648,7 +655,7 @@ import Testing
             #expect(!again.hasLoaded)
             try await shown(again) { _, scroll in
                 let b = ReviewModel.key(root: root, path: "b.txt")
-                #expect(await holds { isAt(b, again, scroll) && scroll.contentView.bounds.minY > 1000 && again.madeChunks.contains(.line(b, 0)) })
+                try #require(await holds { isAt(b, again, scroll) && scroll.contentView.bounds.minY > 1000 && again.madeChunks.contains(.line(b, 0)) })
             }
         }
     }

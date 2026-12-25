@@ -1451,6 +1451,8 @@ struct ReviewView: View {
         // As tall as its text or its box, and the same for a name not made.
         let nameHeight = max(16, ceil(model.font.ascender - model.font.descender + model.font.leading)) + 14
         return WhenNear { isNear in
+            // What a scroll to the file goes to. On macOS 27 one to all of the file goes nowhere.
+            Color.clear.frame(height: 0).id(key)
             Group {
                 if isNear { fileName(part, file, key: key, isFolded: isFolded).frame(height: nameHeight) } else { Color.clear.frame(height: nameHeight) }
             }
@@ -1476,7 +1478,6 @@ struct ReviewView: View {
         .coordinateSpace(name: PinnedToTop.space)
         .overlay(alignment: .leading) { MarkedBar(model: model, key: key).padding(.bottom, Self.gap) }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.whole)).minY } action: { model.view.tops[key] = $0 }
-        .id(key)
     }
 
     private func fileName(_ part: Agent.Turn.Part, _ file: GitSnapshot.File, key: String, isFolded: Bool) -> some View {
