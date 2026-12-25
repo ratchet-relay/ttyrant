@@ -200,7 +200,7 @@ struct PluginSettingsPageTests {
         store.set("example", for: try field("site", first), of: first)
         store.set("hunter2", for: try field("token", first), of: first)
         await store.ask(first)
-        #expect(first.status == .running)
+        #expect(await eventually { first.status == .running })
 
         // An update, with the first still running.
         try addPlugin("jira")
@@ -209,19 +209,19 @@ struct PluginSettingsPageTests {
         let update = try await store.examine(try archive("jira"))
         #expect(update.installed?.version == "1")
         try await store.install(update)
-        #expect(first.status == .off)
+        #expect(await eventually { first.status == .off })
         let second = try #require(store.entries.first)
         #expect(store.entries.count == 2 && second !== first && second.version == "2")
         #expect(second.values == ["site": "example"])
         await store.ask(second)
-        #expect(second.status == .running)
+        #expect(await eventually { second.status == .running })
         #expect(second.secrets == ["token": "hunter2"])
         // It is there after a launch too.
         #expect(makeStore().entries.map(\.version) == ["2", "1"])
 
         try await store.remove(second)
         #expect(store.entries.map(\.id) == ["other"])
-        #expect(second.status == .off)
+        #expect(await eventually { second.status == .off })
         #expect(await eventually { secrets.kept.withLock { $0.isEmpty } })
         // Past the time in which a change of settings would be saved or read.
         try await Task.sleep(for: .milliseconds(500))
