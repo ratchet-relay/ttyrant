@@ -56,7 +56,8 @@ final class PluginStore {
         fileprivate(set) var tickets: TicketMatcher?
         /// What the plugin last filled the blanks of its patterns with.
         @ObservationIgnored fileprivate var blanks: [String: [String]] = [:]
-        /// Has the plugin fill them, and again from time to time.
+        @ObservationIgnored fileprivate var filledAt: Date?
+        /// Has the plugin fill them again from time to time, while it runs.
         @ObservationIgnored fileprivate var filling: Task<Void, Never>?
 
         fileprivate init(id: String, supervisor: PluginSupervisor?, problem: String?) {
@@ -215,35 +216,56 @@ final class PluginStore {
     }
 
     /// How long what fills the blanks is used before the plugin is asked again.
-    private static let fillDelay: Duration = .seconds(60 * 60)
+    private static let fillTime: TimeInterval = 60 * 60
 
-    /// Has the plugin fill the blanks of its patterns, now and every hour. One
-    /// with an account is left alone until the user has signed in to that.
+    /// Fills the blanks of its patterns with what was saved, if that is of the
+    /// settings it has now.
     private func keepFilled(_ entry: Entry) {
         entry.filling?.cancel()
         entry.filling = nil
-        guard let supervisor = entry.supervisor, let source = TicketSource(supervisor),
+        let saved = entry.isOn && entry.mayBeSignedIn ? folders.savedBlanks(of: entry.id) : nil
+        let usable = saved.flatMap { $0.settings == entry.values ? $0 : nil }
+        entry.filledAt = usable?.at
+        fill(entry, with: usable?.blanks ?? [:])
+        refill(entry)
+    }
+
+    /// Has the plugin fill the blanks when that was a while ago, and every
+    /// hour. Only while it runs: it is not started for this, as that has its
+    /// secrets read, which a launch must not do.
+    private func refill(_ entry: Entry) {
+        guard entry.filling == nil, entry.isOn, entry.mayBeSignedIn, let supervisor = entry.supervisor,
+            supervisor.status == .running, let source = TicketSource(supervisor),
             supervisor.plugin.manifest.ticketPatterns.contains(where: { !$0.blanks.isEmpty })
         else { return }
-        guard entry.isOn, entry.mayBeSignedIn else { return fill(entry, with: [:]) }
         entry.filling = Task { [weak self, weak entry] in
             // Slower each time: a sign-in that is refused is not to be tried every minute.
-            var retry: Duration = .seconds(60)
+            var retry: TimeInterval = 60
             while !Task.isCancelled {
-                var delay = Self.fillDelay
-                do {
-                    let blanks = try await source.blanks()
-                    guard !Task.isCancelled, let self, let entry else { return }
-                    fill(entry, with: blanks)
-                    retry = .seconds(60)
-                } catch {
-                    // Starting it had the secrets read, and there may be none.
-                    guard entry?.mayBeSignedIn == true else { return }
-                    delay = retry
-                    retry = min(retry * 2, Self.fillDelay)
+                // A time ahead of the clock's says nothing.
+                let age = entry?.filledAt.map { -$0.timeIntervalSinceNow } ?? .infinity
+                var delay = age < 0 ? 0 : Self.fillTime - age
+                if delay <= 0 {
+                    guard supervisor.status == .running else { break }
+                    do {
+                        let blanks = try await source.blanks()
+                        guard !Task.isCancelled, let self, let entry else { return }
+                        entry.filledAt = Date()
+                        folders.save(SavedBlanks(blanks: blanks, settings: entry.values, at: Date()), of: entry.id)
+                        fill(entry, with: blanks)
+                        retry = 60
+                        delay = Self.fillTime
+                    } catch {
+                        // Starting it had the secrets read, and there may be none.
+                        guard entry?.mayBeSignedIn == true else { break }
+                        delay = retry
+                        retry = min(retry * 2, Self.fillTime)
+                    }
                 }
-                try? await Task.sleep(for: delay)
+                try? await Task.sleep(for: .seconds(delay))
             }
+            // One that was canceled has been replaced.
+            if !Task.isCancelled { entry?.filling = nil }
         }
     }
 
@@ -342,7 +364,7 @@ final class PluginStore {
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
                 objection: source.objection, settings: { await owner.settings() },
                 accounts: { await owner.accounts() },
-                onChange: { Task { @MainActor in owner.entry?.showStatus() } })
+                onChange: { Task { @MainActor in owner.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
             owner.store = self
@@ -358,6 +380,12 @@ final class PluginStore {
     @MainActor private final class Owner {
         weak var entry: Entry?
         weak var store: PluginStore?
+
+        func showStatus() {
+            guard let entry else { return }
+            entry.showStatus()
+            store?.refill(entry)
+        }
 
         func settings() async -> [String: JSON] {
             guard let entry, let store else { return [:] }
@@ -475,6 +503,8 @@ final class PluginStore {
     private func accountChanged(_ entry: Entry) async {
         entry.revision += 1
         entry.standing = nil
+        // Another user of the same site can see other projects.
+        folders.save(nil, of: entry.id)
         if let supervisor = entry.supervisor, supervisor.isUp { supervisor.update(await handed(to: entry)) }
         keepFilled(entry)
         if entry.isSignedIn { await ask(entry) }

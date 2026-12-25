@@ -240,6 +240,8 @@ extension FileFormat {
     public static let pluginInstall = FileFormat(name: "installed plugin")
     /// `plugins/running/<pid>.json`: a plugin that is running, for the launch after a crash.
     public static let pluginRun = FileFormat(name: "running plugin")
+    /// `plugins/blanks/<id>.json`: what a plugin filled the blanks of its ticket patterns with.
+    public static let pluginBlanks = FileFormat(name: "ticket patterns")
     /// `state.json`: the windows and panes to open with next time.
     public static let state = FileFormat(
         name: "saved windows",

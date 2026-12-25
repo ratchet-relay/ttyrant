@@ -77,6 +77,9 @@ struct PluginOwnAccountTests {
         #expect(entry.accountUse == .init(text: "Signed in"))
         #expect(secrets.kept.withLock { $0 } == ["desk/token": "good"])
         #expect(await waitUntil { finds(entry) })
+        #expect(try String(contentsOf: saved, encoding: .utf8).contains("APP"))
+        #expect(try !String(contentsOf: saved, encoding: .utf8).contains("good"))
+        #expect(try FileManager.default.attributesOfItem(atPath: saved.path)[.posixPermissions] as? Int == 0o600)
 
         await store.signIn(to: entry, with: ["site": "example", "token": "bad"])
         #expect(entry.accountUse == .init(text: "Refused", isProblem: true))
@@ -86,21 +89,57 @@ struct PluginOwnAccountTests {
         #expect(await waitUntil { secrets.kept.withLock { $0.isEmpty } })
         #expect(await waitUntil { !finds(entry) })
         #expect(entry.values == ["site": "example"])
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
     }
 
-    @Test func aSavedSignInFillsThePatternAtTheNextLaunch() async throws {
-        defer { try? FileManager.default.removeItem(at: root) }
+    private var saved: URL { root.appendingPathComponent("state/blanks/desk.json") }
+
+    /// As at a launch after the user signed in to `site`.
+    private func leave(site: String, blanksOf other: String, version: Int = 1, at time: String = "2126-01-01T00:00:00Z") throws {
         secrets.kept.withLock { $0 = ["desk/token": "good"] }
-        let settings = root.appendingPathComponent("settings/desk")
-        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
-        try Data(#"{"version": 1, "settings": {"site": "example"}}"#.utf8).write(to: settings.appendingPathComponent("settings.json"))
+        let settings = root.appendingPathComponent("settings/desk/settings.json")
+        for file in [settings, saved] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try Data(#"{"version": 1, "settings": {"site": "\#(site)"}}"#.utf8).write(to: settings)
+        // Version 1 of the file, as it was first released.
+        try Data(#"{"version": \#(version), "at": "\#(time)", "blanks": {"project": ["APP"]}, "settings": {"site": "\#(other)"}}"#.utf8)
+            .write(to: saved)
+    }
+
+    @Test func whatWasSavedFillsThePatternAtLaunchWithoutStartingThePlugin() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try leave(site: "example", blanksOf: "example", at: "2026-01-01T00:00:00Z")
         let store = try makeStore()
         defer { store.stopForQuit() }
         let entry = try #require(store.entries.first)
         #expect(await waitUntil { finds(entry) })
+        try await Task.sleep(for: .milliseconds(300))
+        // Old as it is, asking anew waits until the plugin runs.
+        #expect(got.isEmpty && entry.status == .idle && !entry.hasReadSecrets)
+        await store.ask(entry)
+        #expect(await waitUntil { got.contains("tickets/blanks") })
+        #expect(await waitUntil { !((try? String(contentsOf: saved, encoding: .utf8)) ?? "").contains("2026-01-01") })
+
         store.turn(entry, on: false)
         #expect(entry.ownAccount == nil)
         #expect(await waitUntil { !finds(entry) })
+        store.turn(entry, on: true)
+        #expect(await waitUntil { finds(entry) })
+    }
+
+    @Test(arguments: [("other", 1), ("example", 99)])
+    func whatWasSavedForAnotherSiteOrByANewerBuildIsNotUsed(_ site: String, _ version: Int) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try leave(site: "example", blanksOf: site, version: version)
+        let store = try makeStore()
+        defer { store.stopForQuit() }
+        let entry = try #require(store.entries.first)
+        #expect(await waitUntil { entry.tickets != nil })
+        #expect(!finds(entry))
+        await store.ask(entry)
+        #expect(await waitUntil { finds(entry) })
+        #expect(try String(contentsOf: saved, encoding: .utf8).contains("99") == (version == 99))
     }
 
     @Test func onlyAPluginThatComesWithTheAppAddsAnAccount() throws {
