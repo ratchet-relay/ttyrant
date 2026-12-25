@@ -1212,14 +1212,14 @@ struct ReviewView: View {
                             }
                         }
                         .task(id: room) { await resized(reader) }
-                        .onChange(of: model.scrollTarget) { scrollToFile(reader, animated: true) }
-                        .onChange(of: model.hasLoaded) { scrollToFile(reader, animated: false) }
+                        .onChange(of: model.scrollTarget) { scrollToFile(reader) }
+                        .onChange(of: model.hasLoaded) { scrollToFile(reader) }
                         .task(id: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { await scrollToCursor(reader) }
                         .task(id: model.matchCount) {
                             guard let match = model.match else { return }
                             await scroll(reader, to: match)
                         }
-                        .onAppear { scrollToFile(reader, animated: false) }
+                        .onAppear { scrollToFile(reader) }
                     }
                 }
                 footer(turn)
@@ -1276,14 +1276,13 @@ struct ReviewView: View {
         .background(model.background)
     }
 
-    /// Brings the file asked for to the top, once every file has its place.
-    private func scrollToFile(_ reader: ScrollViewProxy, animated: Bool) {
+    /// Brings the file asked for to the top, once every file has its place. At
+    /// once: an animation makes each step wait for it, and drags as a key is held.
+    private func scrollToFile(_ reader: ScrollViewProxy) {
         guard let target = model.scrollTarget, model.hasLoaded, room != nil else { return }
         model.scrollTarget = nil
         // After the view has the diffs just read, or the file just unfolded.
-        DispatchQueue.main.async {
-            withAnimation(animated ? .easeOut(duration: 0.15) : nil) { reader.scrollTo(target, anchor: .top) }
-        }
+        DispatchQueue.main.async { reader.scrollTo(target, anchor: .top) }
     }
 
     /// Takes a new width, after noting the line at the top of the screen.
@@ -1335,7 +1334,7 @@ struct ReviewView: View {
             }
         }
         spot.isRestoring = false
-        scrollToFile(reader, animated: false)
+        scrollToFile(reader)
     }
 
     /// When the cursor's line has to be looked for: as it moves, and as a box
