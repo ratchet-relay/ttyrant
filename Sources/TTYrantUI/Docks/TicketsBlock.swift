@@ -28,6 +28,8 @@ struct TicketsBlock: View {
         } content: {
             if isAdding {
                 TicketField(finder: finder) { await finder.add(pasted: $0, pane: agent.paneID) } close: { isAdding = false }
+                    // Room under the heading's button.
+                    .padding(.top, 4)
             }
             ForEach(agent.tickets) { ticket in
                 TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: false) })
