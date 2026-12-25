@@ -51,7 +51,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .plugins:
             "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
-            "Choose the keys that run each action; an action can have several. Custom shortcuts type text into the terminal or run a command. Changes apply as you make them."
+            "Choose the keys that run each action; an action can have several. Custom shortcuts type text into a terminal or an editor, or run a command. Changes apply as you make them."
         }
     }
 
@@ -206,6 +206,7 @@ struct SettingsView: View {
     let agents: AgentStore
     let plugins: PluginStore
     let openFile: (URL) -> Void
+    let newShortcut: () -> Void
 
     @Bindable var place: SettingsPlace
     @State private var query = ""
@@ -233,7 +234,7 @@ struct SettingsView: View {
                     PluginsPane(
                         store: plugins, accounts: accounts, agents: agents, showAccounts: { section = .accounts },
                         openFile: openFile)
-                case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
+                case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile, newShortcut: newShortcut)
                 }
             }
             .frame(width: Self.detailWidth)
@@ -258,7 +259,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, accounts: AccountStore, agents: AgentStore,
-        plugins: PluginStore, openFile: @escaping (URL) -> Void
+        plugins: PluginStore, openFile: @escaping (URL) -> Void, newShortcut: @escaping () -> Void
     ) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: SettingsView.sidebarWidth + SettingsView.detailWidth, height: 620),
@@ -268,7 +269,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let host = NSHostingController(
             rootView: SettingsView(
                 keybindings: keybindings, appearance: appearance, accounts: accounts, agents: agents, plugins: plugins,
-                openFile: openFile, place: place))
+                openFile: openFile, newShortcut: newShortcut, place: place))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden
@@ -317,6 +318,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        ChordRecorder.shared.cancel()
+        // A sheet on this window records for itself.
+        if window?.attachedSheet == nil { ChordRecorder.shared.cancel() }
     }
 }

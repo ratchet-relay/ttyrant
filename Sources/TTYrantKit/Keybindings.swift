@@ -66,6 +66,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case about = "app.about"
     case checkForUpdates = "app.checkForUpdates"
     case openSettings = "app.openSettings"
+    case newShortcut = "shortcut.new"
     case openKeybindings = "app.openKeybindings"
     case quit = "app.quit"
 
@@ -129,6 +130,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .about: "About TTYrant"
         case .checkForUpdates: "Check for Updates…"
         case .openSettings: "Settings…"
+        case .newShortcut: "New Custom Shortcut…"
         case .openKeybindings: "Open Keybindings File"
         case .quit: "Quit TTYrant"
         }
@@ -193,6 +195,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .about: nil
         case .checkForUpdates: nil
         case .openSettings: "cmd+,"
+        case .newShortcut: "cmd+opt+k"
         case .openKeybindings: nil
         case .quit: "cmd+q"
         }
@@ -211,7 +214,7 @@ extension ActionID {
 
     /// The actions in the order and groups the settings window lists them.
     public static let groups: [(title: String, actions: [ActionID])] = [
-        ("App", [.about, .checkForUpdates, .openSettings, .openKeybindings, .quit]),
+        ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),

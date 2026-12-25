@@ -35,7 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let panels: PanelStore
     private lazy var settings = SettingsWindowController(
         keybindings: store, appearance: appearanceStore, accounts: accounts, agents: agents, plugins: plugins,
-        openFile: { [weak self] url in self?.openInTextEditor(url) })
+        openFile: { [weak self] url in self?.openInTextEditor(url) },
+        newShortcut: { [weak self] in self?.newShortcut() })
     private let searchPanel = SearchPanel()
     private lazy var links = AppLinks(AppLinks.Actions(
         showSession: { [weak self] in self?.show(session: $0) },
@@ -424,6 +425,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// On Settings when that is in front, else on the window in use.
+    private func newShortcut() {
+        let inFront = NSApp.windows.first { $0.isKeyWindow && $0.windowController is SettingsWindowController }
+        let window = inFront ?? (activeController ?? openWindow()).window
+        window?.makeKeyAndOrderFront(nil)
+        let model = CustomShortcutModel(store: store)
+        guard let dialog = DialogSheet.show(CustomShortcutSheet(model: model), titled: "New Custom Shortcut", on: window)
+        else { return }
+        model.onClose = { dialog.close() }
+    }
+
     private func showSettings(page: String?) -> Bool {
         if let page { return settings.show(page: page) }
         settings.show()
@@ -713,7 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
         .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .newWindow,
-        .openSettings, .openKeybindings, .quit,
+        .openSettings, .newShortcut, .openKeybindings, .quit,
     ]
 
     /// What works in the search panel's field. Anything else closes the panel first.
@@ -832,6 +844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                        otherwise: #selector(NSResponder.moveToEndOfDocument(_:)))
         case .about: AboutPanel.show()
         case .checkForUpdates: Updater.shared.checkNow()
+        case .newShortcut: newShortcut()
         case .openSettings: settings.show()
         case .openKeybindings:
             store.ensureFileExists()
@@ -919,10 +932,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         perform(action)
     }
 
+    /// Types a shortcut's text in an editor, over what is selected. False
+    /// when that is no editor, or one that only shows its text. A field of
+    /// one line has no use for text with a Return in it, and is left alone.
+    static func type(_ text: String, into responder: NSResponder?) -> Bool {
+        guard let editor = responder as? NSTextView, editor.isEditable, !editor.isFieldEditor else { return false }
+        // Escape is for programs in a terminal. In a text it is a stray character.
+        editor.insertText(
+            text.replacingOccurrences(of: "\u{1b}", with: ""), replacementRange: NSRange(location: NSNotFound, length: 0))
+        return true
+    }
+
     private func handleBindingWithoutMenuItem(_ chord: KeyChord) -> Bool {
         switch store.keybindings.bindings[chord] {
         case .sendText(let text):
-            guard let pane = activePane else { return false }
+            guard let pane = activePane else { return Self.type(text, into: NSApp.keyWindow?.firstResponder) }
             pane.send(text: text)
             return true
         case .runCommand(let command):
@@ -994,7 +1018,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         actionsInMenus = []
         let main = NSMenu()
-        main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, nil, .quit]))
+        main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
         main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))

@@ -5,7 +5,6 @@ import TTYrantKit
 private enum ShortcutRow: Hashable {
     case action(ActionID)
     case custom(KeyChord)
-    case newCustom
 }
 
 /// A recorded shortcut that some other binding already has, waiting for the
@@ -17,19 +16,15 @@ private struct PendingChord {
     let apply: (inout Keybindings) -> Void
 }
 
-private enum CustomKind {
-    case text, command
-}
-
 struct KeybindingsPane: View {
     let store: KeybindingStore
     let query: String
     let openFile: (URL) -> Void
+    let newShortcut: () -> Void
 
     @State private var pending: PendingChord?
     @State private var foundChord: KeyChord?
     @State private var changedOnly = false
-    @State private var adding: CustomKind?
     @State private var confirmsResetAll = false
     @State private var search = ""
     /// The groups the user has opened, kept between visits.
@@ -121,7 +116,7 @@ struct KeybindingsPane: View {
             switch row {
             case .action(let action):
                 if let group = ActionID.groups.first(where: { $0.actions.contains(action) }) { setOpen(group.title, true) }
-            case .custom, .newCustom:
+            case .custom:
                 setOpen(Self.customGroup, true)
             }
         } else {
@@ -169,6 +164,11 @@ struct KeybindingsPane: View {
                         .toggleStyle(.checkbox)
                         .help("Show only the actions whose shortcuts differ from the defaults, and custom shortcuts")
                     Spacer()
+                }
+                HStack(spacing: 12) {
+                    Button(ActionID.newShortcut.title, action: newShortcut)
+                        .help("Make a shortcut that types text or runs a command")
+                    Spacer()
                     Button("Restore Defaults…") { confirmsResetAll = true }
                         .disabled(keybindings.userEntries.isEmpty)
                 }
@@ -207,9 +207,7 @@ struct KeybindingsPane: View {
                         }
                         conflict(for: .custom(binding.chord))
                     }
-                    if !filtering { addCustomRow }
-                    conflict(for: .newCustom)
-                    Text("A text shortcut types into the terminal: write \\n for Return, \\t for Tab and \\e for Escape. A command shortcut runs a shell command from the active pane's folder; in the background, only a failure is shown, and in a new tab or split, the command is typed into the new pane's shell.")
+                    Text("A text shortcut types into the terminal or the editor with the keyboard: write \\n for Return, \\t for Tab and \\e for Escape, which an editor leaves out. A command shortcut runs a shell command from the active pane's folder; in the background, only a failure is shown, and in a new tab or split, the command is typed into the new pane's shell.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } header: {
@@ -237,6 +235,10 @@ struct KeybindingsPane: View {
                     }
                 }
             }
+        }
+        // One just added is shown.
+        .onChange(of: keybindings.sendBindings.count + keybindings.commandBindings.count) { old, new in
+            if new > old { setOpen(Self.customGroup, true) }
         }
         .confirmationDialog("Restore every default shortcut?", isPresented: $confirmsResetAll) {
             Button("Restore Defaults", role: .destructive) {
@@ -302,40 +304,6 @@ struct KeybindingsPane: View {
     }
 
     @ViewBuilder
-    private var addCustomRow: some View {
-        if let adding {
-            LabeledContent(adding == .text ? "New text shortcut" : "New command shortcut") {
-                HStack {
-                    Button("Cancel") { self.adding = nil }
-                        .buttonStyle(.borderless)
-                    RecordButton(startsRecording: true, help: "Press the shortcut") { recorded in
-                        guard let recorded else { return }
-                        let kind = adding
-                        self.adding = nil
-                        assign(recorded, row: .newCustom, owner: nil) {
-                            switch kind {
-                            case .text: $0.setSendText("", for: recorded)
-                            case .command: $0.setCommand(ShellCommand(""), for: recorded)
-                            }
-                        }
-                    } label: { recording in
-                        ChipLabel(text: recording ? "Type Shortcut" : "Record Shortcut", recording: recording)
-                    }
-                }
-            }
-        } else {
-            HStack {
-                Menu("Add Custom Shortcut") {
-                    Button("Type Text") { adding = .text }
-                    Button("Run Command") { adding = .command }
-                }
-                .fixedSize()
-                Spacer()
-            }
-        }
-    }
-
-    @ViewBuilder
     private func conflict(for row: ShortcutRow) -> some View {
         if let pending, pending.row == row {
             HStack {
@@ -369,7 +337,6 @@ private struct ChipLabel: View {
 
 /// A button that records the next key press; its label is told whether it is recording.
 private struct RecordButton<Label: View>: View {
-    var startsRecording = false
     let help: String
     let onRecord: (KeyChord?) -> Void
     @ViewBuilder let label: (Bool) -> Label
@@ -386,9 +353,6 @@ private struct RecordButton<Label: View>: View {
         }
         .buttonStyle(.plain)
         .help(recording ? "Press Escape to cancel" : help)
-        .onAppear {
-            if startsRecording { recorder.begin(id, handler: onRecord) }
-        }
         .onDisappear {
             if recorder.activeField == id { recorder.cancel() }
         }

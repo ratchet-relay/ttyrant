@@ -122,6 +122,9 @@ struct DialogRow<Field: View>: View {
                 field
                 ProblemText(problem)
             }
+            // The whole column: else wrapped text is measured too narrow, and
+            // the dialog comes out taller than what is in it.
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
