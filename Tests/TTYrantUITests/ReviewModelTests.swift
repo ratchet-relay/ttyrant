@@ -95,17 +95,18 @@ import Testing
         _ = models
     }
 
-    /// A review of a turn that changed two long files, in a repository of its own.
-    private func reviewed(_ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+    /// A review of a turn that added files, two long ones if not told, in a
+    /// repository of its own. Each has its text 30 lines before its end.
+    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["init", "--quiet"], in: repo.path) != nil)
         let before = try #require(GitSnapshot.take(in: repo.path))
-        func lines(_ name: String) -> String { (1...150).map { $0 == 120 ? "the Needle of \(name)" : "line \($0)" }.joined(separator: "\n") }
-        for name in ["a.txt", "b.txt"] {
-            try lines(name).write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : "line \($0)" }.joined(separator: "\n") }
+        for (name, count) in files {
+            try lines(name, count).write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let after = try #require(GitSnapshot.take(in: repo.path))
         var turn = Agent.Turn(id: 1, prompt: "add files", sessionID: "s", started: Date(timeIntervalSince1970: 1))
@@ -114,11 +115,11 @@ import Testing
         turn.message = "Both files are there."
         var part = Agent.Turn.Part(root: repo.path, before: before)
         part.after = after
-        part.files = ["a.txt", "b.txt"].map { GitSnapshot.File(path: $0, added: 150, deleted: 0) }
+        part.files = files.map { GitSnapshot.File(path: $0.key, added: $0.value, deleted: 0) }
         turn.snapshots = [part]
         turn.touched = [repo.path]
         let model = ReviewModel(agentPane: "p", turn: turn, agentTitle: "repo", store: nil)
-        try await wait { model.diffs.count == 2 }
+        try await wait { model.diffs.count == files.count }
         try await body(model, repo.path)
     }
 
@@ -169,42 +170,57 @@ import Testing
     /// The match is brought on screen and marked, in a file whose lines the
     /// view has not made yet.
     @Test func findScrollsToAMatchFarBelow() async throws {
-        try await reviewed { model, _ in
-            let pane = ReviewPane(model: model, appearance: Appearance())
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = pane.view
-            window.orderFront(nil)
-            defer { window.close() }
-            @MainActor func orange() throws -> Int {
-                pane.view.layoutSubtreeIfNeeded()
-                let image = try #require(pane.view.bitmapImageRepForCachingDisplay(in: pane.view.bounds))
-                pane.view.cacheDisplay(in: pane.view.bounds, to: image)
-                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
-                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-                }
-                var count = 0
-                for x in stride(from: 0, to: image.pixelsWide, by: 6) {
-                    for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
-                        if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                            color.redComponent > 0.9, (0.5...0.75).contains(color.greenComponent), color.blueComponent < 0.5 { count += 1 }
-                    }
-                }
-                return count
+        try await reviewed { model, _ in try await finds(["needle of b", "needle of a"], in: model) }
+    }
+
+    /// SwiftUI guesses the heights of files it has not made, and is far off
+    /// where they differ this much.
+    @Test func findScrollsPastFilesOfManyLengths() async throws {
+        let files: KeyValuePairs = ["a.txt": 40, "b.txt": 900, "c.txt": 35, "d.txt": 500, "e.txt": 40, "f.txt": 700, "g.txt": 40, "h.txt": 300]
+        try await reviewed(files) { model, _ in
+            try await finds(["needle of h", "needle of a", "needle of g", "needle of c", "both files", "h.txt$", "needle of e", "add files"], in: model)
+        }
+    }
+
+    /// Looks for each text in turn, until its mark is on screen.
+    private func finds(_ texts: [String], in model: ReviewModel) async throws {
+        let pane = ReviewPane(model: model, appearance: Appearance())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFront(nil)
+        defer { window.close() }
+        // The mark of the match Find is at. In Claude's message it is yellow.
+        @MainActor func marks() throws -> Int {
+            let green = model.match == .message ? 0.9...1 : 0.5...0.75
+            pane.view.layoutSubtreeIfNeeded()
+            let image = try #require(pane.view.bitmapImageRepForCachingDisplay(in: pane.view.bounds))
+            pane.view.cacheDisplay(in: pane.view.bounds, to: image)
+            if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(try orange() == 0)
-            #expect(pane.performFind(.showFindInterface))
-            for text in ["needle of b", "needle of a"] {
-                model.findText = text
-                var seen = 0
-                try await Task.sleep(for: .milliseconds(100))
-                try await waitUntil(every: .milliseconds(100)) {
-                    seen = try orange()
-                    return seen > 0
+            var count = 0
+            for x in stride(from: 0, to: image.pixelsWide, by: 6) {
+                for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
+                    if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                        color.redComponent > 0.9, green.contains(color.greenComponent), color.blueComponent < 0.5 { count += 1 }
                 }
-                #expect(seen > 0, "\(text)")
             }
+            return count
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try marks() == 0)
+        #expect(pane.performFind(.showFindInterface))
+        model.findOptions.isRegex = true
+        for text in texts {
+            model.findText = text
+            var seen = 0
+            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil(every: .milliseconds(100)) {
+                seen = try marks()
+                return seen > 0
+            }
+            #expect(seen > 0, "\(text)")
         }
     }
 
