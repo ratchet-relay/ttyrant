@@ -18,6 +18,8 @@ public struct ChromeShades: Equatable, Sendable {
     static let tabLift = 0.13
     static let barDrop = 0.03
     static let tabDrop = 0.09
+    static let selectionLift = 0.25
+    static let selectionDrop = 0.18
 
     public init(background: RGB) {
         isLight = background.isLight
@@ -28,6 +30,11 @@ public struct ChromeShades: Equatable, Sendable {
             bar = Self.lift(background, by: Self.barLift)
             tab = Self.lift(background, by: Self.tabLift)
         }
+    }
+
+    /// Behind selected text in a terminal, when the theme has no color for it.
+    static func selection(on background: RGB) -> RGB {
+        background.isLight ? drop(background, by: selectionDrop) : lift(background, by: selectionLift)
     }
 
     /// `color` moved `fraction` of the way to black.

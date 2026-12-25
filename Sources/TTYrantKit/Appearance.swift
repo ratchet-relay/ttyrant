@@ -145,6 +145,7 @@ public struct Appearance: Equatable, Sendable {
     public var foreground: String?
     public var background: String?
     public var cursor: String?
+    public var selection: String?
     /// How solid the terminals' background is, from 1, solid, down: what is
     /// behind the window shows through it. Text stays as it is.
     public var backgroundOpacity = 1.0
@@ -177,6 +178,16 @@ public struct Appearance: Equatable, Sendable {
     public var backgroundHex: String { (usesOwnColors ? background : nil) ?? theme.background }
     /// Nil leaves the cursor in the terminal's own color.
     public var cursorHex: String? { (usesOwnColors ? cursor : nil) ?? theme.cursor }
+    /// Behind selected text. A theme without one gets a shade of the background in use.
+    public var selectionHex: String {
+        if let selection = (usesOwnColors ? selection : nil) ?? theme.selection { return selection }
+        guard let background = RGB(hex: backgroundHex) else { return theme.foreground }
+        return ChromeShades.selection(on: background).hex
+    }
+    /// Selected text: black or white, whichever reads better on the selection.
+    public var selectionTextHex: String {
+        RGB(hex: selectionHex)?.readsBetterInBlack == false ? "#ffffff" : "#000000"
+    }
     public var ansiHexes: [String] { (usesOwnColors ? palette : nil) ?? theme.palette }
     /// True when the file has a color of its own on top of the theme.
     public var overridesThemeColors: Bool { ownColors != OwnColors() }
@@ -186,6 +197,7 @@ public struct Appearance: Equatable, Sendable {
         public var foreground: String?
         public var background: String?
         public var cursor: String?
+        public var selection: String?
         public var palette: [String]?
         public init() {}
     }
@@ -196,6 +208,7 @@ public struct Appearance: Equatable, Sendable {
             colors.foreground = foreground
             colors.background = background
             colors.cursor = cursor
+            colors.selection = selection
             colors.palette = palette
             return colors
         }
@@ -203,6 +216,7 @@ public struct Appearance: Equatable, Sendable {
             foreground = newValue.foreground
             background = newValue.background
             cursor = newValue.cursor
+            selection = newValue.selection
             palette = newValue.palette
         }
     }
@@ -215,6 +229,7 @@ public struct Appearance: Equatable, Sendable {
         foreground = nil
         background = nil
         cursor = nil
+        selection = nil
         palette = nil
     }
     /// Picks the theme for the system's light mode. The file's own colors
@@ -397,6 +412,7 @@ public struct Appearance: Equatable, Sendable {
             foreground = color("foreground", in: colors)
             background = color("background", in: colors)
             cursor = color("cursor", in: colors)
+            selection = color("selection", in: colors)
             if let opacity = colors["backgroundOpacity"] as? Double {
                 if Self.backgroundOpacityRange.contains(opacity) {
                     backgroundOpacity = opacity
@@ -530,6 +546,7 @@ public struct Appearance: Equatable, Sendable {
         colors["foreground"] = foreground
         colors["background"] = background
         colors["cursor"] = cursor
+        colors["selection"] = selection
         if backgroundOpacity != 1 { colors["backgroundOpacity"] = (backgroundOpacity * 100).rounded() / 100 }
         if backgroundBlur { colors["backgroundBlur"] = true }
         colors["ansi"] = palette
@@ -639,6 +656,17 @@ public struct RGB: Equatable, Sendable {
     /// Light enough that dark text reads on it.
     public var isLight: Bool {
         (0.2126 * Double(red) + 0.7152 * Double(green) + 0.0722 * Double(blue)) / 255 > 0.5
+    }
+
+    /// Whether black text has more contrast on it than white, by WCAG's
+    /// contrast ratio. Not `isLight`: on a middle tone black wins earlier.
+    public var readsBetterInBlack: Bool {
+        func linear(_ byte: UInt8) -> Double {
+            let value = Double(byte) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
     }
 
     public var hex: String {

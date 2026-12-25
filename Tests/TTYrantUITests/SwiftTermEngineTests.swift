@@ -451,6 +451,58 @@ import TerminalEngine
         #expect(colors() == own)
     }
 
+    /// A theme change shows on text already selected, waits behind the yellow
+    /// of what a search found, and is what comes back after it.
+    @Test func aThemeChangeKeepsTheYellowAndIsWhatComesBackAfterIt() throws {
+        let engine = engine()
+        let terminal = try #require(engine.view as? TerminalView)
+        func colors() -> [NSColor] { [terminal.selectedTextBackgroundColor, terminal.selectedTextForegroundColor] }
+        func use(_ selection: NSColor, _ text: NSColor) {
+            engine.setColors(
+                foreground: .white, background: .black, cursor: nil, selection: selection, selectedText: text, palette: [])
+        }
+        let found: [NSColor] = [.findHighlightColor, .black]
+        feed(engine, (0..<100).map { "line \($0) needle" })
+        let line = try #require(engine.lineReader()().first { $0.text == "line 50 needle" })
+
+        // Before a match.
+        engine.selectAll()
+        use(.blue, .white)
+        #expect(colors() == [.blue, .white])
+        #expect(terminal.getSelection()?.contains("needle") == true)
+        #expect(engine.reveal(8..<14, of: line))
+        #expect(colors() == found)
+
+        // During one.
+        use(.purple, .white)
+        #expect(colors() == found)
+        engine.selectAll()
+        #expect(colors() == [.purple, .white])
+
+        // After one, and the next match brings back the newest.
+        use(.orange, .black)
+        #expect(colors() == [.orange, .black])
+        #expect(engine.reveal(8..<14, of: line))
+        #expect(colors() == found)
+        engine.selectAll()
+        #expect(colors() == [.orange, .black])
+    }
+
+    /// The first colors a terminal gets may come while a match is marked.
+    @Test func theFirstColorsSetDuringAMatchWaitForItsEnd() throws {
+        let engine = engine()
+        let terminal = try #require(engine.view as? TerminalView)
+        feed(engine, ["needle"])
+        let line = try #require(engine.lineReader()().first { $0.text == "needle" })
+        #expect(engine.reveal(0..<6, of: line))
+        engine.setColors(
+            foreground: .white, background: .black, cursor: nil, selection: .blue, selectedText: .white, palette: [])
+        #expect(terminal.selectedTextBackgroundColor == .findHighlightColor)
+        engine.selectAll()
+        #expect(terminal.selectedTextBackgroundColor == .blue)
+        #expect(terminal.selectedTextForegroundColor == .white)
+    }
+
     /// A pane that comes into view takes another width: its lines wrap anew
     /// and are on other rows.
     @Test func aLineReadIsFoundAgainAfterAResize() throws {

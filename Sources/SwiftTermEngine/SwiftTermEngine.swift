@@ -165,10 +165,14 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         terminalView.font = font
     }
 
-    public func setColors(foreground: NSColor, background: NSColor, cursor: NSColor?, palette: [NSColor]) {
+    public func setColors(
+        foreground: NSColor, background: NSColor, cursor: NSColor?, selection: NSColor, selectedText: NSColor,
+        palette: [NSColor]
+    ) {
         terminalView.nativeForegroundColor = foreground
         terminalView.nativeBackgroundColor = background
         terminalView.caretColor = cursor ?? defaultCursorColor
+        terminalView.ownSelectionColors = (background: selection, text: selectedText)
         let colors = palette.compactMap { $0.usingColorSpace(.sRGB) }.map { color in
             SwiftTerm.Color(
                 red8: UInt16(color.redComponent * 255 + 0.5), green8: UInt16(color.greenComponent * 255 + 0.5),
@@ -296,13 +300,22 @@ final class SelectingTerminalView: TerminalView {
     var marksSelectionAsFound = false {
         didSet {
             guard marksSelectionAsFound != oldValue else { return }
-            // Read before the first change, so these are the view's own.
-            let own = ownSelectionColors
-            selectedTextBackgroundColor = marksSelectionAsFound ? .findHighlightColor : own.background
-            selectedTextForegroundColor = marksSelectionAsFound ? .black : own.text
+            colorSelection()
         }
     }
-    private lazy var ownSelectionColors = (background: selectedTextBackgroundColor, text: selectedTextForegroundColor)
+
+    /// The selection's colors when it is not marked as found. Set while it
+    /// is, they wait until the mark ends.
+    lazy var ownSelectionColors = (background: selectedTextBackgroundColor, text: selectedTextForegroundColor) {
+        didSet { colorSelection() }
+    }
+
+    private func colorSelection() {
+        // Read before the first change: until they are set, these are the view's own.
+        let own = ownSelectionColors
+        selectedTextBackgroundColor = marksSelectionAsFound ? .findHighlightColor : own.background
+        selectedTextForegroundColor = marksSelectionAsFound ? .black : own.text
+    }
 
     /// Set while a key pressed elsewhere is typed here.
     private var typingFromElsewhere = false
