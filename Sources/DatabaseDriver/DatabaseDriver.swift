@@ -134,8 +134,9 @@ public protocol DatabaseConnection: Sendable {
 
     /// Runs what was typed, which may be several statements, and gives a
     /// result for each one that ran. No result holds more than `rowLimit`
-    /// rows: at the limit the query is stopped, the result is marked as cut
-    /// short and statements after it do not run.
+    /// rows: past it the result is marked as cut short, and what the script
+    /// did before and does after stands. Where the statements after it could
+    /// not run, the result says so in `skippedRest`.
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult]
 
     /// Runs one maintenance statement, handing over what the server says as
@@ -291,8 +292,10 @@ public struct QueryResult: Equatable, Sendable {
     public var columns: [Column]
     /// Each value as the database's own client would print it; nil is NULL.
     public var rows: [[String?]]
-    /// True when there were more rows than the limit and the query was stopped.
+    /// True when there were more rows than the limit.
     public var isCutShort: Bool
+    /// True when stopping at the limit also stopped any statements after it.
+    public var skippedRest = false
     /// What the database said the statement did, such as `UPDATE 3`.
     public var status: String
     /// The rows a statement changed, when it says.
@@ -332,6 +335,9 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     public var code: String?
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
+    /// True when what those statements did, or the later ones of them, was
+    /// rolled back with the one that failed.
+    public var rolledBackBefore = false
 
     public init(
         kind: Kind, message: String, detail: String? = nil, hint: String? = nil, position: Int? = nil,

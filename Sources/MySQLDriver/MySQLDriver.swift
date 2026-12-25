@@ -489,7 +489,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
         try await withTaskCancellationHandler {
-            try await onQueue { try self.runBlocking(sql, rowLimit: rowLimit) }
+            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
         } onCancel: {
             self.cancel()
         }
@@ -643,11 +643,55 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    /// Runs what was typed, a statement at a time: stopping one at the row
+    /// limit stops all that was sent with it. What ran before stands, in an
+    /// open transaction too.
+    private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+        let mysql = try open()
+        var dialect = SQLDialect.mysql
+        if mysql.pointee.server_status & UInt32(SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0 {
+            dialect.stringsUseBackslashEscapes = false
+        }
+        let statements = SQLScript.statements(in: sql, dialect: dialect)
+        guard statements.count > 1 else {
+            var results = try runBlocking(sql, rowLimit: rowLimit)
+            if let statement = statements.first { Self.markSkipped(&results, statement) }
+            return results
+        }
+        startRunning()
+        defer { lock.withLock { isRunning = false } }
+        var results: [QueryResult] = []
+        for statement in statements {
+            if lock.withLock({ userCanceled }) {
+                throw DatabaseError(kind: .canceled, message: "The query was stopped.", resultsBefore: results)
+            }
+            do {
+                results += try send(statement.text, mysql, rowLimit: rowLimit)
+            } catch var error as DatabaseError {
+                error.position = error.position.map { $0 + statement.offset }
+                error.resultsBefore = results + error.resultsBefore
+                throw error
+            }
+            Self.markSkipped(&results, statement)
+        }
+        return results
+    }
+
+    /// For statements that run as one, those of a called procedure too: the
+    /// stop at the limit ends them all.
+    private static func markSkipped(_ results: inout [QueryResult], _ statement: SQLScript.Statement) {
+        guard statement.isRest || statement.words.first == "call", let last = results.indices.last, results[last].isCutShort else { return }
+        results[last].skippedRest = true
+    }
+
     func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
         let mysql = try open()
         startRunning()
         defer { lock.withLock { isRunning = false } }
+        return try send(sql, mysql, rowLimit: rowLimit)
+    }
 
+    private func send(_ sql: String, _ mysql: UnsafeMutablePointer<MYSQL>, rowLimit: Int) throws -> [QueryResult] {
         var results: [QueryResult] = []
         let bytes = Array(sql.utf8)
         guard mysql_real_query(mysql, bytes, UInt(bytes.count)) == 0 else { throw failure(mysql, sql, results) }
@@ -655,8 +699,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
             if let result = mysql_use_result(mysql) {
                 let read = read(result, rowLimit: rowLimit)
                 if read.isCutShort {
-                    // Stop the server sending what will not be shown; the
-                    // statements after it do not run.
+                    // Stop the server sending what will not be shown. Any
+                    // statements sent along with it do not run.
                     kill(byUser: false)
                     mysql_free_result(result)
                     results.append(read.result)
