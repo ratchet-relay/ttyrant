@@ -295,7 +295,7 @@ final class QueryPane: NSObject, Pane {
         if viewTab != nil {
             return say("Write only the view's query. ⌘↩ runs it and shows its rows, and changes no view. ⌘S saves the view.")
         }
-        say("⌘↩ runs the selection, or everything. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
+        say("⌘↩ runs the selection, or the statement at the cursor. ⌘. cancels. \(driver.name) results stop at \(rowLimit.formatted()) rows unless the query ends in a LIMIT.")
     }
 
     private static let choosing = "Choose a connection above to run queries on."
@@ -398,12 +398,13 @@ final class QueryPane: NSObject, Pane {
         if running != nil { cancel() } else { run() }
     }
 
-    func run() { run(editor.selectedRange()) }
+    /// Runs the selection, or the statement at the cursor when there is none.
+    func run() { run(all: false) }
 
     /// Runs the whole text, whatever is selected in it.
-    func runAll() { run(NSRange()) }
+    func runAll() { run(all: true) }
 
-    private func run(_ selection: NSRange) {
+    private func run(all: Bool) {
         guard running == nil else { return NSSound.beep() }
         guard hasPlace else {
             say(Self.choosing)
@@ -411,18 +412,34 @@ final class QueryPane: NSObject, Pane {
         }
         followConnectionLine()
         guard let driver else { return NSSound.beep() }
-        guard let (sql, offset) = QueryText.toRun(editor.string, selection: selection) else {
-            return NSSound.beep()
+        let (text, selection) = (editor.string, editor.selectedRange())
+        let sql: String
+        let offset: Int
+        var flashed: NSRange?
+        if all || selection.length > 0 {
+            guard let found = QueryText.toRun(text, selection: all ? NSRange() : selection) else { return NSSound.beep() }
+            (sql, offset) = found
+        } else {
+            switch QueryText.atCursor(selection.location, in: text, dialect: driver.dialect) {
+            case .statement(let found, let start, let range): (sql, offset, flashed) = (found, start, range)
+            case .unclear:
+                say("Nothing ran: where the routine at or above the cursor ends is not clear. Select what to run.")
+                return NSSound.beep()
+            case nil: return NSSound.beep()
+            }
         }
         // The last run's error says nothing about this one.
         editor.clearErrorMark()
+        if let flashed { editor.flash(flashed) }
+        let before = (text as NSString).substring(to: offset)
         running = Task { [weak self] in
-            await self?.run(sql, offset: offset, on: driver)
+            await self?.run(sql, after: before, on: driver)
         }
         showRunning(true)
     }
 
-    private func run(_ sql: String, offset: Int, on driver: any DatabaseDriver) async {
+    /// `before` is what the editor has before `sql`, for pointing at an error.
+    private func run(_ sql: String, after before: String, on driver: any DatabaseDriver) async {
         idleClose?.cancel()
         defer {
             running = nil
@@ -434,7 +451,7 @@ final class QueryPane: NSObject, Pane {
         do {
             connection = try await connected(driver)
         } catch {
-            show(error, sql: sql, offset: offset)
+            show(error, sql: sql, after: before)
             return
         }
         guard !Task.isCancelled else { return }
@@ -458,7 +475,7 @@ final class QueryPane: NSObject, Pane {
             shownSQL = sql
             // Some of a script may have run before the statement that failed.
             if (error as? DatabaseError)?.resultsBefore.isEmpty == false { uncommitted.merge(changes) }
-            show(error, sql: sql, offset: offset)
+            show(error, sql: sql, after: before)
         }
         let schema = await connection.currentSchema()
         shownSchema = schema
@@ -744,7 +761,7 @@ final class QueryPane: NSObject, Pane {
         say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
     }
 
-    private func show(_ error: any Error, sql: String, offset: Int) {
+    private func show(_ error: any Error, sql: String, after before: String) {
         guard let error = error as? DatabaseError else {
             say(String(describing: error))
             return
@@ -758,7 +775,7 @@ final class QueryPane: NSObject, Pane {
             relayoutBottom()
             grid.show(nil)
         }
-        say(QueryText.describe(error, in: sql))
+        say(QueryText.describe(error, in: sql, after: before))
         if error.kind == .connection, connection != nil {
             // Gone or never there: the next run connects afresh.
             dropConnection()
@@ -766,7 +783,8 @@ final class QueryPane: NSObject, Pane {
         }
         // Marked, not selected: a selection would move the cursor, and the
         // next Command-Return would run only what was selected.
-        if let position = error.position, let range = QueryText.errorRange(position: position, in: sql, offset: offset) {
+        if let position = error.position,
+            let range = QueryText.errorRange(position: position, in: sql, offset: before.utf16.count) {
             editor.markError(QueryText.errorMark(range, in: editor.string))
         }
     }
@@ -2230,6 +2248,28 @@ final class QueryTextView: CodeTextView {
         storage.removeAttribute(.underlineColor, range: whole)
     }
 
+    /// Takes the flash off again; kept for tests to wait on.
+    private(set) var flashing: Task<Void, Never>?
+
+    /// Lights up what runs for half a second, or until the text changes.
+    func flash(_ range: NSRange) {
+        clearFlash()
+        guard let storage = textStorage, NSMaxRange(range) <= storage.length, range.length > 0 else { return }
+        storage.addAttribute(.backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), range: range)
+        flashing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { self?.clearFlash() }
+        }
+    }
+
+    private func clearFlash() {
+        guard flashing != nil else { return }
+        flashing?.cancel()
+        flashing = nil
+        guard let storage = textStorage else { return }
+        storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
+    }
+
     /// Colors all of it again, and drops an error's mark. Attributes are set
     /// on the storage directly, so they are no step to undo.
     func highlight() {
@@ -2237,6 +2277,7 @@ final class QueryTextView: CodeTextView {
         let whole = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
         clearErrorMark()
+        clearFlash()
         storage.addAttribute(.foregroundColor, value: colors.text, range: whole)
         if let dialect {
             for token in SQLTokenizer.tokens(in: storage.string, dialect: dialect, opensBodies: true) {

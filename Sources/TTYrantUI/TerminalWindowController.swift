@@ -417,7 +417,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         wire(pane, id)
         layout.insert(Tab(pane: id))
         refresh()
-        if runs { pane.run() }
+        if runs { pane.runAll() }
         return pane
     }
 

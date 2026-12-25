@@ -204,7 +204,7 @@ private struct TableDriver: DatabaseDriver {
 
     private func run(_ sql: String, in pane: QueryPane) async {
         (pane.keyView as? NSTextView)?.string = sql
-        pane.run()
+        pane.runAll()
         await waitFor { !pane.isBusy }
     }
 

@@ -121,6 +121,14 @@ private struct RecordingServer: DatabaseDriver {
         #expect(tabs.count == 1 && answers.asked.isEmpty)
     }
 
+    /// As a macro's query does, wherever the cursor starts.
+    @Test func aTabOpenedToRunRunsAllOfItsText() async {
+        defer { finish() }
+        let pane = window.newQueryTab(connection: orders.connection, database: "app", text: "select 1;\nselect 2;", runs: true)
+        await waitToRun(pane)
+        #expect(ran == ["app: select 1;\nselect 2;"])
+    }
+
     @Test func runAsksWhenTheTabHasMovedElsewhere() async throws {
         defer { finish() }
         let pane = try #require(window.openSavedQuery(orders))
