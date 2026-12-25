@@ -159,6 +159,18 @@ import TTYrantKit
         #expect(colored(sql, .mysql) == tokens(sql, .mysql))
     }
 
+    /// Each word is looked up once in a text, whatever its case, and again in a body, where more are keywords.
+    @Test func aWordMetBeforeIsReadTheSame() {
+        let names = (0..<2_000).map { "name\($0)" }.joined(separator: ", ")
+        #expect(tokens("select \(names) from t; SELECT \(names) From t")
+            == ["keyword:select", "keyword:from", "keyword:SELECT", "keyword:From"])
+        let body = "do $$ LOOP raise $$;"
+        let read = ["keyword:do", "string:$$", "keyword:LOOP", "keyword:raise", "string:$$"]
+        #expect(colored("loop raise; \(body) Loop raise; \(body)") == read + read)
+        // Letters past ASCII have cases too: the first of these is the Kelvin sign.
+        #expect(tokens("\u{212A}ey KEY \u{212A}EY É é") == ["keyword:\u{212A}ey", "keyword:KEY", "keyword:\u{212A}EY"])
+    }
+
     @Test func commentsLineAndNestedBlock() {
         #expect(tokens("select 1 -- the end\nfrom") == ["keyword:select", "number:1", "comment:-- the end", "keyword:from"])
         #expect(tokens("/* a /* b */ c */ select") == ["comment:/* a /* b */ c */", "keyword:select"])

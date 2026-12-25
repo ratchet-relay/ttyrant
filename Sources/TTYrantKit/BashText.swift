@@ -279,8 +279,8 @@ private struct Scanner {
                     mark(.keyword, start)
                     takesIn = nil
                     isPattern = keyword == "case"
-                } else if isCommand, let name = word.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*\+?=/) {
-                    mark(.variable, start, at: position, to: start + name.output.unicodeScalars.count - 1)
+                } else if isCommand, let sign = assignment(start) {
+                    mark(.variable, start, at: position, to: sign)
                     set(word)
                 } else if word.hasPrefix("-"), word != "-" {
                     let end = text[start..<index].firstIndex { "={'\"$`".unicodeScalars.contains($0) } ?? index
@@ -303,10 +303,25 @@ private struct Scanner {
         end(.commands)
     }
 
+    /// Where the `=` is in a word that sets a variable.
+    private func assignment(_ start: Int) -> Int? {
+        guard start < index, Self.isNameStart(text[start]) else { return nil }
+        var at = start
+        while at < index, Self.isName(text[at]) { at += 1 }
+        if at + 1 < index, text[at] == "+", text[at + 1] == "=" { return at + 1 }
+        return at < index && text[at] == "=" ? at : nil
+    }
+
     /// Keeps the name in `name`, `name=value` or `name[1]=value`.
     private mutating func set(_ word: String) {
-        guard let match = word.prefixMatch(of: /([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?=|$)/) else { return }
-        variables.append(String(match.output.1))
+        let word = Array(word.unicodeScalars)
+        guard let first = word.first, Self.isNameStart(first) else { return }
+        let end = word.firstIndex { !Self.isName($0) } ?? word.count
+        var at = end
+        if at < word.count, word[at] == "[", let close = word[at...].firstIndex(of: "]") { at = close + 1 }
+        if at + 1 < word.count, word[at] == "+", word[at + 1] == "=" { at += 1 }
+        guard at == word.count || word[at] == "=" else { return }
+        variables.append(String(String.UnicodeScalarView(word[..<end])))
     }
 
     /// Goes past one part of a word: a quoted string, a `$` and its name or code, or one character.
