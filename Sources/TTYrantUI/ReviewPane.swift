@@ -448,9 +448,13 @@ final class ReviewModel {
     }
 
     /// Where the view is, for `step`. Not observed: it is only asked then.
-    @ObservationIgnored var view = ViewPlace()
+    @ObservationIgnored var view = ViewPlace() {
+        didSet {
+            if view != oldValue { refreshMarked() }
+        }
+    }
 
-    struct ViewPlace {
+    struct ViewPlace: Equatable {
         /// Where each file starts in the whole of the review, by key.
         var tops: [String: CGFloat] = [:]
         /// How far down the review is scrolled, how tall it is, and how much of it shows.
@@ -471,6 +475,24 @@ final class ReviewModel {
         return abs(view.offset - max(min(top, view.whole - view.height), 0)) < 2
     }
 
+    /// The file the keys work on, by key, which the view marks: the one at the
+    /// top of the screen, or the one last gone to where that cannot come up
+    /// to it. Nil above the first file.
+    private(set) var marked: String?
+
+    private func refreshMarked() {
+        let keys = files.map { Self.key(root: $0.part.root, path: $0.file.path) }
+        let now = if let current, isAtCurrent(keys) { keys[current] } else { keys.last { view.tops[$0].map { $0 <= view.offset + 1 } ?? false } }
+        if marked != now { marked = now }
+    }
+
+    /// Picks the marked file to revert, or no longer; false when it cannot be.
+    func toggleMarkedSelected() -> Bool {
+        guard let marked, revertStates[marked] == .ready, !isReverting else { return false }
+        select(marked, !selected.contains(marked))
+        return true
+    }
+
     /// Goes to the next file, or back to the start of the one at the top of
     /// the screen and then to the one before it.
     func step(_ offset: Int) {
@@ -488,6 +510,7 @@ final class ReviewModel {
         shown = .now
         folded.remove(key)
         scrollTarget = key
+        refreshMarked()
     }
 
     /// Reads the diffs of every repository whose working tree has moved on
@@ -1058,6 +1081,10 @@ struct ReviewView: View {
                 model.step(-1)
                 return .handled
             }
+            .onKeyPress("x") {
+                guard model.draft == nil else { return .ignored }
+                return model.toggleMarkedSelected() ? .handled : .ignored
+            }
         }
         .font(font)
         .background(model.background)
@@ -1194,6 +1221,7 @@ struct ReviewView: View {
             }
         }
         .coordinateSpace(name: PinnedToTop.space)
+        .overlay(alignment: .leading) { MarkedBar(model: model, key: key).padding(.bottom, Self.gap) }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.whole)).minY } action: { model.view.tops[key] = $0 }
         .id(key)
     }
@@ -1392,7 +1420,7 @@ struct ReviewView: View {
                     .disabled(model.isReverting)
                     .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
             }
-            Text("j and k move between files").foregroundStyle(Color.ink(0.4))
+            Text(model.revertable.isEmpty ? "j and k move between files" : "j and k move between files, x selects").foregroundStyle(Color.ink(0.4))
             Spacer()
         }
         .foregroundStyle(Color.ink(0.6))
@@ -1433,6 +1461,19 @@ struct ReviewView: View {
         .frame(height: 40)
         .background(Color.ink(1, opacity: 0.04))
         .overlay(alignment: .top) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
+    }
+}
+
+/// Down the left edge of the file the keys work on. A view of its own, so that
+/// only the bars are drawn again as the mark moves.
+private struct MarkedBar: View {
+    let model: ReviewModel
+    let key: String
+
+    var body: some View {
+        if model.marked == key {
+            RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor).frame(width: 3).allowsHitTesting(false)
+        }
     }
 }
 

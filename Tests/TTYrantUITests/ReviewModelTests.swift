@@ -335,11 +335,23 @@ import Testing
 
                 // At the very top there is none before.
                 var y = try await stepped(-1)
-                #expect(y == 0 && model.current == nil)
+                #expect(y == 0 && model.current == nil && model.marked == nil)
+                #expect(!model.toggleMarkedSelected())
                 y = try await stepped(1)
                 #expect(abs(y - tops[0]) < 1)
                 // Within the third file: back to its start, then to the second.
                 try await scrolled(to: tops[2] + 900)
+                #expect(model.marked == keys[2])
+                // The mark is what is picked to revert.
+                try await wait { model.revertStates[keys[2]] == .ready }
+                #expect(model.toggleMarkedSelected() && model.selected == [keys[2]])
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(scroll.window?.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                #expect(model.toggleMarkedSelected() && model.selected.isEmpty)
                 y = try await stepped(-1)
                 #expect(abs(y - tops[2]) < 1)
                 y = try await stepped(-1)
@@ -351,7 +363,7 @@ import Testing
                 try await scrolled(to: tops[2] + 10)
                 for index in [3, 4, 4] {
                     y = try await stepped(1)
-                    #expect(abs(y - end) < 1 && model.current == index)
+                    #expect(abs(y - end) < 1 && model.current == index && model.marked == keys[index])
                 }
                 _ = try await stepped(-1)
                 #expect(model.current == 3)
