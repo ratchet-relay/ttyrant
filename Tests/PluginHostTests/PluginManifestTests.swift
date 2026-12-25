@@ -41,6 +41,19 @@ import Testing
         #expect(full.maker == "Dana")
     }
 
+    /// A mark is for looks only: one that cannot be used does not stop the plugin.
+    @Test(arguments: ["mark.svg", "gone.svg", "../outside.svg", nil]) func aMarkIsReadWhenThereIsOne(_ name: String?) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-mark-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var plugin = try Rig.makePlugin(in: root, script: "")
+        let mark = Data("mark".utf8)
+        try mark.write(to: plugin.folder.appendingPathComponent("mark.svg"))
+        try mark.write(to: plugin.folder.deletingLastPathComponent().appendingPathComponent("outside.svg"))
+        plugin.manifest.mark = name
+        #expect(plugin.mark() == (name == "mark.svg" ? mark : nil))
+        #expect(plugin.logo() != nil)
+    }
+
     @Test func readsALogoOnlyFromThePluginsFolder() throws {
         // Its folder goes with it.
         let rig = try Rig()

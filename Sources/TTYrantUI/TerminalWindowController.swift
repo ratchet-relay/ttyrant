@@ -38,6 +38,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
     let macrosModel: MacrosPanelModel
+    let ticketsModel: TicketsPanelModel
     /// The panels that can have the keyboard, by id: those "Next in Side
     /// Panel" steps through.
     let keyboardPanels: [String: any KeyboardPanel]
@@ -60,6 +61,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let macrosPanel = "macros"
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
+    static let ticketsPanel = "tickets"
 
     /// The docks a first window opens with: the Workspaces panel on show.
     static var defaultDocks: [DockEdge: Dock] {
@@ -96,6 +98,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel = AgentsPanelModel(store: app.agents)
         connectionsModel = ConnectionsPanelModel(store: app.connections)
         macrosModel = MacrosPanelModel(store: app.macros)
+        ticketsModel = TicketsPanelModel(finder: app.agents.tickets)
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         workspacesView = workspaces
         let gitView = GitPanelView.hosted(gitModel)
@@ -110,6 +113,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
             Self.connectionsPanel: connectionsView, Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
             Self.diffPanel: DiffPanelView.hosted(diffModel), Self.macrosPanel: macrosView,
+            Self.ticketsPanel: TicketsPanelView.hosted(ticketsModel),
         ]
         area = DockAreaView(
             frame: NSRect(
@@ -244,6 +248,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
         diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
+        ticketsModel.onHide = { [weak self] in self?.hidePanel(Self.ticketsPanel) }
+        agentsModel.onShowTicket = { [weak self] in self?.show($0) }
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         agentsModel.onOpenSubagent = { [weak self] in self?.openSubagent(of: $0, subagent: $1) }
         git.onChange = { [weak self] in self?.showGitStatus() }
@@ -334,6 +340,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
         macrosModel.font = appearance.appFont
+        ticketsModel.font = appearance.appFont
+        ticketsModel.codeFont = appearance.diffFont
         agentsModel.clearMark = appearance.agentClearMark
         agentsModel.showsUsageBar = appearance.agentUsageBar
         agentsModel.usageColors = appearance.agentUsageColors
@@ -2504,6 +2512,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.scrollToSelected()
         window?.makeKeyAndOrderFront(nil)
         return true
+    }
+
+    /// Shows a ticket in the Tickets panel, or in the browser when no plugin has tickets.
+    func show(_ ticket: AgentTicket) {
+        guard bringBack(Self.ticketsPanel) else { return ticket.openInBrowser() }
+        ticketsModel.show(ticket)
+        showPanel(Self.ticketsPanel)
     }
 
     /// Shows what the search found of an agent's session in the detail

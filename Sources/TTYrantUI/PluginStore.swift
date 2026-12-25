@@ -417,16 +417,24 @@ final class PluginStore {
         if on { onTicketsReady() }
     }
 
+    /// Whether a plugin that has tickets is on, from the start and not only once it can be asked.
+    var hasTickets: Bool {
+        entries.contains { $0.isOn && $0.supervisor?.plugin.manifest.declares(nil, for: PluginRole.tickets.rawValue) == true }
+    }
+
     /// Those that are on and find tickets.
     var ticketPlugins: [TicketPlugin] {
-        entries.compactMap { entry in
+        entries.compactMap { entry -> TicketPlugin? in
             guard entry.isOn, let matcher = entry.tickets, let supervisor = entry.supervisor,
                 let source = TicketSource(supervisor)
             else { return nil }
-            return TicketPlugin(
-                id: entry.id, matcher: matcher,
+            var plugin = TicketPlugin(
+                id: entry.id, name: entry.name, matcher: matcher,
                 resolve: { try await source.resolve($0, from: $1, remote: $2) }, ticket: { try await source.ticket($0) },
                 note: { supervisor.log.note($0) })
+            if source.readsComments { plugin.comments = { try await source.comments(on: $0) } }
+            plugin.describe = { Self.describe($0, entry) }
+            return plugin
         }
     }
 
@@ -584,6 +592,7 @@ final class PluginStore {
 
     /// Why the plugin did not answer, for the user.
     private static func describe(_ error: any Error, _ entry: Entry) -> String {
+        if error is TicketSource.BadAnswer { return "TTYrant could not read what \(entry.name) answered." }
         guard let error = error as? PluginError else { return error.localizedDescription }
         let (what, outcome): (String, PluginError.Outcome) =
             switch error {

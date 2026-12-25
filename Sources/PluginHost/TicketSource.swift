@@ -13,6 +13,7 @@ public struct TicketSource: Sendable {
     static let search = PluginMethod(role: role, name: "search", capability: "search")
     /// Only asked of a plugin whose patterns have blanks.
     static let blanks = PluginMethod(role: role, name: "blanks")
+    static let comments = PluginMethod(role: role, name: "comments", capability: "comments.read")
     static let standing = PluginMethod(role: role, name: "standing")
 
     private let supervisor: PluginSupervisor
@@ -44,6 +45,17 @@ public struct TicketSource: Sendable {
 
     /// What goes in the blanks of its patterns, by their names.
     public func blanks() async throws -> [String: [String]] { try await ask(Self.blanks, [:], nil) }
+
+    /// Whether the plugin says that it can read comments.
+    public var readsComments: Bool { supervisor.plugin.manifest.declares(Self.comments.capability, for: Self.role) }
+
+    /// The comments on a ticket, by the id the plugin gave the ticket.
+    public func comments(on id: String) async throws -> TicketComments {
+        let answer: TicketComments = try await ask(Self.comments, ["id": .string(id)], nil)
+        let ids = answer.comments.map(\.id)
+        guard !ids.contains(""), Set(ids).count == ids.count else { throw BadAnswer() }
+        return answer
+    }
 
     /// Whether it can get at the tickets, those of the remote's repository when there is one.
     public func standing(remote: String?) async throws -> TicketStanding {

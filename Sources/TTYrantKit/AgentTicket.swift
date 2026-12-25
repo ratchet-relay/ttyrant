@@ -65,7 +65,7 @@ public struct AgentTicket: Codable, Equatable, Identifiable, Sendable {
     public var isLinked: Bool { reason != .prompt }
 
     /// Takes how another copy says it stands, and nothing else of it.
-    mutating func update(from other: AgentTicket) {
+    public mutating func update(from other: AgentTicket) {
         (key, title, url, status, progress) = (other.key, other.title, other.url, other.status, other.progress)
     }
 }

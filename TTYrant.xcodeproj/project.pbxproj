@@ -13,6 +13,7 @@
 		AA00000000000000000000A2 /* plugin.json in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A3 /* plugin.json */; };
 		AA00000000000000000000B2 /* plugin.json in Copy the Jira Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000B3 /* plugin.json */; };
 		AA00000000000000000000A5 /* logo.png in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A6 /* logo.png */; };
+		AA00000000000000000000A7 /* mark.svg in Copy the GitHub Issues Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000A8 /* mark.svg */; };
 		AA00000000000000000000B5 /* logo.png in Copy the Jira Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000B6 /* logo.png */; };
 		AA00000000000000000000B7 /* mark.svg in Copy the Jira Plugin */ = {isa = PBXBuildFile; fileRef = AA00000000000000000000B8 /* mark.svg */; };
 /* End PBXBuildFile section */
@@ -27,6 +28,7 @@
 				AA00000000000000000000A0 /* github-issues in Copy the GitHub Issues Plugin */,
 				AA00000000000000000000A2 /* plugin.json in Copy the GitHub Issues Plugin */,
 				AA00000000000000000000A5 /* logo.png in Copy the GitHub Issues Plugin */,
+				AA00000000000000000000A7 /* mark.svg in Copy the GitHub Issues Plugin */,
 			);
 			name = "Copy the GitHub Issues Plugin";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -52,6 +54,7 @@
 		AA00000000000000000000A3 /* plugin.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = plugin.json; path = "Plugins/github-issues/plugin.json"; sourceTree = "<group>"; };
 		AA00000000000000000000B3 /* plugin.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = plugin.json; path = "Plugins/jira/plugin.json"; sourceTree = "<group>"; };
 		AA00000000000000000000A6 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = logo.png; path = "Plugins/github-issues/logo.png"; sourceTree = "<group>"; };
+		AA00000000000000000000A8 /* mark.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; name = mark.svg; path = "Plugins/github-issues/mark.svg"; sourceTree = "<group>"; };
 		AA00000000000000000000B6 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = logo.png; path = "Plugins/jira/logo.png"; sourceTree = "<group>"; };
 		AA00000000000000000000B8 /* mark.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; name = mark.svg; path = "Plugins/jira/mark.svg"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -83,6 +86,7 @@
 				AA00000000000000000000A3 /* plugin.json */,
 				AA00000000000000000000B3 /* plugin.json */,
 				AA00000000000000000000A6 /* logo.png */,
+				AA00000000000000000000A8 /* mark.svg */,
 				AA00000000000000000000B6 /* logo.png */,
 				AA00000000000000000000B8 /* mark.svg */,
 				AA0000000000000000000051 /* Products */,

@@ -45,7 +45,7 @@ let package = Package(
         // Asks GitHub's API, with a token it is given. No AppKit, and nothing of plugins.
         .target(name: "GitHubAPI"),
         .executableTarget(
-            name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png"]),
+            name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         .executableTarget(
             name: "jira", dependencies: ["PluginKit"], path: "Plugins/jira", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.

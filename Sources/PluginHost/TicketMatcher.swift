@@ -16,6 +16,8 @@ public struct TicketMatcher: Sendable {
     public struct Found: Equatable, Sendable {
         /// In the order they are in the text, each once.
         public var matches: [String] = []
+        /// The labels of the patterns that found them, each once.
+        public var labels: [String] = []
         /// The labels of the patterns that ran out of time, whose matches are left out.
         public var tooSlow: [String] = []
     }
@@ -48,7 +50,7 @@ public struct TicketMatcher: Sendable {
     /// in processor time, which is longer on the clock when the Mac is busy.
     public func find(in text: String, at place: TicketPattern.Place, timeLimit: Duration = .milliseconds(250)) -> Found {
         var found = Found()
-        var hits: [NSRange] = []
+        var hits: [(range: NSRange, label: String)] = []
         let whole = text as NSString
         for (pattern, expression) in usable where pattern.places.contains(place) {
             let hasGroup = pattern.expression.contains("(?<ticket>")
@@ -62,17 +64,19 @@ public struct TicketMatcher: Sendable {
                 if texts.insert(match).inserted { own.append(range) }
                 return texts.count < Self.mostMatches
             }
-            if finished { hits += own } else { found.tooSlow.append(pattern.label) }
+            if finished { hits += own.map { ($0, pattern.label) } } else { found.tooSlow.append(pattern.label) }
         }
         // Of two that overlap, such as a number with its repository and the number alone, the longer one is meant.
-        var kept: [NSRange] = []
-        for hit in hits.sorted(by: { ($1.length, $0.location) < ($0.length, $1.location) })
-        where !kept.contains(where: { NSIntersectionRange($0, hit).length > 0 }) {
+        var kept: [(range: NSRange, label: String)] = []
+        for hit in hits.sorted(by: { ($1.range.length, $0.range.location) < ($0.range.length, $1.range.location) })
+        where !kept.contains(where: { NSIntersectionRange($0.range, hit.range).length > 0 }) {
             kept.append(hit)
         }
-        for range in kept.sorted(by: { $0.location < $1.location }) {
-            let match = whole.substring(with: range)
-            if found.matches.count < Self.mostMatches, !found.matches.contains(match) { found.matches.append(match) }
+        for hit in kept.sorted(by: { $0.range.location < $1.range.location }) {
+            let match = whole.substring(with: hit.range)
+            guard found.matches.count < Self.mostMatches, !found.matches.contains(match) else { continue }
+            found.matches.append(match)
+            if !found.labels.contains(hit.label) { found.labels.append(hit.label) }
         }
         return found
     }
