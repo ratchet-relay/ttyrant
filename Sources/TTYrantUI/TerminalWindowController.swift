@@ -2209,8 +2209,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if gitModel.paneCounts != counts { gitModel.paneCounts = counts }
     }
 
-    private var agentSheet: NSWindow?
-
     /// A sheet holds the window still: its tabs, panes and panels stay as
     /// they are until it is answered.
     var isHeldBySheet: Bool { window?.attachedSheet != nil }
@@ -2257,20 +2255,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return terminal.hasForegroundJob ? "A program is running in this terminal." : nil
     }
 
-    /// Puts the New Agent sheet on the window. The window keeps the sheet,
-    /// so closing it never depends on the sheet's own view being alive.
+    /// Puts the New Agent dialog on the window.
     func showAgentSheet(_ model: NewAgentModel) {
-        guard let window, window.attachedSheet == nil else { return }
-        let sheet = NewAgentSheet.window(model)
-        agentSheet = sheet
+        guard let dialog = DialogSheet.show(NewAgentSheet(model: model), titled: "New Agent", on: window) else { return }
         let pane = activePane
         model.onCancel = { [weak self] in
-            self?.closeAgentSheet()
+            dialog.close()
             self?.focusActivePane()
         }
         model.onCreate = { [weak self, weak pane] directory, inNewTab in
             guard let self else { return }
-            closeAgentSheet()
+            dialog.close()
             // Asked again: something may have started there in the meantime.
             if !inNewTab, let terminal = pane as? TerminalPane, Self.needsNewTab(terminal) == nil {
                 terminal.run(agentCommand, in: directory)
@@ -2279,7 +2274,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 newTab(directory: directory, startupCommand: agentCommand)
             }
         }
-        window.beginSheet(sheet)
     }
 
     // MARK: Connections
@@ -2464,14 +2458,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// and runs elsewhere is left with text of its own.
     private func forgetFiles(of connection: String) {
         for case let pane as QueryPane in panes.values where pane.file?.connection == connection { pane.forgetFile() }
-    }
-
-    private func closeAgentSheet() {
-        guard let sheet = agentSheet else { return }
-        agentSheet = nil
-        window?.endSheet(sheet)
-        // Should the window have lost track of it, it still goes.
-        if sheet.isVisible { sheet.orderOut(nil) }
     }
 
     /// The terminal pane by its name, when it is in this window.

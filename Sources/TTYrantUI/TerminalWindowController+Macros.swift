@@ -16,19 +16,18 @@ extension TerminalWindowController {
 
     /// Asks which type to make, then opens its editor.
     func newMacro() {
-        guard let window, window.attachedSheet == nil else { return NSSound.beep() }
-        var end: () -> Void = {}
-        let sheet = NewMacroSheet.window(
-            choose: { [weak self] in
-                end()
-                self?.editMacro(nil, kind: $0)
-            },
-            cancel: { [weak self] in
-                end()
-                self?.focusActivePane()
-            })
-        end = { [weak window, weak sheet] in if let sheet { window?.endSheet(sheet) } }
-        window.beginSheet(sheet)
+        var dialog: DialogSheet?
+        dialog = DialogSheet.show(
+            NewMacroChooser(
+                choose: { [weak self] in
+                    dialog?.close()
+                    self?.editMacro(nil, kind: $0)
+                },
+                cancel: { [weak self] in
+                    dialog?.close()
+                    self?.focusActivePane()
+                }),
+            titled: "New Macro", on: window)
     }
 
     /// Opens a macro in an editor tab, or a new one for nil, or brings forward
@@ -62,23 +61,21 @@ extension TerminalWindowController {
             model.onRun = { [weak self] in self?.run(macro, $0) }
             return model.run()
         }
-        let sheet = MacroRunSheet.window(model)
-        let end: () -> Void = { [weak window] in window?.endSheet(sheet) }
+        guard let dialog = DialogSheet.show(MacroRunSheet(model: model), titled: model.title, on: window) else { return }
         model.onCancel = { [weak self] in
-            end()
+            dialog.close()
             self?.focusActivePane()
         }
         model.onEdit = { [weak self] in
-            end()
+            dialog.close()
             self?.editMacro(id)
         }
         model.onRun = { [weak self] run in
             if run.skipsDialog { self?.skipDialog(of: id, start: run.runsNow ? .run : .fill) }
             self?.run(macro, run)
             // Last: it takes a quarter of a second, in which the tab's shell can start.
-            end()
+            dialog.close()
         }
-        window.beginSheet(sheet)
     }
 
     /// Runs a macro from its editor as it is written there, once its values are entered.
@@ -91,16 +88,15 @@ extension TerminalWindowController {
             model.onRun = { [weak self] in self?.run(macro, $0) }
             return model.run()
         }
-        let sheet = MacroRunSheet.window(model)
+        guard let dialog = DialogSheet.show(MacroRunSheet(model: model), titled: model.title, on: window) else { return }
         // The keyboard goes back to where it was in the editor.
-        model.onCancel = { [weak window] in window?.endSheet(sheet) }
-        model.onRun = { [weak self, weak window, weak editor, unowned model] in
+        model.onCancel = { dialog.close() }
+        model.onRun = { [weak self, weak editor, unowned model] in
             let secrets = Set(model.fields.filter(\.isSecret).map(\.id))
             editor?.lastValues = model.values.filter { !secrets.contains($0.key) }
             self?.run(macro, $0)
-            window?.endSheet(sheet)
+            dialog.close()
         }
-        window.beginSheet(sheet)
     }
 
     private func run(_ macro: Macro, _ run: MacroRunModel.Run) {
