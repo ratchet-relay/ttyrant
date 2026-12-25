@@ -185,6 +185,29 @@ public enum GitSnapshot {
         return Git.run(arguments + [before, after, "--", path], in: root).map(GitDiff.init)
     }
 
+    /// Each file's change between two snapshots, by path, as `diff` gives it.
+    /// Git runs once for all: a run for each takes seconds for many files.
+    public static func diffs(of paths: [String], from before: String, to after: String, in root: String) -> [String: GitDiff] {
+        // The quoting and the prefixes are said, as the user's settings can change them.
+        guard !paths.isEmpty, let output = Git.run(
+            ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U\(GitDiff.Options().contextLines)", before, after, "--"] + paths,
+            in: root)
+        else { return [:] }
+        let byHeader = Dictionary(paths.map { (Data("diff --git a/\($0) b/\($0)".utf8), $0) }) { first, _ in first }
+        var parts: [String: Data] = [:]
+        var path: String?
+        // Every line of a file's content starts with a sign, so a header is no such line.
+        for line in output.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            if line.starts(with: Data("diff --git ".utf8)) { path = byHeader[Data(line)] }
+            guard let path else { continue }
+            parts[path, default: Data()] += line + [UInt8(ascii: "\n")]
+        }
+        var diffs = parts.mapValues(GitDiff.init)
+        // A path git quotes, as for a line break or a quote in it, is not told by its header.
+        for path in paths where diffs[path] == nil { diffs[path] = diff(of: path, from: before, to: after, in: root) }
+        return diffs
+    }
+
     /// Which of `paths` differ between two snapshots: in content, in mode,
     /// or by being in one and not the other. Nil when git could not tell.
     public static func differing(_ paths: [String], between first: String, and second: String, in root: String) -> Set<String>? {

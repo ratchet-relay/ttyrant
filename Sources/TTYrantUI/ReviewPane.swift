@@ -486,9 +486,11 @@ final class ReviewModel {
                     continue
                 }
                 guard let after = part.after ?? GitSnapshot.take(in: part.root) else { continue }
-                for file in part.files ?? [] where budget > 0 {
-                    budget -= 1
-                    let diff = GitSnapshot.diff(of: file.path, from: part.before, to: after, in: part.root) ?? GitDiff()
+                let files = (part.files ?? []).prefix(budget)
+                budget -= files.count
+                let diffs = GitSnapshot.diffs(of: files.map(\.path), from: part.before, to: after, in: part.root)
+                for file in files {
+                    let diff = diffs[file.path] ?? GitDiff()
                     let language = colorsSyntax ? CodeLanguage.forPath(file.path) : nil
                     found.append(
                         (ReviewModel.key(root: part.root, path: file.path), part.after, diff, language.map(diff.tokens) ?? [:]))
