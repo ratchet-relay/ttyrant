@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// GitHub's `gh` tool, which pull requests are looked up with.
 public struct GitHubCLI: Sendable {
@@ -20,10 +21,17 @@ public struct GitHubCLI: Sendable {
     }
 
     /// The folders `gh` is looked for in, in order.
-    public var places: [String]
+    public let places: [String]
+    /// How long a `gh` is waited for, in seconds. It is never ended for
+    /// taking longer: it may be renewing the user's sign-in, which is lost
+    /// when that is cut short.
+    private let patience: Double
+    /// Shared by all copies.
+    private let runs = Runs()
 
-    public init(places: [String]) {
+    public init(places: [String], patience: Double = 10) {
         self.places = places
+        self.patience = patience
     }
 
     /// The user's own: an app started from the Dock has no `PATH` of theirs
@@ -61,17 +69,31 @@ public struct GitHubCLI: Sendable {
     }
 
     /// The token `gh` is signed in to github.com with, without asking GitHub
-    /// whether it is still good. Blocking.
+    /// whether it is still good. All who ask while a `gh` is at it get the
+    /// answer of that one. Blocking, for ten seconds at most, and not at all
+    /// while one that has had its ten seconds is still running.
     public func token() -> String? {
-        guard let ran = run(["auth", "token", "--hostname", "github.com"], in: NSHomeDirectory()), ran.status == 0
-        else { return nil }
+        let run = runs.shared { [self] ended in
+            start(["auth", "token", "--hostname", "github.com"], in: NSHomeDirectory(), ended: ended)
+        }
+        guard let ran = run?.wait(), ran.status == 0 else { return nil }
         let token = String(decoding: ran.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return token.isEmpty ? nil : token
     }
 
-    /// Runs `gh`, for ten seconds at most. Nil when it could not be started.
+    /// Runs `gh`, and waits for it for ten seconds at most. Nil when it had
+    /// not ended by then, when it could not be started, and when too many
+    /// that nobody waits for any more are still running.
     /// `withErrors` adds what it printed as errors to the output.
     func run(_ arguments: [String], in directory: String, withErrors: Bool = false) -> (status: Int32, output: Data)? {
+        runs.another { [self] ended in start(arguments, in: directory, withErrors: withErrors, ended: ended) }?.wait()
+    }
+
+    /// Starts `gh`. `ended` is called once it has ended, before those who
+    /// wait for it go on; never when it could not be started.
+    private func start(
+        _ arguments: [String], in directory: String, withErrors: Bool = false, ended: @escaping @Sendable () -> Void
+    ) -> Run? {
         guard let tool else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
@@ -90,11 +112,74 @@ public struct GitHubCLI: Sendable {
         process.standardError = withErrors ? output : FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: deadline)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        deadline.cancel()
-        return (process.terminationStatus, data)
+        let run = Run(patience: patience)
+        // Read to the end also when nobody waits any more: a full pipe would
+        // hold `gh` up. On a thread of its own, as that may take forever.
+        Thread.detachNewThread {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            ended()
+            run.end(process.terminationStatus, data)
+        }
+        return run
+    }
+
+    /// A `gh` that was started.
+    private final class Run: Sendable {
+        private let deadline: DispatchTime
+        private let running = DispatchGroup()
+        private let result = OSAllocatedUnfairLock<(status: Int32, output: Data)?>(initialState: nil)
+
+        init(patience: Double) {
+            deadline = .now() + patience
+            running.enter()
+        }
+
+        var isOverdue: Bool { deadline <= .now() }
+
+        func end(_ status: Int32, _ output: Data) {
+            result.withLock { $0 = (status, output) }
+            running.leave()
+        }
+
+        /// What came of it; nil when it has not ended by its deadline.
+        func wait() -> (status: Int32, output: Data)? {
+            _ = running.wait(timeout: deadline)
+            return result.withLock { $0 }
+        }
+    }
+
+    /// Those that are running, so that ones that hang do not pile up.
+    private final class Runs: Sendable {
+        /// How many may be overdue before no other is started. More than
+        /// one, so that one that hangs does not end all lookups.
+        private static let mostOverdue = 4
+
+        private struct State {
+            var shared: Run?
+            var others: [UUID: Run] = [:]
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        /// The one that is running, or else a new one.
+        func shared(_ start: @Sendable (_ ended: @escaping @Sendable () -> Void) -> Run?) -> Run? {
+            state.withLock { state in
+                if let run = state.shared { return run }
+                // One that ends at once waits here for the lock.
+                state.shared = start { self.state.withLock { $0.shared = nil } }
+                return state.shared
+            }
+        }
+
+        /// A new one; nil when too many are overdue.
+        func another(_ start: @Sendable (_ ended: @escaping @Sendable () -> Void) -> Run?) -> Run? {
+            state.withLock { state in
+                guard state.others.values.count(where: \.isOverdue) < Self.mostOverdue else { return nil }
+                let id = UUID()
+                let run = start { self.state.withLock { $0.others[id] = nil } }
+                state.others[id] = run
+                return run
+            }
+        }
     }
 }
