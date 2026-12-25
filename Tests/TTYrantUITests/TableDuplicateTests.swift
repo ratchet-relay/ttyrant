@@ -89,7 +89,7 @@ private struct ServerDriver: DatabaseDriver {
     private var ran: [String] { driver.state.withLock { $0.ran } }
 
     private func sheet(_ store: ConnectionStore, closed: @escaping () -> Void) -> TableDuplicateModel {
-        let model = TableDuplicateModel(table: orders, includesRows: true, place: "", parts: [.foreignKeys, .triggers])
+        let model = TableDuplicateModel(table: orders, place: "", parts: [.foreignKeys, .triggers])
         model.perform = { try await store.duplicate("s", database: nil, table: orders, as: $0, willSend: $1) }
         model.onClose = closed
         return model
@@ -167,14 +167,17 @@ private struct ServerDriver: DatabaseDriver {
 
     @Test func theSheetStartsWithAFreeNameAndNothingChecked() {
         let model = TableDuplicateModel(
-            table: CatalogObject(kind: .table, name: "Orders"), includesRows: false, place: "", parts: [.triggers],
+            table: CatalogObject(kind: .table, name: "Orders"), place: "", parts: [.triggers],
             taken: ["orders", "orders_copy"])
         #expect(model.copy == TableDuplicate(name: "Orders_copy_2", includesRows: false))
         model.binding(.triggers).wrappedValue = true
         model.name = " mine "
-        #expect(model.copy == TableDuplicate(name: "mine", includesRows: false, parts: [.triggers]))
+        model.includesRows = true
+        #expect(model.copy == TableDuplicate(name: "mine", includesRows: true, parts: [.triggers]))
         model.name = " "
-        #expect(!model.canRun)
+        #expect(!model.showsProblems)
+        model.run()
+        #expect(model.showsProblems && model.nameProblem != nil && model.phase == .asking)
         let long = TableDuplicate.freeName(for: String(repeating: "é", count: 40)) { _ in false }
         #expect(long == String(repeating: "é", count: 29) + "_copy")
     }

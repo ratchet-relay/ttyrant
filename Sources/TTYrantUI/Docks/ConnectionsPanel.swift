@@ -176,7 +176,7 @@ final class ConnectionsPanelModel {
     /// False when it kept the old one, once the user has been told why.
     @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }
     /// A connection's id, its database, the table to copy, and whether with its rows.
-    @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject, Bool) -> Void = { _, _, _, _ in }
+    @ObservationIgnored var onDuplicateTable: (String, String?, CatalogObject) -> Void = { _, _, _ in }
     /// A connection's id, its database, the table, and what to do to keep it in shape.
     @ObservationIgnored var onMaintainTable: (String, String?, CatalogObject, TableMaintenance) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, and the table to open in the designer.

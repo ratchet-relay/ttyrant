@@ -209,14 +209,7 @@ extension ConnectionsPanelModel {
 
     private func duplicate(_ row: ConnectionsRow, _ object: CatalogObject) -> [ConnectionsMenuItem] {
         guard canDuplicate(object, database: row.database, on: row.connection) else { return [] }
-        return [
-            .init(
-                "Duplicate Table",
-                submenu: [
-                    .init("Structure Only…") { self.onDuplicateTable(row.connection, row.database, object, false) },
-                    .init("Structure and Data…") { self.onDuplicateTable(row.connection, row.database, object, true) },
-                ])
-        ]
+        return [.init("Duplicate Table…") { self.onDuplicateTable(row.connection, row.database, object) }]
     }
 
     /// Kinds of one thing are in a submenu of their own. One that asks first has a "…".

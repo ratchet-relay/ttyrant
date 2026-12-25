@@ -356,8 +356,7 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
         #expect(try menu(place + "/Tables/order", in: model) == [
             "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table…",
-            "Duplicate Table [Structure Only…, Structure and Data…], "
-                + "Export Table [Structure Only…, Structure and Data…, Data Only…]",
+            "Duplicate Table…, Export Table [Structure Only…, Structure and Data…, Data Only…]",
             "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
@@ -451,15 +450,10 @@ private func waitFor(_ condition: () -> Bool) async {
         model.onChangeTable = { done.append("\($3.rawValue) \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onCopyDDL = { done.append("ddl \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onExport = { done.append("export \($1 ?? "") \($2.schema ?? "") \($2.name) \($3.rawValue)") }
-        model.onDuplicateTable = { done.append("duplicate \($1 ?? "") \($2.schema ?? "") \($2.name) \($3)") }
+        model.onDuplicateTable = { done.append("duplicate \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.selected = "b"
         let row = try #require(model.rows.first { $0.id == "a/app/shop/Tables/orders" })
-        guard case .submenu(let duplicates)? = model.menu(for: row).joined().first(where: { $0.title == "Duplicate Table" })?.action
-        else { throw CancellationError() }
-        for case .perform(let perform) in duplicates.map(\.action) { perform() }
-        #expect(done == ["duplicate app shop orders false", "duplicate app shop orders true"])
-        done = []
-        let acting = ["New Table…", "Drop Table…", "Data Only…", "DDL"]
+        let acting = ["Duplicate Table…", "New Table…", "Drop Table…", "Data Only…", "DDL"]
         func run(_ items: [ConnectionsMenuItem]) {
             for item in items {
                 switch item.action {
@@ -469,7 +463,7 @@ private func waitFor(_ condition: () -> Bool) async {
             }
         }
         run(Array(model.menu(for: row).joined()))
-        #expect(done == ["create app shop table", "Drop app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
+        #expect(done == ["create app shop table", "Drop app shop orders", "duplicate app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
     }
 
     @Test func aFunctionIsEditedExecutedAndDropped() async throws {

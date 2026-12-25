@@ -18,15 +18,18 @@ final class TableDuplicateModel {
     }
 
     let table: CatalogObject
-    let includesRows: Bool
     /// Where the table is, such as `In app.public on Production`.
     let place: String
     /// What the copy can take along, in the order it is offered.
     let parts: [TableDuplicate.Part]
     var name: String
+    /// Off to start with: a large table is not to be copied by accident.
+    var includesRows = false
     var chosen: Set<TableDuplicate.Part> = []
     private(set) var phase = Phase.asking
     private(set) var failure: String?
+    /// Set once the user tried to make it: a form just opened does not complain.
+    private(set) var showsProblems = false
 
     /// Makes the copy, calling back right before the first statement is sent.
     @ObservationIgnored var perform: (_ copy: TableDuplicate, _ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _, _ in }
@@ -34,9 +37,8 @@ final class TableDuplicateModel {
     @ObservationIgnored private var task: Task<Void, Never>?
 
     /// `taken` is the names beside the table, in lower case.
-    init(table: CatalogObject, includesRows: Bool, place: String, parts: [TableDuplicate.Part], taken: Set<String> = []) {
+    init(table: CatalogObject, place: String, parts: [TableDuplicate.Part], taken: Set<String> = []) {
         self.table = table
-        self.includesRows = includesRows
         self.place = place
         self.parts = parts
         name = TableDuplicate.freeName(for: table.name) { taken.contains($0.lowercased()) }
@@ -46,7 +48,16 @@ final class TableDuplicateModel {
     var copy: TableDuplicate {
         .init(name: name.trimmingCharacters(in: .whitespacesAndNewlines), includesRows: includesRows, parts: chosen)
     }
-    var canRun: Bool { phase == .asking && !copy.name.isEmpty }
+    var canRun: Bool { phase == .asking }
+    var nameProblem: String? { copy.name.isEmpty ? "Name is required." : nil }
+    var progress: String? {
+        switch phase {
+        case .asking: nil
+        case .connecting: "Connecting…"
+        case .running: includesRows ? "Copying…" : "Running…"
+        case .stopping: "Stopping…"
+        }
+    }
 
     func binding(_ part: TableDuplicate.Part) -> Binding<Bool> {
         Binding(
@@ -56,6 +67,8 @@ final class TableDuplicateModel {
 
     func run() {
         guard canRun else { return }
+        showsProblems = true
+        guard nameProblem == nil else { return }
         phase = .connecting
         failure = nil
         let copy = copy
@@ -91,80 +104,37 @@ struct TableDuplicateSheet: View {
     @Bindable var model: TableDuplicateModel
     @FocusState private var nameHasFocus: Bool
 
-    @MainActor
-    static func window(_ model: TableDuplicateModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: TableDuplicateSheet(model: model)))
-        window.styleMask = [.titled]
-        return window
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Duplicate “\(model.table.name)”")
-                    .font(.headline)
-                Text(model.place)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Name of the copy:")
+        Dialog(
+            title: "Duplicate “\(model.table.name)”", place: model.place, outcome: model.failure.map { .failure($0) },
+            progress: model.progress, action: "Duplicate Table", canAct: model.canRun,
+            canCancel: model.phase != .stopping, act: { run() }, cancel: { model.cancel() }
+        ) {
+            DialogFields {
+                DialogRow(label: "Name", problem: model.showsProblems ? model.nameProblem : nil) {
                     TextField("", text: $model.name)
-                        .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .focused($nameHasFocus)
-                        .accessibilityLabel("Name of the copy")
+                        .accessibilityLabel("Name")
                 }
-                Text(
-                    model.includesRows
-                        ? "The copy has the table’s columns, primary key, constraints, indexes and rows."
-                        : "The copy has the table’s columns, primary key, constraints and indexes, and no rows."
-                )
-                .fixedSize(horizontal: false, vertical: true)
-                if !model.parts.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Copy these too:")
-                        ForEach(model.parts, id: \.self) { part in
-                            Toggle(part.rawValue, isOn: model.binding(part))
-                        }
+                DialogRow(label: "Also copy") {
+                    Toggle("Rows", isOn: $model.includesRows)
+                    ForEach(model.parts, id: \.self) { part in
+                        Toggle(part.rawValue, isOn: model.binding(part))
                     }
+                    DialogNote("Columns, the primary key, constraints and indexes are always copied.")
                 }
-            }
-            .disabled(model.phase != .asking)
-
-            if let failure = model.failure {
-                Label(failure, icon: .error)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            HStack {
-                if let progress {
-                    ProgressView().controlSize(.small)
-                    Text(progress).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Cancel") { model.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.phase == .stopping)
-                Button("Duplicate") { model.run() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canRun)
             }
         }
-        .padding(20)
-        .frame(width: 480)
         .onAppear { nameHasFocus = true }
+        // Locking the field took the keyboard from it.
+        .onChange(of: model.phase == .asking) { _, isAsking in
+            if isAsking { Task { nameHasFocus = true } }
+        }
     }
 
-    private var progress: String? {
-        switch model.phase {
-        case .asking: nil
-        case .connecting: "Connecting…"
-        case .running: model.includesRows ? "Copying…" : "Running…"
-        case .stopping: "Stopping…"
-        }
+    private func run() {
+        model.run()
+        if model.nameProblem != nil { nameHasFocus = true }
     }
 }
