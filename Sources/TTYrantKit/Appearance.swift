@@ -64,6 +64,11 @@ public struct Appearance: Equatable, Sendable {
     /// opened is merged, closed, fails its checks or leaves the merge queue.
     public var agentTellsPullRequestNews = false
 
+    /// Whether the GitHub CLI's sign-in is used where an organization has not
+    /// approved TTYrant. It goes around what the organization decided, so it
+    /// can be turned off.
+    public var gitHubFallsBackToCLI = true
+
     /// Whether the Connections panel lists a database's system schemas.
     public var connectionsShowSystemSchemas = false
     /// Whether turning a connection on opens the database it is on.
@@ -249,6 +254,9 @@ public struct Appearance: Equatable, Sendable {
         }
         if let tabs = object["tabs"] as? [String: Any] {
             if let returns = tabs["returnToLastUsed"] as? Bool { closingReturnsToLastTab = returns }
+        }
+        if let accounts = object["accounts"] as? [String: Any], let falls = accounts["gitHubCLIFallback"] as? Bool {
+            gitHubFallsBackToCLI = falls
         }
         if let agents = object["agents"] as? [String: Any] {
             if let percent = agents["clearAt"] as? Double {
@@ -591,6 +599,9 @@ public struct Appearance: Equatable, Sendable {
             agents["pullRequestNews"] = agentTellsPullRequestNews
         }
         if !agents.isEmpty { object["agents"] = agents }
+        if gitHubFallsBackToCLI != defaults.gitHubFallsBackToCLI {
+            object["accounts"] = ["gitHubCLIFallback": gitHubFallsBackToCLI]
+        }
         var connections: [String: Any] = [:]
         if connectionsShowSystemSchemas != defaults.connectionsShowSystemSchemas {
             connections["systemSchemas"] = connectionsShowSystemSchemas

@@ -71,10 +71,11 @@ final class AccountStore {
         var fallback: String?
     }
 
-    /// What `token()` gives, with the GitHub CLI's for an organization that
-    /// has approved that and not TTYrant.
-    func tokens() async -> Tokens? {
+    /// What `token()` gives and, `withFallback`, the GitHub CLI's for an
+    /// organization that has approved that and not TTYrant.
+    func tokens(withFallback: Bool) async -> Tokens? {
         guard let token = await token() else { return nil }
+        guard withFallback else { return Tokens(token: token) }
         // Asked at every call to a plugin, and it starts `gh`.
         if cliToken.map({ $0.readAt + Self.cliTokenLife < .now }) ?? true {
             cliToken = (await Task.detached { [cli] in cli.token() }.value, .now)

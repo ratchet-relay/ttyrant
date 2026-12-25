@@ -6,6 +6,7 @@ import TTYrantKit
 struct AccountsPane: View {
     let store: AccountStore
     let agents: AgentStore
+    let appearance: AppearanceStore
 
     var body: some View {
         SettingsPage(section: .accounts) {
@@ -43,7 +44,13 @@ struct AccountsPane: View {
                     Link("Open GitHub…", destination: store.reviewPage)
                 } label: {
                     Text("Organizations")
-                    Text("Some need an owner to approve TTYrant before it can reach their private repositories. For issues in those that have not, TTYrant tries the GitHub CLI's sign-in, if it is yours too.")
+                    Text("Some need an owner to approve TTYrant before it can reach their private repositories.")
+                }
+                if agents.gitHub == .ready || !appearance.appearance.gitHubFallsBackToCLI {
+                    Toggle(isOn: appearance.setting(\.gitHubFallsBackToCLI)) {
+                        Text("Use the GitHub CLI where TTYrant is not approved")
+                        Text("Issues an organization keeps from TTYrant are read with the GitHub CLI's sign-in, if it is the same user's. This goes around the organization's decision, so turn it off if its rules do not allow it.")
+                    }
                 }
             }
         } footer: {
