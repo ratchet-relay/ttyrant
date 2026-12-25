@@ -251,7 +251,7 @@ private struct AgentDetailBody: View {
     let store: AgentStore
     let git: AgentGit?
     var pulls = AgentPulls()
-    /// What is wrong with `gh`, when that is why there are none.
+    /// How `gh` stands, when there are none for want of a sign-in to GitHub.
     var gitHubNote: GitHubCLI.Standing?
     var isCheckingGitHub = false
     var checkGitHub: () -> Void = {}
@@ -376,10 +376,10 @@ private struct AgentDetailBody: View {
                         try? await Task.sleep(for: .seconds(60))
                     }
                 }
-            } else if let gitHubNote, let command = gitHubNote.remedy {
+            } else if let gitHubNote {
                 block("Pull Requests") {
                     GitHubNote(
-                        standing: gitHubNote, command: command, isChecking: isCheckingGitHub,
+                        standing: gitHubNote, signIn: store.showSignIn, isChecking: isCheckingGitHub,
                         check: checkGitHub, dismiss: dismissGitHubNote)
                 }
             }

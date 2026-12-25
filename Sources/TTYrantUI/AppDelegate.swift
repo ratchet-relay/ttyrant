@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keybindings: Keybindings { store.keybindings }
     private let appearanceStore = AppearanceStore()
     /// Every pane's Claude session, for the Agents panel of each window.
-    let agents = AgentStore(defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder())
+    let agents: AgentStore
     /// The saved database connections, for the Connections panel of each window.
     let connections: ConnectionStore
     /// The saved macros, for the Macros panel of each window.
@@ -67,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.connections = connections
         self.macros = macros
         self.panels = panels
+        let client = accounts.client { [appearanceStore] in appearanceStore.appearance.gitHubFallsBackToCLI }
+        agents = AgentStore(
+            defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder(), client: client)
         super.init()
     }
 
@@ -101,7 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .gitHub: await accounts.tokens(withFallback: appearanceStore.appearance.gitHubFallsBackToCLI)
             }
         }
-        accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }
+        accounts.onTokenChanged = { [plugins, agents] in
+            plugins.accountsChanged()
+            agents.signInChanged()
+        }
+        if accounts.canSignIn { agents.showSignIn = { [weak self] in _ = self?.showSettings(page: "accounts") } }
         agents.tickets.plugins = { [plugins] in plugins.ticketPlugins }
         plugins.onTicketsReady = { [agents] in agents.tickets.retry(now: true) }
         plugins.start()

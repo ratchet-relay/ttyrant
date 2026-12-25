@@ -34,7 +34,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
-        .target(name: "TTYrantKit", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),
+        .target(name: "TTYrantKit", dependencies: ["GitHubAPI", .product(name: "Markdown", package: "swift-markdown")]),
         .target(name: "TerminalEngine"),
         // A form's fields as data: what a database connection and a plugin's settings are drawn from.
         .target(name: "SettingFields"),
@@ -71,7 +71,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
-                "PluginHost", "SettingFields", "Accounts",
+                "PluginHost", "SettingFields", "Accounts", "GitHubAPI",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -85,15 +85,17 @@ let package = Package(
             // SDK, and AppKit then gives it the look of that system, not the
             // one it runs on. Say which SDK it really is, as Xcode does.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "14.0", "-Xlinker", sdkVersion])]),
-        .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit"]),
+        // Stands in for GitHub's API in the tests of what asks it.
+        .target(name: "FakeGitHubAPI", dependencies: ["GitHubAPI"], path: "Tests/FakeGitHubAPI"),
+        .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit", "FakeGitHubAPI"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "FakeGitHubAPI"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues", "jira"]),
-        .testTarget(name: "GitHubIssuesTests", dependencies: ["github-issues", "GitHubAPI", "PluginKit"]),
+        .testTarget(name: "GitHubIssuesTests", dependencies: ["github-issues", "GitHubAPI", "PluginKit", "FakeGitHubAPI"]),
         .testTarget(name: "JiraTests", dependencies: ["jira", "PluginKit"]),
         .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),

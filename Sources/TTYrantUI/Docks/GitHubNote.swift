@@ -2,11 +2,13 @@ import AppKit
 import SwiftUI
 import TTYrantKit
 
-/// Stands where pull requests would, when `gh` is missing or signed out:
-/// what to run to see them.
+/// Stands where pull requests would, when there is no sign-in to GitHub to
+/// look them up with: how to get one.
 struct GitHubNote: View {
+    /// How `gh` stands, the second choice.
     let standing: GitHubCLI.Standing
-    let command: String
+    /// Nil in a build that cannot sign in.
+    var signIn: (() -> Void)?
     var isChecking = false
     var check: () -> Void = {}
     var dismiss: () -> Void = {}
@@ -14,24 +16,39 @@ struct GitHubNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(standing == .missing
-                    ? "Install the GitHub CLI to see pull requests:"
-                    : "Sign in to the GitHub CLI to see pull requests:")
+                Text(Self.text(standing, canSignIn: signIn != nil))
                     .foregroundStyle(Color.ink(0.6))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 PanelHeaderButton(icon: .dismiss, help: "Dismiss", action: dismiss)
             }
-            HStack(spacing: 8) {
-                CopyableCommand(command: command)
-                Button(isChecking ? "Checking…" : "Check Again", action: check)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.ink(0.6))
-                    .disabled(isChecking)
-                    .help("Look for the GitHub CLI again")
+            if let signIn {
+                Button("Sign In with GitHub…", action: signIn)
+                    .help("Open the Accounts page in Settings")
+                    .textSelection(.disabled)
             }
-            .textSelection(.disabled)
+            if let command = standing.remedy {
+                if signIn != nil {
+                    Text(standing == .missing ? "Or install the GitHub CLI:" : "Or sign in to the GitHub CLI:")
+                        .foregroundStyle(Color.ink(0.6))
+                }
+                HStack(spacing: 8) {
+                    CopyableCommand(command: command)
+                    Button(isChecking ? "Checking…" : "Check Again", action: check)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.ink(0.6))
+                        .disabled(isChecking)
+                        .help("Look for the GitHub CLI again")
+                }
+                .textSelection(.disabled)
+            }
         }
+    }
+
+    private static func text(_ standing: GitHubCLI.Standing, canSignIn: Bool) -> String {
+        if canSignIn { return "Sign in to GitHub to see pull requests." }
+        return standing == .missing
+            ? "Install the GitHub CLI to see pull requests:" : "Sign in to the GitHub CLI to see pull requests:"
     }
 }
 

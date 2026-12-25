@@ -23,6 +23,10 @@ It is written in Swift with AppKit, and it runs only on macOS.
   move its tab. If you turn it on in Settings,
   an idle session is told when a pull request it opened is merged, closed, fails
   its checks or leaves the merge queue.
+- **Pull requests.** An agent lists the pull requests it opened and those of the
+  branches it works on, with their state, checks, review and place in the merge
+  queue. Sign in with GitHub in Settings, under Accounts. If you would rather not,
+  TTYrant uses the sign-in of the GitHub CLI (`gh`), when it is there.
 - **Tickets.** An agent lists the GitHub issues and Jira Cloud tickets it works on,
   found by its branch and the titles of its pull requests, or pasted by you. Those
   you only mention in a prompt are kept apart. A plugin does this for each platform,
@@ -131,7 +135,7 @@ and run the script from another terminal.
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
 | `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
-| `Sources/GitHubAPI` | Asks GitHub's API, for the GitHub Issues plugin |
+| `Sources/GitHubAPI` | Asks GitHub's API, for pull requests and the GitHub Issues plugin |
 | `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |
 | `Plugins` | The plugins that come with the app, each a program of its own |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |
