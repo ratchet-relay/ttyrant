@@ -830,7 +830,8 @@ extension PostgresConnection {
     }
 
     /// What was set on a materialized view, its columns and its indexes after
-    /// they were made, and its extended statistics.
+    /// they were made, and its extended statistics. `pg_attver` is not a
+    /// setting: servers from 18.7 on keep a column's version there themselves.
     private func storageSettings(of view: Parts) throws -> [String] {
         let name = Self.literal(view.name)
         let column = "'ALTER MATERIALIZED VIEW ' || \(name) || ' ALTER COLUMN ' || quote_ident(a.attname) || ' SET '"
@@ -858,7 +859,8 @@ extension PostgresConnection {
               (case to_jsonb(a) ->> 'attcompression' when 'p' then \(column) || 'COMPRESSION pglz'
                                                      when 'l' then \(column) || 'COMPRESSION lz4' end),
               (\(column) || '(' || (select string_agg(quote_ident(option_name) || '=' || quote_literal(option_value), ', ')
-                                    from pg_options_to_table(a.attoptions)) || ')')) s(setting)
+                                    from pg_options_to_table(a.attoptions)
+                                    where option_name <> 'pg_attver') || ')')) s(setting)
             where a.attrelid = \(view.oid) and a.attnum > 0 and not a.attisdropped and s.setting is not null
             union all
             select pg_get_statisticsobjdef(s.oid), 5, s.stxname from pg_statistic_ext s where s.stxrelid = \(view.oid)

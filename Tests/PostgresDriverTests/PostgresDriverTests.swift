@@ -1274,7 +1274,8 @@ struct PostgresDriverTests {
             try await connection.run(
                 """
                 select pg_get_userbyid(relowner), (select string_agg(a::text, ' ' order by a::text) from unnest(relacl) a),
-                  (select string_agg(attname || coalesce(attstattarget, -1) || attstorage::text || coalesce(attoptions::text, '')
+                  (select string_agg(attname || coalesce(attstattarget, -1) || attstorage::text
+                                     || (select coalesce(string_agg(o, ' '), '') from unnest(attoptions) o where o not like 'pg\\_attver=%')
                                      || coalesce(attacl::text, ''), ' ' order by attnum)
                    from pg_attribute where attrelid = c.oid and attnum > 0),
                   (select string_agg(indexrelid::regclass::text || indisclustered, ' ' order by indexrelid::regclass::text)
@@ -1288,6 +1289,7 @@ struct PostgresDriverTests {
         #expect(before.count == 1 && before[0].allSatisfy { $0 != nil })
         let definition = try await connection.viewDefinition(of: view)
         #expect(definition.recreation != nil && definition.tail.isEmpty)
+        #expect(definition.recreation?.restore.contains { $0.contains("pg_attver") } == false)
         let changed = definition.query.replacingOccurrences(of: "> 5", with: "> 0") + " -- why"
         _ = try await connection.run(definition.statement(with: changed), rowLimit: 1)
         #expect(try await facts() == before)
