@@ -9,7 +9,7 @@ struct ViewTab: Codable, Equatable {
     var name: String?
     var database: String?
     var schema: String?
-    /// For a new one, what to offer; one there is cannot be edited.
+    /// For a new one, what to offer.
     var isMaterialized = false
     /// The view as the database last gave it, to see whether somebody else
     /// has changed it since. Nil when that could not be read.
@@ -23,6 +23,14 @@ struct ViewTab: Codable, Equatable {
         let container = [database, schema].compactMap { $0 }.joined(separator: ".")
         let connection = connection.flatMap { store.saved.connection($0) }?.name ?? "a connection that is gone"
         return container.isEmpty ? "On \(connection)" : "In \(container) on \(connection)"
+    }
+
+    /// What saving puts before the text, on one line: all but a new one's name,
+    /// which is asked for then.
+    var head: String {
+        if let definition { return definition.head.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        if let name { return "CREATE \(isMaterialized ? "MATERIALIZED " : "OR REPLACE ")VIEW \(name) AS" }
+        return "CREATE \(isMaterialized ? "MATERIALIZED " : "")VIEW (named when you save) AS"
     }
 
     private static let key = "view"

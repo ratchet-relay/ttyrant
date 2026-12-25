@@ -356,8 +356,7 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
         #expect(try menu(place + "/Tables/order", in: model) == [
             "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table…",
-            "Duplicate Table [Structure Only…, Structure and Data…], "
-                + "Export Table [Structure Only…, Structure and Data…, Data Only…]",
+            "Duplicate Table…, Export Table [Structure Only…, Structure and Data…, Data Only…]",
             "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
@@ -417,9 +416,9 @@ private func waitFor(_ condition: () -> Bool) async {
         ])
     }
 
-    /// A materialized view cannot be replaced, and is the only one with data to refresh.
-    @Test func aViewIsEditedAndAMaterializedOneRefreshed() async throws {
-        let driver = TreeDriver(capabilities: DriverCapabilities(replaceableKinds: [.view]))
+    /// Only a materialized view has data to refresh.
+    @Test func viewsAreEditedAndAMaterializedOneRefreshed() async throws {
+        let driver = TreeDriver(capabilities: DriverCapabilities(replaceableKinds: [.view, .materializedView]))
         driver.server.state.withLock { $0.others = [CatalogNode(name: "sums", kind: "materialized view")] }
         let model = await openModel(driver)
         model.expanded.insert("a/app/shop/Views")
@@ -427,15 +426,15 @@ private func waitFor(_ condition: () -> Bool) async {
             "Open View, Edit View… ⌘E, New View…, New Query", "Drop View…",
         ])
         #expect(try menu("a/app/shop/Views/sums", in: model).prefix(2) == [
-            "Open View, New View…, New Query", "Refresh Data…, Drop View…",
+            "Open View, Edit Materialized View… ⌘E, New View…, New Query", "Refresh Data…, Drop View…",
         ])
         var edited: [String] = []
         model.onEditView = { edited.append("\($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.selected = "a/app/shop/Views/late"
         #expect(model.press(.edit))
         model.selected = "a/app/shop/Views/sums"
-        #expect(!model.press(.edit))
-        #expect(edited == ["app shop late"])
+        #expect(model.press(.edit))
+        #expect(edited == ["app shop late", "app shop sums"])
     }
 
     @Test func aDatabaseWithoutSchemasMakesTablesItself() async throws {
@@ -451,15 +450,10 @@ private func waitFor(_ condition: () -> Bool) async {
         model.onChangeTable = { done.append("\($3.rawValue) \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onCopyDDL = { done.append("ddl \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.onExport = { done.append("export \($1 ?? "") \($2.schema ?? "") \($2.name) \($3.rawValue)") }
-        model.onDuplicateTable = { done.append("duplicate \($1 ?? "") \($2.schema ?? "") \($2.name) \($3)") }
+        model.onDuplicateTable = { done.append("duplicate \($1 ?? "") \($2.schema ?? "") \($2.name)") }
         model.selected = "b"
         let row = try #require(model.rows.first { $0.id == "a/app/shop/Tables/orders" })
-        guard case .submenu(let duplicates)? = model.menu(for: row).joined().first(where: { $0.title == "Duplicate Table" })?.action
-        else { throw CancellationError() }
-        for case .perform(let perform) in duplicates.map(\.action) { perform() }
-        #expect(done == ["duplicate app shop orders false", "duplicate app shop orders true"])
-        done = []
-        let acting = ["New Table…", "Drop Table…", "Data Only…", "DDL"]
+        let acting = ["Duplicate Table…", "New Table…", "Drop Table…", "Data Only…", "DDL"]
         func run(_ items: [ConnectionsMenuItem]) {
             for item in items {
                 switch item.action {
@@ -469,7 +463,7 @@ private func waitFor(_ condition: () -> Bool) async {
             }
         }
         run(Array(model.menu(for: row).joined()))
-        #expect(done == ["create app shop table", "Drop app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
+        #expect(done == ["create app shop table", "Drop app shop orders", "duplicate app shop orders", "export app shop orders Data Only", "ddl app shop orders"])
     }
 
     @Test func aFunctionIsEditedExecutedAndDropped() async throws {

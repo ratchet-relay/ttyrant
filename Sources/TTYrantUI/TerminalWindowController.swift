@@ -214,7 +214,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
         connectionsModel.onDuplicateTable = { [weak self] in
-            self?.showTableDuplicateSheet($0, database: $1, table: $2, includesRows: $3)
+            self?.showTableDuplicateSheet($0, database: $1, table: $2)
         }
         connectionsModel.onMaintainTable = { [weak self] in self?.maintain($0, database: $1, table: $2, $3) }
         connectionsModel.onExport = { [weak self] in self?.export($0, database: $1, $2, $3) }
@@ -638,7 +638,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 }
                 guard let driver = store.saved.connection(connection).flatMap({ store.driver(of: $0) }) else { return }
                 open(
-                    ViewTab(name: view.name, database: database, schema: view.schema, definition: definition),
+                    ViewTab(
+                        name: view.name, database: database, schema: view.schema,
+                        isMaterialized: view.kind == .materializedView, definition: definition),
                     text: SQLFormatter.format(definition.query, dialect: driver.dialect), on: connection)
             } catch {
                 Confirm.tell("Could not read the view “\(view.name)”.", detail: ConnectionStore.describe(error))
@@ -2282,32 +2284,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Connections
 
-    private var connectionSheet: NSWindow?
-
-    /// Puts the connection sheet on the window, for a new connection or to
+    /// Puts the connection dialog on the window, for a new connection or to
     /// edit the saved one with this id.
     func showConnectionSheet(editing id: String?) {
-        guard let window, window.attachedSheet == nil, let store = app?.connections else { return }
+        guard let store = app?.connections else { return }
         let editing = id.flatMap { store.saved.connection($0) }
         let model = ConnectionSheetModel(
             registry: store.registry, editing: editing, taken: store.saved.connections)
+        guard let dialog = DialogSheet.show(
+            ConnectionSheet(model: model), titled: model.isNew ? "New Connection" : "Edit Connection", on: window)
+        else { return }
         if let id { model.fillSecrets { try await store.storedSecrets(id) } }
-        let sheet = ConnectionSheet.window(model)
-        connectionSheet = sheet
-        model.onCancel = { [weak self] in self?.closeConnectionSheet() }
+        model.onCancel = { dialog.close() }
         model.onSave = { [weak self] connection, secrets in
-            self?.closeConnectionSheet()
-            store.save(connection, secrets: secrets)
+            try await store.saveOnceSecretsAreKept(connection, secrets: secrets)
+            dialog.close()
             self?.connectionsModel.selected = connection.id
         }
-        window.beginSheet(sheet)
-    }
-
-    private func closeConnectionSheet() {
-        guard let sheet = connectionSheet else { return }
-        connectionSheet = nil
-        window?.endSheet(sheet)
-        if sheet.isVisible { sheet.orderOut(nil) }
     }
 
     private var tableChangeSheet: NSWindow?
@@ -2338,11 +2331,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if sheet.isVisible { sheet.orderOut(nil) }
     }
 
-    private var tableDuplicateSheet: NSWindow?
-
     /// Duplicate Table in the Connections panel.
-    func showTableDuplicateSheet(_ id: String, database: String?, table: CatalogObject, includesRows: Bool) {
-        guard let window, window.attachedSheet == nil, let store = app?.connections,
+    func showTableDuplicateSheet(_ id: String, database: String?, table: CatalogObject) {
+        guard let store = app?.connections,
             let connection = store.saved.connection(id), let driver = store.driver(of: connection)
         else { return NSSound.beep() }
         let container = [database, table.schema].compactMap { $0 }.joined(separator: ".")
@@ -2352,22 +2343,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             taken = Set(beside.map { $0.name.lowercased() })
         }
         let model = TableDuplicateModel(
-            table: table, includesRows: includesRows,
+            table: table,
             place: container.isEmpty ? "On \(connection.name)" : "In \(container) on \(connection.name)",
             parts: driver.capabilities.duplicateParts ?? [], taken: taken)
         model.perform = { [weak self] copy, willSend in
             try await store.duplicate(id, database: database, table: table, as: copy, willSend: willSend)
             self?.connectionsModel.showTable(copy.name, id, database: database, schema: table.schema)
         }
-        let sheet = TableDuplicateSheet.window(model)
-        tableDuplicateSheet = sheet
-        model.onClose = { [weak self] in
-            guard let self, let sheet = tableDuplicateSheet else { return }
-            tableDuplicateSheet = nil
-            self.window?.endSheet(sheet)
-            if sheet.isVisible { sheet.orderOut(nil) }
-        }
-        window.beginSheet(sheet)
+        guard let dialog = DialogSheet.show(TableDuplicateSheet(model: model), titled: "Duplicate Table", on: window)
+        else { return }
+        model.onClose = { dialog.close() }
     }
 
     private var tableMaintenanceSheet: NSWindow?

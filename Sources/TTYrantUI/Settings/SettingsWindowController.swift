@@ -51,7 +51,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .plugins:
             "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
-            "Choose the keys that run each action; an action can have several. Custom shortcuts type text into the terminal or run a command. Changes apply as you make them."
+            "Choose the keys that run each action; an action can have several. Custom shortcuts type text into a terminal or an editor, or run a command. Changes apply as you make them."
         }
     }
 
@@ -188,20 +188,7 @@ private struct SettingsSidebar: View {
         // The traffic lights have the top of the panel.
         .padding(.top, SettingsView.titleBarHeight)
         .padding(.bottom, 10)
-        .frame(width: SettingsView.sidebarWidth - SettingsView.panelInset)
-        .modifier(PanelBackground())
-        .padding([.leading, .vertical], SettingsView.panelInset)
-    }
-}
-
-private struct PanelBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
+        .sidebarPanel(width: SettingsView.sidebarWidth)
     }
 }
 
@@ -210,7 +197,6 @@ struct SettingsView: View {
     static var titleBarHeight: CGFloat { 52 }
     /// What a grouped form leaves above its first section.
     static var formTopPadding: CGFloat { 20 }
-    static var panelInset: CGFloat { 8 }
     static var sidebarWidth: CGFloat { 220 }
     static var detailWidth: CGFloat { 615 }
 
@@ -220,6 +206,7 @@ struct SettingsView: View {
     let agents: AgentStore
     let plugins: PluginStore
     let openFile: (URL) -> Void
+    let newShortcut: () -> Void
 
     @Bindable var place: SettingsPlace
     @State private var query = ""
@@ -247,7 +234,7 @@ struct SettingsView: View {
                     PluginsPane(
                         store: plugins, accounts: accounts, agents: agents, showAccounts: { section = .accounts },
                         openFile: openFile)
-                case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile)
+                case .keybindings: KeybindingsPane(store: keybindings, query: query, openFile: openFile, newShortcut: newShortcut)
                 }
             }
             .frame(width: Self.detailWidth)
@@ -272,7 +259,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, accounts: AccountStore, agents: AgentStore,
-        plugins: PluginStore, openFile: @escaping (URL) -> Void
+        plugins: PluginStore, openFile: @escaping (URL) -> Void, newShortcut: @escaping () -> Void
     ) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: SettingsView.sidebarWidth + SettingsView.detailWidth, height: 620),
@@ -282,7 +269,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let host = NSHostingController(
             rootView: SettingsView(
                 keybindings: keybindings, appearance: appearance, accounts: accounts, agents: agents, plugins: plugins,
-                openFile: openFile, place: place))
+                openFile: openFile, newShortcut: newShortcut, place: place))
         window.contentViewController = host
         window.title = "Settings"
         window.titleVisibility = .hidden
@@ -331,6 +318,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        ChordRecorder.shared.cancel()
+        // A sheet on this window records for itself.
+        if window?.attachedSheet == nil { ChordRecorder.shared.cancel() }
     }
 }

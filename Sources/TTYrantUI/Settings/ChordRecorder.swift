@@ -47,11 +47,14 @@ final class ChordRecorder {
 struct ChordField: View {
     let chord: KeyChord?
     var placeholder = "None"
+    /// The id it records under, for one told to record by what shows it.
+    var field: UUID?
     let onRecord: (KeyChord?) -> Void
 
-    @State private var id = UUID()
+    @State private var ownID = UUID()
 
     var body: some View {
+        let id = field ?? ownID
         let recorder = ChordRecorder.shared
         let recording = recorder.activeField == id
         Button {

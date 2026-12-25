@@ -298,7 +298,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// Those of `REFRESH MATERIALIZED VIEW`.
     public var refreshOptions: [Option]
     /// What a changed query can be put in place of, by what
-    /// `DatabaseConnection.viewDefinition(of:)` gives.
+    /// `DatabaseConnection.viewDefinition(of:)` gives. Some are dropped and
+    /// made again for it: see `ViewDefinition.recreation`.
     public var replaceableKinds: Set<CatalogObject.Kind>
     /// Whether a transaction can take back a `CREATE`, `ALTER` or `DROP`.
     public var hasTransactionalDDL: Bool
@@ -407,17 +408,34 @@ public struct ViewDefinition: Codable, Equatable, Sendable {
     public var query: String
     /// What comes after the query, such as MySQL's `WITH CHECK OPTION`.
     public var tail: String
+    /// For one that no statement can replace, as a materialized view.
+    public var recreation: Recreation?
 
-    public init(head: String, query: String, tail: String = "") {
+    /// What goes around the statement that makes it, all in one transaction.
+    public struct Recreation: Codable, Equatable, Sendable {
+        public var drop: String
+        /// Gives the new one what the old one had, such as its indexes.
+        public var restore: [String]
+
+        public init(drop: String, restore: [String]) {
+            self.drop = drop
+            self.restore = restore
+        }
+    }
+
+    public init(head: String, query: String, tail: String = "", recreation: Recreation? = nil) {
         self.head = head
         self.query = query
         self.tail = tail
+        self.recreation = recreation
     }
 
     /// The statement with another query in it. The query may end in a line
     /// comment, so what follows is on a line of its own.
     public func statement(with query: String) -> String {
-        [head, query, tail].filter { !$0.isEmpty }.joined(separator: "\n") + "\n;\n"
+        let create = [head, query, tail].filter { !$0.isEmpty }.joined(separator: "\n") + "\n;\n"
+        guard let recreation else { return create }
+        return "BEGIN;\n\(recreation.drop);\n" + create + recreation.restore.map { $0 + ";\n" }.joined() + "COMMIT;\n"
     }
 }
 

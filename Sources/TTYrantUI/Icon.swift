@@ -136,10 +136,17 @@ enum Icon: String, CaseIterable {
     /// whether it is connected: near its own, and clear on light and dark.
     static func driverColor(_ id: String) -> NSColor {
         switch id {
-        case "mysql": .systemOrange
+        case "mysql": mysqlBlue
         case "postgres": .systemBlue
         default: .systemGray
         }
+    }
+
+    /// The blue of MySQL's dolphin, lighter on dark.
+    private static let mysqlBlue = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.18, green: 0.66, blue: 0.78, alpha: 1)
+            : NSColor(srgbRed: 0, green: 0.46, blue: 0.56, alpha: 1)
     }
 
     @MainActor private static var templates: [String: NSImage] = [:]

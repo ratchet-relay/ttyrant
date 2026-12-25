@@ -60,13 +60,23 @@ final class ConnectionSheetModel {
     /// The saved connection's id, or a new one's.
     let id: String
     let isNew: Bool
-    var name: String
+    /// Whether it still asks which database a new one is for.
+    private(set) var isChoosingDriver: Bool
+    var name: String {
+        didSet { followsHost = isNew && (name.isEmpty || name == suggestedName) }
+    }
+    /// Whether the host names it: a new one's does until the user types a name.
+    private var followsHost: Bool
     var driverID: String {
-        didSet { if driverID != oldValue { testResult = nil } }
+        didSet { if driverID != oldValue { outcome = nil } }
     }
     /// Every field's value, secret ones included, by field id.
     var values: [String: String] {
-        didSet { if values != oldValue { testResult = nil } }
+        didSet {
+            guard values != oldValue else { return }
+            outcome = nil
+            if followsHost, name != suggestedName { name = suggestedName }
+        }
     }
     /// The secret fields the user typed into, so one left alone keeps what
     /// the Keychain has.
@@ -77,24 +87,27 @@ final class ConnectionSheetModel {
     var showsProblems = false
     /// The field to put the keyboard in, for the sheet to act on and clear.
     var fieldToFocus: String?
-    var isTesting = false
-    var testResult: Result<String, TestFailure>?
+    private(set) var isTesting = false
+    private(set) var isSaving = false
+    /// How the test, or a save that failed, went.
+    private(set) var outcome: DialogOutcome?
 
-    struct TestFailure: Error, Equatable {
-        let message: String
-    }
-
-    @ObservationIgnored var onSave: (SavedConnection, [String: String]) -> Void = { _, _ in }
+    /// Saves it and closes the dialog, or throws, and the dialog says why.
+    @ObservationIgnored var onSave: (SavedConnection, [String: String]) async throws -> Void = { _, _ in }
     @ObservationIgnored var onCancel: () -> Void = {}
     @ObservationIgnored private var test: Task<Void, Never>?
     @ObservationIgnored private var filling: Task<Void, Never>?
+    @ObservationIgnored private let taken: [SavedConnection]
 
     /// For a new connection pass nil; secrets are the ones kept for it.
     init(registry: DriverRegistry, editing: SavedConnection?, secrets: [String: String] = [:], taken: [SavedConnection]) {
         self.registry = registry
         id = editing?.id ?? UUID().uuidString
         isNew = editing == nil
-        name = editing?.name ?? SavedConnections.unusedName("New connection", among: taken)
+        self.taken = taken
+        isChoosingDriver = editing == nil && registry.drivers.count > 1
+        followsHost = editing == nil
+        name = editing?.name ?? ""
         driverID = editing?.driver ?? registry.drivers.first?.id ?? Drivers.standard
         values = (editing?.values ?? [:]).merging(secrets) { _, secret in secret }
     }
@@ -108,23 +121,55 @@ final class ConnectionSheetModel {
                 guard let self else { return }
                 values.merge(secrets.filter { !self.touchedSecrets.contains($0.key) }) { _, secret in secret }
             } catch {
-                self?.testResult = .failure(TestFailure(message: ConnectionStore.describe(error)))
+                self?.outcome = .failure(ConnectionStore.describe(error))
             }
         }
     }
 
+    func choose(driver id: String) {
+        driverID = id
+        isChoosingDriver = false
+    }
+
     var driver: (any DatabaseDriver)? { registry.driver(driverID) }
 
-    var canSave: Bool { driver != nil }
+    var canSave: Bool { driver != nil && !isSaving }
+
+    var progress: String? { isSaving ? "Saving…" : isTesting ? "Connecting…" : nil }
+
+    /// The first field to fill in: a new one's name comes from the host.
+    var firstField: String {
+        isNew ? driver?.connectionFields.first?.id ?? Self.nameField : Self.nameField
+    }
+
+    private static let hostField = "host"
+
+    private var suggestedName: String {
+        let host = settings[Self.hostField] ?? ""
+        return host.isEmpty ? "" : SavedConnections.unusedName(host, among: taken)
+    }
 
     /// Stands for the connection's name, which is not a driver's field.
     static let nameField = "connection name"
 
     var nameProblem: String? {
-        name.trimmingCharacters(in: .whitespaces).isEmpty ? "Name is required." : nil
+        guard name.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        // The host is what is missing: it brings the name.
+        if followsHost, let host = driver?.connectionFields.first(where: { $0.id == Self.hostField }), problem(host) != nil {
+            return nil
+        }
+        return "Name is required."
     }
 
     func problem(_ field: ConnectionField) -> String? { field.problem(in: settings) }
+
+    /// What the sidebar says about a page.
+    func badge(_ page: ConnectionField.Section) -> SidebarBadge? {
+        if showsProblems, fields(on: page).contains(where: { problem($0) != nil }) || (page == .details && nameProblem != nil) {
+            return .problem
+        }
+        return page.switchID != nil && settings.isOn(page) ? .on : nil
+    }
 
     /// Whether everything is in order. If not, turns to the first field that
     /// is not, and has every problem shown.
@@ -215,89 +260,103 @@ final class ConnectionSheetModel {
 
     func save() {
         guard canSave, validate(name: true) else { return }
-        test?.cancel()
+        stopTest()
         let (connection, secrets) = result
-        onSave(connection, secrets)
+        isSaving = true
+        outcome = nil
+        Task {
+            do {
+                try await onSave(connection, secrets)
+            } catch {
+                outcome = .failure(ConnectionStore.describe(error))
+            }
+            isSaving = false
+        }
     }
 
+    /// Stops the test, or closes the dialog when there is none.
     func cancel() {
+        guard !isSaving else { return }
+        if isTesting { stopTest() } else { onCancel() }
+    }
+
+    private func stopTest() {
         test?.cancel()
-        onCancel()
+        isTesting = false
     }
 
     func runTest() {
-        guard let driver, !isTesting, validate(name: false) else { return }
+        guard let driver, !isTesting, !isSaving, validate(name: false) else { return }
         isTesting = true
-        testResult = nil
+        outcome = nil
         test = Task { [weak self, filling] in
             await filling?.value
             guard let settings = self?.settings, !Task.isCancelled else { return }
-            self?.testResult = nil
-            let outcome: Result<String, TestFailure>
+            let outcome: DialogOutcome
             do {
                 outcome = .success(try await ConnectionStore.test(driver, settings))
             } catch {
-                outcome = .failure(TestFailure(message: ConnectionStore.describe(error)))
+                outcome = .failure(ConnectionStore.describe(error))
             }
             guard let self, !Task.isCancelled else { return }
             isTesting = false
-            testResult = outcome
+            self.outcome = outcome
         }
     }
 }
 
+/// A new connection's type, then its fields; one being edited has only those.
 struct ConnectionSheet: View {
-    @Bindable var model: ConnectionSheetModel
-    @FocusState private var focus: String?
-
-    @MainActor
-    static func window(_ model: ConnectionSheetModel) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: ConnectionSheet(model: model)))
-        window.styleMask = [.titled]
-        return window
-    }
+    let model: ConnectionSheetModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(model.isNew ? "New Connection" : "Edit Connection")
-                .font(.headline)
+        if model.isChoosingDriver {
+            DialogChooser(
+                title: "New Connection", question: "Which database is it for?",
+                choices: model.registry.drivers.map {
+                    .init(id: $0.id, title: $0.name, icon: .driver($0.id), color: Color(nsColor: Icon.driverColor($0.id)))
+                },
+                choose: { model.choose(driver: $0) }, cancel: { model.cancel() })
+        } else {
+            ConnectionForm(model: model)
+        }
+    }
+}
 
-            HStack(alignment: .top, spacing: 20) {
-                SidebarList(items: model.pages, selection: $model.page)
-                    .frame(width: 180)
+private struct ConnectionForm: View {
+    @Bindable var model: ConnectionSheetModel
+    @FocusState private var focus: String?
+    /// The field that last had the keyboard, to give it back once the fields
+    /// are unlocked.
+    @State private var lastFocus: String?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                SidebarList(items: model.pages, selection: $model.page, badge: { model.badge($0) })
+                Spacer(minLength: 0)
+            }
+            .disabled(model.progress != nil)
+            .padding(10)
+            .sidebarPanel(width: 220)
+            Dialog(
+                title: model.isNew ? "New Connection" : "Edit Connection", width: .besideSidebar, minHeight: 370,
+                outcome: model.outcome, progress: model.progress, action: model.isNew ? "Add Connection" : "Save Changes",
+                canAct: model.canSave, canCancel: !model.isSaving, act: { model.save() }, cancel: { model.cancel() }
+            ) {
                 ConnectionPage(model: model, page: model.page, focus: $focus)
-                    // One size for every page, so the sheet stays put.
-                    .frame(maxWidth: .infinity, minHeight: 330, alignment: .topLeading)
-            }
-
-            if let result = model.testResult {
-                Group {
-                    switch result {
-                    case .success(let summary):
-                        Label(summary, icon: .checkmarkCircleFilled).foregroundStyle(.green)
-                    case .failure(let failure):
-                        Label(failure.message, icon: .error).foregroundStyle(.red)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            }
-
-            HStack {
+            } extras: {
                 Button("Test") { model.runTest() }
-                    .disabled(model.isTesting || model.driver == nil)
-                if model.isTesting { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel") { model.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") { model.save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canSave)
+                    .disabled(model.driver == nil)
             }
         }
-        .padding(20)
-        .frame(width: 700)
-        .onAppear { focus = ConnectionSheetModel.nameField }
+        // Once the chooser, which had the keyboard, is gone.
+        .onAppear { Task { focus = model.firstField } }
+        .onChange(of: focus) { if let focus { lastFocus = focus } }
+        .onChange(of: model.progress == nil) { _, isUnlocked in
+            guard isUnlocked, let lastFocus else { return }
+            Task { focus = lastFocus }
+        }
         .onChange(of: model.fieldToFocus) {
             guard let field = model.fieldToFocus else { return }
             model.fieldToFocus = nil
@@ -318,20 +377,15 @@ private struct ConnectionPage: View {
             if page.switchID != nil {
                 Toggle(page.switchTitle, isOn: model.isOn(page))
             }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
+            DialogFields {
                 if page == .details {
-                    GridRow {
-                        Text("Name").gridColumnAlignment(.trailing)
-                        VStack(alignment: .leading, spacing: 4) {
-                            TextField("", text: $model.name)
-                                .focused(focus, equals: ConnectionSheetModel.nameField)
-                                .accessibilityLabel("Name")
-                            if model.showsProblems { ProblemText(model.nameProblem) }
-                        }
+                    DialogRow(label: "Name", problem: model.showsProblems ? model.nameProblem : nil) {
+                        TextField(model.isNew ? "same as the host" : "", text: $model.name)
+                            .focused(focus, equals: ConnectionSheetModel.nameField)
+                            .accessibilityLabel("Name")
                     }
-                    GridRow {
-                        Text("Database")
-                        Picker("Database", selection: $model.driverID) {
+                    DialogRow(label: "Type") {
+                        Picker("Type", selection: $model.driverID) {
                             ForEach(model.registry.drivers, id: \.id) { driver in
                                 Text(driver.name).tag(driver.id)
                             }
@@ -345,47 +399,24 @@ private struct ConnectionPage: View {
                     Divider().gridCellColumns(2)
                 }
                 ForEach(model.fields(on: page), id: \.id) { field in
-                    GridRow {
-                        Text(field.label).gridColumnAlignment(.trailing)
-                        VStack(alignment: .leading, spacing: 4) {
-                            ConnectionFieldInput(model: model, field: field, focus: focus)
-                            if let note = model.note(field) {
-                                // As tall for every choice, so nothing moves as it changes.
-                                Text(note)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2, reservesSpace: true)
-                            }
-                            if model.showsProblems { ProblemText(model.problem(field)) }
+                    DialogRow(label: field.label, problem: model.showsProblems ? model.problem(field) : nil) {
+                        ConnectionFieldInput(model: model, field: field, focus: focus)
+                        if let note = model.note(field) {
+                            // As tall for every choice, so nothing moves as it changes.
+                            Text(note)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2, reservesSpace: true)
                         }
                     }
                     .disabled(!model.applies(field))
                     .opacity(model.applies(field) ? 1 : 0.5)
                 }
             }
-            .textFieldStyle(.roundedBorder)
             .disabled(!model.settings.isOn(page))
             .opacity(model.settings.isOn(page) ? 1 : 0.5)
 
-            if let note = page.note {
-                Text(note)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
-/// What is wrong with a field, under it.
-struct ProblemText: View {
-    let problem: String?
-
-    init(_ problem: String?) { self.problem = problem }
-
-    var body: some View {
-        if let problem {
-            Text(problem).font(.callout).foregroundStyle(.red)
+            if let note = page.note { DialogNote(note) }
         }
     }
 }

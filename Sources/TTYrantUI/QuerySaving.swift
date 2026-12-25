@@ -118,7 +118,11 @@ struct QueryPrompts {
 
     /// An edited tab is closing: its title, and whether it has a file.
     var closing: @MainActor (String, Bool) -> Closing = Self.askClosing
-    var saveAs: @MainActor (Destination, ConnectionStore) -> SavedQuery? = Self.askSaveAs
+    /// Asks on the window where to save. The last is whether the query may go
+    /// there; when it may not, the user can choose again.
+    var saveAs: @MainActor (Destination, ConnectionStore, NSWindow?, @escaping (SavedQuery) -> Bool) -> SavedQuery? = {
+        Self.askSaveAs($0, in: $1, on: $2, accepts: $3)
+    }
     /// A tab with changes to a table, a view or a function that were not
     /// applied is closing: the name of what it changes.
     /// True to lose them.
@@ -155,117 +159,20 @@ struct QueryPrompts {
         return answers.indices.contains(index) ? answers[index] : .cancel
     }
 
-    private static func askSaveAs(_ start: Destination, in store: ConnectionStore) -> SavedQuery? {
+    private static func askSaveAs(
+        _ start: Destination, in store: ConnectionStore, on window: NSWindow?, accepts: @escaping (SavedQuery) -> Bool
+    ) -> SavedQuery? {
         guard start.connection != nil || !store.saved.connections.isEmpty else {
             Confirm.tell(
                 "There is no connection to save it with.",
                 detail: "Queries are kept with a saved connection. Make one in the Connections panel first.")
             return nil
         }
-        let form = SaveQueryForm(start, store: store)
-        var problem: String?
-        while true {
-            let alert = NSAlert.ttyrant()
-            alert.messageText = "Save the query as"
-            alert.informativeText = problem ?? form.place
-            alert.accessoryView = form.view
-            alert.addButton(withTitle: "Save")
-            alert.addButton(withTitle: "Cancel")
-            alert.window.initialFirstResponder = form.nameField
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-            problem = form.problem
-            if problem == nil { return form.query }
+        let model = SaveQueryModel(start, store: store)
+        model.accepts = accepts
+        return DialogSheet.ask(titled: "Save Query As", on: window) { answer in
+            model.onDone = answer
+            return SaveQuerySheet(model: model)
         }
-    }
-}
-
-/// The fields of Save As: the name, and the connection and the database when
-/// the tab does not say which.
-@MainActor
-final class SaveQueryForm: NSObject {
-    let view: NSView
-    let nameField = NSTextField()
-    private let connectionPicker = NSPopUpButton()
-    private let databaseField = NSComboBox()
-    private let start: QueryPrompts.Destination
-    private let store: ConnectionStore
-
-    init(_ start: QueryPrompts.Destination, store: ConnectionStore) {
-        self.start = start
-        self.store = store
-        nameField.stringValue = start.name
-        var rows: [[NSView]] = [[NSTextField(labelWithString: "Name:"), nameField]]
-        if start.connection == nil {
-            for connection in store.saved.connections {
-                connectionPicker.addItem(withTitle: "")
-                // Set on the item: two connections can share a name, and
-                // adding a title twice moves it.
-                connectionPicker.lastItem?.title = connection.name
-                connectionPicker.lastItem?.representedObject = connection.id
-            }
-            rows.append([NSTextField(labelWithString: "Connection:"), connectionPicker])
-        }
-        if start.connection == nil || start.database == nil {
-            rows.append([NSTextField(labelWithString: "Database:"), databaseField])
-        }
-        let grid = NSGridView(views: rows)
-        grid.column(at: 0).xPlacement = .trailing
-        grid.rowAlignment = .firstBaseline
-        grid.rowSpacing = 8
-        for field in [nameField, connectionPicker, databaseField] where field.superview != nil {
-            field.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        }
-        grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
-        view = grid
-        super.init()
-        connectionPicker.target = self
-        connectionPicker.action = #selector(connectionPicked)
-        connectionPicked()
-    }
-
-    private var connection: String? {
-        start.connection ?? connectionPicker.selectedItem?.representedObject as? String
-    }
-
-    /// Whether the connection's server has databases to choose from. A
-    /// connection this build has no driver for is taken to.
-    private var hasDatabases: Bool {
-        guard let saved = connection.flatMap(store.saved.connection), let driver = store.driver(of: saved) else { return true }
-        return driver.databaseField != nil
-    }
-
-    @objc private func connectionPicked() {
-        databaseField.removeAllItems()
-        databaseField.isEnabled = hasDatabases
-        databaseField.stringValue = start.database ?? ""
-        guard hasDatabases, let connection else { return }
-        if case .connected(_, let databases?, _) = store.state(connection) { databaseField.addItems(withObjectValues: databases) }
-        if start.database == nil { databaseField.stringValue = store.ownDatabase(of: connection) ?? "" }
-    }
-
-    /// Where it goes, when the tab says.
-    var place: String {
-        guard let connection = start.connection, let database = start.database else {
-            return "It is listed under its database in the Connections panel."
-        }
-        let name = store.saved.connection(connection)?.name ?? "a connection that is gone"
-        return database.isEmpty ? "With the queries of \(name)." : "With the queries of \(database) on \(name)."
-    }
-
-    var query: SavedQuery {
-        SavedQuery(
-            connection: connection ?? "",
-            database: start.connection != nil && start.database != nil
-                ? start.database! : hasDatabases ? Self.trimmed(databaseField) : ConnectionStore.onlyDatabase,
-            name: Self.trimmed(nameField))
-    }
-
-    var problem: String? {
-        if let problem = SavedQuery.problem(withName: query.name) { return problem }
-        return hasDatabases && query.database.isEmpty ? "Say which database it is for." : nil
-    }
-
-    private static func trimmed(_ field: NSTextField) -> String {
-        field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

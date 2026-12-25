@@ -90,7 +90,7 @@ final class QueryPane: NSObject, Pane {
     /// The view whose query it holds, made or still to be made, or nil for
     /// a tab of any other query.
     private(set) var viewTab: ViewTab?
-    private var viewSheet: NSWindow?
+    private var viewSheet: DialogSheet?
 
     /// The text there is nothing to save of: what the file has, or what the
     /// app put in a new tab. Nil when the file is gone or the text is all the
@@ -141,7 +141,11 @@ final class QueryPane: NSObject, Pane {
     var confirmReload: @MainActor (String) -> Bool = {
         Confirm.ask($0, detail: "The changes you made here are lost. The database stays as it is.", button: "Discard")
     }
+    /// Says that the text of a view's tab cannot be saved, and why.
+    var refuseView: @MainActor (String) -> Void = { Confirm.tell("This cannot be saved as a view.", detail: $0) }
     private let editor = QueryTextView()
+    /// Only in a view's tab: the start of the statement its text is the rest of.
+    private let viewStatement = StatementHead()
     private let editorScroll = NSScrollView()
     private let grid = ResultGrid()
     private let resultPicker = NSPopUpButton()
@@ -269,6 +273,7 @@ final class QueryPane: NSObject, Pane {
         wasEdited = isEdited
         showViewBar()
         editor.onEdit = { [weak self] in
+            self?.editor.placeholderMayHaveChanged()
             self?.editedStateMayHaveChanged()
             self?.readNamesToType()
         }
@@ -316,6 +321,7 @@ final class QueryPane: NSObject, Pane {
         let background = appearance.backgroundColor
         padded.edgeColor = background
         editor.apply(appearance)
+        viewStatement.apply(font: appearance.font, text: text, background: editor.backgroundColor)
         grid.apply(font: GridCell.evenDigits(appearance.appFont), text: text, background: background)
         toolbar?.fill = grid.borderFill
         // The theme's text and font, not the system accent.
@@ -1142,12 +1148,12 @@ final class QueryPane: NSObject, Pane {
     @discardableResult
     func saveAs(_ prompts: QueryPrompts) -> Bool {
         guard let connections else { return false }
-        guard let chosen = prompts.saveAs(destination(connections), connections) else { return false }
-        if connections.queries.exists(chosen) {
-            guard prompts.replace(
-                "Replace “\(chosen.name)”?", "A query with that name is already saved there. Its text would be lost.")
-            else { return false }
+        let chosen = prompts.saveAs(destination(connections), connections, view.window) { query in
+            !connections.queries.exists(query)
+                || prompts.replace(
+                    "Replace “\(query.name)”?", "A query with that name is already saved there. Its text would be lost.")
         }
+        guard let chosen else { return false }
         return write(to: chosen, prompts)
     }
 
@@ -1176,8 +1182,7 @@ final class QueryPane: NSObject, Pane {
         do {
             query = try QueryText.viewQuery(editor.string, dialect: driver.dialect)
         } catch {
-            say(ConnectionStore.describe(error))
-            return NSSound.beep()
+            return refuseView(ConnectionStore.describe(error))
         }
         // A new one goes where the tab runs; one there is stays where it is.
         let isNew = viewTab.name == nil
@@ -1186,16 +1191,13 @@ final class QueryPane: NSObject, Pane {
             database: isNew ? (driver.databaseField == nil ? nil : knownDatabase) : viewTab.database,
             schema: isNew ? schema ?? sessionSchema : viewTab.schema, query: query, text: editor.string,
             savedText: unedited ?? "", driver: driver, store: connections)
-        let sheet = ViewSaveSheet.window(model)
-        viewSheet = sheet
-        model.onClose = { [weak self, weak window] in
-            guard let self, let sheet = viewSheet else { return }
-            viewSheet = nil
-            window?.endSheet(sheet)
-            if sheet.isVisible { sheet.orderOut(nil) }
+        viewSheet = DialogSheet.show(
+            ViewSaveSheet(model: model), titled: isNew ? "New View" : "Save View", on: window)
+        model.onClose = { [weak self] in
+            self?.viewSheet?.close()
+            self?.viewSheet = nil
         }
         model.onSaved = { [weak self] in self?.viewWasSaved($0) }
-        window.beginSheet(sheet)
         model.readIfNeeded()
     }
 
@@ -1203,14 +1205,8 @@ final class QueryPane: NSObject, Pane {
         let (name, isNew) = (tab.name ?? "", viewTab?.name == nil)
         unedited = editor.string
         wasEdited = false
-        if tab.isMaterialized {
-            // It cannot be replaced, so there is nothing more to save here.
-            viewTab = nil
-            say("The materialized view “\(name)” was created. It cannot be edited, so this is an ordinary query tab now.")
-        } else {
-            viewTab = tab
-            say(isNew ? "The view “\(name)” was created. ⌘S now saves changes to it." : "The view “\(name)” was saved.")
-        }
+        viewTab = tab
+        say(isNew ? "The view “\(name)” was created. ⌘S now saves changes to it." : "The view “\(name)” was saved.")
         showViewBar()
         showTarget()
         onTitleChange?()
@@ -1222,7 +1218,8 @@ final class QueryPane: NSObject, Pane {
         if isEdited, !confirmReload("Discard the changes to “\(viewTab.title)”?") { return }
         guard let name = viewTab.name else { return editor.rewrite(as: "") }
         guard let savedConnectionID, let connections, let driver else { return NSSound.beep() }
-        let view = CatalogObject(kind: .view, schema: viewTab.schema, name: name)
+        let view = CatalogObject(
+            kind: viewTab.isMaterialized ? .materializedView : .view, schema: viewTab.schema, name: name)
         let before = editor.string
         say("Reading the view…")
         readingView = Task { [weak self] in
@@ -1253,6 +1250,12 @@ final class QueryPane: NSObject, Pane {
     private func showViewBar() {
         viewHead.isHidden = viewTab == nil
         viewReload.isHidden = viewTab == nil
+        viewStatement.isHidden = viewTab == nil
+        viewStatement.text = viewTab?.head ?? ""
+        viewStatement.numbers = editor.lineNumbers
+        viewStatement.needsLayout = true
+        viewStatement.superview?.needsLayout = true
+        editor.placeholder = viewTab == nil ? nil : "SELECT …  (only the view's query)"
         if let viewTab {
             let place = connections.map {
                 ViewTab.sentence(database: viewTab.database, schema: viewTab.schema, connection: savedConnectionID, in: $0)
@@ -1371,7 +1374,7 @@ final class QueryPane: NSObject, Pane {
         resultsStack = results
         split.isVertical = false
         split.dividerStyle = .thin
-        split.addSubview(editorScroll)
+        split.addSubview(StackedView(top: viewStatement, bottom: nil, gap: 0, rest: editorScroll))
         split.addSubview(results)
         split.autosaveName = nil
         // As the designer's and the function editor's: 26 is their icon buttons' height.
@@ -1579,7 +1582,58 @@ final class StackedView: NSView {
 
 extension StackedView {
     fileprivate static func height(of view: NSView, width: CGFloat) -> CGFloat {
-        (view as? RowView)?.height(forWidth: width) ?? view.fittingSize.height
+        view.isHidden ? 0 : (view as? RowView)?.height(forWidth: width) ?? view.fittingSize.height
+    }
+}
+
+/// Lets clicks through to the editor it is on.
+private final class PlaceholderLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+}
+
+/// The start of a statement, over the editor that has the rest of it: in line
+/// with its text, dimmed, and not to be edited.
+final class StatementHead: NSView {
+    private static let top: CGFloat = 6
+    private let label = NSTextField(labelWithString: "")
+    /// Those beside the editor, which move its text aside.
+    weak var numbers: LineNumbers?
+
+    var text: String {
+        get { label.stringValue }
+        set {
+            label.stringValue = newValue
+            label.toolTip = newValue
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        // A long one still shows its name's end and the AS.
+        label.lineBreakMode = .byTruncatingMiddle
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func apply(font: NSFont, text: NSColor, background: NSColor) {
+        label.font = font
+        label.textColor = text.withAlphaComponent(0.5)
+        layer?.backgroundColor = background.cgColor
+        superview?.needsLayout = true
+    }
+
+    override var fittingSize: NSSize { NSSize(width: 0, height: label.fittingSize.height + Self.top) }
+
+    override func layout() {
+        super.layout()
+        // Where the editor's text starts, less what a label adds to its own.
+        let right = PaddedView.padding + 2 + 5 - 2
+        let left = right + (numbers?.ruleThickness ?? 0)
+        label.frame = NSRect(x: left, y: 0, width: max(bounds.width - left - right, 0), height: bounds.height - Self.top)
     }
 }
 
@@ -1719,6 +1773,32 @@ final class QueryTextView: CodeTextView {
             updateHint()
         }
     }
+    /// Shown while there is no text. It is a view of its own: a text view that
+    /// draws for itself gets AppKit's older text system, where undoing and
+    /// moving by line differ.
+    var placeholder: String? {
+        didSet {
+            guard placeholder != oldValue else { return }
+            placeholderLabel.stringValue = placeholder ?? ""
+            if placeholderLabel.superview == nil { addSubview(placeholderLabel) }
+            setAccessibilityPlaceholderValue(placeholder)
+            placeholderMayHaveChanged()
+        }
+    }
+    private let placeholderLabel = PlaceholderLabel(labelWithString: "")
+
+    /// Shows it, or hides it, once there is no text, or some.
+    func placeholderMayHaveChanged() {
+        placeholderLabel.isHidden = placeholder == nil || !string.isEmpty
+        guard !placeholderLabel.isHidden else { return }
+        placeholderLabel.font = font
+        placeholderLabel.textColor = (textColor ?? .textColor).withAlphaComponent(0.4)
+        placeholderLabel.sizeToFit()
+        // A label's text starts 2 points in.
+        placeholderLabel.setFrameOrigin(NSPoint(
+            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0) - 2, y: textContainerInset.height))
+    }
+
     /// The names to complete from, asked for each time.
     var names: (() -> SQLCompletion.Names)?
 
@@ -1841,6 +1921,7 @@ final class QueryTextView: CodeTextView {
         insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         enclosingScrollView?.backgroundColor = appearance.backgroundColor
         if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
+        placeholderMayHaveChanged()
     }
 
     // MARK: Completing

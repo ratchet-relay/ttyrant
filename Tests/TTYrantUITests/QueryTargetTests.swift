@@ -444,7 +444,7 @@ private struct FakeServer: DatabaseDriver {
         defer { try? FileManager.default.removeItem(at: folder) }
         let query = SavedQuery(connection: "t", database: "app", name: "orders")
         let prompts = QueryPrompts(
-            closing: { _, _ in .cancel }, saveAs: { _, _ in query }, replace: { _, _ in true }, failed: { _, _ in })
+            closing: { _, _ in .cancel }, saveAs: { _, _, _, _ in query }, replace: { _, _ in true }, failed: { _, _ in })
         #expect(pane(["connection": "t", "schema": "sales"]).save(prompts))
         #expect(store.queries.schema(of: query) == "sales")
         // Saved from somewhere else, it keeps the one that means something there.

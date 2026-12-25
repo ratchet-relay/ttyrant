@@ -49,7 +49,19 @@ final class SecretCache {
         let isNew = known[account] != .some(value)
         known.updateValue(value, forKey: account)
         reads[account] = nil
-        writing.async { [store] in store.setSecret(value, for: account) }
+        writing.async { [store] in try? store.setSecret(value, for: account) }
+        return isNew
+    }
+
+    /// As `set`, but waits for it to be written, and throws when it was not.
+    func write(_ value: String?, for account: String) async throws -> Bool {
+        let value = value.flatMap { $0.isEmpty ? nil : $0 }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            writing.async { [store] in done.resume(with: Result { try store.setSecret(value, for: account) }) }
+        }
+        let isNew = known[account] != .some(value)
+        known.updateValue(value, forKey: account)
+        reads[account] = nil
         return isNew
     }
 
