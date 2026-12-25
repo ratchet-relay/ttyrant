@@ -211,6 +211,8 @@ final class ReviewModel {
     /// The files whose lines the view has made, by key: only these can be
     /// scrolled within.
     @ObservationIgnored var madeFiles: Set<String> = []
+    /// The files whose names it has made: a folded file has no lines.
+    @ObservationIgnored var madeNames: Set<String> = []
 
     /// What is marked: nil while nothing is looked for.
     var found: SearchQuery? { isFinding && !findText.isEmpty ? SearchQuery(phrase: findText, options: findOptions) : nil }
@@ -980,19 +982,61 @@ struct ReviewView: View {
 
     /// Brings a match into view. A file out of sight has no rows to go to
     /// until it is on screen, and a scroll is sometimes lost, so it goes on
-    /// until the match is seen, or for two seconds.
+    /// until the match is seen to stay, or for two seconds.
     private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
-        // A file's name is pinned to the top while any of it shows.
-        if case .path(let key) = match { return reader.scrollTo(key, anchor: .top) }
-        for _ in 0..<40 {
-            if spot.shows(match) { return }
-            // Its row, or its file until that has rows.
-            if let file = match.file, !model.madeFiles.contains(file) {
-                reader.scrollTo(file, anchor: .center)
-            } else {
-                reader.scrollTo(match, anchor: .center)
-            }
+        var seen = 0
+        for tries in 0..<40 {
+            // A task canceled as its sleep ends would scroll to the old match.
+            guard !Task.isCancelled, model.match == match else { return }
+            // The files around it may still be laid out, and push it away.
+            seen = spot.shows(match) ? seen + 1 : 0
+            if seen == 4 { return }
+            if seen == 0 { step(reader, to: match, tries: tries) }
             guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+        }
+    }
+
+    /// One scroll towards a match. The first may jump to what is not made
+    /// yet, by SwiftUI's guess at the heights between. The guess changes with
+    /// each scroll, and more jumps can close in on the match and never get
+    /// there, so the rest go file by file from the nearest one made, whose
+    /// place is known.
+    private func step(_ reader: ScrollViewProxy, to match: ReviewModel.Place, tries: Int) {
+        let anchor: UnitPoint = if case .path = match { .top } else { .center }
+        func jump() {
+            if case .path(let key) = match { return reader.scrollTo(key, anchor: anchor) }
+            // Its row, or its file until that has rows.
+            if let file = match.file, !model.madeFiles.contains(file) { return reader.scrollTo(file, anchor: anchor) }
+            reader.scrollTo(match, anchor: anchor)
+        }
+        let isMade = spot.place == match || match.file.map(model.madeFiles.contains) == true
+        if tries == 0 || isMade { return jump() }
+        let keys = model.files.map { ReviewModel.key(root: $0.part.root, path: $0.file.path) }
+        let target: Int
+        switch match {
+        case .prompt: target = -1
+        case .message: target = keys.count
+        case .path(let key), .line(let key, _), .comment(let key, _):
+            guard let index = keys.firstIndex(of: key) else { return }
+            target = index
+        }
+        let made = keys.indices.filter { model.madeFiles.contains(keys[$0]) || model.madeNames.contains(keys[$0]) }
+        guard let near = made.min(by: { abs($0 - target) < abs($1 - target) }) else {
+            // A jump can end where nothing is made. From there only another
+            // file is a way out, and not always the nearest: take turns.
+            guard !keys.isEmpty else { return jump() }
+            let nearest = min(max(target, 0), keys.count - 1)
+            return reader.scrollTo(keys[min(abs(nearest - tries % 3), keys.count - 1)], anchor: .top)
+        }
+        let key = keys[near]
+        let hasLines = model.madeFiles.contains(key)
+        if near == target {
+            reader.scrollTo(key, anchor: .top)
+        } else if near < target {
+            // Its end at the top, and what follows comes into view.
+            if hasLines { reader.scrollTo(FileEdge.end(key), anchor: .top) } else { reader.scrollTo(key, anchor: .top) }
+        } else {
+            if hasLines { reader.scrollTo(FileEdge.start(key), anchor: .bottom) } else { reader.scrollTo(key, anchor: .bottom) }
         }
     }
 
@@ -1104,6 +1148,9 @@ struct ReviewView: View {
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 6).fill(model.background))
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(1, opacity: 0.07)).padding(-0.5))
+            .background { spot.mark(.path(key), of: model) }
+            .onAppear { model.madeNames.insert(key) }
+            .onDisappear { model.madeNames.remove(key) }
             .id(key)
         }
     }
@@ -1190,6 +1237,7 @@ struct ReviewView: View {
         let numberWidth = digits * digitWidth + 4
         let tokens = model.tokens[key]
         return VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 0).id(FileEdge.start(key))
             if diff.lines.isEmpty {
                 Text("No change left in this file.").foregroundStyle(Color.ink(0.45)).padding(10)
             }
@@ -1210,6 +1258,7 @@ struct ReviewView: View {
                 }
                 .padding(10)
             }
+            Color.clear.frame(height: 0).id(FileEdge.end(key))
         }
         .font(codeFont)
         .textSelection(.enabled)
@@ -1282,6 +1331,12 @@ struct ReviewView: View {
     }
 }
 
+/// The ends of a file's lines, by its key, to scroll to.
+private enum FileEdge: Hashable {
+    case start(String)
+    case end(String)
+}
+
 /// Where the match Find is at has been drawn. Not observed, so scrolling
 /// draws nothing again.
 @MainActor
@@ -1296,7 +1351,8 @@ private final class MatchSpot {
     /// taller than the screen only has to reach into it.
     func shows(_ match: ReviewModel.Place) -> Bool {
         guard place == match, let frame else { return false }
-        let top: CGFloat = 40
+        // A file's name is pinned to the top while any of it shows.
+        let top: CGFloat = if case .path = match { 0 } else { 40 }
         return frame.height > height - top ? frame.maxY > top && frame.minY < height : frame.minY >= top && frame.maxY <= height
     }
 
