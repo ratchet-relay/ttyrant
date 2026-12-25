@@ -480,6 +480,12 @@ import Testing
                 try await settled(scroll)
                 try await press("j", 38)
                 try await press("\r", 36)
+                // The keys are listed as capitals, and work as those too.
+                let first = model.cursor
+                try await press("J", 38, .shift)
+                #expect(first != nil && model.cursor != first)
+                try await press("K", 40, .shift)
+                #expect(model.cursor == first)
                 while case .line(a, let id)? = model.cursor, model.diffs[a]?.lines[id].new != 300 { model.step(1) }
                 try await settled(scroll)
                 try await wait { lines(in: scroll)["row 300 new"].map { (36...440).contains($0) } == true }

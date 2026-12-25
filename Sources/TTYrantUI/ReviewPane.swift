@@ -1242,7 +1242,7 @@ struct ReviewView: View {
                 let top = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
                 return model.enterLines(below: top?.place) ? .handled : .ignored
             }
-            .onKeyPress("c") {
+            .onKeyPress(keys: ["c", "C"]) { _ in
                 guard model.draft == nil else { return .ignored }
                 return model.commentAtCursor() ? .handled : .ignored
             }
@@ -1257,17 +1257,17 @@ struct ReviewView: View {
             .onChange(of: model.draft == nil) { _, isClosed in
                 if isClosed { focused = true }
             }
-            .onKeyPress("j") {
+            .onKeyPress(keys: ["j", "J"]) { _ in
                 guard model.draft == nil else { return .ignored }
                 model.step(1)
                 return .handled
             }
-            .onKeyPress("k") {
+            .onKeyPress(keys: ["k", "K"]) { _ in
                 guard model.draft == nil else { return .ignored }
                 model.step(-1)
                 return .handled
             }
-            .onKeyPress("x") {
+            .onKeyPress(keys: ["x", "X"]) { _ in
                 guard model.draft == nil else { return .ignored }
                 return model.toggleMarkedSelected() ? .handled : .ignored
             }
@@ -1738,18 +1738,18 @@ private struct ReviewKeys: View {
             } else {
                 if model.cursor != nil {
                     title("Lines")
-                    key("j", "Next line")
-                    key("k", "Previous line")
-                    key("c", "Comment")
+                    key("J", "Next line")
+                    key("K", "Previous line")
+                    key("C", "Comment")
                     key("esc", "Back to files")
                 } else {
                     title("Files")
-                    key("j", "Next file")
-                    key("k", "Previous file")
+                    key("J", "Next file")
+                    key("K", "Previous file")
                     key("↩", "Go into its lines")
                 }
                 title("This file").padding(.top, 10)
-                if !model.revertable.isEmpty { key("x", "Select to revert") }
+                if !model.revertable.isEmpty { key("X", "Select to revert") }
                 key("⌘\\", model.marked.map(model.whole.contains) == true ? "Only its changes" : "Whole file")
                 title("Review").padding(.top, 10)
                 key("⌘F", "Find")
