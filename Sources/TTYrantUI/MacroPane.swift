@@ -473,7 +473,7 @@ private struct MacroText: View {
                 names: { [weak model] in model?.completionNames ?? .init() }, view: model.queryEditor)
         } else {
             BashEditor(
-                text: $model.draft.command.text, label: "Script", colors: model.colors ?? SQLColors(Appearance()),
+                text: $model.draft.command.text, label: "Script", arguments: model.draft.arguments, colors: model.colors ?? SQLColors(Appearance()),
                 font: model.codeFont, textColor: model.text, background: model.background)
         }
     }

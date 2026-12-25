@@ -18,6 +18,10 @@ struct SQLCompletion: Equatable {
             /// In a script's editor.
             case folder
             case file
+            case program
+            case variable
+            /// Something a macro asks for.
+            case argument
         }
 
         var kind: Kind

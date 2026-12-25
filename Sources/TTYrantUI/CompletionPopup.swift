@@ -201,6 +201,9 @@ private final class CompletionRow: NSTableRowView {
         case .object(let node): icon = CatalogIcon.style(node)
         case .folder: icon = .init(icon: .folderSolid, color: colors.keyword)
         case .file: icon = .init(icon: .document, color: colors.text.withAlphaComponent(0.55))
+        case .program: icon = .init(icon: .terminalFilled, color: colors.text.withAlphaComponent(0.55))
+        case .variable: icon = .init(icon: .circle, color: colors.number)
+        case .argument: icon = .init(icon: .braces, color: colors.parameter)
         }
         if let icon {
             icon.icon.image(size: Self.iconSize, color: icon.color).draw(
