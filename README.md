@@ -23,10 +23,13 @@ It is written in Swift with AppKit, and it runs only on macOS.
   move its tab. If you turn it on in Settings,
   an idle session is told when a pull request it opened is merged, closed, fails
   its checks or leaves the merge queue.
+- **Tickets.** An agent lists the GitHub issues it works on, found by its branch
+  and the titles of its pull requests, or pasted by you. Those you only mention
+  in a prompt are kept apart. A plugin does this, so other platforms can follow.
 - **Search.** Cmd-P finds an agent, a past Claude session or a tab in any window:
-  by pull request number, URL or title, by name or branch, or by what was asked,
-  said and changed. Return goes to it, or resumes a session that has ended. It
-  also finds saved connections, and the databases, schemas, tables, views and
+  by pull request number, URL or title, by ticket, by name or branch, or by what was
+  asked, said and changed. Return goes to it, or resumes a session that has
+  ended. It also finds saved connections, and the databases, schemas, tables, views and
   functions the Connections panel has read, and shows them there. Last come
   matches in the output of every open terminal: Return selects one where it is.
 - **Tabs, splits and docks.** Its own tab bar, with drag to reorder and tear-off

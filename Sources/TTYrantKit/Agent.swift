@@ -391,16 +391,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// or removed: the session prompted last comes last, and each session's are oldest
     /// first.
     public var earlierPullRequests: [String] {
-        var prompted: [String: Date] = [:]
-        for turn in turns {
-            if let session = turn.sessionID { prompted[session] = turn.started }
-        }
-        let sessions = sessionPullRequests.keys.filter { $0 != sessionID ?? "" }.sorted {
-            // A session whose turns are all removed goes first.
-            (prompted[$0] ?? .distantPast, $0) < (prompted[$1] ?? .distantPast, $1)
-        }
         var found: [String] = []
-        for url in sessions.flatMap({ session in
+        for url in earlierSessions(of: sessionPullRequests.keys).flatMap({ session in
             let hidden = sessionDetails[session]?.hiddenPullRequests ?? []
             return listedPullRequests(of: session).filter { !hidden.contains($0) }
         })
@@ -409,6 +401,22 @@ public struct Agent: Equatable, Identifiable, Sendable {
         }
         return found
     }
+    /// Those of some sessions that are not the current one, the one prompted last at the end.
+    func earlierSessions(of sessions: some Sequence<String>) -> [String] {
+        var prompted: [String: Date] = [:]
+        for turn in turns {
+            if let session = turn.sessionID { prompted[session] = turn.started }
+        }
+        return sessions.filter { $0 != sessionID ?? "" }.sorted {
+            // A session whose turns are all removed goes first.
+            (prompted[$0] ?? .distantPast, $0) < (prompted[$1] ?? .distantPast, $1)
+        }
+    }
+    /// Each session's tickets, by session id, kept as its pull requests are.
+    public internal(set) var sessionTickets: [String: SessionTickets] = [:]
+    /// The tickets the user cleared last from those before a `/clear`, by
+    /// session, to bring back. Not saved.
+    var clearedTickets: [String: Set<AgentTicket.ID>] = [:]
     /// What else a session is searched by, and what of it is hidden.
     public struct SessionDetails: Equatable, Sendable {
         public var name: String?
@@ -602,6 +610,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
             saved: archive.openedPullRequests ?? [:], of: archive.pullRequests ?? [], found: details.openedPullRequests)
         details.removedPullRequests.formUnion(archive.removedPullRequests ?? [])
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
+        let saved = SessionTickets(all: archive.tickets ?? [], questions: archive.ticketQuestions ?? [])
+        if saved != SessionTickets() {
+            sessionTickets[archive.sessionID] = .merged(saved: saved, found: sessionTickets[archive.sessionID] ?? .init())
+        }
         // One may have been removed before its turns were back.
         defer { dropRemovedPullRequests(of: archive.sessionID) }
         // Its subagents ended with the Claude that ran them.
@@ -973,7 +985,7 @@ public enum Attention: Comparable, Sendable {
 
 /// Every pane's agent, kept up to date by the hook events.
 public struct AgentRoster: Equatable, Sendable {
-    public private(set) var agents: [Agent] = []
+    public internal(set) var agents: [Agent] = []
     /// The context window each model was last seen with, by the model's
     /// name. A resumed session's start names neither; its transcript names
     /// the model, and this then gives the window.
@@ -1362,6 +1374,7 @@ public struct AgentRoster: Equatable, Sendable {
             // The user is back at it: the next `/clear` lists its own again.
             if event.reason == "resume", let session = agent.sessionID {
                 agent.sessionDetails[session]?.hiddenPullRequests = []
+                agent.sessionTickets[session]?.hidden = []
             }
             if ["startup", "clear", "resume"].contains(event.reason) {
                 agent.sessionStarted = date
@@ -1373,6 +1386,8 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.clearedTurns = []
                 agent.clearedPullRequests = [:]
                 agent.sessionPullRequests = [:]
+                agent.sessionTickets = [:]
+                agent.clearedTickets = [:]
                 agent.sessionDetails = [:]
                 agent.rootsBySession = [:]
                 agent.roots = []

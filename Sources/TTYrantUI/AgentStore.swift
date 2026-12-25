@@ -67,6 +67,8 @@ final class AgentStore {
     @ObservationIgnored private let cli: GitHubCLI
     /// Tells idle sessions what became of the pull requests they opened.
     @ObservationIgnored let pullWatch: PullRequestWatch
+    /// Finds the sessions' tickets.
+    @ObservationIgnored let tickets: TicketFinder
     /// How `gh` stood when last checked; nil until it has been.
     private(set) var gitHub: GitHubCLI.Standing?
     private(set) var isCheckingGitHub = false
@@ -105,10 +107,13 @@ final class AgentStore {
         self.usage = usage
         self.cli = cli
         pullWatch = PullRequestWatch(cli: cli, defaults: defaults)
+        tickets = TicketFinder(defaults: defaults)
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         foldedGroups = Set(defaults?.stringArray(forKey: Self.foldedGroupsKey) ?? [])
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
+        tickets.agents = { [weak self] in self?.roster.agents ?? [] }
+        tickets.change = { [weak self] in self?.change($0) }
         pullWatch.agent = { [weak self] in self?.roster[$0] }
         pullWatch.onFound = { [weak self] found in
             guard let self else { return }
@@ -260,6 +265,10 @@ final class AgentStore {
         loadGit(pane: event.paneID, now: ends, at: date)
         loadPulls(pane: event.paneID, now: ends || !event.pullRequestURLs.isEmpty, at: date)
         snapshot(after: event, at: date)
+        if let prompt = event.askedByUser, let agent = roster[event.paneID], let session = agent.sessionID {
+            tickets.look(inPrompt: prompt, folder: agent.directory, session: session, pane: event.paneID)
+        }
+        if ends { tickets.retry(pane: event.paneID) }
     }
 
     /// The least time between two looks at a running turn's changes.
@@ -641,6 +650,7 @@ final class AgentStore {
         let known = agent.pullRequests
         let earlier = agent.earlierPullRequests
         let session = agent.sessionID
+        if let session { tickets.look(inBranchesOf: roots, session: session, pane: pane) }
         let cli = cli
         Task.detached(priority: .utility) { [weak self] in
             var found: [PullRequest] = []
@@ -744,6 +754,9 @@ final class AgentStore {
             $0.note(pullRequests: found.map(\.url), paneID: pane)
             $0.note(branches: branches, pullRequestTitles: titles, paneID: pane)
         }
+        if let session, let opened = roster[pane]?.openedPullRequests {
+            tickets.look(inTitles: titles.filter { opened.contains($0.key) }, session: session, pane: pane)
+        }
         for pull in found + earlier where pulls[pull.url] != pull { pulls[pull.url] = pull }
         let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests + $0.pullRequestsToBringBack })
         for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
@@ -810,6 +823,27 @@ final class AgentStore {
         change { $0.remove(pullRequest: url, earlier: earlier, paneID: paneID) }
     }
 
+    /// The user says that the session works on a ticket it had mentioned.
+    func link(ticket id: AgentTicket.ID, paneID: String) {
+        change { $0.link(ticket: id, paneID: paneID) }
+    }
+
+    /// The user says a ticket is not the session's, or not that of the
+    /// sessions before a `/clear`.
+    func remove(ticket id: AgentTicket.ID, earlier: Bool, paneID: String) {
+        change { $0.remove(ticket: id, earlier: earlier, paneID: paneID) }
+    }
+
+    /// The user has cleared the tickets from before a `/clear`.
+    func hideEarlierTickets(paneID: String) {
+        change { $0.hideEarlierTickets(paneID: paneID) }
+    }
+
+    /// The user takes that back.
+    func undoClearingTickets(paneID: String) {
+        change { $0.undoClearingTickets(paneID: paneID) }
+    }
+
     /// The user is looking at a pane.
     func seen(pane: String) {
         guard roster[pane]?.needsAttention == true else { return }
@@ -835,6 +869,7 @@ final class AgentStore {
             }
             let was = before[agent.paneID]
             if agent.turns != was?.turns || agent.sessionPullRequests != was?.sessionPullRequests
+                || agent.sessionTickets != was?.sessionTickets
                 || agent.sessionDetails != was?.sessionDetails
             {
                 scheduleSave(agent.paneID)
@@ -884,6 +919,7 @@ final class AgentStore {
         // Asked at the session's start, before its turns were back to tell
         // which branches it worked in.
         loadPulls(pane: pane, now: true)
+        tickets.retry(pane: pane)
     }
 
     private func scheduleSave(_ pane: String) {
@@ -938,7 +974,7 @@ final class AgentStore {
                 openedPullRequests: details.flatMap { $0.openedPullRequests.isEmpty ? nil : $0.openedPullRequests },
                 removedPullRequests: details.flatMap {
                     $0.removedPullRequests.isEmpty ? nil : $0.removedPullRequests.sorted()
-                })
+                }, tickets: agent.sessionTickets[session])
         }
     }
 
@@ -948,13 +984,14 @@ final class AgentStore {
     /// Only a pull request that has moved gives up its old URL there.
     private nonisolated static func saveTurnless(of agent: Agent, moved: [String: String], in archive: URL) {
         let withTurns = Set(agent.turns.compactMap(\.sessionID))
-        for session in Set(agent.sessionPullRequests.keys).union(agent.sessionDetails.keys).subtracting(withTurns) {
+        let known = Set(agent.sessionPullRequests.keys).union(agent.sessionDetails.keys).union(agent.sessionTickets.keys)
+        for session in known.subtracting(withTurns) {
             let was = TurnArchive.load(sessionID: session, from: archive)
             var saved = was ?? TurnArchive(sessionID: session, transcriptPath: nil, turns: [])
             saved.follow(movedPullRequests: moved)
             saved.merge(
                 details: agent.sessionDetails[session], pullRequests: agent.sessionPullRequests[session] ?? [],
-                transcriptPath: agent.transcripts[session])
+                tickets: agent.sessionTickets[session], transcriptPath: agent.transcripts[session])
             guard saved != was else { continue }
             do { try saved.save(in: archive) } catch { NSLog("Could not save the session \(session): \(error)") }
         }

@@ -80,6 +80,9 @@ final class PluginStore {
 
     /// The tokens of an account of the app's; nil when the user is not signed in.
     @ObservationIgnored var tokens: (PluginAccount) async -> AccountStore.Tokens? = { _ in nil }
+    /// Called when there may be tickets to find that could not be before: a
+    /// plugin is ready or was turned on, or an account has changed.
+    @ObservationIgnored var onTicketsReady: () -> Void = {}
     @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
     /// What is wrong with plugins that have no log of their own, as they cannot be started.
@@ -176,12 +179,13 @@ final class PluginStore {
             }
             let patterns = plugin.manifest.ticketPatterns
             if !patterns.isEmpty {
-                Task { [weak entry] in
+                Task { [weak self, weak entry] in
                     let matcher = await Task.detached(priority: .utility) { TicketMatcher(patterns) }.value
                     for (index, refusal) in matcher.refusals.sorted(by: { $0.key < $1.key }) {
                         supervisor.log.note("TTYrant was given the pattern \"\(patterns[index].label)\", which is not used: \(refusal.sentence)")
                     }
                     entry?.tickets = matcher
+                    self?.onTicketsReady()
                 }
             }
             // Sites and account names are no secrets, but no other account needs them.
@@ -325,11 +329,31 @@ final class PluginStore {
         entry.settings["enabled"] = .bool(on)
         entry.save()
         entry.show(isOn: on)
+        if on { onTicketsReady() }
+    }
+
+    /// Those that are on and find tickets.
+    var ticketPlugins: [TicketPlugin] {
+        entries.compactMap { entry in
+            guard entry.isOn, let matcher = entry.tickets, let supervisor = entry.supervisor,
+                let source = TicketSource(supervisor)
+            else { return nil }
+            return TicketPlugin(
+                id: entry.id, matcher: matcher,
+                resolve: { try await source.resolve($0, from: $1, remote: $2) }, ticket: { try await source.ticket($0) },
+                note: { supervisor.log.note($0) })
+        }
     }
 
     /// A token was renewed, or the user signed in or out: tells the plugins that run.
     func accountsChanged() {
-        for entry in entries { Task { await entry.supervisor?.updateAccounts() } }
+        let supervisors = entries.compactMap(\.supervisor)
+        Task {
+            await withTaskGroup { group in
+                for supervisor in supervisors { group.addTask { await supervisor.updateAccounts() } }
+            }
+            onTicketsReady()
+        }
     }
 
     // MARK: Settings

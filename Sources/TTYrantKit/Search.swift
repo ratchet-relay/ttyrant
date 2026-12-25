@@ -23,6 +23,11 @@ public struct SearchQuery: Equatable, Sendable {
     public let pullRequestURL: String?
     /// The pull request it names by number alone, as `166` or `PR 166`.
     public let pullRequestNumber: Int?
+    /// What it may name a ticket by, in lower case: its key, or its URL
+    /// without the scheme.
+    let ticketName: String
+    /// The ticket it names by number alone, as `49` or `issue 49`.
+    let ticketNumber: Int?
     private let options: Options
     /// What to look for with options; nil without any, or for a pattern
     /// that is not valid, which is found nowhere.
@@ -35,6 +40,8 @@ public struct SearchQuery: Equatable, Sendable {
         let url = PullRequest.urls(in: lowered.hasPrefix("github.com/") ? "https://" + lowered : lowered).first
         pullRequestURL = url
         pullRequestNumber = lowered.wholeMatch(of: /(?:(?:pr|pull|pull request)\s*)?#?([0-9]+)/).flatMap { Int($0.output.1) }
+        ticketName = Self.withoutScheme(lowered)
+        ticketNumber = lowered.wholeMatch(of: /(?:(?:issue|ticket)\s*)?#?([0-9]+)/).flatMap { Int($0.output.1) }
         // What follows the number in a URL, such as `/files`, is not searched for.
         words = url.map { [$0] } ?? lowered.split(whereSeparator: \.isWhitespace).map(String.init)
         options = Options()
@@ -47,6 +54,8 @@ public struct SearchQuery: Equatable, Sendable {
         words = phrase.isEmpty ? [] : [phrase.lowercased()]
         pullRequestURL = nil
         pullRequestNumber = nil
+        ticketName = ""
+        ticketNumber = nil
         self.options = options
         pattern = options == Options() ? nil : try? NSRegularExpression(
             pattern: options.isRegex ? phrase : NSRegularExpression.escapedPattern(for: phrase),
@@ -54,6 +63,21 @@ public struct SearchQuery: Equatable, Sendable {
     }
 
     public var isEmpty: Bool { words.isEmpty }
+
+    private static func withoutScheme(_ url: String) -> String {
+        url.replacing(/^https?:\/\/(www\.)?/, with: "")
+    }
+
+    /// Whether it names a ticket: by its key, its URL, which can go on after
+    /// the ticket's own, or the number at the end of its key.
+    func names(_ ticket: AgentTicket) -> Bool {
+        let key = ticket.key.lowercased()
+        if ticketName == key { return true }
+        if let ticketNumber, let digits = key.firstMatch(of: /[0-9]+$/), Int(digits.output) == ticketNumber { return true }
+        let url = Self.withoutScheme(ticket.url.lowercased())
+        guard !url.isEmpty, ticketName.hasPrefix(url) else { return false }
+        return ticketName.dropFirst(url.count).first.map { "/?#".contains($0) } ?? true
+    }
 
     /// Whether a text holds every word. Looks no longer than until a time:
     /// a regular expression can take forever.
@@ -182,7 +206,7 @@ public struct SearchScore: Comparable, Sendable {
         case text
         /// Found in a name or a title.
         case name
-        /// The very pull request asked for.
+        /// The very pull request or ticket asked for.
         case pullRequest
 
         public static func < (a: Rank, b: Rank) -> Bool { a.rawValue < b.rawValue }
@@ -274,6 +298,8 @@ public struct SessionRecord: Equatable, Sendable {
     /// The folder it works in.
     public var directory: String?
     public var pulls: [Pull]
+    /// Those it works on and those only mentioned in it.
+    public var tickets: [AgentTicket] = []
     /// The newest first.
     public private(set) var texts: [Text]
     /// The turn each of `texts` is from.
@@ -304,7 +330,13 @@ public struct SessionRecord: Equatable, Sendable {
     private var otherNames: [(searched: String, shown: String, turn: Int?)] {
         let folder = directory.map { ($0 as NSString).lastPathComponent }
         return pulls.map { ($0.searched, $0.line, pullTurns[$0.url]) }
+            + tickets.map { ("\($0.key) · \($0.title)", Self.line($0), nil) }
             + (branches + [folder].compactMap { $0 }).map { ($0, $0, nil) }
+    }
+
+    /// What the session has to do with a ticket, and its title.
+    private static func line(_ ticket: AgentTicket) -> String {
+        "\(ticket.isLinked ? "Works on" : "Mentions") \(ticket.key) · \(ticket.title)"
     }
 
     /// Whether the session opened a pull request: nil when it did not, false
@@ -314,7 +346,7 @@ public struct SessionRecord: Equatable, Sendable {
         return pull.opened == true
     }
 
-    /// Looks at its pull requests and names only, which is quick.
+    /// Looks at its pull requests, tickets and names only, which is quick.
     public func matchNames(_ query: SearchQuery) -> Match? {
         let asked = pulls.filter {
             if let url = query.pullRequestURL { return $0.url.lowercased() == url }
@@ -323,6 +355,11 @@ public struct SessionRecord: Equatable, Sendable {
         // The same number in two repositories: the one it opened, else the latest.
         if let pull = asked.reversed().max(by: { $0.closeness < $1.closeness }) {
             return Match(score: SearchScore(.pullRequest, closeness: pull.closeness), detail: pull.line, turn: pullTurns[pull.url])
+        }
+        // One it works on says more than one that was only mentioned.
+        let named = tickets.filter(query.names)
+        if let ticket = named.last(where: \.isLinked) ?? named.last {
+            return Match(score: SearchScore(.pullRequest, closeness: ticket.isLinked ? 2 : 0), detail: Self.line(ticket))
         }
         guard let score = query.score(names: [title] + otherNames.map(\.searched)) else { return nil }
         // What is not in the title is in another name: the one with most of it.
@@ -389,6 +426,7 @@ extension SessionRecord {
                 Pull(url: $0, title: saved.pullRequestTitles?[$0], opened: saved.openedPullRequests?[$0])
             },
             turns: saved.turns)
+        tickets = (saved.tickets ?? []).filter { !$0.isRemoved }
         if saved.name == nil { titleTurn = asked?.id }
     }
 
@@ -415,6 +453,13 @@ extension SessionRecord {
             branches.append(name)
         }
         self.init(title: agent.title, branches: branches, directory: agent.directory, pulls: pulls, turns: agent.turns)
+        for ticket in sessions.flatMap({ agent.sessionTickets[$0]?.all ?? [] }) where !ticket.isRemoved {
+            if let index = tickets.firstIndex(where: { $0.id == ticket.id }) {
+                if ticket.isLinked { tickets[index] = ticket }
+            } else {
+                tickets.append(ticket)
+            }
+        }
     }
 }
 

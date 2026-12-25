@@ -24,11 +24,17 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// The URLs of the pull requests the user has removed from the session,
     /// in order. They stay in `pullRequests`, but it is not found by them.
     public var removedPullRequests: [String]?
+    /// The session's tickets, oldest first, those the user has removed among
+    /// them, and the texts still to be looked up. Nil when there are none,
+    /// and in files saved before they were kept.
+    public var tickets: [AgentTicket]?
+    public var ticketQuestions: [TicketQuestion]?
 
     public init(
         sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
         name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
-        openedPullRequests: [String: Bool]? = nil, removedPullRequests: [String]? = nil
+        openedPullRequests: [String: Bool]? = nil, removedPullRequests: [String]? = nil,
+        tickets: SessionTickets? = nil
     ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
@@ -39,6 +45,12 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.pullRequestTitles = pullRequestTitles
         self.openedPullRequests = openedPullRequests
         self.removedPullRequests = removedPullRequests
+        set(tickets ?? SessionTickets())
+    }
+
+    private mutating func set(_ held: SessionTickets) {
+        tickets = held.all.isEmpty ? nil : held.all
+        ticketQuestions = held.questions.isEmpty ? nil : held.questions
     }
 
     public static let format = FileFormat(
@@ -63,6 +75,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // 6 to 7: the file may hold `hiddenPullRequests`, no longer read. Nothing else changes.
             { _ in },
             // 7 to 8: the file may hold `removedPullRequests`. Nothing else changes.
+            { _ in },
+            // 8 to 9: the file may hold `tickets` and `ticketQuestions`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -116,12 +130,19 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// it was once the user has removed them.
     public var isEmpty: Bool {
         turns.isEmpty && name == nil && (pullRequests ?? []).isEmpty && (branches ?? []).isEmpty
+            && tickets == nil && ticketQuestions == nil
     }
 
     /// Adds what is known of the session now to what was saved, dropping
     /// nothing. The turns stay as they are.
-    public mutating func merge(details: Agent.SessionDetails?, pullRequests urls: [String], transcriptPath path: String?) {
+    public mutating func merge(
+        details: Agent.SessionDetails?, pullRequests urls: [String], tickets found: SessionTickets? = nil,
+        transcriptPath path: String?
+    ) {
         transcriptPath = path ?? transcriptPath
+        if let found {
+            set(.merged(saved: SessionTickets(all: tickets ?? [], questions: ticketQuestions ?? []), found: found))
+        }
         let saved = pullRequests ?? []
         let pulls = saved + urls.filter { !saved.contains($0) }
         pullRequests = pulls.isEmpty ? nil : pulls

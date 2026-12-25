@@ -1,0 +1,228 @@
+import AppKit
+import Foundation
+import os
+import PluginHost
+import PluginKit
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+/// Finding tickets, from what the hooks report to what the detail lists. The
+/// plugin is made up, and so is its platform: the app knows none.
+@MainActor
+struct TicketFinderTests {
+    /// What the plugin answers, and what it was asked.
+    private final class Platform: Sendable {
+        struct State {
+            var answers: [String: TicketAnswer] = [:]
+            var asked: [String] = []
+            var fails = false
+        }
+        let state = OSAllocatedUnfairLock(initialState: State())
+
+        func set(_ text: String, _ answer: TicketAnswer) { state.withLock { $0.answers[text] = answer } }
+        var asked: [String] { state.withLock(\.asked) }
+
+        var plugin: TicketPlugin {
+            TicketPlugin(
+                id: "made-up",
+                matcher: TicketMatcher([
+                    .init(label: "Keys", expression: #"\bTKT-[0-9]+"#, places: [.prompt, .branch, .title, .pasted])
+                ]),
+                resolve: { [state] text, place, remote in
+                    try state.withLock {
+                        $0.asked.append("\(text) \(place.rawValue) \(remote ?? "-")")
+                        if $0.fails { throw CancellationError() }
+                        return $0.answers[text] ?? TicketAnswer()
+                    }
+                },
+                ticket: { [state] id in state.withLock { $0.answers[id] ?? TicketAnswer() } })
+        }
+    }
+
+    private static func ticket(_ key: String, _ status: String = "Open") -> TicketAnswer {
+        TicketAnswer(ticket: Ticket(
+            id: key, key: key, title: "Title of \(key)", url: "https://example.com/\(key)",
+            status: .init(name: status, category: .toDo)))
+    }
+
+    private static let refused = TicketAnswer(standing: TicketStanding(
+        .notAuthorized, message: "An owner of acme has to approve TTYrant.", url: "https://example.com/approve"))
+
+    private func open(_ platform: Platform, archive: URL? = nil) -> AgentStore {
+        // No `gh` there: nothing is asked of GitHub.
+        let store = AgentStore(archive: archive, cli: GitHubCLI(places: ["/nonexistent"]))
+        store.tickets.plugins = { [platform.plugin] }
+        return store
+    }
+
+    private func send(_ json: String, to store: AgentStore) throws {
+        store.apply(try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))))
+    }
+
+    private func start(_ store: AgentStore, _ reason: String = "startup", folder: String? = nil) throws {
+        let cwd = folder.map { #","cwd":"\#($0)""# } ?? ""
+        try send(#"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"s"\#(cwd)}"#, to: store)
+    }
+
+    private func prompt(_ text: String, to store: AgentStore, folder: String? = nil) throws {
+        let cwd = folder.map { #","cwd":"\#($0)""# } ?? ""
+        try send(#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"\#(text)"\#(cwd)}"#, to: store)
+    }
+
+    @Test func aPromptOnlyMentionsATicket() async throws {
+        let platform = Platform()
+        platform.set("TKT-1", Self.ticket("TKT-1"))
+        let store = open(platform)
+        try start(store)
+        try prompt("see TKT-1, and TKT-2 which is none", to: store)
+        await waitUntil { store.roster["p"]?.mentionedTickets.count == 1 && store.roster["p"]?.ticketQuestions.isEmpty == true }
+        #expect(store.roster["p"]?.mentionedTickets.map(\.key) == ["TKT-1"])
+        #expect(store.roster["p"]?.tickets.isEmpty == true)
+        // The plugin gets what matched, not the prompt.
+        #expect(platform.asked == ["TKT-1 prompt -", "TKT-2 prompt -"])
+
+        let id = try #require(store.roster["p"]?.mentionedTickets.first?.id)
+        store.link(ticket: id, paneID: "p")
+        #expect(store.roster["p"]?.tickets.map(\.reason) == [.linked])
+        store.remove(ticket: id, earlier: false, paneID: "p")
+        #expect(store.roster["p"]?.tickets.isEmpty == true)
+    }
+
+    @Test func whatClaudeSaysAndRunsNamesNoTicket() async throws {
+        let platform = Platform()
+        let store = open(platform)
+        try start(store)
+        try send(
+            #"{"hook_event_name":"PostToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"echo TKT-1"},"tool_response":{"stdout":"TKT-1"}}"#,
+            to: store)
+        try send(#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"Did TKT-1"}"#, to: store)
+        try prompt("TKT-9", to: store)
+        await waitUntil { !platform.asked.isEmpty }
+        #expect(platform.asked == ["TKT-9 prompt -"])
+    }
+
+    /// The branch of the tree it works in is proof, with the remote to look
+    /// in, and the default branch is not.
+    @Test func theBranchLinksATicket() async throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-tickets-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        for command in [
+            ["init", "-q", "-b", "fix/TKT-3-login"],
+            ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "a"],
+            ["remote", "add", "origin", "https://me:secret@example.com/acme/shop.git"],
+        ] { #expect(Git.run(command, in: repo.path) != nil) }
+        let platform = Platform()
+        platform.set("TKT-3", Self.ticket("TKT-3"))
+        let store = open(platform)
+        for _ in 0..<2 {
+            store.tickets.look(inBranchesOf: [repo.path], session: "s", pane: "p")
+        }
+        try start(store)
+        store.tickets.look(inBranchesOf: [repo.path], session: "s", pane: "p")
+        await waitUntil { store.roster["p"]?.tickets.isEmpty == false }
+        #expect(store.roster["p"]?.tickets.map(\.reason) == [.branch])
+        #expect(platform.asked.contains("TKT-3 branch https://example.com/acme/shop.git"))
+
+        // The branch the remote calls its default.
+        #expect(Git.run(["update-ref", "refs/remotes/origin/fix/TKT-3-login", "HEAD"], in: repo.path) != nil)
+        #expect(Git.run(
+            ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fix/TKT-3-login"], in: repo.path) != nil)
+        let other = Platform()
+        let second = open(other)
+        try start(second)
+        second.tickets.look(inBranchesOf: [repo.path], session: "s", pane: "p")
+        try prompt("TKT-8", to: second)
+        await waitUntil { !other.asked.isEmpty }
+        #expect(!other.asked.contains { $0.contains("branch") })
+    }
+
+    @Test func theTitleOfAPullRequestLinksATicketInItsRepository() async throws {
+        let platform = Platform()
+        platform.set("TKT-4", Self.ticket("TKT-4"))
+        let store = open(platform)
+        try start(store)
+        store.tickets.look(inTitles: ["https://example.com/acme/shop/pull/7": "TKT-4: fix"], session: "s", pane: "p")
+        await waitUntil { store.roster["p"]?.tickets.isEmpty == false }
+        #expect(store.roster["p"]?.tickets.map(\.reason) == [.title])
+        #expect(platform.asked == ["TKT-4 title https://example.com/acme/shop"])
+    }
+
+    /// Kept aside with the reason to show, also across a relaunch, and listed
+    /// once the plugin can tell.
+    @Test func whatCannotBeKnownYetIsAskedAgain() async throws {
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-tickets-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let platform = Platform()
+        platform.set("TKT-5", Self.refused)
+        let first = open(platform, archive: archive)
+        try start(first)
+        try prompt("do TKT-5", to: first)
+        func note(_ store: AgentStore) -> TicketStanding? { store.roster["p"].flatMap(store.tickets.note) }
+        await waitUntil { note(first) != nil }
+        #expect(note(first) == Self.refused.standing)
+        #expect(first.roster["p"]?.mentionedTickets.isEmpty == true)
+        // Not before its time.
+        first.tickets.retry()
+        first.tickets.dismiss(try #require(note(first)))
+        #expect(note(first) == nil)
+        first.saveNow(synchronously: true)
+        #expect(TurnArchive.load(sessionID: "s", from: archive)?.ticketQuestions?.map(\.text) == ["TKT-5"])
+
+        let second = open(platform, archive: archive)
+        try start(second, "resume")
+        await waitUntil { note(second) != nil }
+        platform.set("TKT-5", Self.ticket("TKT-5"))
+        second.tickets.retry(now: true)
+        await waitUntil { second.roster["p"]?.mentionedTickets.isEmpty == false }
+        #expect(note(second) == nil)
+        second.saveNow(synchronously: true)
+        let saved = try #require(TurnArchive.load(sessionID: "s", from: archive))
+        #expect(saved.tickets?.map(\.key) == ["TKT-5"] && saved.ticketQuestions == nil)
+    }
+
+    @Test func aFailureIsNotTriedAgainAtOnce() async throws {
+        let platform = Platform()
+        platform.state.withLock { $0.fails = true }
+        let store = open(platform)
+        try start(store)
+        try prompt("TKT-6", to: store)
+        await waitUntil { platform.asked.count == 1 }
+        // Until its answer is in, a retry is turned away for being under way.
+        for _ in 0..<20 {
+            store.tickets.retry()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(platform.asked.count == 1)
+        #expect(store.roster["p"]?.ticketQuestions.count == 1)
+    }
+
+    @Test func pastingLinksOrSaysWhyNot() async throws {
+        let platform = Platform()
+        platform.set("TKT-7", Self.ticket("TKT-7"))
+        platform.set("TKT-5", Self.refused)
+        let store = open(platform)
+        try start(store)
+        #expect(await store.tickets.add(pasted: "hello", pane: "p") == "This does not look like a ticket.")
+        #expect(await store.tickets.add(pasted: "TKT-404", pane: "p") == "There is no ticket TKT-404, or you cannot see it.")
+        #expect(await store.tickets.add(pasted: " TKT-7\n", pane: "p") == nil)
+        #expect(store.roster["p"]?.tickets.map(\.reason) == [.pasted])
+        // Removed and pasted again: the user means it.
+        store.remove(ticket: .init(plugin: "made-up", ticket: "TKT-7"), earlier: false, paneID: "p")
+        #expect(await store.tickets.add(pasted: "TKT-7", pane: "p") == nil)
+        #expect(store.roster["p"]?.tickets.count == 1)
+        // The note under the list says why.
+        #expect(await store.tickets.add(pasted: "TKT-5", pane: "p") == nil)
+        #expect(store.roster["p"].flatMap(store.tickets.note) == Self.refused.standing)
+    }
+
+    @Test func theBlockShowsOnlyWithAPluginOrTickets() throws {
+        let store = AgentStore()
+        try start(store)
+        let agent = try #require(store.roster["p"])
+        #expect(!TicketsBlock.isShown(for: agent, finder: store.tickets))
+        store.tickets.plugins = { [Platform().plugin] }
+        #expect(TicketsBlock.isShown(for: agent, finder: store.tickets))
+    }
+}
