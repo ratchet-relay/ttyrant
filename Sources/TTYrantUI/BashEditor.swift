@@ -75,7 +75,7 @@ final class BashTextView: CodeTextView {
         popup.onAccept = { [weak self] in self?.acceptCompletion() }
         return popup
     }()
-    private var folder = FolderListing()
+    private(set) var folder = FolderListing()
     /// Between a change being allowed and made, when the cursor moves with it.
     private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
@@ -371,6 +371,8 @@ final class FolderListing {
     private var last: (path: String, entries: [Entry], at: ContinuousClock.Instant)?
     /// The folder being read, and what is to have it: only the last to ask.
     private var reading: [String: (@MainActor ([Entry]) -> Void)] = [:]
+    /// False once everyone who asked has been answered.
+    var isReading: Bool { !reading.isEmpty }
 
     /// Answers at once for the folder just read, as with each key typed. One
     /// that cannot be read is empty.

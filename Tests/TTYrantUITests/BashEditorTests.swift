@@ -33,7 +33,12 @@ import Testing
         view.doCommand(by: #selector(NSResponder.insertTab(_:)))
         try await settle()
     }
-    private func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
+    /// Waits for the folder being read, which can take long on a busy machine.
+    /// The pause is for what must not happen by itself.
+    private func settle() async throws {
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await waitUntil { !view.folder.isReading })
+    }
     private var titles: [String] { view.completions.completion?.items.map(\.title) ?? [] }
 
     @Test func tabGoesDownThroughFolders() async throws {
@@ -345,7 +350,7 @@ import Testing
         try await settle()
         for letter in ["m", "y"] {
             type(letter)
-            for _ in 0..<100 where titles.count != 2 { try await settle() }
+            try await settle()
             #expect(titles == ["my app/", "my apps/"], "\(letter)")
         }
         #expect(view.lineNumbers?.lines(in: view.visibleRect).map(\.number) == [1, 2])
