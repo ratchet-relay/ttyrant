@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let connections: ConnectionStore
     /// The saved macros, for the Macros panel of each window.
     let macros: MacroStore
-    let plugins = PluginStore()
+    let plugins: PluginStore
     /// The accounts the user signs in to, for Settings.
     let accounts = AccountStore()
     /// The panels every window has, and which of them are off.
@@ -63,15 +63,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastDocks: [DockEdge: Dock]?
 
     /// Tests hand over a store of their own.
-    init(connections: ConnectionStore, panels: PanelStore = PanelStore(), macros: MacroStore = MacroStore(fileURL: nil)) {
+    init(
+        connections: ConnectionStore, panels: PanelStore = PanelStore(), macros: MacroStore = MacroStore(fileURL: nil),
+        plugins: PluginStore = PluginStore()
+    ) {
         self.connections = connections
         self.macros = macros
         self.panels = panels
+        self.plugins = plugins
         super.init()
     }
 
     override convenience init() {
-        self.init(connections: ConnectionStore(), panels: PanelStore(defaults: .standard), macros: MacroStore())
+        let plugins = PluginStore()
+        self.init(
+            connections: ConnectionStore(),
+            panels: PanelStore(panels: PanelStore.builtIn(with: plugins), defaults: .standard), macros: MacroStore(),
+            plugins: plugins)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -804,6 +812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
         case .toggleMacrosPanel: activeController?.togglePanel(TerminalWindowController.macrosPanel)
         case .newMacro: (activeController ?? openWindow()).newMacro()
+        case .toggleTicketsPanel: activeController?.togglePanel(TerminalWindowController.ticketsPanel)
         case .toggleAgentDetail: activeController?.togglePanel(TerminalWindowController.agentDetailPanel)
         case .newAgent: activeController?.newAgent()
         case .clearFinishedTurns: activeController?.clearFinishedTurns()
@@ -1034,7 +1043,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
-        main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
+        main.addItem(menu("View", [.search, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleTicketsPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())
         let window = menu(
             "Window",

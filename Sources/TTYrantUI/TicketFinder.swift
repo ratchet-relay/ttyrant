@@ -14,6 +14,10 @@ struct TicketPlugin: Sendable {
     var ticket: @Sendable (String) async throws -> TicketAnswer
     /// Writes a line to the plugin's log.
     var note: @Sendable (String) -> Void = { _ in }
+    /// The comments on a ticket, by the plugin's own id for it. Nil for a plugin that reads none.
+    var comments: (@Sendable (String) async throws -> TicketComments)?
+    /// What went wrong when it was asked, for the user.
+    var describe: @MainActor @Sendable (any Error) -> String = { $0.localizedDescription }
 }
 
 /// Finds the tickets of the agents' sessions: matches what the plugins look

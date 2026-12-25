@@ -8,6 +8,8 @@ import TTYrantKit
 struct TicketsBlock: View {
     let agent: Agent
     let store: AgentStore
+    /// Shows a ticket in the Tickets panel.
+    let show: (AgentTicket) -> Void
     @State private var isAdding = false
 
     private var finder: TicketFinder { store.tickets }
@@ -28,11 +30,11 @@ struct TicketsBlock: View {
                 TicketField { await finder.add(pasted: $0, pane: agent.paneID) } close: { isAdding = false }
             }
             ForEach(agent.tickets) { ticket in
-                TicketRow(ticket: ticket, remove: { remove(ticket, earlier: false) })
+                TicketRow(ticket: ticket, show: { show(ticket) }, remove: { remove(ticket, earlier: false) })
             }
             if !agent.mentionedTickets.isEmpty {
                 MentionedTickets(
-                    tickets: agent.mentionedTickets, link: { store.link(ticket: $0.id, paneID: agent.paneID) },
+                    tickets: agent.mentionedTickets, show: show, link: { store.link(ticket: $0.id, paneID: agent.paneID) },
                     remove: { remove($0, earlier: false) })
             }
             earlier
@@ -70,7 +72,7 @@ struct TicketsBlock: View {
             .font(.system(size: 10, weight: .semibold))
             .padding(.top, 4)
             ForEach(tickets) { ticket in
-                TicketRow(ticket: ticket, remove: { remove(ticket, earlier: true) })
+                TicketRow(ticket: ticket, show: { show(ticket) }, remove: { remove(ticket, earlier: true) })
             }
         }
     }
@@ -122,6 +124,7 @@ private struct TicketField: View {
 /// The tickets only mentioned, in one line until it is opened.
 private struct MentionedTickets: View {
     let tickets: [AgentTicket]
+    let show: (AgentTicket) -> Void
     let link: (AgentTicket) -> Void
     let remove: (AgentTicket) -> Void
     @State private var isOpen = false
@@ -143,7 +146,7 @@ private struct MentionedTickets: View {
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
         if isOpen {
             ForEach(tickets) { ticket in
-                TicketRow(ticket: ticket, link: { link(ticket) }, remove: { remove(ticket) })
+                TicketRow(ticket: ticket, show: { show(ticket) }, link: { link(ticket) }, remove: { remove(ticket) })
             }
             .padding(.leading, 16)
         }
@@ -153,37 +156,29 @@ private struct MentionedTickets: View {
 /// A ticket's key and how it stands, with its title below: a key can be long.
 private struct TicketRow: View {
     let ticket: AgentTicket
+    let show: () -> Void
     /// Nil for one that is linked.
     var link: (() -> Void)?
     let remove: () -> Void
     @State private var isHovered = false
     @State private var isOverKey = false
 
-    private var color: Color {
-        switch ticket.progress {
-        case .toDo: Color.hue(red: 0.45, green: 0.78, blue: 0.5)
-        case .inProgress: Color.hue(red: 0.9, green: 0.75, blue: 0.4)
-        case .done: Color.hue(red: 0.69, green: 0.55, blue: 0.95)
-        }
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
-                Button(action: open) {
+                Button(action: show) {
                     HStack(spacing: 6) {
                         Text(ticket.key)
                             .underline(isOverKey)
                             .monospacedDigit()
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text(ticket.status).foregroundStyle(color).lineLimit(1).fixedSize()
+                        Text(ticket.status).foregroundStyle(ticket.progress.color).lineLimit(1).fixedSize()
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { isOverKey = $0 }
-                .accessibilityAddTraits(.isLink)
                 Text(ticket.title)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -207,17 +202,15 @@ private struct TicketRow: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu {
+            Button("Open in Browser", action: ticket.openInBrowser)
             if let link { Button("Link", action: link) }
             Button("Remove", action: remove)
         }
         .accessibilityActions {
+            Button("Open in Browser", action: ticket.openInBrowser)
             if let link { Button("Link", action: link) }
             Button("Remove", action: remove)
         }
-    }
-
-    private func open() {
-        if let url = URL(string: ticket.url), ["https", "http"].contains(url.scheme?.lowercased()) { NSWorkspace.shared.open(url) }
     }
 }
 

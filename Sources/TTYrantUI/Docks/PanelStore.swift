@@ -49,7 +49,18 @@ final class PanelStore {
         PanelInfo(
             id: TerminalWindowController.agentDetailPanel, title: "Agent Detail", icon: .textLines, home: DockPlace(.right)),
         PanelInfo(id: TerminalWindowController.diffPanel, title: "Diff", icon: .plusMinus, home: DockPlace(.right)),
+        PanelInfo(id: TerminalWindowController.ticketsPanel, title: "Tickets", icon: .ticketLine, home: DockPlace(.right)),
     ]
+
+    /// Those of the app, with the Tickets panel only while a plugin has tickets.
+    static func builtIn(with plugins: PluginStore) -> [PanelInfo] {
+        builtIn.map { panel in
+            guard panel.id == TerminalWindowController.ticketsPanel else { return panel }
+            var panel = panel
+            panel.isAvailable = { [weak plugins] in plugins?.hasTickets ?? false }
+            return panel
+        }
+    }
 
     /// The panels the Tools menu lists.
     var available: [PanelInfo] { panels.filter { $0.isAvailable() } }
