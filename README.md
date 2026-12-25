@@ -29,7 +29,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   TTYrant uses the sign-in of the GitHub CLI (`gh`), when it is there.
 - **Tickets.** An agent lists the GitHub issues it works on, found by its branch
   and the titles of its pull requests, or pasted by you. Those you only mention
-  in a prompt are kept apart. A plugin does this, so other platforms can follow.
+  in a prompt are kept apart. Click one to read its description and comments in the
+  Tickets panel. A plugin does this, so other platforms can follow.
 - **Search.** Cmd-P finds an agent, a past Claude session or a tab in any window:
   by pull request number, URL or title, by ticket, by name or branch, or by what was
   asked, said and changed. Return goes to it, or resumes a session that has

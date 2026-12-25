@@ -217,6 +217,28 @@ struct TicketFinderTests {
         #expect(store.roster["p"].flatMap(store.tickets.note) == Self.refused.standing)
     }
 
+    /// Two made-up platforms: which one takes a text comes from their patterns alone.
+    @Test func whoTakesATextIsKnownBeforeAnybodyIsAsked() async throws {
+        let platform = Platform()
+        var one = platform.plugin
+        one.name = "One"
+        let two = TicketPlugin(
+            id: "two", name: "Two",
+            matcher: TicketMatcher([
+                .init(label: "Numbers", expression: "^[0-9]+$", places: [.pasted]),
+                .init(label: "Keys too", expression: "^TKT-7$", places: [.pasted]),
+            ]),
+            resolve: { _, _, _ in TicketAnswer() }, ticket: { _ in TicketAnswer() })
+        let finder = TicketFinder()
+        finder.plugins = { [one, two] }
+        #expect(await finder.takers(of: " ") == [.init(id: "made-up", name: "One"), .init(id: "two", name: "Two")])
+        #expect(await finder.takers(of: "12\n") == [.init(id: "two", name: "Two", labels: ["Numbers"])])
+        #expect(await finder.takers(of: "TKT-1") == [.init(id: "made-up", name: "One", labels: ["Keys"])])
+        #expect(await finder.takers(of: "TKT-7").map(\.labels) == [["Keys"], ["Keys too"]])
+        #expect(await finder.takers(of: "hello").isEmpty)
+        #expect(platform.asked.isEmpty)
+    }
+
     @Test func theBlockShowsOnlyWithAPluginOrTickets() throws {
         let store = AgentStore()
         try start(store)

@@ -25,6 +25,9 @@ struct GitHubIssues: Sendable {
             "tickets/search": { params, call in
                 try JSON(encoding: await issues(call).search(params["text"]?.text ?? "", in: repository(params)))
             },
+            "tickets/comments": { params, call in
+                try JSON(encoding: await issues(call).comments(on: params["id"]?.text ?? ""))
+            },
             "tickets/standing": { params, call in
                 try JSON(encoding: await issues(call).standing(in: repository(params)))
             },
@@ -82,6 +85,55 @@ struct GitHubIssues: Sendable {
             return TicketResults()
         } catch let error as GitHubError {
             return TicketResults(standing: try Self.standing(error, owner: repository?.owner))
+        }
+    }
+
+    /// The latest hundred, which is as many as GitHub gives at once.
+    func comments(on id: String) async throws -> TicketComments {
+        guard let reference = IssueReference(id, in: nil) else { return TicketComments() }
+        struct Answer: Decodable {
+            struct Repository: Decodable { var issue: Issue? }
+            struct Issue: Decodable { var comments: Comments }
+            struct Comments: Decodable {
+                var totalCount: Int
+                var nodes: [Comment?]?
+            }
+            struct Comment: Decodable {
+                struct Author: Decodable { var login: String }
+                var id: String
+                var body: String
+                var createdAt: String
+                var url: String
+                var isMinimized: Bool
+                /// Nil when the account is gone.
+                var author: Author?
+            }
+            var repository: Repository?
+        }
+        do {
+            let answer: Answer = try await client.query(
+                """
+                query($owner: String!, $name: String!, $number: Int!) {
+                  repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: 100) {
+                    totalCount nodes { id body createdAt url isMinimized author { login } }
+                  } } }
+                }
+                """,
+                ["owner": reference.repository.owner, "name": reference.repository.name],
+                numbers: ["number": reference.number])
+            guard let found = answer.repository?.issue?.comments else { return TicketComments() }
+            // Those somebody hid, such as spam, are hidden on GitHub too.
+            let comments = (found.nodes ?? []).compactMap { $0 }.filter { !$0.isMinimized }.map {
+                TicketComment(
+                    id: $0.id, author: .init(name: $0.author?.login ?? "ghost"), body: $0.body, created: $0.createdAt,
+                    url: $0.url)
+            }
+            let omitted = found.totalCount - comments.count
+            return TicketComments(comments: comments, omitted: omitted > 0 ? omitted : nil)
+        } catch GitHubError.notFound {
+            return TicketComments()
+        } catch let error as GitHubError {
+            return TicketComments(standing: try Self.standing(error, owner: reference.repository.owner))
         }
     }
 

@@ -121,3 +121,46 @@ public struct TicketResults: Codable, Equatable, Sendable {
         self.standing = standing
     }
 }
+
+/// A comment on a ticket.
+public struct TicketComment: Codable, Equatable, Sendable {
+    /// What the plugin knows it by. It means nothing to the app.
+    public var id: String
+    /// The id of the comment it answers, for a platform that says which one that is.
+    public var parent: String?
+    public var author: Ticket.Person?
+    /// Markdown.
+    public var body: String
+    /// When it was written, in ISO 8601.
+    public var created: String?
+    /// Its own page, or its place on the ticket's.
+    public var url: String?
+
+    public init(
+        id: String, parent: String? = nil, author: Ticket.Person? = nil, body: String, created: String? = nil,
+        url: String? = nil
+    ) {
+        self.id = id
+        self.parent = parent
+        self.author = author
+        self.body = body
+        self.created = created
+        self.url = url
+    }
+}
+
+/// What a plugin answers when asked for a ticket's comments.
+public struct TicketComments: Codable, Equatable, Sendable {
+    /// Oldest first.
+    public var comments: [TicketComment]
+    /// How many more the ticket has that are not among them.
+    public var omitted: Int?
+    /// Why it could not get them.
+    public var standing: TicketStanding?
+
+    public init(comments: [TicketComment] = [], omitted: Int? = nil, standing: TicketStanding? = nil) {
+        self.comments = comments
+        self.omitted = omitted
+        self.standing = standing
+    }
+}

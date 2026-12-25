@@ -109,6 +109,46 @@ import Testing
         #expect(GitHubRepository(remote: remote) == nil)
     }
 
+    // MARK: Comments
+
+    private static func comment(_ id: String, by author: String = "{\"login\":\"dana\"}", isHidden: Bool = false) -> String {
+        """
+        {"id":"\(id)","body":"It **fails**.","createdAt":"2026-12-24T01:40:53Z",
+        "url":"https://github.com/octo/app/issues/12#issuecomment-1","isMinimized":\(isHidden),"author":\(author)}
+        """
+    }
+
+    private static func comments(_ nodes: [String], of total: Int) -> String {
+        "{\"data\":{\"repository\":{\"issue\":{\"comments\":{\"totalCount\":\(total),\"nodes\":[\(nodes.joined(separator: ","))]}}}}}"
+    }
+
+    @Test func commentsAreRead() async throws {
+        let gitHub = FakeGitHub(Self.comments([Self.comment("a"), Self.comment("b", by: "null")], of: 2))
+        let answer = try await GitHubIssues(client: gitHub.client()).comments(on: "octo/app#12")
+        let first = TicketComment(
+            id: "a", author: .init(name: "dana"), body: "It **fails**.", created: "2026-12-24T01:40:53Z",
+            url: "https://github.com/octo/app/issues/12#issuecomment-1")
+        #expect(answer.comments.first == first)
+        // Whose account is gone is GitHub's ghost.
+        #expect(answer.comments.last?.author?.name == "ghost")
+        #expect(answer.omitted == nil && answer.standing == nil)
+        #expect(gitHub.requests.first?.variables == ["owner": "octo", "name": "app", "number": "12"])
+    }
+
+    @Test func commentsLeftOutAreCounted() async throws {
+        let gitHub = FakeGitHub(Self.comments([Self.comment("a"), Self.comment("b", isHidden: true)], of: 130))
+        let answer = try await GitHubIssues(client: gitHub.client()).comments(on: "octo/app#12")
+        #expect(answer.comments.map(\.id) == ["a"])
+        #expect(answer.omitted == 129)
+    }
+
+    @Test func whatStandsInTheWayOfCommentsIsSaid() async throws {
+        let refused = FakeGitHub(Self.failure("FORBIDDEN", Self.restricted))
+        #expect(try await GitHubIssues(client: refused.client()).comments(on: "octo/app#12").standing?.state == .notAuthorized)
+        let gone = FakeGitHub(Self.failure("NOT_FOUND", "Could not resolve to an issue."))
+        #expect(try await GitHubIssues(client: gone.client()).comments(on: "octo/app#12") == TicketComments())
+    }
+
     // MARK: Searching
 
     @Test func aSearchLeavesOutWhatIsNoIssue() async throws {

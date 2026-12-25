@@ -127,6 +127,7 @@ final class AgentsPanelModel {
 
     /// Called with an agent's pane and one of its subagents, to open it in a tab.
     @ObservationIgnored var onOpenSubagent: (String, String) -> Void = { _, _ in }
+    @ObservationIgnored var onShowTicket: (AgentTicket) -> Void = { _ in }
 
     /// Called by the header's button that shows or hides the detail.
     @ObservationIgnored var onToggleDetail: () -> Void = {}

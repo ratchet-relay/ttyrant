@@ -58,6 +58,11 @@ public struct PluginManifest: Equatable, Sendable {
     /// A picture in the plugin's folder. Every plugin has to have one: a
     /// stand-in of the app's would say something of what the plugin does.
     public var logo: String
+    /// A picture in the plugin's folder to stand for it at the size of text,
+    /// where a logo is too small to make out: one shape, drawn in the color of
+    /// the text around it. Without one, or with one that cannot be used, the
+    /// app shows an icon of its own there.
+    public var mark: String?
     /// The version of the plugin API it is written for.
     public var api: Int
     /// The program, or the script when there is an interpreter, in the plugin's folder.
@@ -96,6 +101,7 @@ public struct PluginManifest: Equatable, Sendable {
         maker = Self.text(fields.maker)
         guard let logo = Self.text(fields.logo) else { throw Self.noIcon }
         self.logo = logo
+        mark = Self.text(fields.mark)
         api = fields.api
         program = fields.program
         // Before the rest is looked at, which may be right for a newer version.
@@ -139,6 +145,7 @@ public struct PluginManifest: Equatable, Sendable {
         var description: String?
         var maker: String?
         var logo: String
+        var mark: String?
         var api: Int
         var program: String?
         var interpreter: String?
@@ -204,7 +211,7 @@ public struct Plugin: Equatable, Sendable {
         self.folder = folder
         self.programFolder = programFolder
         manifest = try PluginManifest(data)
-        guard logoFile != nil else {
+        guard picture(manifest.logo) != nil else {
             throw PluginManifest.Problem.invalid("Its icon, \(manifest.logo), is missing, too large or not in its own folder.")
         }
     }
@@ -214,11 +221,16 @@ public struct Plugin: Equatable, Sendable {
     /// The logo's file, as it is; nil when there is none that can be used.
     /// Only ever from the plugin's own folder. Not for the main thread.
     public func logo() -> Data? {
-        logoFile.flatMap { try? Data(contentsOf: $0) }
+        picture(manifest.logo).flatMap { try? Data(contentsOf: $0) }
     }
 
-    private var logoFile: URL? {
-        let file = folder.appendingPathComponent(manifest.logo).resolvingSymlinksInPath()
+    /// The mark's file, as `logo()` gives the logo's.
+    public func mark() -> Data? {
+        manifest.mark.flatMap(picture).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    private func picture(_ name: String) -> URL? {
+        let file = folder.appendingPathComponent(name).resolvingSymlinksInPath()
         guard file.path.hasPrefix(folder.resolvingSymlinksInPath().path + "/"),
             let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
             values.isRegularFile == true, let size = values.fileSize, size <= Self.largestLogo
