@@ -61,7 +61,7 @@ struct AgentDetailView: View {
                 ScrollViewReader { scroller in
                     ScrollView {
                         AgentDetailBody(
-                            agent: agent, git: model.store.git[agent.paneID],
+                            agent: agent, store: model.store, git: model.store.git[agent.paneID],
                             pulls: AgentPulls(
                                 session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
                                 branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
@@ -192,8 +192,36 @@ struct AgentPulls: Equatable {
     }
 }
 
+/// A part of the detail under a title, with something beside that, such as
+/// a button.
+struct DetailBlock<Accessory: View, Content: View>: View {
+    private let title: String
+    private let accessory: Accessory
+    private let content: Content
+
+    init(_ title: String, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.accessory = accessory()
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.ink(0.45))
+                Spacer(minLength: 0)
+                accessory.textSelection(.disabled)
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// A small button beside a list's heading.
-private struct HeadingButton: View {
+struct HeadingButton: View {
     let title: String
     var icon: Icon?
     let help: String
@@ -220,6 +248,7 @@ private struct HeadingButton: View {
 
 private struct AgentDetailBody: View {
     let agent: Agent
+    let store: AgentStore
     let git: AgentGit?
     var pulls = AgentPulls()
     /// What is wrong with `gh`, when that is why there are none.
@@ -353,6 +382,10 @@ private struct AgentDetailBody: View {
                         standing: gitHubNote, command: command, isChecking: isCheckingGitHub,
                         check: checkGitHub, dismiss: dismissGitHubNote)
                 }
+            }
+            if TicketsBlock.isShown(for: agent, finder: store.tickets) {
+                // Folded anew for each session.
+                TicketsBlock(agent: agent, store: store).id("tickets \(agent.paneID) \(agent.sessionID ?? "")")
             }
             let undoesTurns = agent.canUndoClearingTurns
             if !agent.turns.isEmpty || undoesTurns {
@@ -491,17 +524,7 @@ private struct AgentDetailBody: View {
     private func block(
         _ title: String, @ViewBuilder accessory: () -> some View, @ViewBuilder _ content: () -> some View
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(title.uppercased())
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.ink(0.45))
-                Spacer(minLength: 0)
-                accessory().textSelection(.disabled)
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        DetailBlock(title, accessory: accessory, content: content)
     }
 }
 

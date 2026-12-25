@@ -64,7 +64,7 @@ public struct TicketSource: Sendable {
     }
 
     /// Some remotes have a token or a password in them.
-    static func withoutCredentials(_ remote: String) -> String {
+    public static func withoutCredentials(_ remote: String) -> String {
         remote.replacingOccurrences(of: "^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@", with: "$1", options: .regularExpression)
     }
 }
