@@ -6,6 +6,8 @@ import Foundation
 public enum AppLink: Equatable, Sendable {
     /// The agent that opened a pull request, by the pull request's URL.
     case pullRequest(String)
+    /// The agent that works on a ticket, by the ticket's key.
+    case ticket(String)
     /// The agent with this Claude session, resumed when it is not open.
     case session(String)
     /// A new tab in a folder.
@@ -53,6 +55,10 @@ public enum AppLink: Equatable, Sendable {
                 value.dropFirst(found.count).first.map({ "/?#".contains($0) }) ?? true
             else { throw Refusal("It does not name a pull request on GitHub.") }
             self = .pullRequest(found)
+        case "ticket":
+            let key = try values("key").0.trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { throw Refusal("It has no “key”.") }
+            self = .ticket(key)
         case "session":
             guard query.isEmpty, let id = UUID(uuidString: path) else { throw Refusal("It does not name a session.") }
             self = .session(id.uuidString.lowercased())

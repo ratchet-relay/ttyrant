@@ -24,6 +24,7 @@ import TTYrantKit
             showSession: { log.lines.append("session \($0)") },
             showSettings: { log.lines.append("settings \($0 ?? "-")"); return $0 != "nothing" },
             showPullRequest: { log.lines.append("pr \($0)") },
+            showTicket: { log.lines.append("ticket \($0)") },
             newTab: { log.lines.append("tab \($0) \($1 ?? "-") \($2)") },
             askToOpen: { log.lines.append("open? \($0)"); log.whileAsking(); return log.answer != .cancel },
             askToRun: { log.lines.append("run? \($0) in \($1)"); log.whileAsking(); return log.answer },
@@ -106,6 +107,15 @@ import TTYrantKit
         links.start()
         await waitUntil { !links.isBusy }
         #expect(log.lines == ["settings git"])
+    }
+
+    @Test func aTicketLinkOpensAlsoWhenItStartsTheApp() async throws {
+        try await open("ttyrant://ticket?key=o/r%2349")
+        #expect(log.lines.isEmpty)
+        links.start()
+        await waitUntil { !links.isBusy }
+        try await open("ttyrant://ticket?key=PROJ-123", "ttyrant://ticket?key=PROJ-124")
+        #expect(log.lines == ["ticket o/r#49", "ticket PROJ-123"])
     }
 
     @Test func aLinkOpensEvenWhenTheAppStaysBehind() async throws {

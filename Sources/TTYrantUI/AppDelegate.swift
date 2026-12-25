@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showSession: { [weak self] in self?.show(session: $0) },
         showSettings: { [weak self] in self?.showSettings(page: $0) ?? false },
         showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
+        showTicket: { [weak self] in self?.show(ticket: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
     private lazy var welcome = Welcome(
         defaults: .standard, accounts: accounts, agents: agents,
@@ -471,14 +472,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shows the agent that opened a pull request, or else what the search
     /// has on it: past sessions, and agents that only worked on its branch.
     private func show(pullRequest url: String) {
-        if reveal(anyOf: agents.roster.panes(thatOpened: url)) { return }
+        show(anyOf: agents.roster.panes(thatOpened: url), orSearchFor: url) { $0.opener(of: url) != nil }
+    }
+
+    /// Shows the agent that works on a ticket, or else what the search has on
+    /// it. A past session is only listed, not resumed: any page can guess a
+    /// ticket's key, and resuming starts Claude in the session's folder.
+    private func show(ticket key: String) {
+        show(anyOf: agents.roster.panes(onTicket: key), orSearchFor: key) { $0.works(onTicket: key) }
+    }
+
+    private func show(
+        anyOf panes: [String], orSearchFor query: String, matching: @escaping @MainActor (SessionRecord) -> Bool
+    ) {
+        if reveal(anyOf: panes) { return }
         // Right after a launch the agents are not back yet; their saved
-        // sessions say what they opened.
+        // sessions say what they did.
         let resuming = controllers.reduce(into: [:]) { $0.merge($1.resumingSessions) { first, _ in first } }
-        guard !resuming.isEmpty else { return searchFromLink(url) }
+        guard !resuming.isEmpty else { return searchFromLink(query) }
         Task {
-            let sessions = await agents.pastSessions().filter { $0.record.opener(of: url) != nil }
-            if !reveal(anyOf: sessions.compactMap { resuming[$0.id.lowercased()] }) { searchFromLink(url) }
+            let sessions = await agents.pastSessions().filter { matching($0.record) }
+            if !reveal(anyOf: sessions.compactMap { resuming[$0.id.lowercased()] }) { searchFromLink(query) }
         }
     }
 
