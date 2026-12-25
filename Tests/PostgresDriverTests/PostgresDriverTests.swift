@@ -12,6 +12,8 @@ import Testing
 /// skipped. One that is installed and does not start fails the run (see
 /// `aPostgresServerStarts`). `TTYRANT_TEST_POSTGRES_BIN` names the directory holding
 /// `initdb` and `pg_ctl` when it is not one of the usual ones.
+/// `TTYRANT_TEST_POSTGRES_LOG` names a file for the server's log, which else
+/// goes with the server; it then has every connection too.
 private final class TestServer: Sendable {
     /// The directory its programs are in; nil where it is not installed.
     static let bin: String? = {
@@ -63,6 +65,10 @@ private final class TestServer: Sendable {
                 [.posixPermissions: 0o600], ofItemAtPath: directory + "/data/server.key")) != nil
         else { throw StartFailure("Its data directory could not be made with \(bin)/initdb.") }
 
+        let keptLog = ProcessInfo.processInfo.environment["TTYRANT_TEST_POSTGRES_LOG"]
+        let log = keptLog ?? directory + "/log"
+        let logOptions = keptLog == nil ? "" : " -c log_connections=on -c log_disconnections=on"
+
         // Another process can take the port before the server does.
         var port = ""
         for _ in 0..<3 where !isStarted {
@@ -70,12 +76,12 @@ private final class TestServer: Sendable {
             isStarted = Self.run(
                 bin + "/pg_ctl",
                 [
-                    "-D", directory + "/data", "-l", directory + "/log", "-w",
-                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)", "start",
+                    "-D", directory + "/data", "-l", log, "-w",
+                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)\(logOptions)", "start",
                 ])
         }
         self.port = port
-        guard isStarted else { throw StartFailure("\(bin)/pg_ctl did not start it.", log: directory + "/log") }
+        guard isStarted else { throw StartFailure("\(bin)/pg_ctl did not start it.", log: log) }
 
         stopCommand = [bin + "/pg_ctl", "-D", directory + "/data", "-m", "immediate", "stop"]
         cleanupDirectory = directory

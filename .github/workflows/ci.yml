@@ -89,6 +89,7 @@ jobs:
           echo "TTYRANT_TEST_FISH=$(brew --prefix)/bin/fish" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_BIN=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_POSTGRES_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "TTYRANT_TEST_POSTGRES_LOG=$RUNNER_TEMP/postgres.log" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_MYSQL_BIN=$(brew --prefix mysql@8.4)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_MYSQL_REQUIRED=1" >> "$GITHUB_ENV"
 
@@ -97,6 +98,12 @@ jobs:
 
       - name: Run the tests
         run: swift test --skip-build
+
+      # The tests delete their server when they are done. Its log says why it dropped a connection.
+      - name: Show the PostgreSQL server's log
+        if: failure()
+        run: |
+          if [ -f "$TTYRANT_TEST_POSTGRES_LOG" ]; then cat "$TTYRANT_TEST_POSTGRES_LOG"; fi
 
   app:
     name: app
