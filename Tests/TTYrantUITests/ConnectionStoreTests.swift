@@ -408,16 +408,23 @@ private struct FakeDriver: DatabaseDriver {
     /// A query run on a connection that was off turns it on and opens the
     /// tab's database and the schemas the query named; aliases and table
     /// names written before a dot are not schemas. Naming none opens the
-    /// current schema.
+    /// current schema. Nothing below a schema opens or closes, and the
+    /// selection stays.
     @Test func aQueryRunOpensTheTreeToItsSchemas() async {
         let (store, _) = store(FakeDriver(hasDatabases: true))
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         let model = ConnectionsPanelModel(store: store)
+        model.selected = "s"
+        let moves = model.keyMoves
         model.reveal("s", database: "scratch", named: ["c", "sales"], current: "public")
         #expect(model.expanded.contains("s/scratch"))
         await until { model.expanded.contains("s/scratch/sales") }
-        #expect(model.expanded.contains("s/scratch/sales/Tables"))
-        #expect(!model.expanded.contains("s/scratch/public") && !model.expanded.contains("s/scratch/c"))
+        #expect(model.expanded == ["s/scratch", "s/scratch/sales"])
+        // A folder the user opened stays open.
+        model.expanded.insert("s/scratch/sales/Tables")
+        model.reveal("s", database: "scratch", named: ["sales"], current: "public")
+        #expect(model.expanded == ["s/scratch", "s/scratch/sales", "s/scratch/sales/Tables"])
+        #expect(model.selected == "s" && model.keyMoves == moves)
         model.reveal("s", database: "app", named: ["c"], current: "public")
         await until { model.expanded.contains("s/app/public") }
         #expect(!model.expanded.contains("s/app/c"))
@@ -431,15 +438,19 @@ private struct FakeDriver: DatabaseDriver {
         #expect(!model.expanded.contains("gone/x"))
     }
 
-    /// Without schemas a query run opens the database's own tables, whatever
-    /// it wrote before a dot.
-    @Test func aQueryRunOpensTheTablesOfADatabaseWithoutSchemas() async {
+    /// Without schemas a query run opens the database and leaves its folders
+    /// alone, whatever it wrote before a dot. Its names are read all the same.
+    @Test func aQueryRunOpensOnlyTheDatabaseWithoutSchemas() async {
         let (store, _) = store(FakeDriver(hasDatabases: true, hasSchemas: false))
         store.save(SavedConnection(id: "s", name: "S", driver: "fake", values: ["host": "h", "db": "app"]))
         let model = ConnectionsPanelModel(store: store)
         model.reveal("s", database: "app", named: ["sales"], current: nil)
-        await until { model.expanded.contains("s/app/Tables") }
+        await until { tables(store, "s", "app") == ["t_app"] }
+        #expect(model.expanded == ["s/app"])
+        model.expanded.insert("s/app/Tables")
+        model.reveal("s", database: "app", named: [], current: nil)
         #expect(model.expanded == ["s/app", "s/app/Tables"])
+        #expect(model.selected == nil)
     }
 
     private func until(_ condition: () -> Bool) async {
