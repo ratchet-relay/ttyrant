@@ -197,11 +197,6 @@ import Testing
         }
     }
 
-    /// The views in a view, by class.
-    private func classes(in view: NSView) -> [String: Int] {
-        view.subviews.reduce(into: [String(describing: type(of: view)): 1]) { $0.merge(classes(in: $1), uniquingKeysWith: +) }
-    }
-
     /// Looks for each text in turn, until its mark is on screen.
     private func finds(_ texts: [String], in model: ReviewModel) async throws {
         let pane = ReviewPane(model: model, appearance: Appearance())
@@ -241,9 +236,10 @@ import Testing
                 return seen > 0
             }
             #expect(seen > 0, "\(text)")
-            // Each is a view of its own, and takes tens of KB. All the lines would have thousands.
-            let fields = classes(in: pane.view)["SelectionTextField"] ?? 0
-            #expect((1...600).contains(fields), "\(text): \(fields) lines made")
+            // Of the dozens there are, only the few near the screen are made:
+            // a line takes tens of KB.
+            let made = model.madeChunks.count
+            #expect(made <= 15, "\(text): \(made) chunks made")
         }
     }
 
