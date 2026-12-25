@@ -112,6 +112,12 @@ private struct Scanner {
     private mutating func mark(_ kind: BashText.Mark.Kind, _ from: Int, at position: Int? = nil, to end: Int? = nil) {
         marks.insert(BashText.Mark(kind: kind, range: range(from, end ?? index)), at: position ?? marks.count)
     }
+    /// `String.UnicodeScalarView(scalars)` allocates for each scalar, which took most of a scan.
+    private func string(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
+        var string = ""
+        for scalar in scalars { string.unicodeScalars.append(scalar) }
+        return string
+    }
     private func peek(_ offset: Int = 0) -> Unicode.Scalar? { index + offset < limit ? text[index + offset] : nil }
     private mutating func advance(_ count: Int = 1) { index = min(index + count, limit) }
     /// Says what the text ends in, if it ends here. The innermost says so first.
@@ -142,7 +148,7 @@ private struct Scanner {
         let near: [Unicode.Scalar] = ["<", ">", "&"]
         places.append(
             BashText.Place(
-                variable: String(String.UnicodeScalarView(text[(index + 2)..<(end - 1)])), range: range(index, end), context: context,
+                variable: string(text[(index + 2)..<(end - 1)]), range: range(index, end), context: context,
                 before: before, joinsVariable: joinsVariable,
                 isByRedirection: index > 0 && near.contains(text[index - 1]) || end < text.count && near.contains(text[end])))
         joinsVariable = false
@@ -248,7 +254,7 @@ private struct Scanner {
                 let start = index
                 let position = marks.count
                 while let next = peek(), !Self.ends.contains(next) { pass() }
-                let word = String(String.UnicodeScalarView(text[start..<index]))
+                let word = string(text[start..<index])
                 // The innermost ends first.
                 if index == text.count, openWord == nil {
                     openWord = .init(text: word, isCommand: isCommand && !isFile && !isPattern, command: isFile ? nil : command)
@@ -321,7 +327,7 @@ private struct Scanner {
         if at < word.count, word[at] == "[", let close = word[at...].firstIndex(of: "]") { at = close + 1 }
         if at + 1 < word.count, word[at] == "+", word[at + 1] == "=" { at += 1 }
         guard at == word.count || word[at] == "=" else { return }
-        variables.append(String(String.UnicodeScalarView(word[..<end])))
+        variables.append(string(word[..<end]))
     }
 
     /// Goes past one part of a word: a quoted string, a `$` and its name or code, or one character.

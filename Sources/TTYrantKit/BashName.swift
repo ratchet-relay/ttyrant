@@ -37,24 +37,33 @@ public struct BashName: Equatable, Sendable {
     /// The script, and where in it this starts, with the `$` before it.
     private let text: String
     private let start: Int
+    /// Where the outermost quote or brace around it starts, when it is in one.
+    private let unclosed: Int?
 
     /// Nil where none goes: in a comment, in text the shell does not read,
     /// and in the middle of a name. A script that something other than a shell
     /// runs has only arguments.
     public static func at(_ cursor: Int, in text: String) -> BashName? {
         let all = text as NSString
-        let before = Array(all.substring(to: cursor).unicodeScalars)
+        let written = all.substring(to: cursor)
+        let before = Array(written.unicodeScalars)
         let next = cursor < all.length ? Unicode.Scalar(all.character(at: cursor)) : nil
         guard next.map({ !isInName($0) }) ?? true else { return nil }
 
         var first = before.count
         while first > 0, isInName(before[first - 1]) { first -= 1 }
         let typed = String(String.UnicodeScalarView(before[first...]))
+        let isShell = MacroCommand(text: text).isShell
+        // Read only where one may be, as this is asked at each key.
+        lazy var script = BashText(written)
         func name(_ kind: Kind, _ typed: String, from mark: Int = 0, closesBrace: Bool = false) -> BashName {
             let length = typed.utf16.count
+            let start = cursor - length - mark
             return BashName(
                 kind: kind, typed: typed, range: NSRange(location: cursor - length, length: length),
-                closesBrace: closesBrace && next != "}", text: text, start: cursor - length - mark)
+                closesBrace: closesBrace && next != "}", text: text, start: start,
+                // Its own `${` is not around it.
+                unclosed: kind == .argument ? nil : script.unclosed.flatMap { $0 < start ? $0 : nil })
         }
         /// Whether `at` has a `$` that is one to the shell.
         func isDollar(_ at: Int) -> Bool {
@@ -66,9 +75,6 @@ public struct BashName: Equatable, Sendable {
             return (at - from) % 2 == 1 && escapes % 2 == 0
         }
 
-        let isShell = MacroCommand(text: text).isShell
-        // Read only where one may be, as this is asked at each key.
-        lazy var script = BashText(String(String.UnicodeScalarView(before)))
         let startsAsName = typed.first?.isNumber != true
         if first > 1, before[first - 1] == "$", before[first - 2] == "{", first == 2 || before[first - 3] != "$" {
             guard startsAsName else { return nil }
@@ -105,16 +111,22 @@ public struct BashName: Equatable, Sendable {
     public func items(programs: [String], exported: [String], arguments: [MacroArgument]) -> [Item] {
         var seen: Set<String> = []
         let start = typed.utf8.map(Self.lowercased)
+        func fits(_ name: String) -> Bool { name.utf8.lazy.map(Self.lowercased).starts(with: start) }
+        /// Those of the script that fit, each once: sorting takes long.
+        func sorted(_ names: [String]) -> [String] {
+            var met: Set<String> = []
+            return Self.inOrder(names.filter { fits($0) && met.insert($0).inserted })
+        }
         func items(_ kind: Item.Kind, _ names: [String]) -> [Item] {
-            names.filter { $0.utf8.lazy.map(Self.lowercased).starts(with: start) && seen.insert($0).inserted }
+            names.filter { fits($0) && seen.insert($0).inserted }
                 .map { Item(kind: kind, name: $0, written: $0 + (closesBrace ? "}" : "")) }
         }
         switch kind {
         case .command:
-            return items(.function, Self.inOrder(defined.functions.filter(Self.isPlain))) + items(.builtin, Self.builtins)
+            return items(.function, sorted(defined.functions).filter(Self.isPlain)) + items(.builtin, Self.builtins)
                 + items(.program, programs)
         case .variable:
-            return items(.variable, Self.inOrder(defined.variables)) + items(.variable, exported)
+            return items(.variable, sorted(defined.variables)) + items(.variable, exported)
         case .argument:
             let names = Dictionary(arguments.map { ($0.variable, $0.name) }, uniquingKeysWith: { first, _ in first })
             return items(.argument, Self.inOrder(arguments.map(\.variable).filter { !$0.isEmpty })).map {
@@ -128,13 +140,13 @@ public struct BashName: Equatable, Sendable {
     /// What the script defines, before the cursor or after it.
     private var defined: (functions: [String], variables: [String]) {
         let all = text as NSString
-        let before = BashText(all.substring(to: start))
         let line = all.lineRange(for: NSRange(location: start, length: 0))
-        guard let unclosed = before.unclosed, unclosed >= line.location else {
+        guard let unclosed, unclosed >= line.location else {
             let whole = BashText(all.replacingCharacters(in: NSRange(location: start, length: NSMaxRange(range) - start), with: ""))
             return (whole.functions, whole.variables)
         }
         // A quote still to be closed would take the lines below for its text.
+        let before = BashText(all.substring(to: start))
         let after = BashText(all.substring(from: NSMaxRange(line)))
         return (before.functions + after.functions, before.variables + after.variables)
     }
@@ -150,7 +162,14 @@ public struct BashName: Equatable, Sendable {
 
     /// Whether the shell takes it as it is, and for a command.
     static func isPlain(_ name: String) -> Bool {
-        name.wholeMatch(of: /[A-Za-z0-9_][A-Za-z0-9_.+@:%-]*/) != nil
+        guard let first = name.utf8.first, !".+@:%-".utf8.contains(first) else { return false }
+        return name.utf8.allSatisfy {
+            switch $0 {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                UInt8(ascii: "_"): true
+            default: ".+@:%-".utf8.contains($0)
+            }
+        }
     }
 
     /// Those of the bash that comes with macOS, without the ones that are signs.
