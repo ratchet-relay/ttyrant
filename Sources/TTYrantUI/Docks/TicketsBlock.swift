@@ -21,7 +21,7 @@ struct TicketsBlock: View {
     var body: some View {
         DetailBlock("Tickets") {
             if finder.isAvailable, agent.sessionID != nil {
-                HeadingButton(title: "Add", icon: .add, help: "Add a ticket by its link or number") { isAdding.toggle() }
+                HeadingButton(title: "Add", icon: .add, help: "Add a ticket by its link, key or number") { isAdding.toggle() }
             }
         } content: {
             if isAdding {
@@ -92,7 +92,7 @@ private struct TicketField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            TextField("Link or number", text: $text)
+            TextField("Paste a ticket", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .disabled(isBusy)
