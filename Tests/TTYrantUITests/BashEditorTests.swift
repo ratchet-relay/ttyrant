@@ -335,6 +335,32 @@ import Testing
         }
     }
 
+    /// SwiftUI fills an editor before it has a size.
+    @Test func aLongLineStartsBesideTheNumbers() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for lines in [1, 13] {
+            let editor = QueryTextView()
+            let scroll = NSScrollView()
+            editor.fill(scroll)
+            editor.string = Array(repeating: String(repeating: "long ", count: 60), count: lines).joined(separator: "\n")
+            editor.sizeToFit()
+            editor.lineNumbers?.textChanged()
+            let pane = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+            window.contentView = pane
+            pane.addSubview(scroll)
+            for _ in 0..<2 {
+                scroll.setFrameSize(NSSize(width: 600, height: 300))
+                pane.layoutSubtreeIfNeeded()
+                let numbers = try #require(editor.lineNumbers).ruleThickness
+                #expect(editor.frame.width > 700 && numbers > 10)
+                #expect(scroll.contentView.bounds.minX == -numbers)
+                // Away and back.
+                scroll.setFrameSize(.zero)
+                pane.layoutSubtreeIfNeeded()
+            }
+        }
+    }
+
     private func expectListByItsWord(_ editor: NSTextView, _ list: CompletionPopup) throws {
         let start = NSRange(location: try #require(list.completion).range.location, length: 0)
         let word = editor.firstRect(forCharacterRange: start, actualRange: nil).minX

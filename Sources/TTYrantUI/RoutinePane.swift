@@ -604,10 +604,17 @@ private struct RoutineText: View {
     let editor: QueryTextView
 
     var body: some View {
-        SQLEditor(
-            text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
-            colors: model.sqlColors, font: model.codeFont, textColor: model.textColor, background: model.background,
-            assistance: model.assistance, view: editor)
+        VStack(spacing: 0) {
+            EditorBar(icon: model.place.routine.kind == .procedure ? .procedure : .function, title: model.kind.capitalized)
+            Divider()
+            SQLEditor(
+                text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
+                colors: model.sqlColors, font: model.codeFont, textColor: model.textColor, background: model.background,
+                assistance: model.assistance, view: editor)
+        }
+        .font(Font(model.font as CTFont))
+        .foregroundStyle(Color(nsColor: model.textColor))
+        .background(Color(nsColor: model.background))
     }
 }
 
@@ -638,15 +645,8 @@ struct RoutineChanges: View {
     var body: some View {
         let diff = GitDiff(from: original, to: text)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Changes").fontWeight(.semibold)
-                if diff.added > 0 { Text("+\(diff.added)").foregroundStyle(DiffColors.added) }
-                if diff.deleted > 0 { Text("−\(diff.deleted)").foregroundStyle(DiffColors.deleted) }
-                Spacer()
-            }
-            .monospacedDigit()
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            EditorBar(icon: .plusMinus, title: "Changes", added: diff.added, deleted: diff.deleted)
+            Divider()
             if diff.lines.isEmpty {
                 Text("Same as in the database.").opacity(0.55).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

@@ -33,6 +33,17 @@ import Testing
                 == "CREATE TRIGGER `shop`.plain BEFORE INSERT ON t FOR EACH ROW SET @a = 1")
     }
 
+    @Test func aTriggerSaysWhichFunctionItRuns() {
+        func run(_ sql: String) -> String? {
+            folding.functionRun(byTrigger: sql).map { "\($0.kind.rawValue) \($0.schema ?? "-") \($0.name)" }
+        }
+        #expect(run("CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW EXECUTE FUNCTION shop.Touch()") == "function shop touch")
+        #expect(run("create trigger t after delete on function for each row execute procedure \"Touch It\"('a')") == "function - Touch It")
+        #expect(run("CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW EXECUTE FUNCTION ") == nil)
+        #expect(run("CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW EXECUTE") == nil)
+        #expect(run("CREATE TRIGGER t BEFORE INSERT ON x") == nil && run("") == nil)
+    }
+
     @Test func aRoutineIsNamedByItsStatement() {
         func made(_ sql: String, _ dialect: SQLDialect) -> String? {
             dialect.routineCreated(by: sql).map { "\($0.kind.rawValue) \($0.schema ?? "-") \($0.name)" }

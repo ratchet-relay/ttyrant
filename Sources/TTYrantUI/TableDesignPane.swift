@@ -66,6 +66,11 @@ final class TableDesignModel {
     /// And of the triggers.
     var pickedTriggers: Set<TableDesign.Trigger.ID> = []
     var triggerToEdit: TableDesign.Trigger.ID?
+    /// The statements of functions left out of what is saved, as their
+    /// triggers run others, by trigger.
+    private var functionsSetAside: [TableDesign.Trigger.ID: String] = [:]
+    /// What the functions of new triggers started from.
+    @ObservationIgnored private var functionTemplates: [TableDesign.Trigger.ID: String] = [:]
     /// The one trigger picked, whose statement shows under the grid.
     var pickedTrigger: TableDesign.Trigger? {
         pickedTriggers.count == 1 ? design.triggers.first { pickedTriggers.contains($0.id) } : nil
@@ -82,7 +87,10 @@ final class TableDesignModel {
     /// As when half applied, but it was renamed while it was being edited.
     private(set) var wasRenamedInEdit = false
     /// How much of the height the grid has; the SQL under it has the rest.
-    @ObservationIgnored var gridShare: CGFloat = 0.5
+    @ObservationIgnored var gridShare: CGFloat = 0.72
+    /// And how much a trigger has of the height it shares with its function,
+    /// which is the longer one.
+    @ObservationIgnored var triggerShare: CGFloat = 0.3
     /// What the server has for columns; until it is read, nothing is ruled out.
     private(set) var choices = ColumnChoices()
     @ObservationIgnored private var hasAskedForChoices = false
@@ -203,6 +211,7 @@ final class TableDesignModel {
     private func show(_ description: TableDescription, keepingPicks: Bool = false) {
         let triggers = keepingPicks ? Set(pickedTriggerRows.map(\.value.name)) : []
         design = TableDesign(editing: place.object, description)
+        (functionsSetAside, functionTemplates) = ([:], [:])
         isHalfApplied = false
         wasRenamedInEdit = false
         selection = []
@@ -222,6 +231,7 @@ final class TableDesignModel {
         if isEdited, !confirm("Discard the changes to “\(name)”?", "Discard") { return }
         if place.table == nil {
             design = TableDesign(creating: place.object)
+            (functionsSetAside, functionTemplates) = ([:], [:])
             selection = []
             pickedForeignKeys = []
             pickedConstraints = []
@@ -653,6 +663,7 @@ final class TableDesignModel {
         let trigger = newTrigger()
         edit { pickedTriggers = [$0.addTrigger(trigger)] }
         triggerToEdit = pickedTriggers.first
+        if let id = triggerToEdit { functionTemplates[id] = trigger.function }
     }
 
     private var pickedTriggerRows: [TableDesign.Trigger] { design.triggers.filter { pickedTriggers.contains($0.id) } }
@@ -678,6 +689,63 @@ final class TableDesignModel {
         edit { $0[trigger: id] = value }
     }
 
+    /// Whether saving would write the trigger's statement, or its function's.
+    func hasUnsavedDefinition(ofTrigger id: TableDesign.Trigger.ID) -> Bool {
+        design.triggers.first { $0.id == id }.map { $0.value.definition != $0.original?.definition ?? "" } ?? false
+    }
+    func hasUnsavedFunction(ofTrigger id: TableDesign.Trigger.ID) -> Bool {
+        design.triggers.first { $0.id == id }.map { $0.value.function != $0.original?.functionDefinition ?? "" } ?? false
+    }
+
+    /// Whether the function whose statement shows is the one the trigger
+    /// runs; nil while either statement does not say.
+    func runsItsFunction(trigger id: TableDesign.Trigger.ID) -> Bool? {
+        if functionsSetAside[id] != nil { return false }
+        return design[trigger: id].flatMap { runs($0.definition, anyOf: [$0.function]) }
+    }
+
+    /// Whether the statement of a trigger has it run a function one of the
+    /// others makes; nil where they do not say.
+    private func runs(_ trigger: String, anyOf functions: [String]) -> Bool? {
+        guard let dialect = driver?.dialect, let run = dialect.functionRun(byTrigger: trigger) else { return nil }
+        let made = functions.compactMap(dialect.routineCreated)
+        guard !made.isEmpty else { return nil }
+        // A schema that is not written is one the server finds by itself.
+        return made.contains { $0.name == run.name && ($0.schema == nil || run.schema == nil || $0.schema == run.schema) }
+    }
+
+    /// The function of a trigger in the database, while the trigger runs
+    /// another: it is only to look at, as saving leaves it alone.
+    func isFunctionLocked(ofTrigger id: TableDesign.Trigger.ID) -> Bool {
+        functionsSetAside[id] != nil && design.triggers.first { $0.id == id }?.original != nil
+    }
+
+    /// Takes the function out of what is saved when the trigger no longer
+    /// runs it, and puts it back as it was once it does: a name being typed
+    /// is another function's at every key. Of a new trigger, that is only the
+    /// template: what was written is the user's to keep.
+    private func settleFunction(ofTrigger id: TableDesign.Trigger.ID) {
+        guard let trigger = design.triggers.first(where: { $0.id == id }) else { return }
+        let aside = functionsSetAside[id]
+        let text = aside ?? trigger.value.function
+        let known = trigger.original?.functionDefinition
+        guard trigger.original == nil ? text == functionTemplates[id] : known != nil,
+            let isRun = runs(trigger.value.definition, anyOf: [text, known].compactMap { $0 }), isRun == (aside != nil)
+        else { return }
+        functionsSetAside[id] = isRun ? nil : text
+        design[trigger: id]?.function = isRun ? text : known ?? ""
+    }
+
+    /// The name of the function the trigger runs, when the database has no
+    /// SQL of it to edit: one built in, written in C or of an extension.
+    func fixedFunction(ofTrigger id: TableDesign.Trigger.ID) -> String? {
+        guard let trigger = design.triggers.first(where: { $0.id == id }), let original = trigger.original,
+            original.functionDefinition == nil, trigger.value.function.isEmpty,
+            let function = driver?.dialect.functionRun(byTrigger: trigger.value.definition) ?? original.function
+        else { return nil }
+        return (function.schema.map { $0 + "." } ?? "") + function.name + "()"
+    }
+
     func definition(ofTrigger id: TableDesign.Trigger.ID) -> Binding<String> {
         Binding(
             get: { self.design[trigger: id]?.definition ?? "" },
@@ -686,16 +754,24 @@ final class TableDesignModel {
                 value.definition = text
                 value.name = self.driver?.dialect.triggerName(in: text) ?? ""
                 self.edit { $0[trigger: id] = value }
+                self.settleFunction(ofTrigger: id)
                 self.names.read(for: self.assistance)
             })
     }
 
     func function(ofTrigger id: TableDesign.Trigger.ID) -> Binding<String> {
         Binding(
-            get: { self.design[trigger: id]?.function ?? "" },
+            get: {
+                // A template that was set aside is still there to write over.
+                let template = self.isFunctionLocked(ofTrigger: id) ? nil : self.functionsSetAside[id]
+                return template ?? self.design[trigger: id]?.function ?? ""
+            },
             set: { text in
-                guard self.design[trigger: id]?.function != text else { return }
+                guard !self.isFunctionLocked(ofTrigger: id), self.function(ofTrigger: id).wrappedValue != text else { return }
+                self.functionsSetAside[id] = nil
                 self.edit { $0[trigger: id]?.function = text }
+                // Typed back to the template, it is that again.
+                if self.functionTemplates[id] == text { self.settleFunction(ofTrigger: id) }
                 self.names.read(for: self.assistance)
             })
     }

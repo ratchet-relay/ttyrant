@@ -129,6 +129,18 @@ extension SQLDialect {
         return plainName(String(statement[range]), isQuoted: isQuoted)
     }
 
+    /// The function a `CREATE TRIGGER` statement has its trigger run, its
+    /// schema only where it is written; nil where it says none yet.
+    public func functionRun(byTrigger statement: String) -> CatalogObject? {
+        // Past `EXECUTE`: a table can have `function` for a name.
+        guard let start = created(by: statement, kinds: ["EXECUTE"])?.names.first?.range.lowerBound,
+            var function = routineCreated(by: String(statement[start...]))
+        else { return nil }
+        // `EXECUTE PROCEDURE`, the older way to write it, runs a function too.
+        function.kind = .function
+        return function
+    }
+
     /// A `CREATE TRIGGER` statement with another name for its trigger. One
     /// that says no name yet is left as it is.
     public func triggerStatement(_ statement: String, named name: String) -> String {

@@ -3,6 +3,7 @@ import DatabaseDriver
 import Foundation
 import os
 import PostgresDriver
+import SwiftUI
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -160,6 +161,15 @@ private final class FieldWindow: NSWindow {
         ])
         #expect(tokens[2]?.map(\.kind) == [.comment] && tokens[3]?.map(\.kind) == [.comment, .keyword])
         #expect(tokens[3]?.last?.range == NSRange(location: 5, length: 6))
+    }
+
+    /// The bars of the two halves line up, whatever they say.
+    @Test func theBarsAreEquallyTall() {
+        func height(_ bar: EditorBar) -> CGFloat { NSHostingView(rootView: bar).fittingSize.height }
+        let function = height(EditorBar(icon: .function, title: "Function", note: "Run by this trigger"))
+        #expect(function > 0)
+        #expect(height(EditorBar(icon: .plusMinus, title: "Changes")) == function)
+        #expect(height(EditorBar(icon: .plusMinus, title: "Changes", added: 12, deleted: 3)) == function)
     }
 
     private func newOne(_ driver: ServerDriver) -> RoutinePane {

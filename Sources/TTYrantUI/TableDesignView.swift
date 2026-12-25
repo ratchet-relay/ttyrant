@@ -38,8 +38,12 @@ struct TableDesignView: View {
 
     private var toolbar: some View {
         HStack(spacing: 4) {
-            ToolButton(icon: .save, help: "Show the SQL, then run it (⌘S)") { model.review() }
-                .disabled(!model.canReview)
+            ViewThatFits(in: .horizontal) {
+                save(isShort: false)
+                save(isShort: true)
+            }
+            .layoutPriority(1)
+            .disabled(!model.canReview)
             Divider().frame(height: 18).padding(.horizontal, 4)
             Picker("Show", selection: $model.page) {
                 ForEach(TableDesignModel.Page.allCases, id: \.self) { Text($0.rawValue) }
@@ -69,7 +73,7 @@ struct TableDesignView: View {
             } else {
                 Text(model.name).fontWeight(.semibold).lineLimit(1)
             }
-            Text(model.whereItIs).opacity(0.55).lineLimit(1).truncationMode(.middle)
+            Text(model.whereItIs).opacity(0.55).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
             Spacer(minLength: 8)
             ToolButton(
                 icon: .refresh, help: model.isNew ? "Start over" : "Read the table again, without your changes"
@@ -78,6 +82,11 @@ struct TableDesignView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
+    }
+
+    /// One for the whole table, whatever page is in view.
+    private func save(isShort: Bool) -> some View {
+        SaveButton(isShort: isShort, help: "Review and save all changes in this tab (⌘S)") { model.review() }.fixedSize()
     }
 
     @ViewBuilder private var columnTools: some View {
@@ -306,27 +315,31 @@ private struct DesignFields: View {
                 .frame(maxHeight: picked == nil ? .infinity : 112)
             if let picked {
                 Divider()
-                HStack(spacing: 0) {
-                    statement("Trigger", model.definition(ofTrigger: picked.id))
-                    if model.capabilities.triggersRunFunctions {
-                        Divider()
-                        statement("Function", model.function(ofTrigger: picked.id))
+                Group {
+                    if let function = model.fixedFunction(ofTrigger: picked.id) {
+                        VStack(spacing: 0) {
+                            TriggerStatement(model: model, id: picked.id)
+                            Divider()
+                            Text("Runs \(function), which can’t be edited here.")
+                                .opacity(0.7)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else if model.capabilities.triggersRunFunctions {
+                        HalvesView(
+                            share: Binding(get: { model.triggerShare }, set: { model.triggerShare = $0 }),
+                            top: DesignHalf(model: model) { TriggerStatement(model: model, id: picked.id) },
+                            bottom: DesignHalf(model: model) { TriggerFunction(model: model, id: picked.id) })
+                    } else {
+                        TriggerStatement(model: model, id: picked.id)
                     }
                 }
                 // Another trigger is other text, not an edit of this one to undo.
                 .id(picked.id)
-                .disabled(model.isHalfApplied)
             }
-        }
-    }
-
-    private func statement(_ title: String, _ text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).opacity(0.55).padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
-            SQLEditor(
-                text: text, label: title, isEditable: !model.isHalfApplied, dialect: model.driver?.dialect,
-                colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background,
-                assistance: model.assistance, names: { [weak model] in model?.triggerNames ?? .init() })
         }
     }
 
@@ -406,18 +419,72 @@ private struct DesignFields: View {
     }
 }
 
+/// The `CREATE TRIGGER` statement of the trigger picked.
+private struct TriggerStatement: View {
+    let model: TableDesignModel
+    let id: TableDesign.Trigger.ID
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EditorBar(icon: .flash, title: "Trigger", isUnsaved: model.hasUnsavedDefinition(ofTrigger: id))
+            Divider()
+            TriggerEditor(model: model, label: "Trigger", text: model.definition(ofTrigger: id))
+        }
+    }
+}
+
+/// The function that trigger runs, for a database whose triggers have no body.
+private struct TriggerFunction: View {
+    let model: TableDesignModel
+    let id: TableDesign.Trigger.ID
+
+    private var note: String? {
+        model.runsItsFunction(trigger: id).map { $0 ? "Run by this trigger" : "Not run by this trigger" }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EditorBar(icon: .function, title: "Function", note: note, isUnsaved: model.hasUnsavedFunction(ofTrigger: id))
+            Divider()
+            TriggerEditor(
+                model: model, label: "Function", text: model.function(ofTrigger: id),
+                isLocked: model.isFunctionLocked(ofTrigger: id))
+        }
+    }
+}
+
+private struct TriggerEditor: View {
+    let model: TableDesignModel
+    let label: String
+    let text: Binding<String>
+    var isLocked = false
+
+    var body: some View {
+        SQLEditor(
+            text: text, label: label, isEditable: !model.isHalfApplied && !isLocked, dialect: model.driver?.dialect,
+            colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background,
+            assistance: model.assistance, names: { [weak model] in model?.triggerNames ?? .init() })
+            .opacity(isLocked ? 0.45 : 1)
+    }
+}
+
 /// The SQL the edits come to, as they are made.
 private struct DesignPreview: View {
     let model: TableDesignModel
 
     var body: some View {
         let (sql, note) = model.preview
-        if let note {
-            Text(note).opacity(0.55).padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            SQLPreview(
-                sql: sql, dialect: model.driver?.dialect, colors: model.sqlColors, font: model.codeFont,
-                background: model.background)
+        VStack(spacing: 0) {
+            // It is not one more editor.
+            EditorBar(icon: .database, title: "Changes to be made")
+            Divider()
+            if let note {
+                Text(note).opacity(0.55).padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                SQLPreview(
+                    sql: sql, dialect: model.driver?.dialect, colors: model.sqlColors, font: model.codeFont,
+                    background: model.background)
+            }
         }
     }
 }
@@ -426,6 +493,8 @@ private struct DesignPreview: View {
 /// icon alone is missed. Command-S does the same through the menu.
 struct SaveButton: View {
     var title = "Save…"
+    /// Only the icon, where there is no room for the title.
+    var isShort = false
     var help = "Show the SQL, then run it (⌘S)"
     let action: () -> Void
 
@@ -433,9 +502,10 @@ struct SaveButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 IconView(.save, size: 14)
-                Text(title)
+                if !isShort { Text(title) }
             }
         }
+        .accessibilityLabel(title)
         // In color, for it to look disabled only when it is.
         .buttonStyle(.borderedProminent)
         .help(help)
@@ -519,6 +589,9 @@ struct SQLEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let view = view ?? QueryTextView()
+        // The window's is shared: an undo in one editor would have the others
+        // write what they show over what they are about to.
+        if view.ownUndoManager == nil { view.ownUndoManager = UndoManager() }
         let scroll = NSScrollView()
         view.fill(scroll)
         view.textContainerInset = NSSize(width: 6, height: 4)
