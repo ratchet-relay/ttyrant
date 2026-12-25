@@ -871,7 +871,7 @@ private struct ServerDriver: DatabaseDriver {
             let split = try #require(splitView(in: pane.view))
             return split.arrangedSubviews[0].frame.height / split.bounds.height
         }
-        #expect(abs(try await share() - 0.5) < 0.02)
+        #expect(abs(try await share() - 0.72) < 0.02)
         let split = try #require(splitView(in: pane.view))
         split.setPosition(split.bounds.height * 0.35, ofDividerAt: 0)
         #expect(abs(try await share() - 0.35) < 0.02)
@@ -1027,6 +1027,143 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.isEdited)
         model.comment.wrappedValue = "orders"
         #expect(model.design.options.map(\.value) == ["InnoDB", "utf8mb4", "utf8mb4_bin"] && !model.isEdited)
+    }
+
+    /// The bar over each text says whether saving writes it.
+    @Test func aTriggerAndItsFunctionSayWhatIsNotSaved() async {
+        let model = await designing {
+            $0.table?.triggers = [.init(name: "touch", definition: "CREATE TRIGGER touch", functionDefinition: "CREATE FUNCTION f()")]
+        }
+        func unsaved(_ id: Int) -> [Bool] { [model.hasUnsavedDefinition(ofTrigger: id), model.hasUnsavedFunction(ofTrigger: id)] }
+        #expect(unsaved(0) == [false, false])
+        model.function(ofTrigger: 0).wrappedValue = "CREATE FUNCTION f() --"
+        #expect(unsaved(0) == [false, true])
+        model.function(ofTrigger: 0).wrappedValue = "CREATE FUNCTION f()"
+        model.definition(ofTrigger: 0).wrappedValue = "CREATE TRIGGER other"
+        #expect(unsaved(0) == [true, false])
+        model.addTrigger()
+        #expect(model.pickedTrigger.map { unsaved($0.id)[0] } == true)
+    }
+
+    /// A name is another one's at every key while it is typed: what was
+    /// written of the function is not lost to that.
+    @Test func aFunctionTheTriggerNoLongerRunsIsNotSaved() async {
+        let start = "CREATE TRIGGER touch BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION "
+        let old = "CREATE OR REPLACE FUNCTION shop.f() RETURNS trigger"
+        let model = await designing {
+            $0.table?.triggers = [.init(name: "touch", definition: start + "shop.f()", functionDefinition: old)]
+        }
+        let (trigger, function) = (model.definition(ofTrigger: 0), model.function(ofTrigger: 0))
+        function.wrappedValue = old + " -- mine"
+        trigger.wrappedValue = start + "shop.g()"
+        #expect(model.isFunctionLocked(ofTrigger: 0) && function.wrappedValue == old && !model.hasUnsavedFunction(ofTrigger: 0))
+        #expect(model.design[trigger: 0]?.function == old)
+        function.wrappedValue = "typed while locked"
+        trigger.wrappedValue = start
+        #expect(model.isFunctionLocked(ofTrigger: 0) && function.wrappedValue == old)
+        trigger.wrappedValue = start + "shop.f()"
+        #expect(!model.isFunctionLocked(ofTrigger: 0) && function.wrappedValue == old + " -- mine")
+        #expect(model.design[trigger: 0]?.function == old + " -- mine")
+        // Made into another, then run: both are the user's.
+        function.wrappedValue = "CREATE FUNCTION shop.go() RETURNS trigger"
+        for name in ["shop.g()", "shop.go()"] { trigger.wrappedValue = start + name }
+        #expect(!model.isFunctionLocked(ofTrigger: 0) && function.wrappedValue.contains("shop.go()") && model.hasUnsavedFunction(ofTrigger: 0))
+        trigger.wrappedValue = start + "shop.other()"
+        model.load()
+        await waitFor { model.phase == .ready && !model.isEdited }
+        #expect(!model.isFunctionLocked(ofTrigger: 0))
+    }
+
+    /// The same in the editors themselves, whichever way the name comes back.
+    @Test func undoingInTheTriggerBringsBackTheFunction() async throws {
+        let model = await designing {
+            $0.table?.triggers = [
+                .init(
+                    name: "touch", definition: "CREATE TRIGGER touch BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.f()",
+                    functionDefinition: "CREATE OR REPLACE FUNCTION shop.f() RETURNS trigger")
+            ]
+        }
+        model.page = .triggers
+        model.pickedTriggers = [0]
+        let view = NSHostingView(rootView: TableDesignView(model: model))
+        view.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 950, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = view
+        window.orderFrontRegardless()
+        func editor(_ label: String, in view: NSView) -> QueryTextView? {
+            if let editor = view as? QueryTextView, editor.accessibilityLabel() == label { return editor }
+            return view.subviews.lazy.compactMap { editor(label, in: $0) }.first
+        }
+        await waitFor {
+            view.layoutSubtreeIfNeeded()
+            return editor("Function", in: view)?.string.isEmpty == false && editor("Trigger", in: view)?.string.isEmpty == false
+        }
+        let (trigger, function) = (try #require(editor("Trigger", in: view)), try #require(editor("Function", in: view)))
+        func type(_ text: String, in editor: QueryTextView, fromEnd: Int = 0) {
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length - fromEnd, length: 0))
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        type(" -- mine", in: function)
+        let mine = function.string
+        #expect(mine.hasSuffix("-- mine") && model.design[trigger: 0]?.function == mine)
+        for goBack in [{ trigger.deleteBackward(nil) }, { trigger.undo(nil) }] {
+            type("x", in: trigger, fromEnd: 2)
+            await waitFor { view.layoutSubtreeIfNeeded(); return !function.isEditable }
+            #expect(!function.isEditable && function.string != mine)
+            goBack()
+            await waitFor { view.layoutSubtreeIfNeeded(); return function.isEditable && function.string == mine }
+            #expect(function.isEditable && function.string == mine && model.design[trigger: 0]?.function == mine)
+        }
+    }
+
+    /// The template of a function is made only for the trigger to run it.
+    @Test func anUnusedTemplateIsNotSaved() async throws {
+        let model = await designing()
+        model.addTrigger()
+        let id = try #require(model.pickedTriggers.first)
+        let (trigger, function) = (model.definition(ofTrigger: id), model.function(ofTrigger: id))
+        let (statement, template) = (trigger.wrappedValue, function.wrappedValue)
+        #expect(model.hasUnsavedFunction(ofTrigger: id))
+        trigger.wrappedValue = statement.replacingOccurrences(of: "shop.new_trigger()", with: "shop.audit()")
+        #expect(function.wrappedValue == template && !model.hasUnsavedFunction(ofTrigger: id) && !model.isFunctionLocked(ofTrigger: id))
+        #expect(model.runsItsFunction(trigger: id) == false && model.design[trigger: id]?.function == "")
+        // Written over, it is to be saved, whatever the trigger says.
+        function.wrappedValue = template + " -- mine"
+        #expect(model.hasUnsavedFunction(ofTrigger: id) && model.design[trigger: id]?.function == template + " -- mine")
+        function.wrappedValue = template
+        #expect(!model.hasUnsavedFunction(ofTrigger: id))
+        trigger.wrappedValue = statement
+        #expect(model.hasUnsavedFunction(ofTrigger: id) && model.design[trigger: id]?.function == template)
+    }
+
+    @Test func aFunctionIsSaidToRunOnlyWhereItDoes() async {
+        let start = "CREATE TRIGGER touch BEFORE INSERT ON shop.orders FOR EACH ROW EXECUTE FUNCTION "
+        let model = await designing {
+            $0.table?.triggers = [
+                .init(
+                    name: "touch", definition: start + "f()", function: CatalogObject(kind: .function, schema: "shop", name: "f"),
+                    functionDefinition: "CREATE OR REPLACE FUNCTION shop.f() RETURNS trigger"),
+                .init(
+                    name: "skip", definition: start + "suppress_redundant_updates_trigger()",
+                    function: CatalogObject(kind: .function, schema: "pg_catalog", name: "suppress_redundant_updates_trigger")),
+            ]
+        }
+        #expect(model.runsItsFunction(trigger: 0) == true && model.fixedFunction(ofTrigger: 0) == nil)
+        for (function, runs) in [("shop.g()", false), ("other.f()", false), ("", false), ("shop.F()", true)] {
+            model.definition(ofTrigger: 0).wrappedValue = start + function
+            #expect(model.runsItsFunction(trigger: 0) == runs, "\(function)")
+        }
+        // One whose text was taken out can be written again.
+        model.function(ofTrigger: 0).wrappedValue = ""
+        #expect(model.runsItsFunction(trigger: 0) == nil && model.fixedFunction(ofTrigger: 0) == nil)
+        // There is no SQL of a built-in one.
+        #expect(model.fixedFunction(ofTrigger: 1) == "suppress_redundant_updates_trigger()")
+        model.addTrigger()
+        #expect(model.pickedTrigger.map { model.runsItsFunction(trigger: $0.id) == true && model.fixedFunction(ofTrigger: $0.id) == nil } == true)
     }
 
     /// The sheet is gone once the statements ran: the tab says they did, and

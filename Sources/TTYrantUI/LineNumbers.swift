@@ -84,7 +84,25 @@ final class LineNumbers: NSRulerView {
         return low + 1
     }
 
-    @objc private func moved() { needsDisplay = true }
+    /// The editor has had no width, where its text cannot stay beside the
+    /// numbers: a long line is under them once there is one.
+    private var hadNoWidth = true
+
+    @objc private func moved() {
+        needsDisplay = true
+        guard let clip = scrollView?.contentView else { return }
+        if clip.bounds.width == 0 { hadNoWidth = true } else if hadNoWidth { needsLayout = true }
+    }
+
+    /// Not as soon as it has a width: the scroll view still moves the text
+    /// after it says so.
+    override func layout() {
+        super.layout()
+        guard hadNoWidth, let scroll = scrollView, scroll.contentView.bounds.width > 0 else { return }
+        hadNoWidth = false
+        scroll.contentView.setBoundsOrigin(NSPoint(x: -ruleThickness, y: scroll.contentView.bounds.minY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
 
     /// Each line's number and where its first row is, in the editor, for the rows in `visible`.
     func lines(in visible: NSRect) -> [(number: Int, row: NSRect)] {

@@ -422,27 +422,6 @@ struct MacroEditorView: View {
     }
 }
 
-/// Over an editor: what is written in it.
-struct EditorBar: View {
-    let icon: Icon
-    let title: String
-    var note: String?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            IconView(icon, size: 14).opacity(0.55)
-            Text(title).fontWeight(.semibold)
-            if let note { Text(note).opacity(0.55).truncationMode(.middle) }
-            Spacer(minLength: 0)
-        }
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// What the macro runs, as text.
 private struct MacroText: View {
     @Bindable var model: MacroEditorModel
@@ -450,7 +429,7 @@ private struct MacroText: View {
     var body: some View {
         VStack(spacing: 0) {
             if model.kind == .query {
-                EditorBar(icon: .database, title: "SQL Query", note: model.place.driver?.name)
+                EditorBar(icon: .database, title: "SQL Query")
             } else {
                 EditorBar(
                     icon: .terminal, title: model.draft.command.interpreter == nil ? "Bash Script" : "Script",
