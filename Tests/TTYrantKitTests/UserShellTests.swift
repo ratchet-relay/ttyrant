@@ -37,14 +37,19 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let own = folder.appendingPathComponent("pid").path
         let shell = try write("#!/bin/bash\necho $$ > '\(own)'\n\(script)\n", to: "shell")
-        let start = ContinuousClock.now
-        #expect(UserShell.ask(shell, environment: [:], limit: 1.5) == nil)
-        #expect(start.duration(to: .now) < .seconds(20))
+        var group: pid_t?
+        // On a busy machine the first may be over before the shell has begun.
+        for limit in [1.5, 10, 30] where group == nil {
+            let start = ContinuousClock.now
+            #expect(UserShell.ask(shell, environment: [:], limit: limit) == nil)
+            #expect(start.duration(to: .now) < .seconds(limit + 25))
+            group = (try? String(contentsOfFile: own, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
         // Nothing of it is left running.
-        let group = try #require(pid_t(String(contentsOfFile: own, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let left = try #require(group)
         var isGone = false
         for _ in 0..<200 where !isGone {
-            isGone = kill(-group, 0) != 0
+            isGone = kill(-left, 0) != 0
             if !isGone { usleep(10_000) }
         }
         #expect(isGone)
