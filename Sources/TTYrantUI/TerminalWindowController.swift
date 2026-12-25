@@ -1203,6 +1203,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         refresh()
     }
 
+    /// Shows the tab at a position in the tab bar, from 0.
+    func showTab(at position: Int) {
+        guard layout.tabs.indices.contains(position) else {
+            NSSound.beep()
+            return
+        }
+        layout.selectTab(at: position)
+        refresh()
+    }
+
+    func showLastTab() { showTab(at: layout.tabs.count - 1) }
+
     private func closeTab(_ id: TabID) {
         guard let tab = layout.tab(id) else { return }
         if let detail = Running.sentence(busyDescriptions(in: tab.panes)) {

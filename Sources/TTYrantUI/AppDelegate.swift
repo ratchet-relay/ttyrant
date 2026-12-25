@@ -763,6 +763,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (activeController ?? makeWindow(topLeft: nil)).reopen(closed)
         case .nextTab: activeController?.selectTab(offset: 1)
         case .previousTab: activeController?.selectTab(offset: -1)
+        case .showTab1, .showTab2, .showTab3, .showTab4, .showTab5, .showTab6, .showTab7, .showTab8:
+            activeController?.showTab(at: action.tabPosition!)
+        case .showLastTab: activeController?.showLastTab()
         case .newWorkspace:
             if let controller = activeController {
                 controller.newWorkspace(directory: controller.activePane?.currentDirectory)

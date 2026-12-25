@@ -458,6 +458,19 @@ import Testing
         #expect(layout.selectedWorkspace == second)
     }
 
+    @Test func tabsSelectByPositionInTheCurrentWorkspace() {
+        var layout = WindowLayout()
+        layout.insert(Tab(pane: PaneID()))
+        layout.addWorkspace()
+        let tabs = [Tab(pane: PaneID()), Tab(pane: PaneID())]
+        tabs.forEach { layout.insert($0) }
+
+        layout.selectTab(at: 0)
+        #expect(layout.selectedTab == tabs[0].id)
+        layout.selectTab(at: 2)
+        #expect(layout.selectedTab == tabs[0].id)
+    }
+
     @Test func aWorkspaceKeepsItsLookAndCannotLoseItsTitleThatWay() throws {
         var layout = WindowLayout()
         let id = layout.selectedWorkspace

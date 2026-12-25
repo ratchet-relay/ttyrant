@@ -394,6 +394,12 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         workspaces[current].select(tabs[((index + offset) % count + count) % count].id)
     }
 
+    /// Selects the tab at a position in the current workspace, if there is one.
+    public mutating func selectTab(at position: Int) {
+        guard tabs.indices.contains(position) else { return }
+        workspaces[current].select(tabs[position].id)
+    }
+
     /// Moves a tab inside its workspace so that it ends up at `index`.
     public mutating func move(_ id: TabID, to index: Int) {
         guard let holder = self.index(holding: id),

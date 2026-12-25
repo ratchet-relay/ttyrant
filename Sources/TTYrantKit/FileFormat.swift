@@ -158,6 +158,25 @@ extension FileFormat {
             // 1 to 2: entries may be {"run": ...}. The shape of the rest is unchanged; the
             // version goes up so a build that does not know them will not save over them.
             { _ in },
+            // 2 to 3: cmd+1 to cmd+6 went from the panels to the tabs, and the panels to
+            // cmd+opt. A null on one of them turned off a panel's shortcut, so it moves along.
+            { file in
+                /// The number of a chord such as `cmd+1`, with cmd and `others` as its only modifiers.
+                func number(_ chord: String, with others: Set<String> = []) -> String? {
+                    let names = ["command": "cmd", "option": "opt", "alt": "opt"]
+                    var parts = chord.trimmingCharacters(in: .whitespaces).lowercased().components(separatedBy: "+")
+                    guard let key = parts.popLast(), ["1", "2", "3", "4", "5", "6"].contains(key),
+                        Set(parts.map { names[$0] ?? $0 }) == others.union(["cmd"])
+                    else { return nil }
+                    return key
+                }
+                let taken = Set(file.keys.compactMap { number($0, with: ["opt"]) })
+                for (chord, value) in file where value is NSNull {
+                    guard let number = number(chord) else { continue }
+                    file[chord] = nil
+                    if !taken.contains(number) { file["opt+cmd+\(number)"] = NSNull() }
+                }
+            },
         ])
     /// `~/.config/ttyrant/config.json`: the look and the settings.
     public static let config = FileFormat(name: "config")
