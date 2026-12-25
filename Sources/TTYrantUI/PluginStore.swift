@@ -344,7 +344,7 @@ final class PluginStore {
                 let source = TicketSource(supervisor)
             else { return nil }
             var plugin = TicketPlugin(
-                id: entry.id, matcher: matcher,
+                id: entry.id, name: entry.name, matcher: matcher,
                 resolve: { try await source.resolve($0, from: $1, remote: $2) }, ticket: { try await source.ticket($0) },
                 note: { supervisor.log.note($0) })
             if source.readsComments { plugin.comments = { try await source.comments(on: $0) } }

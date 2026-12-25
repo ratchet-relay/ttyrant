@@ -55,7 +55,8 @@ import Testing
         let start = ContinuousClock.now
         let found = matcher.find(
             in: "T-1 " + String(repeating: "Q", count: 5000), at: .prompt, timeLimit: .milliseconds(50))
-        #expect(found == .init(matches: ["T-1"], tooSlow: ["(?:Q+)+!"]))
+        #expect(found.matches == ["T-1"])
+        #expect(found.tooSlow == ["(?:Q+)+!"])
         #expect(ContinuousClock.now - start < .seconds(5))
     }
 
@@ -136,5 +137,9 @@ import Testing
             #expect(matcher.find(in: text, at: .pasted).matches == [text])
         }
         #expect(matcher.find(in: "hello", at: .pasted).matches == [])
+        #expect(matcher.find(in: "hello", at: .pasted).labels == [])
+        // The number in it is found by another pattern, which does not count.
+        #expect(matcher.find(in: "a/b#49", at: .pasted).labels == ["Numbers after a #, with or without the repository before it"])
+        #expect(matcher.find(in: "49", at: .pasted).labels == ["A number on its own, for an issue in the folder's repository"])
     }
 }
