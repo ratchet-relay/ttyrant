@@ -470,6 +470,35 @@ import TTYrantKit
         #expect(try pulls().branch?.number == 7)
     }
 
+    /// Trouble on the way to GitHub says nothing of the pull request. Without
+    /// a sign-in it goes, and the note about signing in takes its place.
+    @Test func aBranchKeepsItsPullRequestUnlessSignedOut() async throws {
+        let repo = try await repository("kept")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(await git(["remote", "add", "origin", "https://github.com/o/r.git"], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
+        let trouble = OSAllocatedUnfairLock<FakeGitHub.Reply?>(initialState: nil)
+        let pull = "{\"data\":{\"repository\":{\"pullRequests\":{\"nodes\":[\(FakeGitHub.pull(7))]}}}}"
+        let gitHub = FakeGitHub { _ in trouble.withLock { $0 } ?? .init(body: pull) }
+        let store = AgentStore(client: gitHub.client())
+        store.apply(event("SessionStart", cwd: repo.path))
+        try await wait { store.git["pane-1"]?.pull != nil }
+
+        // Each look finds one more file, which says that it is over.
+        func look(_ files: Int, with reply: FakeGitHub.Reply) async throws -> Int? {
+            trouble.withLock { $0 = reply }
+            try Data().write(to: repo.appendingPathComponent("\(files).txt"))
+            store.apply(event("Stop", cwd: repo.path))
+            try await wait { store.git["pane-1"]?.files == files }
+            try #require(store.git["pane-1"]?.files == files)
+            return store.git["pane-1"]?.pull?.number
+        }
+        #expect(try await look(1, with: .init(isOffline: true)) == 7)
+        #expect(try await look(2, with: .init(status: 429)) == 7)
+        #expect(try await look(3, with: .init(status: 401)) == nil)
+    }
+
     /// Issue 212: GitHub answers a moved repository's old URL with the new
     /// one. The sessions come from disk, one of them from before a `/clear`,
     /// with turns and without, and their files are corrected too.

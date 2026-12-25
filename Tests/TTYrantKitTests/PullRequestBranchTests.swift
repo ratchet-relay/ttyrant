@@ -1,6 +1,7 @@
 import FakeGitHubAPI
 import Foundation
 import GitHubAPI
+import os
 import Testing
 @testable import TTYrantKit
 
@@ -114,6 +115,23 @@ import Testing
         try remote("upstream", "https://github.com/o/r.git")
         try push(to: "origin")
         #expect(place == nil)
+    }
+
+    @Test func aHostIsAskedAboutOnceInAWhile() {
+        let asked = OSAllocatedUnfairLock(initialState: [String]())
+        let hosts = SSHHosts { host in
+            asked.withLock { $0.append(host) }
+            return host == "work" ? "github.com" : nil
+        }
+        let start = Date(timeIntervalSince1970: 0)
+        for seconds in [0, 60, 299] as [TimeInterval] {
+            #expect(hosts.name(of: "work", at: start + seconds) == "github.com")
+            // That it has no name is an answer too.
+            #expect(hosts.name(of: "other", at: start + seconds) == nil)
+        }
+        #expect(asked.withLock { $0 } == ["work", "other"])
+        #expect(hosts.name(of: "work", at: start + 300) == "github.com")
+        #expect(asked.withLock { $0 } == ["work", "other", "work"])
     }
 
     // MARK: Picking

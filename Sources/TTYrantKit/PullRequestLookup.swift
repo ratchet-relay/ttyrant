@@ -69,7 +69,9 @@ extension PullRequest {
                 """,
                 ["owner": repository.owner, "name": repository.name, "branch": branch])
             guard let there = answer.repository else { return nil }
-            // The default branch has no pull request of its own.
+            // The default branch has no pull request of its own. `gh` still
+            // gives an open one, which for a branch that only follows the
+            // default one would be somebody else's.
             if owner == nil, there.defaultBranchRef?.name == branch { return nil }
             // Forks have branches of the same name.
             let own = there.pullRequests.all.filter { $0.isFrom(owner) }

@@ -636,8 +636,14 @@ final class AgentStore {
                 loaded?.pull = isSame ? known?.pull : nil
                 // The default branch has no pull request of its own.
                 if let branch = facts.branchName, askPull, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
-                    // What GitHub did not say is no change.
-                    do { loaded?.pull = try await PullRequest.find(branch: branch, in: facts.root, with: client) } catch {}
+                    do {
+                        loaded?.pull = try await PullRequest.find(branch: branch, in: facts.root, with: client)
+                    } catch GitHubError.signedOut {
+                        // Makes way for the note about signing in.
+                        loaded?.pull = nil
+                    } catch {
+                        // What GitHub did not say is no change.
+                    }
                 }
             }
             await self?.loadedGit(pane, loaded)

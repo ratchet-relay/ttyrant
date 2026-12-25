@@ -1,5 +1,6 @@
 import Foundation
 import GitHubAPI
+import os
 
 /// Where to look for a branch's pull request, worked out from the
 /// repository's git settings as `gh pr view` does (`finder.go` and
@@ -129,7 +130,7 @@ struct PullRequestBranch: Equatable, Sendable {
         let parts =
             url.wholeMatch(of: /ssh:\/\/(?:[^@\/]+@)?([A-Za-z0-9_][A-Za-z0-9_.-]*)(?::[0-9]+)?\/(.+)/)
             ?? url.wholeMatch(of: /(?:[^@\/:]+@)?([A-Za-z0-9_][A-Za-z0-9_.-]*):\/?([^\/].*)/)
-        guard let parts, let host = SSHHost.name(of: String(parts.1)) else { return nil }
+        guard let parts, let host = SSHHosts.shared.name(of: String(parts.1)) else { return nil }
         return GitHubRepository(remote: "ssh://git@\(host)/\(parts.2)")
     }
 
@@ -156,10 +157,32 @@ extension GitHubRepository {
 }
 
 /// What the user's ssh settings make of a host's name.
-private enum SSHHost {
-    /// The real name of the host; nil when ssh cannot say. Connects to
-    /// nothing. Blocking.
-    static func name(of host: String) -> String? {
+final class SSHHosts: Sendable {
+    static let shared = SSHHosts()
+
+    private struct Answer {
+        var name: String?
+        var date: Date
+    }
+    /// How long an answer is kept, as the settings seldom change and are
+    /// asked about at every lookup.
+    private static let keeps: TimeInterval = 5 * 60
+    private let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
+    private let ask: @Sendable (String) -> String?
+
+    init(ask: @escaping @Sendable (String) -> String? = { SSHHosts.askSSH($0) }) { self.ask = ask }
+
+    /// The real name of the host; nil when ssh cannot say. Blocking, for
+    /// five seconds at most.
+    func name(of host: String, at date: Date = Date()) -> String? {
+        if let known = answers.withLock({ $0[host] }), date.timeIntervalSince(known.date) < Self.keeps { return known.name }
+        let name = ask(host)
+        answers.withLock { $0[host] = Answer(name: name, date: date) }
+        return name
+    }
+
+    /// Connects to nothing, but runs the commands of any `Match exec`.
+    private static func askSSH(_ host: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         process.arguments = ["-G", "--", host]
@@ -168,9 +191,12 @@ private enum SSHHost {
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
+        let limit = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: limit)
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
+        limit.cancel()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
         return String(decoding: data, as: UTF8.self).split(separator: "\n")
             .first { $0.hasPrefix("hostname ") }
             .map { String($0.dropFirst("hostname ".count)) }
