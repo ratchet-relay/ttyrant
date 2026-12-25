@@ -272,6 +272,14 @@ public struct Workspace: Equatable, Codable, Sendable, Identifiable {
     public var isCollapsed: Bool?
     public fileprivate(set) var tabs: [Tab] = []
     public fileprivate(set) var selectedTab: TabID?
+    /// The tabs that the one selected was opened from, the nearest last:
+    /// closing it goes back there. Forgotten once the user switches tabs, and
+    /// not saved.
+    private var openers: [TabID] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, color, symbol, isCollapsed, tabs, selectedTab
+    }
 
     public init(title: String) {
         id = WorkspaceID()
@@ -284,14 +292,22 @@ public struct Workspace: Equatable, Codable, Sendable, Identifiable {
     fileprivate mutating func insert(_ tab: Tab, at index: Int?) {
         let position = index ?? selectedIndex.map { $0 + 1 } ?? tabs.count
         tabs.insert(tab, at: min(max(position, 0), tabs.count))
+        if let selectedTab { openers.append(selectedTab) }
         selectedTab = tab.id
+    }
+
+    fileprivate mutating func select(_ id: TabID) {
+        guard id != selectedTab else { return }
+        openers = []
+        selectedTab = id
     }
 
     fileprivate mutating func remove(_ id: TabID) -> Tab? {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let tab = tabs.remove(at: index)
+        openers.removeAll { $0 == id }
         if selectedTab == id {
-            selectedTab = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
+            selectedTab = openers.popLast() ?? (tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id)
         }
         return tab
     }
@@ -336,8 +352,9 @@ public struct WindowLayout: Equatable, Codable, Sendable {
         workspaces[current].insert(tab, at: index)
     }
 
-    /// Removes a tab from whichever workspace has it and returns it. A
-    /// neighbor becomes selected. A workspace goes with its last tab, unless
+    /// Removes a tab from whichever workspace has it and returns it. The tab
+    /// it was opened from becomes selected, or a neighbor when the user has
+    /// switched tabs since. A workspace goes with its last tab, unless
     /// it is the only workspace.
     @discardableResult
     public mutating func remove(_ id: TabID) -> Tab? {
@@ -349,7 +366,7 @@ public struct WindowLayout: Equatable, Codable, Sendable {
     /// Selects a tab, and the workspace it is in.
     public mutating func select(_ id: TabID) {
         guard let holder = index(holding: id) else { return }
-        workspaces[holder].selectedTab = id
+        workspaces[holder].select(id)
         selectedWorkspace = workspaces[holder].id
     }
 
@@ -357,7 +374,7 @@ public struct WindowLayout: Equatable, Codable, Sendable {
     public mutating func selectNeighbor(offset: Int) {
         guard let index = selectedIndex else { return }
         let count = tabs.count
-        workspaces[current].selectedTab = tabs[((index + offset) % count + count) % count].id
+        workspaces[current].select(tabs[((index + offset) % count + count) % count].id)
     }
 
     /// Moves a tab inside its workspace so that it ends up at `index`.

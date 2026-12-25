@@ -31,6 +31,24 @@ import TTYrantKit
         #expect(model.detailed?.paneID == "two")
     }
 
+    @Test func aStepFromAPaneWithNoAgentGoesBackToTheLastOne() {
+        let model = model(agents: ["one", "two", "three", "four"])
+        // Never on an agent: from the near end.
+        model.activePane = "shell"
+        #expect(model.neighbor(offset: 1)?.paneID == "one")
+        #expect(model.neighbor(offset: -1)?.paneID == "four")
+        model.activePane = "two"
+        #expect(model.neighbor(offset: 1)?.paneID == "three")
+        // Through more than one pane with none.
+        model.activePane = "query"
+        model.activePane = "shell"
+        #expect(model.neighbor(offset: 1)?.paneID == "two")
+        #expect(model.neighbor(offset: -1)?.paneID == "two")
+        // The agent is gone.
+        model.store.apply(AgentEvent(paneID: "two", name: "SessionEnd"))
+        #expect(model.neighbor(offset: 1)?.paneID == "one")
+    }
+
     @Test func aSilentClaudeIsSaidToBeInItsTab() {
         let model = model(agents: ["one"])
         let start = Date(timeIntervalSince1970: 1000)

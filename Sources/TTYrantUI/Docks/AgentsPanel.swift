@@ -12,11 +12,14 @@ final class AgentsPanelModel {
     /// The id of this window's active pane.
     var activePane: String? {
         didSet {
+            if oldValue != activePane, let oldValue, store.roster[oldValue] != nil { lastAgentPane = oldValue }
             guard activePane != foundPane else { return }
             found = nil
             foundPane = nil
         }
     }
+    /// The pane of the agent the user was on last, for a step from a pane with none.
+    @ObservationIgnored private var lastAgentPane: String?
     /// The panes of the tab on show, the active one with them.
     var tabPanes: [String] = []
     /// The pane of the agent that the active pane is about, when it is a review or a subagent's tab.
@@ -77,6 +80,14 @@ final class AgentsPanelModel {
         let roster = store.roster
         let panes = [found?.pane, pinnedPane, subjectPane, activePane].compactMap { $0 } + tabPanes
         return panes.lazy.compactMap { roster[$0] }.first
+    }
+
+    /// The agent a step through the list goes to. From a pane with no agent,
+    /// such as a query's, that is the one the user was on last.
+    func neighbor(offset: Int) -> Agent? {
+        let roster = store.roster
+        if activePane.flatMap({ roster[$0] }) == nil, let last = lastAgentPane.flatMap({ roster[$0] }) { return last }
+        return roster.neighbor(of: activePane, offset: offset)
     }
 
     /// Whether Claude runs in the tab on show and does not report.

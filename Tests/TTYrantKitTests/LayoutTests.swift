@@ -152,6 +152,71 @@ import Testing
         #expect(layout.selectedWorkspace == other)
     }
 
+    /// Three tabs with the middle one selected.
+    private func threeTabs() -> (WindowLayout, [TabID]) {
+        var layout = WindowLayout()
+        let tabs = (0..<3).map { _ in Tab(pane: PaneID()) }
+        tabs.forEach { layout.insert($0) }
+        layout.select(tabs[1].id)
+        return (layout, tabs.map(\.id))
+    }
+
+    @Test func closingATabGoesBackToTheOneItWasOpenedFrom() {
+        var (layout, tabs) = threeTabs()
+        let opened = (0..<3).map { _ in Tab(pane: PaneID()) }
+        opened.forEach { layout.insert($0) }
+        // One closed out of view is not gone back to.
+        layout.remove(opened[1].id)
+        #expect(layout.selectedTab == opened[2].id)
+        // Selecting the tab on show is not a switch.
+        layout.select(opened[2].id)
+        layout.remove(opened[2].id)
+        #expect(layout.selectedTab == opened[0].id)
+        layout.remove(opened[0].id)
+        #expect(layout.selectedTab == tabs[1])
+        // Nothing opened it since: the neighbor, as before.
+        layout.remove(tabs[1])
+        #expect(layout.selectedTab == tabs[2])
+    }
+
+    @Test func aTabSwitchForgetsWhereTabsWereOpenedFrom() {
+        for step in [false, true] {
+            var (layout, tabs) = threeTabs()
+            let opened = Tab(pane: PaneID())
+            layout.insert(opened)
+            if step {
+                layout.selectNeighbor(offset: 1)
+                layout.selectNeighbor(offset: -1)
+            } else {
+                layout.select(tabs[0])
+                layout.select(opened.id)
+            }
+            layout.remove(opened.id)
+            #expect(layout.selectedTab == tabs[2])
+        }
+    }
+
+    @Test func anotherWorkspaceInBetweenKeepsWhereATabWasOpenedFrom() {
+        var (layout, tabs) = threeTabs()
+        let home = layout.selectedWorkspace
+        let opened = Tab(pane: PaneID())
+        layout.insert(opened)
+        layout.addWorkspace()
+        layout.insert(Tab(pane: PaneID()))
+        layout.selectWorkspace(home)
+        layout.remove(opened.id)
+        #expect(layout.selectedTab == tabs[1])
+    }
+
+    @Test func whereATabWasOpenedFromIsNotSaved() throws {
+        var (layout, _) = threeTabs()
+        layout.insert(Tab(pane: PaneID()))
+        let data = try JSONEncoder().encode(layout)
+        #expect(!String(decoding: data, as: UTF8.self).contains("openers"))
+        let read = try JSONDecoder().decode(WindowLayout.self, from: data)
+        #expect(read.tabs == layout.tabs && read.selectedTab == layout.selectedTab)
+    }
+
     @Test func aWorkspaceGoesWithItsLastTabUnlessItIsTheOnlyOne() {
         let first = Tab(pane: PaneID()), second = Tab(pane: PaneID())
         var layout = WindowLayout()

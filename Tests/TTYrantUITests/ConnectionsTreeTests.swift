@@ -684,6 +684,52 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(controller.paneWithKeyboard != nil)
     }
 
+    /// A tab opened from the tree has no agent: a step in the Agents panel
+    /// goes back to the agent the user left, and only the next one moves on.
+    @Test(arguments: [1, -1])
+    func aStepFromAnotherTabGoesBackToTheAgentLeft(offset: Int) throws {
+        let controller = makeWindow([
+            (Controller.agentsPanel, DockPlace(.left)), (Controller.connectionsPanel, DockPlace(.left, .lower)),
+        ])
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        controller.newTab(directory: nil)
+        let agents = controller.layout.panes.map(\.rawValue.uuidString)
+        try #require(agents.count == 4)
+        for pane in agents { app.agents.apply(AgentEvent(paneID: pane, name: "SessionStart")) }
+        #expect(controller.reveal(pane: agents[1]))
+
+        controller.togglePanel(Controller.connectionsPanel)
+        controller.newQueryTab(connection: "a")
+        #expect(controller.activePane is QueryPane)
+        controller.togglePanel(Controller.agentsPanel)
+        #expect(hasKeyboard(controller, Controller.agentsPanel))
+
+        #expect(controller.agentsModel.neighbor(offset: offset)?.paneID == agents[1])
+        #expect(controller.reveal(pane: agents[1]))
+        #expect(controller.agentsModel.neighbor(offset: offset)?.paneID == agents[1 + offset])
+    }
+
+    /// Closing it goes back to the agent too, not to the one below.
+    @Test func closingATabOpenedFromTheTreeGoesBackToTheAgent() throws {
+        let controller = makeWindow([
+            (Controller.agentsPanel, DockPlace(.left)), (Controller.connectionsPanel, DockPlace(.left, .lower)),
+        ])
+        defer { controller.window?.close() }
+        controller.newTab(directory: nil)
+        let agents = controller.layout.panes.map(\.rawValue.uuidString)
+        try #require(agents.count == 3)
+        for pane in agents { app.agents.apply(AgentEvent(paneID: pane, name: "SessionStart")) }
+        #expect(controller.reveal(pane: agents[1]))
+        controller.togglePanel(Controller.connectionsPanel)
+        controller.newQueryTab(connection: "a")
+        controller.closeActivePane()
+        #expect(controller.activePaneName == agents[1])
+        controller.togglePanel(Controller.agentsPanel)
+        #expect(hasKeyboard(controller, Controller.agentsPanel))
+        #expect(controller.agentsModel.activePane == agents[1])
+    }
+
     /// The panel with the keyboard says so, wherever it lives.
     @Test(arguments: [DockPlace(.left, .lower), DockPlace(.bottom)])
     func thePanelWithTheKeyboardIsOutlined(place: DockPlace) async {
