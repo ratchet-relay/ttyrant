@@ -14,7 +14,8 @@ public struct UserShell: Equatable, Sendable {
             .filter { $0.hasPrefix("/") && seen.insert($0).inserted }
         exported = environment.keys.filter {
             $0.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil && $0 != "_" && !$0.hasPrefix("__CF") && !$0.hasPrefix("TTYRANT_")
-        }.sorted()
+        }
+        exported = BashName.inOrder(exported)
     }
 
     /// What the app knows without asking a shell: its own environment, and
@@ -49,12 +50,13 @@ public struct UserShell: Equatable, Sendable {
         return found["PATH"] == nil ? nil : UserShell(environment: found)
     }
 
-    /// The names of the programs in its `PATH`. Reads all of its folders: call it off the main thread.
+    /// The names of the programs in its `PATH`, in order, without those that
+    /// a script would have to quote. Reads all of its folders: call it off the main thread.
     public func programs() -> [String] {
         var found: Set<String> = []
         let files = FileManager.default
         for folder in path {
-            for name in (try? files.contentsOfDirectory(atPath: folder)) ?? [] where !found.contains(name) && !name.hasPrefix(".") {
+            for name in (try? files.contentsOfDirectory(atPath: folder)) ?? [] where !found.contains(name) && BashName.isPlain(name) {
                 var isFolder: ObjCBool = false
                 let file = folder + "/" + name
                 if files.isExecutableFile(atPath: file), files.fileExists(atPath: file, isDirectory: &isFolder), !isFolder.boolValue {
@@ -62,7 +64,7 @@ public struct UserShell: Equatable, Sendable {
                 }
             }
         }
-        return Array(found)
+        return BashName.inOrder(Array(found))
     }
 
     /// The environment a shell in a pane starts with, without what is left

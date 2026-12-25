@@ -66,11 +66,12 @@ import Testing
     @Test func programsAreTheFilesThatRun() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let run = try write("", to: "run")
+        for name in ["a;b", "it's", ".hidden", "Zed", "g++"] { _ = try write("", to: name) }
         _ = try write("", to: "readme", mode: 0o644)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("folder"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: folder.appendingPathComponent("link").path, withDestinationPath: run)
         try FileManager.default.createSymbolicLink(atPath: folder.appendingPathComponent("broken").path, withDestinationPath: run + "x")
         let shell = UserShell(environment: ["PATH": "/nonexistent:\(folder.path):\(folder.path)"])
-        #expect(shell.programs().sorted() == ["link", "run"])
+        #expect(shell.programs() == ["g++", "link", "run", "Zed"])
     }
 }

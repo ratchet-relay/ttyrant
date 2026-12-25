@@ -99,27 +99,25 @@ public struct BashName: Equatable, Sendable {
         return name(.command, word.text)
     }
 
-    /// Whether the list opens without being asked for.
-    public var opensByItself: Bool { kind != .command || typed.count >= 2 }
-
-    /// What it can go on with. `programs` and `exported` are what the shell has.
+    /// What it can go on with. `programs` and `exported` are what the shell
+    /// has, as `UserShell` gives them: in order, and only names that can be
+    /// written as they are. There are thousands, and this is asked at each key.
     public func items(programs: [String], exported: [String], arguments: [MacroArgument]) -> [Item] {
         var seen: Set<String> = []
+        let start = typed.utf8.map(Self.lowercased)
         func items(_ kind: Item.Kind, _ names: [String]) -> [Item] {
-            names.filter { $0.range(of: typed, options: [.anchored, .caseInsensitive]) != nil || typed.isEmpty }
-                .filter { seen.insert($0).inserted }
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            names.filter { $0.utf8.lazy.map(Self.lowercased).starts(with: start) && seen.insert($0).inserted }
                 .map { Item(kind: kind, name: $0, written: $0 + (closesBrace ? "}" : "")) }
         }
         switch kind {
         case .command:
-            return items(.function, defined.functions.filter(Self.isPlain)) + items(.builtin, Self.builtins)
-                + items(.program, programs.filter(Self.isPlain))
+            return items(.function, Self.inOrder(defined.functions.filter(Self.isPlain))) + items(.builtin, Self.builtins)
+                + items(.program, programs)
         case .variable:
-            return items(.variable, defined.variables) + items(.variable, exported)
+            return items(.variable, Self.inOrder(defined.variables)) + items(.variable, exported)
         case .argument:
             let names = Dictionary(arguments.map { ($0.variable, $0.name) }, uniquingKeysWith: { first, _ in first })
-            return items(.argument, arguments.map(\.variable).filter { !$0.isEmpty }).map {
+            return items(.argument, Self.inOrder(arguments.map(\.variable).filter { !$0.isEmpty })).map {
                 var item = $0
                 item.detail = names[$0.name].flatMap { $0.isEmpty ? nil : $0 }
                 return item
@@ -145,8 +143,13 @@ public struct BashName: Equatable, Sendable {
         scalar == "_" || scalar.isASCII && scalar.properties.numericType != nil || scalar.properties.isAlphabetic
     }
 
+    /// All of these names are ASCII.
+    private static func lowercased(_ byte: UInt8) -> UInt8 { (65...90).contains(byte) ? byte + 32 : byte }
+
+    static func inOrder(_ names: [String]) -> [String] { names.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+
     /// Whether the shell takes it as it is, and for a command.
-    private static func isPlain(_ name: String) -> Bool {
+    static func isPlain(_ name: String) -> Bool {
         name.wholeMatch(of: /[A-Za-z0-9_][A-Za-z0-9_.+@:%-]*/) != nil
     }
 

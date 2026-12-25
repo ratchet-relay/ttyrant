@@ -96,7 +96,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: home) }
         view.shellNames = try await names(["dothing", "docker", "git", "git-lfs"], exported: [])
         type("dodge() { :; }\nd")
-        #expect(titles.isEmpty)
+        #expect(titles == ["dodge", "declare", "dirs", "disown", "do", "done", "docker", "dothing"])
         type("o")
         #expect(titles == ["dodge", "do", "done", "docker", "dothing"])
         type("c")
@@ -108,6 +108,11 @@ import Testing
         #expect(titles.isEmpty)
         try await tab()
         #expect(view.string.hasSuffix("\ndocker docs/"))
+        // One written out already is listed too, and Tab has nothing to add.
+        type("\ncd")
+        #expect(titles == ["cd"])
+        try await tab()
+        #expect(view.string.hasSuffix("\ncd") && !view.completions.isOpen)
         // Filled in at once when asked for the only one, and a tab with none.
         type("\necho a; dot")
         view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
@@ -137,6 +142,9 @@ import Testing
         type("r")
         try await tab()
         #expect(view.string.hasSuffix("echo $region"))
+        type(" $home")
+        try await tab()
+        #expect(view.string.hasSuffix(" $HOME"))
         type(" \"${HOMEB")
         #expect(titles == ["HOMEBREW_PREFIX"])
         try await tab()
@@ -224,6 +232,16 @@ import Testing
         names.refresh()
         #expect(await waitUntil { names.programs.count == programs.count })
         return names
+    }
+
+    @Test func optionDeleteStaysInItsLine() {
+        defer { try? FileManager.default.removeItem(at: home) }
+        view.string = "testit() {\n    cd /Applications/;\n\t\n}"
+        view.setSelectedRange(NSRange(location: 35, length: 0))
+        for expected in ["/Applications/;\n\n}", "/Applications/;\n}", "/Applications/\n}", "/Applications\n}", "cd /\n}"] {
+            view.doCommand(by: #selector(NSResponder.deleteWordBackward(_:)))
+            #expect(view.string.hasSuffix(expected), "\(view.string)")
+        }
     }
 
     @Test(arguments: [

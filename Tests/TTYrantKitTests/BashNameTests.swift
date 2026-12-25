@@ -30,7 +30,6 @@ import Testing
             "for ec¦", "for f in ec¦", "case ec¦", "case a in ec¦", "case a in b) c;; ec¦", "case a in b | ec¦", "function ec¦", "./ec¦", "a/ec¦",
             "~ec¦", "-ec¦", "ec¦ho", "ec¦/a", "ec¦=1", "\\ec¦", "'e'c¦", "{$ec}ec¦", "diff <(a) ec¦", "#!/usr/bin/env python3\nec¦", "",
         ] where !text.isEmpty { #expect(name(text)?.kind != .command, "\(text)") }
-        #expect(name("e¦")?.opensByItself == false && name("ec¦")?.opensByItself == true && name("$¦")?.opensByItself == true)
     }
 
     @Test func aVariableIsWrittenWhereTheShellReadsOne() {
@@ -63,10 +62,11 @@ import Testing
 
     @Test func functionsComeBeforeWhatBashHasAndPrograms() {
         let script = "do_it() { :; }\nfunction dodge { :; }\nfunction doze () { :; }\ndo¦\ndouble () {\n  :\n}"
-        #expect(offered(script, programs: ["docker", "dodge", "do", "a b", "Dot", "cat"]) == [
+        #expect(offered(script, programs: ["cat", "do", "docker", "dodge", "Dot"]) == [
             "do_it", "dodge", "double", "doze", "do", "done", "docker", "Dot",
         ])
-        #expect(offered("gi¦", programs: ["git", "git;x", "gi'"]) == ["git"])
+        #expect(offered("gi¦", programs: ["egit", "git"]) == ["git"])
+        #expect(offered("cd¦") == ["cd"] && offered("c¦").first == "caller")
         // Whatever is written half.
         #expect(offered("echo \"$(do¦\ndouble() { :; }") == ["double", "do", "done"])
     }

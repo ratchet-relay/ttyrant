@@ -217,7 +217,7 @@ final class BashTextView: CodeTextView {
     }
 
     private func complete(_ name: BashName, isAsked: Bool) -> Bool {
-        guard isAsked || name.opensByItself && name.range.location != dismissed, window?.firstResponder === self else {
+        guard isAsked || name.range.location != dismissed, window?.firstResponder === self else {
             completions.close()
             return false
         }
@@ -232,14 +232,15 @@ final class BashTextView: CodeTextView {
         return isOffered
     }
 
-    /// False when there is nothing to add to what is typed.
+    /// A name written out already is listed too, which says that there is one.
+    /// False when there is nothing to list or, when asked, to add.
     @discardableResult
     private func show(_ name: BashName, isAsked: Bool) -> Bool {
         let found = name.items(programs: shellNames?.programs ?? [], exported: shellNames?.exported ?? [], arguments: arguments)
         let items = found.prefix(SQLCompletion.limit).map {
             SQLCompletion.Item(kind: .init($0.kind), title: $0.name, detail: $0.detail, text: $0.written)
         }
-        guard let look, let window, let first = items.first, !(items.count == 1 && first.text == name.typed) else {
+        guard let look, let window, let first = items.first, !(isAsked && items.count == 1 && first.text == name.typed) else {
             completions.close()
             return false
         }
@@ -283,6 +284,8 @@ final class BashTextView: CodeTextView {
 
     private func acceptCompletion() {
         guard let completion = completions.completion, let item = completions.selected else { return }
+        // To the letter: `$home` is not `$HOME`.
+        if item.text == completion.typed { return completions.close() }
         fill(item, in: completion.range)
     }
 

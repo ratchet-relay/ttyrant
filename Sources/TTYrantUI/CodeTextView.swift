@@ -1,6 +1,6 @@
 import AppKit
 
-/// What every editor of code does with the start of a line.
+/// How every editor of code moves to the start of a line, and deletes lines and words.
 class CodeTextView: NSTextView {
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
@@ -75,4 +75,37 @@ class CodeTextView: NSTextView {
     override func deleteToBeginningOfLine(_ sender: Any?) {
         if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }
     }
+
+    /// Option-Delete stops at a dot or any other mark, so that a table goes
+    /// and its schema stays. A mark goes by itself.
+    override func deleteWordBackward(_ sender: Any?) {
+        let selected = selectedRange()
+        guard selected.length == 0, selected.location > 0, !hasMarkedText() else { return super.deleteWordBackward(sender) }
+        let start = Self.wordStart(before: selected.location, in: string as NSString)
+        let range = NSRange(location: start, length: selected.location - start)
+        guard !deleteWithClosing(range), shouldChangeText(in: range, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: range, with: "")
+        didChangeText()
+    }
+
+    /// Where what Option-Delete takes begins: the spaces before the cursor,
+    /// and then a name or one mark. The start of a line is a stop too.
+    private static func wordStart(before cursor: Int, in text: NSString) -> Int {
+        var at = cursor
+        func previous() -> NSRange { text.rangeOfComposedCharacterSequence(at: at - 1) }
+        func isOne(_ range: NSRange, _ set: CharacterSet) -> Bool {
+            text.substring(with: range).unicodeScalars.contains(where: set.contains)
+        }
+        while at > 0, isOne(previous(), .whitespaces) { at = previous().location }
+        guard at > 0 else { return 0 }
+        if isOne(previous(), .newlines) { return at < cursor ? at : previous().location }
+        let name = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
+        guard isOne(previous(), name) else { return previous().location }
+        while at > 0, isOne(previous(), name) { at = previous().location }
+        return at
+    }
+
+    /// For an editor that writes closing marks: deletes one with its other
+    /// half. False when `range` is no such mark, with nothing done.
+    func deleteWithClosing(_ range: NSRange) -> Bool { false }
 }
