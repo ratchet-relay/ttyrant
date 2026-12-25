@@ -26,7 +26,11 @@ final class ReviewModel {
     /// Whether the diffs have been read once. Until then no file has its place.
     private(set) var hasLoaded = false
     /// The files folded away, by key.
-    var folded: Set<String> = []
+    var folded: Set<String> = [] {
+        didSet {
+            if let file = cursor?.file, folded.contains(file) { cursor = nil }
+        }
+    }
     /// The file to bring into view, and the one last brought there.
     var scrollTarget: String?
     private(set) var current: Int?
@@ -225,7 +229,7 @@ final class ReviewModel {
 
     /// The lines of a file, by id, that are made wherever the view is: those
     /// with a comment, as only the view knows its height, the one a comment is
-    /// being written on, and those to scroll to: the match Find is at, and `also`.
+    /// being written on, and those to scroll to: the match Find is at, `sought` and `also`.
     func keptLines(root: String, path: String, comments: [ReviewComment], also: Place? = nil) -> Set<Int> {
         let key = Self.key(root: root, path: path)
         var kept: Set<Int> = []
@@ -233,7 +237,7 @@ final class ReviewModel {
             for line in diffs[key]?.lines ?? [] where comments.contains(where: { Self.isShown($0, on: line) }) { kept.insert(line.id) }
         }
         if let draft, draft.root == root, draft.path == path { kept.insert(draft.line.id) }
-        for case .line(key, let id)? in [match, also] { kept.insert(id) }
+        for case .line(key, let id)? in [match, also, sought] { kept.insert(id) }
         return kept
     }
 
@@ -475,14 +479,15 @@ final class ReviewModel {
         return abs(view.offset - max(min(top, view.whole - view.height), 0)) < 2
     }
 
-    /// The file the keys work on, by key, which the view marks: the one at the
+    /// The file the keys work on, by key, which the view marks: the one whose
+    /// lines they move between, else the one at the
     /// top of the screen, or the one last gone to where that cannot come up
     /// to it. Nil above the first file.
     private(set) var marked: String?
 
     private func refreshMarked() {
         let keys = files.map { Self.key(root: $0.part.root, path: $0.file.path) }
-        let now = if let current, isAtCurrent(keys) { keys[current] } else { keys.last { view.tops[$0].map { $0 <= view.offset + 1 } ?? false } }
+        let now = if let file = cursor?.file { file } else if let current, isAtCurrent(keys) { keys[current] } else { keys.last { view.tops[$0].map { $0 <= view.offset + 1 } ?? false } }
         if marked != now { marked = now }
     }
 
@@ -493,9 +498,62 @@ final class ReviewModel {
         return true
     }
 
+    // MARK: Moving between lines
+
+    /// The line the keys are at, once they move between a file's lines; nil while they move between files.
+    private(set) var cursor: Place? {
+        didSet {
+            if cursor == nil { sought = nil }
+            if cursor?.file != oldValue?.file { refreshMarked() }
+        }
+    }
+    /// The cursor's line while it is too far from the screen to be made. Apart
+    /// from `cursor`, so that a step does not draw every file again.
+    var sought: Place?
+
+    /// Whether the cursor can be at a line: one of the file, not what git says between them.
+    private static func isCode(_ line: GitDiff.Line) -> Bool { line.kind != .hunk && line.kind != .note }
+
+    private func isAtLine(_ place: Place) -> Bool {
+        guard case .line(let key, let id) = place, let lines = diffs[key]?.lines else { return false }
+        return lines.indices.contains(id) && Self.isCode(lines[id])
+    }
+
+    /// Goes into the marked file's lines: to the first past `top`, the line
+    /// at the top of the screen, when that is in the file. False when it has none.
+    func enterLines(below top: Place?) -> Bool {
+        guard cursor == nil, let marked, !folded.contains(marked), let lines = diffs[marked]?.lines else { return false }
+        var start = 0
+        if case .line(marked, let id)? = top { start = id + 1 }
+        guard let line = lines.dropFirst(start).first(where: Self.isCode) ?? lines.last(where: Self.isCode) else { return false }
+        cursor = .line(marked, line.id)
+        return true
+    }
+
+    func leaveLines() { cursor = nil }
+
+    /// Goes to the next line of code of the file, or the one before.
+    private func stepLine(_ offset: Int) {
+        guard case .line(let key, let id)? = cursor, let lines = diffs[key]?.lines else { return }
+        let next = offset > 0 ? lines.dropFirst(id + 1).first(where: Self.isCode) : lines.prefix(id).last(where: Self.isCode)
+        if let next { cursor = .line(key, next.id) }
+    }
+
+    /// Opens a box to comment on the line the keys are at; false when they are at none.
+    func commentAtCursor() -> Bool {
+        guard case .line(let key, let id)? = cursor, let line = diffs[key]?.lines[id],
+            let item = files.first(where: { Self.key(root: $0.part.root, path: $0.file.path) == key })
+        else { return false }
+        startComment(root: item.part.root, path: item.file.path, on: line)
+        return true
+    }
+
+    // MARK: Moving between files
+
     /// Goes to the next file, or back to the start of the one at the top of
-    /// the screen and then to the one before it.
+    /// the screen and then to the one before it. Among lines, to the next or the one before.
     func step(_ offset: Int) {
+        if cursor != nil { return stepLine(offset) }
         let keys = files.map { Self.key(root: $0.part.root, path: $0.file.path) }
         let next: Int? =
             if let current, isAtCurrent(keys) { current + offset }
@@ -508,6 +566,7 @@ final class ReviewModel {
     func show(_ key: String) {
         current = files.firstIndex { Self.key(root: $0.part.root, path: $0.file.path) == key }
         shown = .now
+        cursor = nil
         folded.remove(key)
         scrollTarget = key
         refreshMarked()
@@ -568,6 +627,7 @@ final class ReviewModel {
             if diffs[key] != diff { diffs[key] = diff }
             self.tokens[key] = tokens
         }
+        if let cursor, !isAtLine(cursor) { self.cursor = nil }
         refreshMatches()
     }
 
@@ -1051,6 +1111,7 @@ struct ReviewView: View {
                     .task(id: room) { await resized(reader) }
                     .onChange(of: model.scrollTarget) { scrollToFile(reader, animated: true) }
                     .onChange(of: model.hasLoaded) { scrollToFile(reader, animated: false) }
+                    .task(id: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { await scrollToCursor(reader) }
                     .task(id: model.matchCount) {
                         guard let match = model.match else { return }
                         await scroll(reader, to: match)
@@ -1067,9 +1128,22 @@ struct ReviewView: View {
                 model.refreshReverts()
             }
             .onKeyPress(.escape) {
-                guard model.isFinding, model.draft == nil else { return .ignored }
-                stopFinding()
+                guard model.draft == nil else { return .ignored }
+                if model.isFinding { stopFinding() } else if model.cursor != nil { model.leaveLines() } else { return .ignored }
                 return .handled
+            }
+            .onKeyPress(keys: [.return]) { press in
+                guard press.modifiers.isEmpty, model.draft == nil else { return .ignored }
+                let top = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
+                return model.enterLines(below: top?.place) ? .handled : .ignored
+            }
+            .onKeyPress("c") {
+                guard model.draft == nil else { return .ignored }
+                return model.commentAtCursor() ? .handled : .ignored
+            }
+            // The box to write in had the keyboard.
+            .onChange(of: model.draft == nil) { _, isClosed in
+                if isClosed { focused = true }
             }
             .onKeyPress("j") {
                 guard model.draft == nil else { return .ignored }
@@ -1121,6 +1195,39 @@ struct ReviewView: View {
             }
         }
         scrollToFile(reader, animated: false)
+    }
+
+    /// When the cursor's line has to be looked for: as it moves, and as a box
+    /// opens or closes under it.
+    private struct CursorStop: Equatable {
+        var line: ReviewModel.Place?
+        var isCommenting: Bool
+    }
+
+    /// Scrolls as little as shows the cursor's line, clear of the pinned name.
+    private func scrollToCursor(_ reader: ScrollViewProxy) async {
+        guard let line = model.cursor else { return }
+        for tries in 0..<30 {
+            if let frame = spot.cursor, frame.place == line {
+                let (top, bottom) = (MatchSpot.nameHeight + 8, spot.height - 12)
+                let room = spot.height - frame.rect.height
+                // One taller than the screen shows its start.
+                let y: CGFloat? =
+                    if frame.rect.minY < top || frame.rect.height > bottom - top { top }
+                    else if frame.rect.maxY > bottom { bottom - frame.rect.height }
+                    else { nil }
+                guard let y, room > 0, abs(frame.rect.minY - y) > 1 else {
+                    // On the screen it is made anyway.
+                    if model.sought != nil { model.sought = nil }
+                    return
+                }
+                // The same point of the line and of the screen are put together.
+                reader.scrollTo(line, anchor: UnitPoint(x: 0, y: y / room))
+            } else if tries >= 2, model.sought != line {
+                model.sought = line
+            }
+            guard (try? await Task.sleep(for: .milliseconds(15))) != nil else { return }
+        }
     }
 
     /// Brings a match into view. A scroll is sometimes lost, so it goes on
@@ -1398,7 +1505,14 @@ struct ReviewView: View {
             if line.kind == .hunk || line.kind == .note { row.textSelection(.enabled) } else { row }
         }
         .background { spot.mark(place, of: model) }
+        .background { CursorPlace(model: model, place: place, spot: spot) }
         .id(place)
+    }
+
+    /// What the keys do now.
+    private var keys: String {
+        if model.cursor != nil { return "j/k lines · c comments · esc files" }
+        return model.revertable.isEmpty ? "j/k files · return lines" : "j/k files · x selects · return lines"
     }
 
     private func footer(_ turn: Agent.Turn) -> some View {
@@ -1420,7 +1534,7 @@ struct ReviewView: View {
                     .disabled(model.isReverting)
                     .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
             }
-            Text(model.revertable.isEmpty ? "j and k move between files" : "j and k move between files, x selects").foregroundStyle(Color.ink(0.4))
+            Text(keys).lineLimit(1).foregroundStyle(Color.ink(0.4))
             Spacer()
         }
         .foregroundStyle(Color.ink(0.6))
@@ -1473,6 +1587,35 @@ private struct MarkedBar: View {
     var body: some View {
         if model.marked == key {
             RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor).frame(width: 3).allowsHitTesting(false)
+        }
+    }
+}
+
+/// Around the line the keys are at. A view of its own, as `MarkedBar` is.
+private struct CursorMark: View {
+    let model: ReviewModel
+    let place: ReviewModel.Place
+
+    var body: some View {
+        if model.cursor == place {
+            Rectangle().fill(Color.accentColor.opacity(0.18))
+                .overlay { Rectangle().strokeBorder(Color.accentColor, lineWidth: 1) }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Behind the line the keys are at and its comments: keeps where they are.
+private struct CursorPlace: View {
+    let model: ReviewModel
+    let place: ReviewModel.Place
+    let spot: MatchSpot
+
+    var body: some View {
+        if model.cursor == place {
+            Color.clear
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.cursor = (place, $0) }
+                .onDisappear { if spot.cursor?.place == place { spot.cursor = nil } }
         }
     }
 }
@@ -1560,6 +1703,10 @@ private struct PinnedToTop: ViewModifier {
 private final class MatchSpot {
     static let space = "review"
     var place: ReviewModel.Place?
+    /// The line the keys are at, and where it is in the scroll view.
+    var cursor: (place: ReviewModel.Place, rect: CGRect)?
+    /// Room for the name pinned to the top.
+    static let nameHeight: CGFloat = 36
     /// Its place in the scroll view, whose height is `height`.
     var frame: CGRect?
     var height: CGFloat = 0
@@ -1718,6 +1865,7 @@ private struct ReviewLineRow<Row: View>: View {
                         .help("Comment on this line")
                     }
                 }
+                .overlay { CursorMark(model: model, place: .line(ReviewModel.key(root: root, path: path), line.id)) }
                 .onHover { isHovered = $0 }
             if !comments.isEmpty || isDrafting {
                 VStack(alignment: .leading, spacing: 6) {

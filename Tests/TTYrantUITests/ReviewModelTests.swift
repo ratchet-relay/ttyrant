@@ -222,6 +222,15 @@ import Testing
         }
     }
 
+    /// Scrolls as the wheel does: SwiftUI can undo a scroll it is not told of.
+    private func wheel(_ scroll: NSScrollView, to y: CGFloat) async throws {
+        let way = Int32((scroll.contentView.bounds.minY - y).rounded())
+        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        try await settled(scroll)
+        #expect(abs(scroll.contentView.bounds.minY - y) < 2)
+    }
+
     /// Lines that wrap, with tabs, other alphabets and a note among them.
     private static func mixed(_ number: Int) -> String {
         let word = ["alpha", "beta(gamma:", "a_much_longer_identifier", "/usr/local/share/x.swift", "->", "\"text\"", "x-y-z"]
@@ -314,14 +323,7 @@ import Testing
         try await reviewed(files) { model, root in
             let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
             try await shown(model) { _, scroll in
-                // As by the wheel: SwiftUI can undo a scroll it is not told of.
-                @MainActor func scrolled(to y: CGFloat) async throws {
-                    let way = Int32((scroll.contentView.bounds.minY - y).rounded())
-                    let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
-                    scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
-                    try await settled(scroll)
-                    #expect(abs(scroll.contentView.bounds.minY - y) < 2)
-                }
+                @MainActor func scrolled(to y: CGFloat) async throws { try await wheel(scroll, to: y) }
                 @MainActor func stepped(_ offset: Int) async throws -> CGFloat {
                     model.step(offset)
                     try await settled(scroll)
@@ -373,6 +375,76 @@ import Testing
                 model.step(1)
                 try await settled(scroll)
                 #expect(abs(scroll.contentView.bounds.minY - tops[2]) < 1)
+            }
+        }
+    }
+
+    /// By the keys themselves: into a file's lines, along them with the screen
+    /// following, a comment on one, and back out.
+    @Test func keysMoveAlongLinesAndCommentOnOne() async throws {
+        try await reviewed(["a.txt": 200, "b.txt": 200], line: { "row \($0)" }) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            try await shown(model) { window, scroll in
+                @MainActor func press(_ key: String, _ code: UInt16 = 0) async throws {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        let event = NSEvent.keyEvent(
+                            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)
+                        window.sendEvent(try #require(event))
+                    }
+                    try await settled(scroll)
+                }
+                @MainActor func number() -> Int? {
+                    guard case .line(let key, let id)? = model.cursor else { return nil }
+                    return model.diffs[key]?.lines[id].new
+                }
+                window.makeKey()
+                try await settled(scroll)
+                try await press("j")
+                #expect(model.marked == a)
+                try await press("\r", 36)
+                #expect(number() == 1)
+                for _ in 0..<40 { model.step(1) }
+                try await press("j")
+                #expect(number() == 42 && model.marked == a)
+                #expect((36...440).contains(try #require(lines(in: scroll)["row 42"])))
+                for _ in 0..<30 { model.step(-1) }
+                try await press("k")
+                #expect(number() == 11)
+                #expect((36...440).contains(try #require(lines(in: scroll)["row 11"])))
+
+                try await press("c", 8)
+                #expect(model.draft?.line.new == 11 && model.draft?.path == "a.txt")
+                model.draftText = "why"
+                model.saveDraft()
+                try await settled(scroll)
+                #expect(model.comments.map(\.line) == [11])
+                // The keys are the review's again, from the same line.
+                try await press("j")
+                #expect(number() == 12)
+                // Scrolled far away, a step comes back to it.
+                try await wheel(scroll, to: 5000)
+                try await press("j")
+                #expect(number() == 13)
+                #expect((36...440).contains(try #require(lines(in: scroll)["row 13"])))
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(window.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                try await press("x", 7)
+                #expect(model.selected == [a])
+
+                try await press("\u{1B}", 53)
+                #expect(model.cursor == nil)
+                try await press("j")
+                #expect(model.current == 1 && model.marked == b)
+                // Folded away, a file takes the cursor with it.
+                try await press("\r", 36)
+                #expect(number() == 1 && model.cursor?.file == b)
+                model.toggleFolded(b)
+                #expect(model.cursor == nil)
             }
         }
     }
