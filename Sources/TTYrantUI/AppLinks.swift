@@ -16,6 +16,7 @@ final class AppLinks {
         /// Says whether there is such a page.
         var showSettings: @MainActor (String?) -> Bool
         var showPullRequest: @MainActor (String) -> Void
+        var showTicket: @MainActor (_ key: String) -> Void
         var newTab: @MainActor (_ folder: String, _ command: String?, _ runs: Bool) -> Void
         var askToOpen: @MainActor (_ folder: String) -> Bool = LinkDialog.askToOpen
         var askToRun: @MainActor (_ command: String, _ folder: String) -> Answer = LinkDialog.askToRun
@@ -73,6 +74,7 @@ final class AppLinks {
         do throws(AppLink.Refusal) {
             switch try AppLink(url) {
             case .pullRequest(let url): actions.showPullRequest(url)
+            case .ticket(let key): actions.showTicket(key)
             case .session(let id): actions.showSession(id)
             case .settings(let page):
                 if !actions.showSettings(page) { actions.refuse("Settings has no such page.") }

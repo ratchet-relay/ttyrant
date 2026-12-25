@@ -41,6 +41,38 @@ struct AgentTicketTests {
         #expect(held.linked.map(\.reason) == [.pasted])
     }
 
+    @Test func aLinkFindsThePanesThatWorkOnATicket() throws {
+        var roster = AgentRoster()
+        func start(_ pane: String, _ session: String, _ reason: String) throws {
+            roster.apply(try #require(AgentEvent(paneID: pane, payload: Data(
+                #"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"\#(session)"}"#.utf8))))
+            roster.apply(try #require(AgentEvent(paneID: pane, payload: Data(
+                #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#.utf8))))
+        }
+        try start("a", "s1", "startup")
+        try start("b", "s2", "startup")
+        roster.change(ticketsOf: "s1", paneID: "a") { $0.add(ticket(1, .branch)) }
+        roster.change(ticketsOf: "s2", paneID: "b") { $0.add(ticket(1, .prompt)) }
+        // The one it was only mentioned to does not work on it.
+        #expect(roster.panes(onTicket: "key-1") == ["a"])
+        #expect(roster.panes(onTicket: "KEY-11").isEmpty)
+        #expect(roster.panes(onTicket: "1").isEmpty)
+        // One that works on it now comes before one that did before a `/clear`.
+        try start("a", "s3", "clear")
+        #expect(roster.panes(onTicket: "KEY-1") == ["a"])
+        roster.link(ticket: ticket(1, .prompt).id, paneID: "b")
+        #expect(roster.panes(onTicket: "KEY-1") == ["b", "a"])
+        roster.remove(ticket: ticket(1, .prompt).id, earlier: false, paneID: "b")
+        #expect(roster.panes(onTicket: "KEY-1") == ["a"])
+    }
+
+    @Test func aPastSessionIsFoundByATicketItWorkedOn() {
+        let saved = TurnArchive(
+            sessionID: "s", transcriptPath: "/t", turns: [], tickets: SessionTickets(all: [ticket(1, .branch), ticket(2, .prompt)]))
+        #expect(SessionRecord(saved).works(onTicket: "key-1"))
+        #expect(!SessionRecord(saved).works(onTicket: "KEY-2"))
+    }
+
     @Test func onlyTheLatestQuestionsAreKept() {
         var held = SessionTickets()
         let questions = (0..<60).map { TicketQuestion(plugin: "p", text: "\($0)", reason: .prompt, remote: nil) }

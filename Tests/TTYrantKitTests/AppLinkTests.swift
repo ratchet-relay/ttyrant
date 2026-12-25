@@ -16,6 +16,8 @@ import Testing
         #expect(try read("ttyrant://pr?url=https://github.com/a/b/pull/12") == .pullRequest("https://github.com/a/b/pull/12"))
         #expect(try read("ttyrant://pr?url=https%3A%2F%2Fgithub.com%2Fa%2Fb%2Fpull%2F12%2Ffiles%3Fw%3D1")
             == .pullRequest("https://github.com/a/b/pull/12"))
+        #expect(try read("ttyrant://ticket?key=PROJ-123") == .ticket("PROJ-123"))
+        #expect(try read("ttyrant://ticket?key=o/r%2349") == .ticket("o/r#49"))
         #expect(try read("ttyrant://session/6F9619FF-8B86-D011-B42D-00C04FC964FF")
             == .session("6f9619ff-8b86-d011-b42d-00c04fc964ff"))
         #expect(try read("ttyrant://open?path=/some/./folder/") == .open(folder: "/some/folder"))
@@ -30,6 +32,9 @@ import Testing
         "ttyrant://", "ttyrant://nothing", "ttyrant:command?c=ls", "https://command?c=ls", "ttyrant://me@command?c=ls",
         "ttyrant://command", "ttyrant://command?c=", "ttyrant://command?c=%20", "ttyrant://command/x?c=ls",
         "ttyrant://command?c=ls&c=rm", "ttyrant://command?c=ls&dir=/tmp", "ttyrant://command?c=echo%20a#b",
+        "ttyrant://ticket", "ttyrant://ticket?key=", "ttyrant://ticket?key=%20", "ttyrant://ticket/PROJ-1",
+        "ttyrant://ticket?key=o/r#49", "ttyrant://ticket?key=A-1&key=A-2", "ttyrant://ticket?key=A-1&run=1",
+        "ttyrant://ticket?key=A-1%0A", "ttyrant://ticket?key=A%E2%80%8B-1", "ttyrant://ticket?key=%FF",
         "ttyrant://session/", "ttyrant://session/1", "ttyrant://session/$(ls)", "ttyrant://settings/git?a=b",
         "ttyrant://pr?url=https://example.com/a/b/pull/12", "ttyrant://pr?url=https://github.com/a/b/pull/12x",
         "ttyrant://pr?url=x%20https://github.com/a/b/pull/12",

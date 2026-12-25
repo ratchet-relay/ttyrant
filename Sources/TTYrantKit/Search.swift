@@ -346,6 +346,11 @@ public struct SessionRecord: Equatable, Sendable {
         return pull.opened == true
     }
 
+    /// Whether the session works on the ticket with a key, and did not only have it mentioned.
+    public func works(onTicket key: String) -> Bool {
+        tickets.contains { $0.isLinked && $0.key.lowercased() == key.lowercased() }
+    }
+
     /// Looks at its pull requests, tickets and names only, which is quick.
     public func matchNames(_ query: SearchQuery) -> Match? {
         let asked = pulls.filter {
@@ -471,6 +476,14 @@ extension AgentRoster {
             SessionRecord(agent).opener(of: url).map { (pane: agent.paneID, isSure: $0) }
         }
         return (openers.filter(\.isSure) + openers.filter { !$0.isSure }).map(\.pane)
+    }
+
+    /// The panes of the agents that work on the ticket with a key: those whose
+    /// session does now, then those that did before a `/clear`.
+    public func panes(onTicket key: String) -> [String] {
+        let holders = agents.filter { SessionRecord($0).works(onTicket: key) }
+        let current = holders.filter { agent in agent.tickets.contains { $0.key.lowercased() == key.lowercased() } }
+        return (current + holders.filter { agent in !current.contains { $0.paneID == agent.paneID } }).map(\.paneID)
     }
 
     /// The panes that hold a session: those on it now, then those that were
