@@ -43,7 +43,7 @@ struct AccountsPane: View {
                     Link("Open GitHub…", destination: store.reviewPage)
                 } label: {
                     Text("Organizations")
-                    Text("Some need an owner to approve TTYrant before it can reach their private repositories.")
+                    Text("Some need an owner to approve TTYrant before it can reach their private repositories. For issues in those that have not, TTYrant tries the GitHub CLI's sign-in, if it is yours too.")
                 }
             }
         } footer: {

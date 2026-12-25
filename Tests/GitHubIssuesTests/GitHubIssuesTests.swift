@@ -152,6 +152,67 @@ import Testing
                 == "octo uses single sign-on. Give the GitHub CLI access to it on GitHub. TTYrant uses its sign-in.")
     }
 
+    /// `token` is octocat's and refused; what `gh` gets is up to each test.
+    private func gitHub(ghUser: String = "octocat", gh: String) -> FakeGitHub {
+        FakeGitHub { request in
+            let isGh = request.token == "gh"
+            if request.body.contains("viewer") {
+                return .init(body: "{\"data\":{\"viewer\":{\"id\":\"\(isGh ? ghUser : "octocat")\"}}}")
+            }
+            return .init(
+                headers: ["X-OAuth-Client-Id": isGh ? "gh" : "ours"], body: isGh ? gh : Self.failure("FORBIDDEN", Self.restricted))
+        }
+    }
+
+    @Test func whatAnOrganizationRefusesTTYrantTheGitHubCLIMayGet() async throws {
+        let gitHub = gitHub(gh: Self.found(Self.issue))
+        let answer = try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app)
+        #expect(answer.ticket?.key == "octo/app#12")
+        #expect(answer.standing == nil)
+        #expect(gitHub.requests.first?.token == "token")
+    }
+
+    @Test func thatItIsNotThereIsAnAnswerToo() async throws {
+        let gitHub = gitHub(gh: Self.failure("NOT_FOUND", "Could not resolve to an issue."))
+        #expect(try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app) == TicketAnswer())
+    }
+
+    /// Nothing is asked of the organization as somebody else.
+    @Test func theSignInOfAnotherUserIsNotUsed() async throws {
+        let gitHub = gitHub(ghUser: "work", gh: Self.found(Self.issue))
+        let answer = try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app)
+        #expect(answer.ticket == nil)
+        #expect(answer.standing?.state == .notAuthorized)
+        #expect(!gitHub.requests.contains { $0.token == "gh" && !$0.body.contains("viewer") })
+    }
+
+    /// The user is told what to do for TTYrant, not for `gh`.
+    @Test(arguments: [failure("FORBIDDEN", restricted), failure("OTHER", "Something broke."), "<html>"])
+    func whenBothAreRefusedTheFirstRefusalIsSaid(_ gh: String) async throws {
+        let answer = try await GitHubIssues(client: gitHub(gh: gh).client(fallback: "gh")).find("#12", in: app)
+        #expect(answer.standing?.url == "https://github.com/settings/connections/applications/ours")
+    }
+
+    @Test func aSearchOfAllIsWholeWithTheOtherSignIn() async throws {
+        let part = Self.failure("FORBIDDEN", Self.restricted, data: "{\"search\":{\"nodes\":[\(Self.issue),null]}}")
+        let whole = "{\"data\":{\"search\":{\"nodes\":[\(Self.issue),\(Self.issue)]}}}"
+        for (gh, count) in [(whole, 2), (part, 1)] {
+            let gitHub = FakeGitHub { request in
+                if request.body.contains("viewer") { return .init(body: "{\"data\":{\"viewer\":{\"id\":\"octocat\"}}}") }
+                return .init(body: request.token == "gh" ? gh : part)
+            }
+            let results = try await GitHubIssues(client: gitHub.client(fallback: "gh")).search("login", in: nil)
+            #expect(results.tickets.count == count)
+        }
+    }
+
+    /// Only an organization's refusal is a reason to try another sign-in.
+    @Test(arguments: [401, 429, 502]) func otherFailuresDoNotTryIt(_ status: Int) async throws {
+        let gitHub = FakeGitHub("{\"message\":\"No\"}", status: status)
+        #expect(try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app).ticket == nil)
+        #expect(gitHub.requests.map(\.token) == ["token"])
+    }
+
     @Test func withoutATokenGitHubIsNotAsked() async throws {
         let gitHub = FakeGitHub("")
         let issues = GitHubIssues(client: gitHub.client { nil })

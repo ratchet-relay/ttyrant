@@ -13,6 +13,8 @@ public enum GitHubError: Error, Equatable, Sendable {
     case unreachable
     /// GitHub's own words, on something else.
     case other(String)
+
+    static let notUnderstood = GitHubError.other("something TTYrant does not understand.")
 }
 
 /// An organization that keeps the app out, though the user may go in.

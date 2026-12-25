@@ -88,9 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDatabaseIdleTime()
         connections.start()
         macros.start()
-        plugins.token = { [accounts] in
+        plugins.tokens = { [accounts] in
             switch $0 {
-            case .gitHub: await accounts.token()
+            case .gitHub: await accounts.tokens()
             }
         }
         accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }

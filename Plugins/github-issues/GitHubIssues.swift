@@ -8,7 +8,8 @@ struct GitHubIssues: Sendable {
 
     static var handlers: [String: PluginServer.Handler] {
         @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues {
-            GitHubIssues(client: GitHubClient { call.token(for: "github") })
+            GitHubIssues(client: GitHubClient(
+                    token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") }))
         }
         @Sendable func repository(_ params: JSON) -> GitHubRepository? {
             params["remote"]?.text.flatMap(GitHubRepository.init(remote:))

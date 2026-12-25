@@ -97,7 +97,10 @@ public struct PluginGreeting: Codable, Equatable, Sendable {
     /// is empty, or does not apply, is left out.
     public var settings: [String: JSON]
     /// The accounts of the app's that the plugin's manifest asks for, by
-    /// name, each with its `token`. One the user is not signed in to is left out.
+    /// name, each with its `token`. One the user is not signed in to is left
+    /// out. There can be a `fallbackToken` too, of another sign-in on this
+    /// Mac, for when the first is refused. It may be another user's: a plugin
+    /// must find out that it is not before it uses it.
     public var accounts: [String: JSON]
 
     public init(

@@ -78,8 +78,8 @@ final class PluginStore {
         var objection: @Sendable () -> String? = { nil }
     }
 
-    /// The token of an account of the app's; nil when the user is not signed in.
-    @ObservationIgnored var token: (PluginAccount) async -> String? = { _ in nil }
+    /// The tokens of an account of the app's; nil when the user is not signed in.
+    @ObservationIgnored var tokens: (PluginAccount) async -> AccountStore.Tokens? = { _ in nil }
     @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
     /// What is wrong with plugins that have no log of their own, as they cannot be started.
@@ -311,7 +311,10 @@ final class PluginStore {
             guard let entry, let store else { return [:] }
             var accounts: [String: JSON] = [:]
             for account in entry.supervisor?.plugin.manifest.accounts ?? [] {
-                if let token = await store.token(account) { accounts[account.rawValue] = ["token": .string(token)] }
+                guard let tokens = await store.tokens(account) else { continue }
+                var fields = ["token": JSON.string(tokens.token)]
+                fields["fallbackToken"] = tokens.fallback.map(JSON.string)
+                accounts[account.rawValue] = .object(fields)
             }
             return accounts
         }
