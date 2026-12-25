@@ -49,6 +49,10 @@ import TTYrantKit
         #expect(
             QueryText.footer(cut, cap: RowCap(count: 10, reason: .maximum), elapsed: .seconds(2))
                 .hasPrefix("10 rows, stopped at the maximum of 10, set in Settings, Databases"))
+        cut.skippedRest = true
+        #expect(
+            QueryText.footer(cut, cap: RowCap(count: 10, reason: .query), elapsed: .seconds(2))
+                == "10 rows, stopped at the query's LIMIT of 10; any statements after it did not run · 2.00 s")
         let update = QueryResult(columns: [], rows: [], status: "UPDATE 3", rowsAffected: 3)
         #expect(QueryText.footer(update, cap: byDefault, elapsed: .milliseconds(1500)) == "UPDATE 3 · 1.50 s")
     }
@@ -76,6 +80,11 @@ import TTYrantKit
         let error = DatabaseError(kind: .query, message: "syntax error", hint: "check it", position: 10)
         #expect(QueryText.describe(error, in: "select\n  from") == "syntax error\nHint: check it\nAt line 2, column 3.")
         #expect(QueryText.describe(DatabaseError(kind: .canceled, message: "whatever"), in: "") == "Canceled.")
+        var undone = DatabaseError(kind: .canceled, message: "whatever")
+        undone.rolledBackBefore = true
+        #expect(
+            QueryText.describe(undone, in: "")
+                == "Canceled.\nThe statements before it in the same transaction were rolled back.")
     }
 
     @Test func cellsAreOneLineAndCopiesAreWhole() {

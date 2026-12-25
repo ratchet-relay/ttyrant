@@ -287,6 +287,108 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    private static let big = "select generate_series(1, 100000000)"
+
+    private func count(_ table: String, on connection: any DatabaseConnection) async throws -> String? {
+        try await connection.run("select count(*) from \(table)", rowLimit: 1).first?.rows.first?.first ?? nil
+    }
+
+    @Test func aScriptKeepsItsWritesAndGoesOnPastTheLimit() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create table limit_script (x int)", rowLimit: 1)
+        let started = ContinuousClock.now
+        let results = try await connection.run(
+            "insert into limit_script values (1); \(Self.big); insert into limit_script values (2); select 'last' -- done",
+            rowLimit: 1000)
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(results.map(\.isCutShort) == [false, true, false, false])
+        #expect(results[1].rows.count == 1000)
+        #expect(results[3].rows == [["last"]])
+        #expect(await connection.isInTransaction() == false)
+        // Committed: another connection sees both.
+        let other = try await connect()
+        #expect(try await count("limit_script", on: other) == "2")
+        await other.close()
+        _ = try await connection.run("drop table limit_script", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func anOpenTransactionOutlivesAQueryPastTheLimit() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create table limit_open (x int)", rowLimit: 1)
+        _ = try await connection.run("begin", rowLimit: 1000)
+        _ = try await connection.run("insert into limit_open values (1)", rowLimit: 1000)
+        #expect(try await connection.run(Self.big, rowLimit: 1000).first?.isCutShort == true)
+        // One row over: the stop can come after the server is done.
+        for _ in 0..<5 {
+            #expect(try await connection.run("select generate_series(1, 1001)", rowLimit: 1000).first?.isCutShort == true)
+        }
+        #expect(await connection.isInTransaction())
+        #expect(try await count("limit_open", on: connection) == "1")
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await count("limit_open", on: connection) == "0")
+
+        // A script's own `begin` leaves the transaction open, as it always did.
+        _ = try await connection.run("begin; insert into limit_open values (1); \(Self.big)", rowLimit: 1000)
+        #expect(await connection.isInTransaction())
+        _ = try await connection.run("commit; drop table limit_open", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aWriteThatReturnsRowsPastTheLimitIsKept() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create table limit_returning (x int)", rowLimit: 1)
+        let insert = "insert into limit_returning select generate_series(1, 50000) returning x"
+        let alone = try await connection.run(insert, rowLimit: 1000)
+        #expect(alone.first?.rows.count == 1000)
+        #expect(alone.first?.isCutShort == true)
+        _ = try await connection.run("with w as (\(insert)) select x from w; select 1", rowLimit: 1000)
+        #expect(try await count("limit_returning", on: connection) == "100000")
+        _ = try await connection.run("drop table limit_returning", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aScriptThatFailsIsStillAllOrNothing() async throws {
+        let connection = try await connect()
+        _ = try await connection.run("create table limit_failing (x int)", rowLimit: 1)
+        let sql = "insert into limit_failing values (1); select nope"
+        let error = await #expect(throws: DatabaseError.self) { try await connection.run(sql, rowLimit: 10) }
+        #expect(error?.position == 46)
+        #expect(error?.resultsBefore.map(\.status) == ["INSERT 0 1"])
+        #expect(error?.rolledBackBefore == true)
+        #expect(await connection.isInTransaction() == false)
+        #expect(try await count("limit_failing", on: connection) == "0")
+
+        // What the script committed itself stays.
+        let committed = "begin; insert into limit_failing values (1); commit; select nope"
+        let later = await #expect(throws: DatabaseError.self) { try await connection.run(committed, rowLimit: 10) }
+        #expect(later?.rolledBackBefore == false)
+        #expect(try await count("limit_failing", on: connection) == "1")
+
+        let running = Task { try await connection.run("insert into limit_failing values (2); select pg_sleep(30)", rowLimit: 10) }
+        try await Task.sleep(for: .milliseconds(300))
+        connection.cancel()
+        let canceled = await #expect(throws: DatabaseError.self) { try await running.value }
+        #expect(canceled?.kind == .canceled)
+        #expect(try await count("limit_failing", on: connection) == "1")
+        _ = try await connection.run("drop table limit_failing", rowLimit: 1)
+        await connection.close()
+    }
+
+    @Test func aRoutineWithoutQuotesRunsWholeInAScript() async throws {
+        let connection = try await connect()
+        let results = try await connection.run(
+            """
+            create function pg_temp.limit_body(x int) returns int begin atomic
+              select 1; select case when x > 0 then 1 else 2 end;
+            end;
+            select pg_temp.limit_body(5)
+            """, rowLimit: 10)
+        #expect(results.count == 2)
+        #expect(results.last?.rows == [["1"]])
+        await connection.close()
+    }
+
     @Test func aResultPastTheLimitIsCutShortAndTheQueryStopped() async throws {
         let connection = try await connect()
         let started = ContinuousClock.now

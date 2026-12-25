@@ -526,12 +526,57 @@ struct MySQLDriverTests {
         let started = ContinuousClock.now
         // Left to finish, this would send a billion rows.
         let results = try await connection.run(
-            "select a.n from numbers a, numbers b, numbers c; select 'never'", rowLimit: 1000)
+            "select a.n from numbers a, numbers b, numbers c", rowLimit: 1000)
         #expect(ContinuousClock.now - started < .seconds(10))
         #expect(results.count == 1)
         #expect(results[0].rows.count == 1000)
         #expect(results[0].isCutShort)
         #expect(try await value("select 2", on: connection) == "2")
+        await connection.close()
+    }
+
+    @Test func aScriptKeepsItsWritesAndGoesOnPastTheLimit() async throws {
+        let connection = try await connect()
+        try await numbers(on: connection)
+        let big = "select a.n from numbers a, numbers b, numbers c"
+        _ = try await connection.run("create temporary table kept (x int)", rowLimit: 1)
+        let results = try await connection.run(
+            "insert into kept values (1); \(big); insert into kept values (2); select 'last'", rowLimit: 1000)
+        #expect(results.map(\.isCutShort) == [false, true, false, false])
+        #expect(results.last?.rows == [["last"]])
+        #expect(try await value("select count(*) from kept", on: connection) == "2")
+
+        _ = try await connection.run("begin", rowLimit: 1)
+        _ = try await connection.run("insert into kept values (3)", rowLimit: 1)
+        #expect(try await connection.run(big, rowLimit: 1000).first?.isCutShort == true)
+        #expect(try await value("select count(*) from kept", on: connection) == "3")
+        _ = try await connection.run("rollback", rowLimit: 1)
+        #expect(try await value("select count(*) from kept", on: connection) == "2")
+
+        let error = await #expect(throws: DatabaseError.self) {
+            try await connection.run("insert into kept values (4); selec 1", rowLimit: 10)
+        }
+        #expect(error?.position == 30)
+        #expect(error?.resultsBefore.count == 1)
+        await connection.close()
+    }
+
+    /// Where the routine ends is not known, so what follows is sent with it.
+    @Test func whatFollowsARoutineIsSaidNotToHaveRun() async throws {
+        let connection = try await connect()
+        try await numbers(on: connection)
+        let results = try await connection.run(
+            """
+            create procedure limit_body() begin select 1; select 2; end;
+            select a.n from numbers a, numbers b, numbers c;
+            select 'never'
+            """, rowLimit: 1000)
+        #expect(results.count == 2)
+        #expect(results.last?.isCutShort == true)
+        #expect(results.last?.skippedRest == true)
+        #expect(try await connection.run("call limit_body()", rowLimit: 10).first?.rows == [["1"]])
+        #expect(try await connection.run("call limit_body()", rowLimit: 0).last?.skippedRest == true)
+        _ = try await connection.run("drop procedure limit_body", rowLimit: 1)
         await connection.close()
     }
 

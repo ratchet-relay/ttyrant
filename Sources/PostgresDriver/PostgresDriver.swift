@@ -297,6 +297,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     private var canceler: OpaquePointer?
     private var cancelWasSent = false
     private var userCanceled = false
+    /// A script is running, its next statement not yet sent included.
+    private var isInScript = false
 
     let summary: String
     let database: String?
@@ -360,7 +362,7 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
         try await withTaskCancellationHandler {
-            try await onQueue { try self.runBlocking(sql, rowLimit: rowLimit) }
+            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
         } onCancel: {
             self.cancel()
         }
@@ -600,14 +602,113 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     var transactionStatus: PGTransactionStatusType { PQtransactionStatus(connection) }
 
-    func runBlocking(_ sql: String, rowLimit: Int, isCancelable: Bool = true) throws -> [QueryResult] {
+    /// Runs what was typed so that a query past the row limit takes nothing
+    /// else with it. To the server the stop is an error, which undoes the
+    /// transaction it is in, so in one a query gets a savepoint to go back to.
+    ///
+    /// Several statements sent as one are one transaction to the server, with
+    /// no way to put a savepoint in. They are sent one at a time, in a
+    /// transaction of ours that keeps them all or nothing.
+    private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+        var dialect = SQLDialect.postgres
+        if Self.text(PQparameterStatus(connection, "standard_conforming_strings")) == "off" {
+            dialect.stringsUseBackslashEscapes = true
+        }
+        let statements = SQLScript.statements(in: sql, dialect: dialect)
+        guard statements.count > 1 || transactionStatus == PQTRANS_INTRANS else {
+            return try runBlocking(sql, rowLimit: rowLimit, readsToEnd: statements.first.map(Self.writesRows) ?? false)
+        }
+        lock.withLock {
+            isInScript = true
+            userCanceled = false
+        }
+        defer { lock.withLock { isInScript = false } }
+
+        var results: [QueryResult] = []
+        /// Whether the open transaction is ours to end, and how many results came before it.
+        var isOurs = false
+        var resultsBeforeOurs = 0
+        func command(_ sql: String) throws { _ = try runBlocking(sql, rowLimit: 0, isCancelable: false) }
+        func checkCanceled() throws {
+            if lock.withLock({ userCanceled }) { throw DatabaseError(kind: .canceled, message: "The query was stopped.") }
+        }
+        do {
+            for statement in statements {
+                try checkCanceled()
+                let startsTransaction = ["begin", "start"].contains(statement.words.first)
+                if statements.count > 1, !startsTransaction, transactionStatus == PQTRANS_IDLE {
+                    try command("begin")
+                    isOurs = true
+                    resultsBeforeOurs = results.count
+                }
+                let hasSavepoint = transactionStatus == PQTRANS_INTRANS && Self.canBeStopped(statement)
+                if hasSavepoint { try command("savepoint ttyrant_row_limit") }
+                do {
+                    results += try runBlocking(statement.text, rowLimit: rowLimit, readsToEnd: !hasSavepoint)
+                } catch var error as DatabaseError {
+                    error.position = error.position.map { $0 + statement.offset }
+                    results += error.resultsBefore
+                    throw error
+                }
+                if hasSavepoint {
+                    if transactionStatus == PQTRANS_INERROR { try command("rollback to savepoint ttyrant_row_limit") }
+                    try command("release savepoint ttyrant_row_limit")
+                }
+                // The script's own `begin` makes the transaction the user's to
+                // end, and its own `commit` or `rollback` has ended ours.
+                if startsTransaction || transactionStatus == PQTRANS_IDLE { isOurs = false }
+            }
+            if isOurs {
+                try checkCanceled()
+                try command("commit")
+            }
+        } catch var error as DatabaseError {
+            error.resultsBefore = results
+            if isOurs {
+                error.rolledBackBefore = results.count > resultsBeforeOurs
+                if transactionStatus != PQTRANS_IDLE, PQstatus(connection) == CONNECTION_OK { try? command("rollback") }
+            }
+            throw error
+        }
+        return results
+    }
+
+    /// Whether a statement writes and may give rows of what it wrote. Stopping
+    /// it would undo that. A prepared statement may be one: it does not say.
+    private static func writesRows(_ statement: SQLScript.Statement) -> Bool {
+        let words = statement.words
+        switch words.first {
+        case "insert", "update", "delete", "merge", "execute", "call": return true
+        case "with", "explain":
+            return zip(words, words.dropFirst()).contains { ["insert into", "delete from", "merge into"].contains("\($0) \($1)") }
+                || (words.contains("update") && words.contains("set"))
+        default: return false
+        }
+    }
+
+    /// Whether going back to before a statement loses nothing but its rows. What
+    /// is not known to be so is read to its end instead. What a function
+    /// that a query calls has written cannot be seen here, and is undone.
+    private static func canBeStopped(_ statement: SQLScript.Statement) -> Bool {
+        let words = statement.words
+        guard ["select", "with", "table", "values", "fetch"].contains(words.first), !writesRows(statement) else { return false }
+        // Going back would let go of the rows it locked.
+        let locks = zip(words, words.dropFirst()).contains { $0 == "for" && ["update", "share", "no", "key"].contains($1) }
+        // The server exports no snapshot from inside a savepoint.
+        return !locks && !words.contains("pg_export_snapshot")
+    }
+
+    /// With `readsToEnd`, a result past the limit is read and thrown away, and not stopped.
+    func runBlocking(
+        _ sql: String, rowLimit: Int, isCancelable: Bool = true, readsToEnd: Bool = false
+    ) throws -> [QueryResult] {
         guard let connection else {
             throw DatabaseError(kind: .connection, message: "The connection is closed.")
         }
         lock.withLock {
             canceler = isCancelable ? PQcancelCreate(connection) : nil
             cancelWasSent = false
-            userCanceled = false
+            if !isInScript { userCanceled = false }
         }
         defer {
             // `cancel` holds the lock while it uses the handle, so it is not freed under it.
@@ -635,11 +736,13 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 let rows = Int(PQntuples(result))
                 let room = max(0, rowLimit - current.result.rows.count)
                 for row in 0..<min(rows, room) { current.result.rows.append(values(of: result, row: Int32(row))) }
-                if rows > room, !stoppedAtLimit {
-                    // Stop the server sending what will not be shown.
-                    stoppedAtLimit = true
+                if rows > room {
                     current.result.isCutShort = true
-                    sendCancel(byUser: false)
+                    if !stoppedAtLimit, !readsToEnd {
+                        // Stop the server sending what will not be shown.
+                        stoppedAtLimit = true
+                        sendCancel(byUser: false)
+                    }
                 }
                 // In chunks, the statement's status comes with its last
                 // rows, and the result that ends it has none to give.
@@ -691,8 +794,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
 
     private func sendCancel(byUser: Bool) {
         lock.withLock {
+            if byUser, canceler != nil || isInScript { userCanceled = true }
             guard let canceler else { return }
-            if byUser { userCanceled = true }
             // A handle sends once; make it fit to send again.
             if cancelWasSent { PQcancelReset(canceler) }
             cancelWasSent = true

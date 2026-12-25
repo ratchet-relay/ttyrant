@@ -52,6 +52,7 @@ enum QueryText {
             let count = result.rows.count
             var rows = "\(count.formatted()) \(count == 1 ? "row" : "rows")"
             if result.isCutShort { rows += ", " + cap.stopped }
+            if result.skippedRest { rows += "; any statements after it did not run" }
             parts.append(rows)
         } else {
             parts.append(result.status.isEmpty ? "Done" : result.status)
@@ -87,6 +88,7 @@ enum QueryText {
                 lines.append("At line \(line), column \(column).")
             }
         }
+        if error.rolledBackBefore { lines.append("The statements before it in the same transaction were rolled back.") }
         return lines.joined(separator: "\n")
     }
 
