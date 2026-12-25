@@ -69,6 +69,11 @@ private final class TestServer: Sendable {
         let log = keptLog ?? directory + "/log"
         let logOptions = keptLog == nil ? "" : " -c log_connections=on -c log_disconnections=on"
 
+        // Each connection's process keeps up to max_files_per_process files open, 1000 unless
+        // told otherwise. With all the tests connected at once that is more than a CI machine
+        // has for the whole system, and connections drop. 64 is the least the server takes.
+        let options = "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -c max_files_per_process=64"
+
         // Another process can take the port before the server does.
         var port = ""
         for _ in 0..<3 where !isStarted {
@@ -77,7 +82,7 @@ private final class TestServer: Sendable {
                 bin + "/pg_ctl",
                 [
                     "-D", directory + "/data", "-l", log, "-w",
-                    "-o", "-c listen_addresses=127.0.0.1 -c ssl=on -c ssl_ca_file=server.crt -c fsync=off -k \(directory) -p \(port)\(logOptions)", "start",
+                    "-o", "\(options) -k \(directory) -p \(port)\(logOptions)", "start",
                 ])
         }
         self.port = port
