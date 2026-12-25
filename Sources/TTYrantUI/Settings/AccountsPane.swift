@@ -34,7 +34,7 @@ struct AccountsPane: View {
             if let problem = store.problem { ProblemText(problem).textSelection(.enabled) }
             // Signing out here does not sign out of the GitHub CLI.
             if store.gitHub == .signedOut, store.work == nil, agents.gitHub == .ready {
-                Text("The plugins that come with TTYrant use the GitHub CLI's sign-in while you are not signed in here. To end that too, run gh auth logout.")
+                Text("TTYrant uses the GitHub CLI's sign-in while you are not signed in here. To end that too, run gh auth logout.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -49,7 +49,7 @@ struct AccountsPane: View {
                 if agents.gitHub == .ready || !appearance.appearance.gitHubFallsBackToCLI {
                     Toggle(isOn: appearance.setting(\.gitHubFallsBackToCLI)) {
                         Text("Use the GitHub CLI where TTYrant is not approved")
-                        Text("Issues an organization keeps from TTYrant are read with the GitHub CLI's sign-in, if it is the same user's. This goes around the organization's decision, so turn it off if its rules do not allow it.")
+                        Text("Issues and pull requests an organization keeps from TTYrant are read with the GitHub CLI's sign-in, if it is the same user's. This goes around the organization's decision, so turn it off if its rules do not allow it.")
                     }
                 }
             }
@@ -125,7 +125,7 @@ struct AccountsPane: View {
                 }
             }
         } footer: {
-            Text("An agent's pull requests are looked up with the GitHub CLI, signed in to github.com. Without it, they are not shown.")
+            Text("You do not need the GitHub CLI once you are signed in to GitHub above. Until then, TTYrant uses its sign-in to github.com to show pull requests and issues.")
         }
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A branch's pull request on GitHub, as the `gh` tool reports it.
+/// A pull request, as GitHub reports it.
 public struct PullRequest: Equatable, Sendable {
     public enum State: String, Equatable, Sendable {
         case open = "OPEN"
@@ -21,49 +21,6 @@ public struct PullRequest: Equatable, Sendable {
         public var isUnmergeable: Bool
         /// The queue's checks, on the commit it makes; nil when it has none yet.
         public var checks: Checks?
-
-        /// Reads what `gh api graphql` printed for `query`. Nil for a pull
-        /// request that is not in a queue.
-        public init?(json data: Data) {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let pull = (object["data"] as? [String: Any])?["resource"] as? [String: Any],
-                pull["isInMergeQueue"] as? Bool == true
-            else { return nil }
-            let entry = pull["mergeQueueEntry"] as? [String: Any]
-            position = entry?["position"] as? Int
-            isUnmergeable = entry?["state"] as? String == "UNMERGEABLE"
-            let rollup = (entry?["headCommit"] as? [String: Any])?["statusCheckRollup"] as? [String: Any]
-            checks =
-                switch rollup?["state"] as? String {
-                case "SUCCESS": .passing
-                case "FAILURE", "ERROR": .failing
-                case nil: nil
-                default: .running
-                }
-        }
-
-        static let query = """
-            query($url: URI!) { resource(url: $url) { ... on PullRequest {
-              state
-              isInMergeQueue
-              mergeQueueEntry { position state headCommit { statusCheckRollup { state } } }
-              timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-                nodes { ... on RemovedFromMergeQueueEvent { id reason } }
-              }
-            } } }
-            """
-
-        /// Reads the id of the last removal from the queue out of the same
-        /// answer. Being merged counts as one to GitHub, and not here.
-        static func removal(json data: Data) -> String? {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let pull = (object["data"] as? [String: Any])?["resource"] as? [String: Any],
-                pull["state"] as? String == "OPEN",
-                let last = ((pull["timelineItems"] as? [String: Any])?["nodes"] as? [[String: Any]])?.last,
-                (last["reason"] as? String)?.lowercased() != "merged"
-            else { return nil }
-            return last["id"] as? String
-        }
     }
 
     public var number: Int
@@ -73,10 +30,10 @@ public struct PullRequest: Equatable, Sendable {
     public var isDraft = false
     /// Nil when it has no checks.
     public var checks: Checks?
-    /// Nil when it is not in a merge queue, or that could not be found out.
+    /// Nil when it is not in a merge queue.
     public var queue: QueueEntry?
     /// Names the last time it was taken out of the merge queue without being
-    /// merged; nil when it never was, or that could not be found out.
+    /// merged; nil when it never was.
     public var queueRemoval: String?
     /// Its last commit.
     public var commit: String?
@@ -86,25 +43,14 @@ public struct PullRequest: Equatable, Sendable {
     /// When it was merged or closed; nil while it is open.
     public var ended: Date?
 
-    /// Reads what `gh pr view --json` printed for the fields in `fields`.
-    public init?(json data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let number = object["number"] as? Int, let url = object["url"] as? String,
-            let state = (object["state"] as? String).flatMap(State.init)
-        else { return nil }
+    public init(number: Int, title: String, url: String, state: State) {
         self.number = number
+        self.title = title
         self.url = url
         self.state = state
-        title = object["title"] as? String ?? ""
-        commit = object["headRefOid"] as? String
-        isDraft = object["isDraft"] as? Bool ?? false
-        review = (object["reviewDecision"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        // GitHub gives one that is merged this time too.
-        ended = (object["closedAt"] as? String).flatMap { try? Date.ISO8601FormatStyle().parse($0) }
-        checks = Self.checks(object["statusCheckRollup"] as? [[String: Any]] ?? [])
     }
 
-    /// One run of a check on its last commit, whichever way GitHub was asked.
+    /// One run of a check on its last commit.
     struct CheckRun: Equatable {
         /// What runs of the same check share: the workflow and the name.
         var workflow: String
@@ -123,21 +69,6 @@ public struct PullRequest: Equatable, Sendable {
             }
             return order(self) >= order(other)
         }
-    }
-
-    /// Reads what `gh pr view --json statusCheckRollup` printed.
-    static func checks(_ rollup: [[String: Any]]) -> Checks? {
-        checks(rollup.enumerated().map { index, check in
-            func text(_ key: String) -> String? { (check[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-            return CheckRun(
-                workflow: text("workflowName") ?? "",
-                // A commit status has a context for a name. One with neither is a check of its own.
-                name: text("name") ?? text("context") ?? "\(index)",
-                // `gh` prints the year 1 for a time there is none of.
-                started: text("startedAt").flatMap { $0.hasPrefix("0001-") ? nil : $0 },
-                // A check run has a conclusion; a commit status has a state.
-                outcome: text("conclusion") ?? text("state"))
-        })
     }
 
     /// One answer for all the checks: failing when any has failed, else
@@ -161,24 +92,6 @@ public struct PullRequest: Equatable, Sendable {
             }
         }
         return running ? .running : .passing
-    }
-
-    public static let fields = "number,title,url,state,closedAt,isDraft,headRefOid,reviewDecision,statusCheckRollup"
-
-    /// Asks GitHub for a branch's pull request. Nil when it has none, and
-    /// just as quietly when `gh` is not installed, is not signed in, the
-    /// repository is not on GitHub or the network is away. Blocking, over
-    /// the network, for ten seconds at most.
-    public static func find(branch: String, in directory: String, with cli: GitHubCLI = .standard) -> PullRequest? {
-        guard !branch.isEmpty else { return nil }
-        return view(branch, in: directory, with: cli)
-    }
-
-    /// Asks GitHub how a pull request stands now, by its URL: no working
-    /// tree is needed, so one gone since is still found. Nil just as quietly.
-    public static func find(url: String, with cli: GitHubCLI = .standard) -> PullRequest? {
-        guard !urls(in: url).isEmpty else { return nil }
-        return view(url, in: NSHomeDirectory(), with: cli)
     }
 
     /// The pull requests' URLs in a piece of text, such as what
@@ -218,8 +131,8 @@ public struct PullRequest: Equatable, Sendable {
     }
 
     /// Whether a branch is one a pull request would show for: pushed to
-    /// GitHub, and not the default branch. Told without `gh`, from what is
-    /// known here.
+    /// GitHub, and not the default branch. Told from what is known here,
+    /// without asking GitHub.
     public static func isLikely(branch: String, in directory: String) -> Bool {
         let base = NewWorktree.base(in: directory)
         guard !branch.isEmpty, base != "HEAD", base != "origin/\(branch)",
@@ -227,28 +140,6 @@ public struct PullRequest: Equatable, Sendable {
             String(decoding: remote, as: UTF8.self).contains(/(^|[@\/.])github\.com[:\/]/)
         else { return false }
         return Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)"], in: directory) != nil
-    }
-
-    private static func view(_ target: String, in directory: String, with cli: GitHubCLI) -> PullRequest? {
-        guard let ran = cli.run(["pr", "view", target, "--json", fields], in: directory), ran.status == 0,
-            var pull = PullRequest(json: ran.output)
-        else { return nil }
-        // A draft cannot be in a queue.
-        if pull.state == .open, !pull.isDraft, let queue = queue(of: pull.url, in: directory, with: cli) {
-            pull.queue = QueueEntry(json: queue)
-            pull.queueRemoval = QueueEntry.removal(json: queue)
-        }
-        return pull
-    }
-
-    /// Asked apart from the rest: `gh pr view` does not know the merge queue.
-    private static func queue(of url: String, in directory: String, with cli: GitHubCLI) -> Data? {
-        guard let host = URL(string: url)?.host(),
-            let ran = cli.run(
-                ["api", "graphql", "--hostname", host, "-f", "url=\(url)", "-f", "query=\(QueueEntry.query)"], in: directory),
-            ran.status == 0
-        else { return nil }
-        return ran.output
     }
 }
 

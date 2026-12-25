@@ -58,7 +58,7 @@ struct AgentsPane: View {
         } header: {
             Text("Pull Requests")
         } footer: {
-            Text("An idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs the GitHub CLI, signed in to github.com, and Claude Code 2.1.335 or later. It works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
+            Text("An idle session is woken once each time a pull request it opened is merged, closed, fails its checks or is taken out of the merge queue. Each time uses tokens. It needs Claude Code 2.1.335 or later, and a sign-in to GitHub on the Accounts page or with the GitHub CLI. It works for sessions started after this version of TTYrant was installed, from the end of their next turn.")
         }
     }
 

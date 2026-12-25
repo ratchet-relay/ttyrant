@@ -1,3 +1,4 @@
+import FakeGitHubAPI
 import Foundation
 import GitHubAPI
 import os
