@@ -1148,12 +1148,12 @@ final class QueryPane: NSObject, Pane {
     @discardableResult
     func saveAs(_ prompts: QueryPrompts) -> Bool {
         guard let connections else { return false }
-        guard let chosen = prompts.saveAs(destination(connections), connections) else { return false }
-        if connections.queries.exists(chosen) {
-            guard prompts.replace(
-                "Replace “\(chosen.name)”?", "A query with that name is already saved there. Its text would be lost.")
-            else { return false }
+        let chosen = prompts.saveAs(destination(connections), connections, view.window) { query in
+            !connections.queries.exists(query)
+                || prompts.replace(
+                    "Replace “\(query.name)”?", "A query with that name is already saved there. Its text would be lost.")
         }
+        guard let chosen else { return false }
         return write(to: chosen, prompts)
     }
 

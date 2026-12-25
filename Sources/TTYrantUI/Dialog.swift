@@ -168,6 +168,31 @@ final class DialogSheet {
         return DialogSheet(dialog, titled: title, on: parent)
     }
 
+    /// Holds everything but the sheet until it is answered. Replaced in tests:
+    /// ending a modal loop there ends the test run too, as if it had passed.
+    static var wait: (_ sheet: NSWindow, _ isAnswered: () -> Bool) -> Void = { sheet, _ in NSApp.runModal(for: sheet) }
+
+    /// Shows a dialog and waits for its answer, for a caller that cannot go
+    /// on without one, such as a closing window. The rest of the app waits
+    /// too. Nil when it was called off, or could not be shown.
+    static func ask<Answer>(
+        titled title: String, on parent: NSWindow?, dialog: (_ answer: @escaping (Answer?) -> Void) -> some View
+    ) -> Answer? {
+        // On one in the Dock it would wait unseen.
+        if let parent, parent.isMiniaturized { parent.deminiaturize(nil) }
+        var answer: Answer?
+        var isAnswered = false
+        let content = dialog {
+            answer = $0
+            isAnswered = true
+            if NSApp.modalWindow != nil { NSApp.stopModal() }
+        }
+        guard let shown = show(content, titled: title, on: parent), let sheet = shown.sheet else { return nil }
+        defer { shown.close() }
+        wait(sheet) { isAnswered }
+        return answer
+    }
+
     private init(_ dialog: some View, titled title: String, on parent: NSWindow) {
         let content = NSHostingController(rootView: dialog)
         // Else it leaves room for the title bar, which a sheet does not show.

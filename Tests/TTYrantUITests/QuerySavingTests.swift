@@ -23,12 +23,12 @@ private final class NoSecrets: SecretStore {
                 self.asked.append("closing")
                 return self.closing
             },
-            saveAs: { start, _ in
+            saveAs: { start, _, _, accepts in
                 self.asked.append("saveAs")
                 self.destinations.append(start)
-                return self.name.map {
-                    SavedQuery(connection: start.connection ?? "s", database: start.database ?? "app", name: $0)
-                }
+                return self.name
+                    .map { SavedQuery(connection: start.connection ?? "s", database: start.database ?? "app", name: $0) }
+                    .flatMap { accepts($0) ? $0 : nil }
             },
             replace: { _, _ in
                 self.asked.append("replace")
@@ -212,15 +212,105 @@ private final class NoSecrets: SecretStore {
 
     @Test func saveAsAsksForWhatTheTabDoesNotSay() {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let known = SaveQueryForm(.init(connection: "s", database: "app", name: "orders"), store: store)
-        #expect(known.query == orders && known.problem == nil)
+        let known = SaveQueryModel(.init(connection: "s", database: "app", name: "orders"), store: store)
+        #expect(!known.asksConnection && !known.asksDatabase && known.place == "In app on Local")
+        #expect(known.query == orders && known.nameProblem == nil)
         // On no saved connection: the first is picked, with its own database.
-        let unknown = SaveQueryForm(.init(connection: nil, database: nil, name: "orders"), store: store)
-        #expect(unknown.query == orders && unknown.problem == nil)
-        unknown.nameField.stringValue = " a/b "
-        #expect(unknown.problem != nil)
+        let unknown = SaveQueryModel(.init(connection: nil, database: nil, name: "orders"), store: store)
+        #expect(unknown.asksConnection && unknown.asksDatabase)
+        #expect(unknown.query == orders && unknown.nameProblem == nil && unknown.databaseProblem == nil)
+        unknown.name = " a/b "
+        #expect(unknown.nameProblem != nil)
         store.save(SavedConnection(id: "t", name: "Bare", driver: "postgres"))
-        let bare = SaveQueryForm(.init(connection: "t", database: nil, name: "orders"), store: store)
-        #expect(bare.problem == "Say which database it is for.")
+        unknown.choose("t")
+        #expect(unknown.query.connection == "t" && unknown.database.isEmpty)
+        let bare = SaveQueryModel(.init(connection: "t", database: nil, name: "orders"), store: store)
+        #expect(!bare.asksConnection && bare.asksDatabase && bare.databaseProblem != nil)
+        var answers: [SavedQuery?] = []
+        bare.onDone = { answers.append($0) }
+        #expect(!bare.showsProblems)
+        bare.save()
+        #expect(bare.showsProblems && answers.isEmpty)
+        // One that may not go there leaves the dialog open.
+        bare.database = " app "
+        bare.accepts = { _ in false }
+        bare.save()
+        #expect(answers.isEmpty)
+        bare.accepts = { _ in true }
+        bare.save()
+        #expect(answers == [SavedQuery(connection: "t", database: "app", name: "orders")])
+    }
+
+    /// The real dialog, from a closing window: it holds the window until the
+    /// user answered, and a No to replacing goes back to it.
+    @Test func aClosingWindowWaitsForTheDialog() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.queries.save("keep me", as: orders)
+        let app = AppDelegate(connections: store)
+        let controller = TerminalWindowController(app: app)
+        controller.confirm = { _, _, _ in true }
+        controller.newTab(directory: nil)
+        let pane = controller.newQueryTab()
+        try type("select 1", in: pane)
+        let window = try #require(controller.window)
+        var replaced: [String] = []
+        controller.queryPrompts.closing = { _, _ in .save }
+        controller.queryPrompts.replace = { question, _ in
+            replaced.append(question)
+            return false
+        }
+
+        #expect(!answering(window, with: [("\u{1B}", 53)]) { controller.windowShouldClose(window) })
+        #expect(pane.file == nil && window.attachedSheet == nil)
+
+        // The first Return finds no name, the second one that is taken.
+        let closes = answering(
+            window,
+            with: [("\r", 36), ("orders", 0), ("\r", 36), ("mine", 0), ("\r", 36)]
+        ) { controller.windowShouldClose(window) }
+        #expect(closes && replaced == ["Replace “orders”?"])
+        #expect(pane.file?.name == "mine" && window.attachedSheet == nil)
+        #expect(try store.queries.text(of: orders) == "keep me")
+        window.close()
+    }
+
+    /// Does `work`, which waits on a sheet, with a timer pressing keys in it:
+    /// a key by its code, or a name typed over the one there (code 0).
+    /// Gives up after half a minute.
+    private func answering(_ window: NSWindow, with keys: [(String, UInt16)], _ work: () -> Bool) -> Bool {
+        var left = keys
+        var ticks = 0
+        let timer = Timer(timeInterval: 0.2, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                ticks += 1
+                guard let sheet = window.attachedSheet else { return }
+                guard ticks < 150 else { return }
+                guard let (text, code) = left.first else { return }
+                if code == 0 {
+                    guard let editor = sheet.firstResponder as? NSTextView else { return }
+                    editor.selectAll(nil)
+                    editor.insertText(text, replacementRange: editor.selectedRange())
+                    left.removeFirst()
+                } else if let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code),
+                    sheet.performKeyEquivalent(with: event)
+                {
+                    left.removeFirst()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        let wait = DialogSheet.wait
+        DialogSheet.wait = { _, isAnswered in
+            while !isAnswered(), ticks < 150 { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
+        }
+        defer {
+            timer.invalidate()
+            DialogSheet.wait = wait
+        }
+        let result = work()
+        #expect(left.isEmpty)
+        return result
     }
 }

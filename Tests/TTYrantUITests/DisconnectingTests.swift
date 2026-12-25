@@ -104,7 +104,7 @@ private struct FakeServer: DatabaseDriver {
                 answers.asked.append("save \(title)")
                 return answers.closing.isEmpty ? .cancel : answers.closing.removeFirst()
             },
-            saveAs: { _, _ in nil },
+            saveAs: { _, _, _, _ in nil },
             discardDesign: { name in
                 answers.asked.append("discard \(name)")
                 return answers.discards
