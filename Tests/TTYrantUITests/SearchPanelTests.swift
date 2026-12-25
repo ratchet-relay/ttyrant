@@ -481,11 +481,13 @@ import TTYrantKit
         if seen == 0 {
             // It has failed where nobody can look: say what there was to see.
             let waited = ContinuousClock.now - began
-            func scroll(in view: NSView) -> NSScrollView? {
-                view as? NSScrollView ?? view.subviews.lazy.compactMap { scroll(in: $0) }.first
+            func scrolls(in view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
             }
+            // What stays in place over the cards, and the cards.
             func place() -> String {
-                scroll(in: view).map { "showing \($0.contentView.bounds) of \($0.documentView?.frame.size ?? .zero)" } ?? "no scroll view"
+                scrolls(in: view).map { "showing \($0.contentView.bounds) of \($0.documentView?.frame.size ?? .zero)" }
+                    .joined(separator: " and ")
             }
             let before = place()
             try await Task.sleep(for: .seconds(2))
