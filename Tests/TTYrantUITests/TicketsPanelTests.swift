@@ -298,7 +298,8 @@ import TTYrantKit
     }
 
     /// The panel as it is drawn, in a window out of sight. No menu is opened: a real one takes the mouse and the
-    /// keyboard from whoever is at the Mac.
+    /// keyboard from whoever is at the Mac. From macOS 27 on, SwiftUI draws the picker itself, with no button of
+    /// AppKit's whose menu could be read: there, only what is drawn is checked, and the moves are made on the model.
     @Test func theStatusIsDrawnAndItsMenuMakesTheMoves() async throws {
         let platform = Platform()
         let model = await shown(platform)
@@ -332,28 +333,47 @@ import TTYrantKit
             throw Failure()
         }
 
-        _ = try await wait(for: "Doing")
-        // The sign of the status is blue, and nothing else in the panel is.
-        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: image)
-        var blue = 0
-        for x in 0..<image.pixelsWide {
-            for y in 0..<image.pixelsHigh {
-                if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.5,
-                    color.saturationComponent > 0.4, color.blueComponent > color.redComponent + 0.3 { blue += 1 }
+        /// The sign of the status is blue, and nothing else in the panel is.
+        func bluePixels() throws -> Int {
+            view.layoutSubtreeIfNeeded()
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            var blue = 0
+            for x in 0..<image.pixelsWide {
+                for y in 0..<image.pixelsHigh {
+                    if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.5,
+                        color.saturationComponent > 0.4, color.blueComponent > color.redComponent + 0.3 { blue += 1 }
+                }
             }
+            return blue
         }
-        #expect(blue > 20)
+        func expectSign(_ comment: Comment) async throws {
+            var blue = 0
+            for _ in 0..<10 {
+                blue = try bluePixels()
+                if blue > 20 { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            Issue.record("\(comment): \(blue) blue pixels")
+        }
+
+        let hasMenu = if #available(macOS 27, *) { false } else { true }
+        if hasMenu { _ = try await wait(for: "Doing") }
+        try await expectSign("The status is not drawn")
 
         // SwiftUI makes the picker anew when the status changes.
         for (status, next) in [("Doing", "Done"), ("Done", "Review"), ("Review", "Doing")] {
-            let menu = try await wait(for: status)
-            menu.performActionForItem(at: 2)
+            if hasMenu {
+                try await wait(for: status).performActionForItem(at: 2)
+            } else {
+                model.move(Self.moves[0])
+            }
             #expect(model.shown?.sending == .move, "nothing was moved from \(status)")
             await platform.answerTicket("A-1", status: status)
             await answerReading(platform, model, status: next)
         }
         #expect(platform.moved == ["A-1 done", "A-1 done", "A-1 done"])
+        try await expectSign("The status is not drawn after the moves")
     }
 
     @Test func aMoveIsUnderWayUntilTheTicketWasReadAgain() async throws {
