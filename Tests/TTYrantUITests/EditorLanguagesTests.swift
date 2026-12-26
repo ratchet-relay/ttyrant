@@ -256,6 +256,7 @@ import TTYrantKit
         view.language = EditorLanguages.withC.language("c")
         show(view)
         view.string = "/* a\n b */ int main(void) { return \"x\"; }"
+        view.finishReading()
         func color(of word: String) -> NSColor? {
             view.drawn(.foregroundColor, at: (view.string as NSString).range(of: word).location) as? NSColor
         }

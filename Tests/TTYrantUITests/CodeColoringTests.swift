@@ -57,6 +57,7 @@ private struct SeededNumbers: RandomNumberGenerator {
         window.makeFirstResponder(view)
         view.string = text
         color(view, light)
+        view.finishReading()
         return view
     }
 
@@ -85,7 +86,8 @@ private struct SeededNumbers: RandomNumberGenerator {
         return all
     }
 
-    private func expectColors(_ editor: Editor, _ view: NSTextView, _ colors: EditorColors, _ when: String) {
+    private func expectColors(_ editor: Editor, _ view: CodeTextView, _ colors: EditorColors, _ when: String) {
+        view.finishReading()
         let units = Array(view.string.utf16)
         let wrong = zip(units.indices, expected(editor, view.string, colors)).first { at, color in
             // A line break has no color to see.

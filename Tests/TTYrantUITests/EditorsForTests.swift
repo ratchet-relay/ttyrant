@@ -13,6 +13,15 @@ extension CodeTextView {
         }
     }
 
+    /// Lets it read what is left to read. A grammar reads for a few
+    /// milliseconds at a key and the rest after the keys there are, so on a
+    /// slow machine a text is not all colored when the key returns.
+    func finishReading() {
+        // Not by turning the run loop: inside a test that does not let what
+        // the editor put off run.
+        while !coloring.document.isUpToDate { coloring.update() }
+    }
+
     /// The names its SQL completes from, as its language is given them.
     var names: SQLCompletion.Names? { (language?.completer as? SQLCompleter)?.context.names() }
     /// How its SQL helps with what is typed.
