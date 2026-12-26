@@ -1,7 +1,7 @@
 import Foundation
 
 /// A repository on github.com.
-public struct GitHubRepository: Equatable, Sendable {
+public struct GitHubRepository: Hashable, Sendable {
     public var owner: String
     public var name: String
 

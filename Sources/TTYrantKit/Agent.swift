@@ -47,6 +47,9 @@ public struct AgentEvent: Equatable, Sendable {
     public var startedTask: Agent.BackgroundTask?
     /// The pull requests a `gh pr create` printed, on `PostToolUse`.
     public var pullRequestURLs: [String] = []
+    /// Whether a command that may change how a pull request stands has run,
+    /// such as `git push`, on `PostToolUse`.
+    public var changesPullRequests = false
 
     /// The name given to a call that is no report: a hook that stays on the
     /// line after a turn's end, for news to wake Claude with.
@@ -113,6 +116,9 @@ public struct AgentEvent: Equatable, Sendable {
         }
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
+            if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String {
+                changesPullRequests = ShellText.changesPullRequest(command)
+            }
             // Only what it opened: other commands print pull requests it
             // merely looked at, or name the command without running it.
             if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,

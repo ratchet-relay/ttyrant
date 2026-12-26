@@ -20,9 +20,19 @@ import Testing
 
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 }, title: "Do as I say")] })
-        let watch = PullRequestWatch(
-            client: gitHub.client(), defaults: defaults, delay: .zero, interval: .milliseconds(50))
+        let watch = PullRequestWatch(defaults: defaults)
         watch.agent = { [weak self] in self?.agents[$0] }
+        var pace = PullRequestMonitor.Pace()
+        pace.settled = 0.05
+        pace.gathering = 0
+        var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
+        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak watch] found in
+            answers.merge(found) { $1 }
+            watch?.answered()
+        }
+        monitor.track([.url(url)])
+        watch.answer = { answers[.url($0)] }
+        watch.ask = { monitor.refresh(Set($0.map { .url($0) })) }
         watch.isOn = true
         return watch
     }
@@ -116,7 +126,7 @@ import Testing
         let waiting = try hook()
         watch.wait(pane: "p", session: "s", reply: waiting.reply)
         try apply(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"t"}"#)
-        watch.dropEnded()
+        watch.agentsChanged()
         #expect(await heard(waiting.end) == "")
     }
 
@@ -131,6 +141,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(300))
         #expect(watch.waitingPanes == ["p"])
         try apply(#"{"hook_event_name":"Interrupt","session_id":"s"}"#)
+        watch.agentsChanged()
         #expect(await heard(waiting.end).contains("was merged"))
     }
 

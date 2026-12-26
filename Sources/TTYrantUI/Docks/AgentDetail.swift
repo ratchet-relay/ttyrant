@@ -73,7 +73,7 @@ struct AgentDetailView: View {
                         hideEarlierPulls: { model.store.hideEarlierPullRequests(paneID: agent.paneID) },
                         undoClearingPulls: { model.store.undoClearingPullRequests(paneID: agent.paneID) },
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
-                        refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
+                        refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: true) },
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
                         openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
@@ -278,7 +278,7 @@ private struct AgentDetailBody: View {
     /// Removes a pull request, by its URL, from the session, or from those
     /// before a `/clear`.
     var removePull: (String, Bool) -> Void = { _, _ in }
-    /// Asks GitHub again how the pull requests stand, when it has not lately.
+    /// Asks GitHub again how the pull requests stand.
     var refreshPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
@@ -413,13 +413,7 @@ private struct AgentDetailBody: View {
                         ) { store.dismiss(refused.refusal) }
                     }
                 }
-                // Kept current while it is on screen.
-                .task(id: agent.paneID) {
-                    while !Task.isCancelled {
-                        refreshPulls()
-                        try? await Task.sleep(for: .seconds(60))
-                    }
-                }
+                .task(id: agent.paneID) { refreshPulls() }
             }
             if TicketsBlock.isShown(for: agent, finder: store.tickets) {
                 // Folded anew for each session.

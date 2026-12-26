@@ -162,8 +162,8 @@ import TTYrantKit
     }
 
     /// Long enough for git on a busy CI runner; a passing test never waits it out.
-    private func wait(until done: () -> Bool) async throws {
-        await waitUntil(done)
+    private func wait(until done: () throws -> Bool) async throws {
+        try await waitUntil(done)
     }
 
     private func event(_ name: String, cwd: String? = nil, tool: String? = nil, detail: String? = nil) -> AgentEvent {
@@ -373,7 +373,7 @@ import TTYrantKit
     /// repository named after it.
     private func gitHub(_ branches: OSAllocatedUnfairLock<Set<String>>) -> FakeGitHub {
         FakeGitHub(pulls: { request in
-            let branch = request.variables["branch"] ?? request.variables["name"] ?? ""
+            let branch = request["branch"] ?? request["name"] ?? ""
             return branches.withLock { $0.contains(branch) } ? [FakeGitHub.pull(7, in: "o/\(branch)")] : []
         })
     }
@@ -480,19 +480,27 @@ import TTYrantKit
         try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
         try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
         let trouble = OSAllocatedUnfairLock<FakeGitHub.Reply?>(initialState: nil)
-        let pull = "{\"data\":{\"repository\":{\"pullRequests\":{\"nodes\":[\(FakeGitHub.pull(7))]}}}}"
-        let gitHub = FakeGitHub { _ in trouble.withLock { $0 } ?? .init(body: pull) }
+        let gitHub = FakeGitHub { request in
+            trouble.withLock { $0 } ?? FakeGitHub.batch(request) { _ in
+                "{\"pullRequest\":\(FakeGitHub.pull(7)),\"pullRequests\":{\"nodes\":[\(FakeGitHub.pull(7))]}}"
+            }
+        }
         let store = AgentStore(client: gitHub.client())
         store.apply(event("SessionStart", cwd: repo.path))
         try await wait { store.git["pane-1"]?.pull != nil }
 
-        // Each look finds one more file, which says that it is over.
-        func look(_ files: Int, with reply: FakeGitHub.Reply) async throws -> Int? {
+        // Each look finds one more file, which says that git has answered; GitHub is asked after that.
+        func look(_ files: Int, with reply: FakeGitHub.Reply, until done: () throws -> Bool = { true }) async throws -> Int? {
             trouble.withLock { $0 = reply }
             try Data().write(to: repo.appendingPathComponent("\(files).txt"))
             store.apply(event("Stop", cwd: repo.path))
             try await wait { store.git["pane-1"]?.files == files }
             try #require(store.git["pane-1"]?.files == files)
+            let asked = gitHub.requests.count
+            store.refreshPulls()
+            try await wait { gitHub.requests.count > asked }
+            try await Task.sleep(for: .milliseconds(300))
+            try await wait(until: done)
             return store.git["pane-1"]?.pull?.number
         }
         #expect(try await look(1, with: .init(isOffline: true)) == 7)
@@ -500,14 +508,16 @@ import TTYrantKit
         func agent() throws -> Agent { try #require(store.roster["pane-1"]) }
         #expect(try store.gitHubRefusals(for: agent()).isEmpty)
         let refused = "{\"message\":\"Resource protected by organization SAML enforcement.\"}"
-        #expect(try await look(3, with: .init(status: 403, body: refused)) == 7)
+        #expect(try await look(3, with: .init(status: 403, body: refused)) { try !store.gitHubRefusals(for: agent()).isEmpty } == 7)
         #expect(try store.gitHubRefusals(for: agent()) == [
             PullRequestRefusal(refusal: .init(.singleSignOn, organization: "o"), urls: ["https://github.com/o/r/pull/7"])])
         store.showSignIn = {}
         store.checkGitHub()
         try await wait { store.gitHub != nil }
         #expect(try store.gitHubNote(for: agent()) == nil)
-        #expect(try await look(4, with: .init(status: 401)) == 7)
+        #expect(try await look(4, with: .init(status: 401)) {
+            try store.gitHubNote(for: agent()) != nil && store.gitHubRefusals(for: agent()).isEmpty
+        } == 7)
         #expect(try store.gitHubRefusals(for: agent()).isEmpty)
         #expect(try store.gitHubNote(for: agent()) != nil)
     }
@@ -521,7 +531,7 @@ import TTYrantKit
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let gitHub = FakeGitHub(pulls: { request in
-            [FakeGitHub.pull(Int(request.variables["number"] ?? "") ?? 0, "MERGED", in: "new/r", title: "Now")]
+            [FakeGitHub.pull(Int(request["number"] ?? "") ?? 0, "MERGED", in: "new/r", title: "Now")]
         })
         func old(_ number: Int) -> String { "https://github.com/old/r/pull/\(number)" }
         func new(_ number: Int) -> String { "https://github.com/new/r/pull/\(number)" }
@@ -687,6 +697,23 @@ import TTYrantKit
         #expect(fold().line == "1 merged")
         store.remove(pullRequest: url, earlier: false, paneID: "p")
         #expect(fold().folded.isEmpty)
+    }
+
+    /// With no event of its agent, and nothing of it on screen.
+    @Test func anIdleAgentsPullRequestIsKeptCurrent() async throws {
+        let state = OSAllocatedUnfairLock(initialState: "OPEN")
+        let gitHub = FakeGitHub(pulls: { _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
+        var pace = PullRequestMonitor.Pace()
+        pace.settled = 0.05
+        let store = AgentStore(client: gitHub.client(), pace: pace)
+        let url = "https://github.com/o/r/pull/7"
+        var opened = event("PostToolUse", pane: "p")
+        opened.pullRequestURLs = [url]
+        store.apply(opened)
+        store.apply(event("Stop", pane: "p"))
+        try await wait { store.pulls[url]?.state == .open }
+        state.withLock { $0 = "MERGED" }
+        try await wait { store.pulls[url]?.state == .merged }
     }
 
     @Test func theFoldCountsMergedAndClosedApart() {

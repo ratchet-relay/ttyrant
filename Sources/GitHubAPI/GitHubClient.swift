@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Asks GitHub's GraphQL API, as the user whose token it is given.
 public struct GitHubClient: Sendable {
@@ -6,18 +7,24 @@ public struct GitHubClient: Sendable {
     private let session: URLSession
     private let token: @Sendable () async -> String?
     private let fallback: @Sendable () async -> String?
+    /// What GitHub lets be asked; nil when nobody keeps count.
+    public let budget: GitHubBudget?
+    private let pairs = TokenPairs()
 
     /// `token` is asked at each request, as a renewed one ends the one before.
     /// `fallback` gives that of another sign-in, tried when an organization
-    /// refuses the first, and only if both are the same user's.
+    /// refuses the first, and only if both are the same user's. While `budget`
+    /// is used up nothing is sent, and `GitHubError.limited` is thrown.
     public init(
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
-        token: @escaping @Sendable () async -> String?, fallback: @escaping @Sendable () async -> String? = { nil }
+        token: @escaping @Sendable () async -> String?, fallback: @escaping @Sendable () async -> String? = { nil },
+        budget: GitHubBudget? = nil
     ) {
         self.api = api
         self.session = session
         self.token = token
         self.fallback = fallback
+        self.budget = budget
     }
 
     public static let session = URLSession(configuration: configuration)
@@ -47,10 +54,94 @@ public struct GitHubClient: Sendable {
         throw error
     }
 
+    /// One of several things asked for in one query: a field of the query with
+    /// what is wanted of it, and the variables it names, each a `String!` or an `Int!`.
+    public struct Part: Sendable {
+        var field: String
+        var texts: [String: String]
+        var numbers: [String: Int]
+
+        public init(_ field: String, _ texts: [String: String] = [:], numbers: [String: Int] = [:]) {
+            self.field = field
+            self.texts = texts
+            self.numbers = numbers
+        }
+    }
+
+    /// Asks for all the parts in one query, and gives each one's answer in the
+    /// same order: trouble with one is not the others'. `fragments` are what
+    /// the parts share. Throws as `query` does when there is no answer at all.
+    public func batch<Answer: Decodable>(
+        _ parts: [Part], fragments: String = "", as type: Answer.Type = Answer.self
+    ) async throws -> [Result<Answer, GitHubError>] {
+        guard !parts.isEmpty else { return [] }
+        let (reply, used): (Reply<Parts<Answer>>, String) = try await ask(try Self.body(parts, fragments))
+        var found: [Result<Answer, GitHubError>] = try Self.results(of: reply, count: parts.count)
+        let refused = found.indices.filter { if case .failure(.refused) = found[$0] { true } else { false } }
+        guard !refused.isEmpty, let other = try await other(than: used) else { return found }
+        do {
+            let again: Reply<Parts<Answer>> = try await send(try Self.body(refused.map { parts[$0] }, fragments), other)
+            for (index, result) in zip(refused, try Self.results(of: again, count: refused.count)) {
+                // With access, that something is not there is an answer.
+                switch result {
+                case .success, .failure(.notFound): found[index] = result
+                case .failure: break
+                }
+            }
+        } catch is GitHubError {}
+        return found
+    }
+
+    /// The parts by the names `p0`, `p1` and so on, their variables numbered too.
+    private static func body(_ parts: [Part], _ fragments: String) throws -> Data {
+        var question = Question(query: "", texts: [:], numbers: [:])
+        var fields = "", variables: [String] = []
+        for (index, part) in parts.enumerated() {
+            fields += "p\(index): \(part.field.replacing(/\$([A-Za-z]+)/) { "$\($0.output.1)\(index)" })\n"
+            for (name, text) in part.texts {
+                question.texts["\(name)\(index)"] = text
+                variables.append("$\(name)\(index): String!")
+            }
+            for (name, number) in part.numbers {
+                question.numbers["\(name)\(index)"] = number
+                variables.append("$\(name)\(index): Int!")
+            }
+        }
+        question.query = "query(\(variables.sorted().joined(separator: ", "))) {\n\(fields)}\n\(fragments)"
+        return try JSONEncoder().encode(question)
+    }
+
+    private static func results<Answer>(of reply: Reply<Parts<Answer>>, count: Int) throws -> [Result<Answer, GitHubError>] {
+        // Trouble with none of the parts is trouble with them all.
+        guard let answer = reply.answer else { throw reply.error ?? .notUnderstood }
+        return (0..<count).map { index in
+            if let error = reply.parts["p\(index)"] { return .failure(error) }
+            if let part = answer.parts["p\(index)"] { return .success(part) }
+            return .failure(reply.common ?? .notUnderstood)
+        }
+    }
+
+    /// The answers there are, by the parts' names.
+    private struct Parts<Answer: Decodable>: Decodable {
+        struct Part: Decodable {
+            var answer: Answer?
+            init(from decoder: any Decoder) { answer = try? Answer(from: decoder) }
+        }
+        var parts: [String: Answer]
+
+        init(from decoder: any Decoder) throws {
+            parts = try [String: Part?](from: decoder).compactMapValues { $0?.answer }
+        }
+    }
+
     /// What GitHub answered: all that was asked for, a part of it with an error, or only the error.
     private struct Reply<Answer> {
         var answer: Answer?
         var error: GitHubError?
+        /// The first error of each part of a batch, by its name.
+        var parts: [String: GitHubError] = [:]
+        /// The first error that names no part.
+        var common: GitHubError?
 
         func whole() throws -> Answer {
             guard error == nil, let answer else { throw error ?? .notUnderstood }
@@ -72,10 +163,7 @@ public struct GitHubClient: Sendable {
     private func second<Answer: Decodable>(
         _ body: Data, insteadOf refused: String, as type: Answer.Type
     ) async throws -> Reply<Answer>? {
-        guard let other = await fallback(), other != refused else { return nil }
-        async let ours = user(of: refused)
-        async let theirs = user(of: other)
-        guard let user = try await ours, try await theirs == user else { return nil }
+        guard let other = try await other(than: refused) else { return nil }
         let reply: Reply<Answer>
         do {
             reply = try await send(body, other)
@@ -84,6 +172,29 @@ public struct GitHubClient: Sendable {
         }
         // With access, that something is not there is an answer.
         return reply.error == nil || reply.error == .notFound ? reply : nil
+    }
+
+    /// The other sign-in's token, when it is the same user's.
+    private func other(than refused: String) async throws -> String? {
+        guard let other = await fallback(), other != refused else { return nil }
+        if let isSame = pairs.isSameUser(refused, other) { return isSame ? other : nil }
+        async let ours = user(of: refused)
+        async let theirs = user(of: other)
+        guard let one = try await ours, let two = try await theirs else { return nil }
+        pairs.note(refused, other, isSameUser: one == two)
+        return one == two ? other : nil
+    }
+
+    /// Whether the two tokens last compared are one user's, so that it is not
+    /// asked at each refusal.
+    private final class TokenPairs: Sendable {
+        private let last = OSAllocatedUnfairLock<(tokens: [String], isSame: Bool)?>(initialState: nil)
+
+        func isSameUser(_ one: String, _ two: String) -> Bool? {
+            last.withLock { $0?.tokens == [one, two] ? $0?.isSame : nil }
+        }
+
+        func note(_ one: String, _ two: String, isSameUser: Bool) { last.withLock { $0 = ([one, two], isSameUser) } }
     }
 
     /// Whose token it is; nil when that cannot be found out.
@@ -127,6 +238,13 @@ public struct GitHubClient: Sendable {
     private struct Problem: Decodable {
         var type: String?
         var message: String?
+        /// The field it is about: names, and numbers in lists.
+        var path: [Step]?
+
+        struct Step: Decodable {
+            var name: String?
+            init(from decoder: any Decoder) throws { name = try? decoder.singleValueContainer().decode(String.self) }
+        }
     }
 
     private struct Problems: Decodable {
@@ -138,6 +256,7 @@ public struct GitHubClient: Sendable {
     private struct Envelope<Answer: Decodable>: Decodable { var data: Answer }
 
     private func send<Answer: Decodable>(_ body: Data, _ token: String) async throws -> Reply<Answer> {
+        if budget?.pause() != nil { throw GitHubError.limited }
         var request = URLRequest(url: api.appending(path: "graphql"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -148,12 +267,19 @@ public struct GitHubClient: Sendable {
         let app = response.value(forHTTPHeaderField: "X-OAuth-Client-Id")
         let problems = try? JSONDecoder().decode(Problems.self, from: data)
         guard response.statusCode == 200 else {
-            return Reply(
-                error: Self.error(status: response.statusCode, response, message: problems?.message ?? "", app: app))
+            let error = Self.error(status: response.statusCode, response, message: problems?.message ?? "", app: app)
+            budget?.note(response, isLimited: error == .limited)
+            return Reply(error: error)
         }
         let answer = try? JSONDecoder().decode(Envelope<Answer>.self, from: data).data
         let error = problems?.errors?.first.map { Self.error($0, app: app) }
-        return Reply(answer: answer, error: error ?? (answer == nil ? .notUnderstood : nil))
+        var parts: [String: GitHubError] = [:]
+        for problem in problems?.errors ?? [] {
+            if let name = problem.path?.first?.name, parts[name] == nil { parts[name] = Self.error(problem, app: app) }
+        }
+        let common = problems?.errors?.first { $0.path?.first?.name == nil }.map { Self.error($0, app: app) }
+        budget?.note(response, isLimited: error == .limited)
+        return Reply(answer: answer, error: error ?? (answer == nil ? .notUnderstood : nil), parts: parts, common: common)
     }
 
     private static func error(status: Int, _ response: HTTPURLResponse, message: String, app: String?) -> GitHubError {

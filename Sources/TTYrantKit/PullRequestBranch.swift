@@ -5,8 +5,8 @@ import os
 /// Where to look for a branch's pull request, worked out from the
 /// repository's git settings as `gh pr view` does (`finder.go` and
 /// `find_refs_resolution.go` in its source, at 2.108).
-struct PullRequestBranch: Equatable, Sendable {
-    enum Head: Equatable, Sendable {
+public struct PullRequestBranch: Hashable, Sendable {
+    enum Head: Hashable, Sendable {
         /// A branch by its name on GitHub. `owner` is that of the fork it is
         /// in; nil when it is in `base` itself.
         case branch(String, owner: String?)
@@ -22,6 +22,11 @@ struct PullRequestBranch: Equatable, Sendable {
     private struct Remote {
         var name: String
         var repository: GitHubRepository
+    }
+
+    init(base: GitHubRepository, head: Head) {
+        self.base = base
+        self.head = head
     }
 
     /// Nil when it cannot be told for certain: no pull request is better

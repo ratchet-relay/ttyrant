@@ -103,6 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 agents.signInChanged()
             }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [agents] _ in
+            MainActor.assumeIsolated { agents.refreshPulls() }
+        }
         appearanceStore.start()
         gitHubFellBack = appearance.gitHubFallsBackToCLI
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
@@ -368,8 +373,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         connections.queries.reload()
+        agents.isInFront(true)
         controllers.first { $0.window?.isKeyWindow == true }?.markActivePaneSeen()
     }
+
+    func applicationDidResignActive(_ notification: Notification) { agents.isInFront(false) }
 
     /// An agent has come to need the user while they look elsewhere. The
     /// tab, the strip and the Dock icon already say so; with the app in the

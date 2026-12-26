@@ -9,7 +9,12 @@ import Testing
     private let url = "https://github.com/o/r/pull/7"
 
     private func find(_ pull: String) async throws -> PullRequest? {
-        try await PullRequest.find(url: url, with: FakeGitHub(pulls: { _ in [pull] }).client())
+        try await find(with: FakeGitHub(pulls: { _ in [pull] }).client())
+    }
+
+    private func find(_ url: String? = nil, with client: GitHubClient) async throws -> PullRequest? {
+        let place = PullRequestPlace.url(url ?? self.url)
+        return try await #require(PullRequestLookup(client: client).look(at: [place])[place]).get()
     }
 
     /// Check runs and commit statuses, as GitHub lists them.
@@ -29,7 +34,7 @@ import Testing
             [FakeGitHub.pull(7, title: "Hold a lost copy", with: [
                 "reviewDecision": "\"APPROVED\"", "headRefOid": "\"abc\"", "commits": Self.commits(checks)])]
         })
-        let pull = try #require(try await PullRequest.find(url: url, with: gitHub.client()))
+        let pull = try #require(try await find(with: gitHub.client()))
         #expect(pull.number == 7)
         #expect(pull.title == "Hold a lost copy")
         #expect(pull.url == url)
@@ -41,7 +46,7 @@ import Testing
         #expect(pull.ended == nil)
         #expect(pull.queue == nil)
         // One question for all of it.
-        #expect(gitHub.requests.map(\.variables) == [["owner": "o", "name": "r", "number": "7"]])
+        #expect(gitHub.requests.map(\.parts) == [[["owner": "o", "name": "r", "number": "7"]]])
 
         let ended = try #require(try await find(FakeGitHub.pull(7, "MERGED", with: ["closedAt": "\"1970-01-01T01:00:00Z\""])))
         #expect(ended.state == .merged)
@@ -58,26 +63,26 @@ import Testing
             switch request.variables["after"] {
             case nil:
                 let pull = FakeGitHub.pull(7, with: ["commits": Self.commits(passed, next: "1")])
-                return .init(body: "{\"data\":{\"repository\":{\"pullRequest\":\(pull)}}}")
+                return FakeGitHub.batch(request) { _ in "{\"pullRequest\":\(pull)}" }
             case "1": return .init(body: "{\"data\":{\"node\":{\"commits\":\(Self.commits(passed, next: "2"))}}}")
             default: return .init(body: "{\"data\":{\"node\":{\"commits\":\(Self.commits(failed))}}}")
             }
         }
-        #expect(try await PullRequest.find(url: url, with: gitHub.client())?.checks == .failing)
+        #expect(try await find(with: gitHub.client())?.checks == .failing)
         #expect(gitHub.requests.count == 3)
     }
 
     @Test func whatIsNotThereIsNoneAndTroubleIsThrown() async throws {
-        let missing = FakeGitHub("{\"data\":{\"repository\":null},\"errors\":[{\"type\":\"NOT_FOUND\",\"message\":\"No\"}]}")
-        #expect(try await PullRequest.find(url: url, with: missing.client()) == nil)
+        let missing = FakeGitHub("{\"data\":{\"p0\":null},\"errors\":[{\"path\":[\"p0\"],\"type\":\"NOT_FOUND\",\"message\":\"No\"}]}")
+        #expect(try await find(with: missing.client()) == nil)
         await #expect(throws: GitHubError.unreachable) {
-            try await PullRequest.find(url: url, with: FakeGitHub { _ in .init(isOffline: true) }.client())
+            try await find(with: FakeGitHub { _ in .init(isOffline: true) }.client())
         }
         await #expect(throws: GitHubError.signedOut) {
-            try await PullRequest.find(url: url, with: missing.client { nil })
+            try await find(with: missing.client { nil })
         }
         // Not asked of GitHub at all.
-        #expect(try await PullRequest.find(url: "https://example.com/o/r/pull/7", with: missing.client { nil }) == nil)
+        #expect(try await find("https://example.com/o/r/pull/7", with: missing.client { nil }) == nil)
     }
 
     private func run(_ outcome: String?, at started: String? = nil, of name: String = "label", in workflow: String = "Labels") -> PullRequest.CheckRun {

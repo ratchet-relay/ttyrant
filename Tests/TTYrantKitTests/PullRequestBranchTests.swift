@@ -137,7 +137,9 @@ import Testing
     // MARK: Picking
 
     private func find(_ pulls: [String]) async throws -> Int? {
-        try await PullRequest.find(branch: "feature", in: repo, with: FakeGitHub(pulls: { _ in pulls }).client())?.number
+        let place = try #require(PullRequestPlace(branch: "feature", in: repo))
+        let client = FakeGitHub(pulls: { _ in pulls }).client()
+        return try await #require(PullRequestLookup(client: client).look(at: [place])[place]).get()?.number
     }
 
     private func fork(_ owner: String?) -> [String: String] {

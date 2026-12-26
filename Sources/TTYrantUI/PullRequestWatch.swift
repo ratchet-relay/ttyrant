@@ -1,21 +1,21 @@
 import Foundation
-import GitHubAPI
 import TTYrantKit
 
 /// Tells idle Claude sessions what became of the pull requests they opened.
 /// Each has a hook on the line, waiting since its last turn ended; what it is
-/// answered wakes Claude. While one waits, GitHub is asked once a minute.
+/// answered wakes Claude. It goes by what `PullRequestMonitor` finds out.
 @MainActor
 final class PullRequestWatch {
     private struct Waiter {
-        var id: UUID
         var session: String
         var reply: AgentReply
-        var looking: Task<Void, Never>
+        /// Since when its agent has been idle; nil while it is not. What
+        /// GitHub said before that may be of what the agent did itself.
+        var idleSince: Date?
     }
 
-    /// Off, no hook is kept waiting, nothing is asked, and what happens is
-    /// not saved up to be told once it is on again.
+    /// Off, no hook is kept waiting, and what happens is not saved up to be
+    /// told once it is on again.
     var isOn = false {
         didSet {
             guard !isOn else { return }
@@ -25,8 +25,12 @@ final class PullRequestWatch {
     }
     /// The agent in a pane, as it is now.
     var agent: (String) -> Agent? = { _ in nil }
-    /// Called with what GitHub said, by the URL asked about.
-    var onFound: ([String: PullRequest]) -> Void = { _ in }
+    /// What GitHub last said of a pull request, by its URL.
+    var answer: (String) -> PullRequestMonitor.Answer? = { _ in nil }
+    /// Called with the URLs GitHub is to be asked about now.
+    var ask: ([String]) -> Void = { _ in }
+    /// Called when `awaited` may be another.
+    var onChange: () -> Void = {}
 
     private var waiters: [String: Waiter] = [:]
     /// By URL. One not in here is new to the watch: how it stands is not news.
@@ -39,22 +43,17 @@ final class PullRequestWatch {
     }
     private static let toldKey = "toldPullRequestNews"
     private let defaults: UserDefaults?
-    private let client: GitHubClient
-    private let delay: Duration
-    private let interval: Duration
 
-    /// `delay` is from a turn's end to the first look: the turn's end itself
-    /// may be reported a moment after its hook calls.
-    init(client: GitHubClient, defaults: UserDefaults?, delay: Duration = .seconds(2), interval: Duration = .seconds(60)) {
-        self.client = client
+    init(defaults: UserDefaults?) {
         self.defaults = defaults
-        self.delay = delay
-        self.interval = interval
         told = defaults?.data(forKey: Self.toldKey)
             .flatMap { try? JSONDecoder().decode([String: PullRequestNews.Told].self, from: $0) } ?? [:]
     }
 
     var waitingPanes: Set<String> { Set(waiters.keys) }
+
+    /// The URLs of the pull requests a session waits for news of.
+    var awaited: Set<String> { Set(waiters.keys.compactMap(agent).flatMap(open)) }
 
     /// A session has just opened these: all that becomes of them is news.
     func opened(_ urls: [String]) {
@@ -76,24 +75,38 @@ final class PullRequestWatch {
             reply.send(nil)
             return
         }
-        let id = UUID()
-        let looking = Task { [weak self, delay, interval] in
-            try? await Task.sleep(for: delay)
-            while !Task.isCancelled, await self?.look(pane, id) == true { try? await Task.sleep(for: interval) }
-        }
-        waiters[pane] = Waiter(id: id, session: session, reply: reply, looking: looking)
+        waiters[pane] = Waiter(session: session, reply: reply)
+        agentsChanged()
+        onChange()
     }
 
-    /// Hangs up on the hooks whose session is gone. After a `/clear` the hook
-    /// lives on, and would wake the new session with the old one's news.
-    func dropEnded() {
-        for (pane, waiter) in waiters where agent(pane)?.sessionID != waiter.session { hangUp(pane) }
+    /// Hangs up on the hooks whose session is gone: after a `/clear` the hook
+    /// lives on, and would wake the new session with the old one's news. For
+    /// an agent that has become idle GitHub is asked anew.
+    func agentsChanged() {
+        for (pane, waiter) in waiters {
+            guard let agent = agent(pane), agent.sessionID == waiter.session else {
+                hangUp(pane)
+                continue
+            }
+            if !isIdle(agent) {
+                waiters[pane]?.idleSince = nil
+            } else if waiter.idleSince == nil {
+                waiters[pane]?.idleSince = Date()
+                ask(open(agent))
+            }
+        }
+    }
+
+    /// GitHub has said how some pull requests stand.
+    func answered() {
+        for pane in waiters.keys { look(pane) }
     }
 
     private func hangUp(_ pane: String) {
         guard let waiter = waiters.removeValue(forKey: pane) else { return }
-        waiter.looking.cancel()
         waiter.reply.send(nil)
+        onChange()
     }
 
     private func open(_ agent: Agent) -> [String] {
@@ -104,42 +117,24 @@ final class PullRequestWatch {
     /// turn it is not, as the news may be of what it is doing itself.
     private func isIdle(_ agent: Agent) -> Bool { agent.state == .idle || agent.state == .done }
 
-    /// Asks GitHub about a waiting session's pull requests and passes on the
-    /// news. Whether to go on looking.
-    private func look(_ pane: String, _ id: UUID) async -> Bool {
-        guard waiters[pane]?.id == id, let before = agent(pane) else { return false }
-        guard isIdle(before) else { return true }
-        let urls = open(before)
-        let client = client
-        let found = await Task.detached(priority: .utility) {
-            var found: [String: PullRequest] = [:]
-            for url in urls { found[url] = try? await PullRequest.find(url: url, with: client) }
-            return found
-        }.value
-        guard let waiter = waiters[pane], waiter.id == id, let agent = agent(pane) else { return false }
-        onFound(found)
-        guard isIdle(agent) else { return true }
-
+    /// Passes on the news of a waiting session's pull requests.
+    private func look(_ pane: String) {
+        guard let waiter = waiters[pane], let since = waiter.idleSince, let agent = agent(pane), isIdle(agent) else { return }
         var now = told
         var news: [PullRequestNews] = []
-        for url in urls where agent.openedPullRequests.contains(url) {
-            guard let pull = found[url] else { continue }
+        for url in open(agent) {
+            guard let answer = answer(url), let checked = answer.checked, checked >= since, let pull = answer.pull else { continue }
             var record = now[url] ?? .init()
             let events = record.take(pull)
             if now[url] != nil { news += events.map { PullRequestNews(number: pull.number, event: $0) } }
             now[url] = record
         }
-        if !news.isEmpty {
+        guard news.isEmpty else {
             // A hook that is gone has told nobody: it stays news for the next.
             if waiter.reply.send(PullRequestNews.message(news)) { told = now }
-            hangUp(pane)
-            return false
+            return hangUp(pane)
         }
         told = now
-        guard !open(agent).isEmpty else {
-            hangUp(pane)
-            return false
-        }
-        return true
+        if open(agent).isEmpty { hangUp(pane) }
     }
 }

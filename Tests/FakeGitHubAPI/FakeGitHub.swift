@@ -33,6 +33,18 @@ package final class FakeGitHub: Sendable {
             let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
             return (fields?["variables"] as? [String: Any] ?? [:]).mapValues { "\($0)" }
         }
+
+        /// The variables of each part of a batch, by their names in the part;
+        /// none for a query that is not one.
+        package var parts: [[String: String]] {
+            var parts: [Int: [String: String]] = [:]
+            for (name, value) in variables {
+                let index = name.reversed().prefix { $0.isNumber }.count
+                guard let part = Int(name.suffix(index)) else { continue }
+                parts[part, default: [:]][String(name.dropLast(index))] = value
+            }
+            return parts.sorted { $0.key < $1.key }.map(\.value)
+        }
     }
 
     private static let all = OSAllocatedUnfairLock<[String: FakeGitHub]>(initialState: [:])
@@ -50,16 +62,25 @@ package final class FakeGitHub: Sendable {
     }
 
     /// Answers questions about pull requests with what `pull` gives, a
-    /// `pull(…)`: by number, or by branch, which can have several.
-    package convenience init(pulls: @escaping @Sendable (Request) -> [String]) {
+    /// `pull(…)`: by number, or by branch, which can have several. It is
+    /// asked for each part of a batch, with the part's variables.
+    package convenience init(pulls: @escaping @Sendable ([String: String]) -> [String]) {
         self.init { request in
-            let found = pulls(request)
-            let answer =
-                request.variables["number"] == nil
-                ? "\"defaultBranchRef\":{\"name\":\"main\"},\"pullRequests\":{\"nodes\":[\(found.joined(separator: ","))]}"
-                : "\"pullRequest\":\(found.first ?? "null")"
-            return Reply(body: "{\"data\":{\"repository\":{\(answer)}}}")
+            Self.batch(request) { variables in
+                let found = pulls(variables)
+                guard let number = variables["number"] else {
+                    return "{\"defaultBranchRef\":{\"name\":\"main\"},\"pullRequests\":{\"nodes\":[\(found.joined(separator: ","))]}}"
+                }
+                let one = found.first { $0.contains("\"number\":\(number),") } ?? found.first
+                return "{\"pullRequest\":\(one ?? "null")}"
+            }
         }
+    }
+
+    /// Answers a batch with a repository for each part, by its variables.
+    package static func batch(_ request: Request, errors: String = "", _ repository: ([String: String]) -> String) -> Reply {
+        let parts = request.parts.enumerated().map { "\"p\($0.offset)\":\(repository($0.element))" }
+        return Reply(body: "{\"data\":{\(parts.joined(separator: ","))}\(errors)}")
     }
 
     /// A pull request as GitHub gives it. `fields` are JSON, and take the place of the usual ones.
@@ -79,13 +100,13 @@ package final class FakeGitHub: Sendable {
     package var requests: [Request] { seen.withLock { $0 } }
 
     package func client(
-        fallback: String? = nil, token: @escaping @Sendable () -> String? = { "token" }
+        fallback: String? = nil, budget: GitHubBudget? = nil, token: @escaping @Sendable () -> String? = { "token" }
     ) -> GitHubClient {
         let configuration = GitHubClient.configuration
         configuration.protocolClasses = [Wire.self]
         return GitHubClient(
             api: URL(string: "https://\(host)")!, session: URLSession(configuration: configuration), token: token,
-            fallback: { fallback })
+            fallback: { fallback }, budget: budget)
     }
 
     private final class Wire: URLProtocol, @unchecked Sendable {
