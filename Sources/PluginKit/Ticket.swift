@@ -164,3 +164,59 @@ public struct TicketComments: Codable, Equatable, Sendable {
         self.standing = standing
     }
 }
+
+/// A move a ticket can make from where it is, for the user who asks.
+public struct TicketMove: Codable, Equatable, Sendable {
+    /// What the plugin knows it by. It means nothing to the app.
+    public var id: String
+    /// The platform's own word for the move, which can differ from the status it leads to.
+    public var name: String
+    /// Where it leads.
+    public var status: Ticket.Status?
+    /// It asks for more than the move itself, such as a resolution. The app
+    /// does not make it, and opens the ticket in the browser instead.
+    public var asksForMore: Bool?
+
+    public init(id: String, name: String, status: Ticket.Status? = nil, asksForMore: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.status = status
+        self.asksForMore = asksForMore
+    }
+}
+
+/// What a plugin answers when asked for the moves a ticket can make now.
+public struct TicketMoves: Codable, Equatable, Sendable {
+    public var moves: [TicketMove]
+    /// Why it could not get them.
+    public var standing: TicketStanding?
+
+    public init(moves: [TicketMove] = [], standing: TicketStanding? = nil) {
+        self.moves = moves
+        self.standing = standing
+    }
+}
+
+/// What a plugin answers when asked to change a ticket: to move it, or to
+/// add a comment. It never tries a change twice.
+public struct TicketChange: Codable, Equatable, Sendable {
+    public enum Outcome: String, Codable, Sendable {
+        case done
+        /// The platform would not, and nothing changed.
+        case refused
+        /// The platform's answer never came, so it may have gone through.
+        case unknown
+    }
+
+    public var outcome: Outcome
+    /// The platform's reason, for the user.
+    public var message: String?
+    /// What stands in the way, when that is why.
+    public var standing: TicketStanding?
+
+    public init(_ outcome: Outcome, message: String? = nil, standing: TicketStanding? = nil) {
+        self.outcome = outcome
+        self.message = message
+        self.standing = standing
+    }
+}

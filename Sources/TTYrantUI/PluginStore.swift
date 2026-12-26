@@ -433,6 +433,12 @@ final class PluginStore {
                 resolve: { try await source.resolve($0, from: $1, remote: $2) }, ticket: { try await source.ticket($0) },
                 note: { supervisor.log.note($0) })
             if source.readsComments { plugin.comments = { try await source.comments(on: $0) } }
+            if source.changesStatus {
+                plugin.moves = { try await source.moves(of: $0) }
+                plugin.move = { try await source.move($0, by: $1) }
+            }
+            if source.addsComments { plugin.addComment = { try await source.addComment($1, to: $0, under: $2) } }
+            plugin.replies = source.replies
             plugin.describe = { Self.describe($0, entry) }
             return plugin
         }
@@ -592,7 +598,10 @@ final class PluginStore {
 
     /// Why the plugin did not answer, for the user.
     private static func describe(_ error: any Error, _ entry: Entry) -> String {
-        if error is TicketSource.BadAnswer { return "TTYrant could not read what \(entry.name) answered." }
+        if let error = error as? TicketSource.BadAnswer {
+            let what = "TTYrant could not read what \(entry.name) answered."
+            return error.mayHaveChanged ? "\(what) It is not known whether it went through." : what
+        }
         guard let error = error as? PluginError else { return error.localizedDescription }
         let (what, outcome): (String, PluginError.Outcome) =
             switch error {

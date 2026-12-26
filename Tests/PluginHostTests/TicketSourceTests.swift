@@ -98,6 +98,70 @@ private final class Here {}
         #expect(await failure { try await source.comments(on: "1") } == .notDeclared)
     }
 
+    private static let changes: JSON = ["tickets": ["capabilities": ["status.change", "comments.add"]]]
+
+    @Test func theMovesOfATicketAreRead() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = """
+            {"moves":[{"id":"31","name":"Resolve","status":{"name":"Done","category":"done"}},{"id":"41","name":"Close","asksForMore":true}]}
+            """
+        let source = try #require(try makeSource(answering: result, provides: Self.changes))
+        #expect(source.changesStatus && source.addsComments && !source.replies)
+        #expect(try await source.moves(of: "P-1").moves == [
+            TicketMove(id: "31", name: "Resolve", status: .init(name: "Done", category: .done)),
+            TicketMove(id: "41", name: "Close", asksForMore: true),
+        ])
+        #expect(asked.contains("tickets/moves"))
+    }
+
+    @Test(arguments: [
+        #"{"moves":[{"id":"1","name":"A"},{"id":"1","name":"B"}]}"#, #"{"moves":[{"id":"","name":"A"}]}"#,
+        #"{"moves":[{"id":"1","name":""}]}"#, "{}",
+    ])
+    func movesThatCannotBeToldApartAreNotTaken(_ result: String) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: result, provides: Self.changes))
+        await #expect(throws: TicketSource.BadAnswer()) { try await source.moves(of: "1") }
+    }
+
+    @Test func aTicketIsMovedAndCommentedOn() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: #"{"outcome":"refused","message":"No."}"#, provides: Self.changes))
+        #expect(try await source.move("P-1", by: "31") == TicketChange(.refused, message: "No."))
+        #expect(asked.contains("tickets/move\"") && asked.contains("\"move\":\"31\""))
+        #expect(try await source.addComment("Hello", to: "P-1").outcome == .refused)
+        #expect(asked.contains("tickets/addComment") && asked.contains("\"body\":\"Hello\"") && !asked.contains("parent"))
+    }
+
+    @Test func anAnswerToAChangeThatCannotBeReadMayHaveGoneThrough() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: #"{"outcome":"perhaps"}"#, provides: Self.changes))
+        await #expect(throws: TicketSource.BadAnswer(mayHaveChanged: true)) { try await source.move("P-1", by: "31") }
+        await #expect(throws: TicketSource.BadAnswer(mayHaveChanged: true)) { try await source.addComment("Hello", to: "P-1") }
+    }
+
+    @Test func aReplyIsOnlyForThoseThatDeclareItAndNeverSentWithoutItsParent() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let flat = try #require(try makeSource(answering: #"{"outcome":"done"}"#, provides: Self.changes))
+        #expect(await failure { try await flat.addComment("Yes", to: "P-1", under: "7") } == .notDeclared)
+        #expect(asked.isEmpty)
+        let provides: JSON = ["tickets": ["capabilities": ["comments.add", "comments.reply"]]]
+        let threaded = try #require(try makeSource(answering: #"{"outcome":"done"}"#, provides: provides))
+        #expect(threaded.replies && !threaded.changesStatus)
+        #expect(try await threaded.addComment("Yes", to: "P-1", under: "7") == TicketChange(.done))
+        #expect(asked.contains("\"parent\":\"7\""))
+    }
+
+    @Test func changesAreOnlyForThoseThatDeclareThem() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: #"{"outcome":"done"}"#))
+        #expect(!source.changesStatus && !source.addsComments && !source.replies)
+        #expect(await failure { try await source.moves(of: "1") } == .notDeclared)
+        #expect(await failure { try await source.move("1", by: "2") } == .notDeclared)
+        #expect(await failure { try await source.addComment("Hello", to: "1") } == .notDeclared)
+        #expect(asked.isEmpty)
+    }
+
     @Test func aPluginWithoutTicketsIsNoSource() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         #expect(try makeSource(answering: "{}", provides: ["other": [:]]) == nil)
@@ -128,6 +192,9 @@ private final class Here {}
         #expect(try await source.ticket("octo/app#1").standing?.state == .signedOut)
         #expect(try await source.search("login", remote: remote).standing?.state == .signedOut)
         #expect(try await source.comments(on: "octo/app#1").standing?.state == .signedOut)
+        #expect(try await source.moves(of: "octo/app#1").standing?.state == .signedOut)
+        #expect(try await source.move("octo/app#1", by: "reopen").standing?.state == .signedOut)
+        #expect(try await source.addComment("Hello", to: "octo/app#1").standing?.state == .signedOut)
         #expect(try await source.resolve("#1", from: .prompt, remote: nil) == TicketAnswer())
     }
 }
