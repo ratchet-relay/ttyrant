@@ -191,7 +191,7 @@ import TTYrantKit
         #expect(controller.layout.tabs.count == 1)
         #expect(second.view.window === controller.window)
         #expect(first.view.window == nil)
-        #expect(controller.busyPanes.isEmpty)
+        #expect(controller.activeWork.isEmpty)
 
         controller.selectWorkspace(home)
         #expect(controller.activePane === first)
@@ -536,16 +536,6 @@ import TTYrantKit
         bar.layoutSubtreeIfNeeded()
         let button = bar.subviews.compactMap { $0 as? NSButton }.first
         #expect((button?.frame.maxX ?? 999) <= 110)
-    }
-}
-
-@MainActor
-@Suite struct RunningSentenceTests {
-    @Test func namesWhatIsRunning() {
-        #expect(Running.sentence([]) == nil)
-        #expect(Running.sentence(["vim in “notes”"]) == "Still running: vim in “notes”.")
-        #expect(Running.sentence(["vim", "a query"]) == "Still running: vim and a query.")
-        #expect(Running.sentence(["vim", "top", "claude"]) == "Still running: vim, top and claude.")
     }
 }
 
