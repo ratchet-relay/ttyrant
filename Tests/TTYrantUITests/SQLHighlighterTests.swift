@@ -256,7 +256,8 @@ import TTYrantKit
         let pane = QueryPane(settings: ["text": "select * from nope"], appearance: Appearance())
         let editor = try #require(pane.keyView as? CodeTextView)
         editor.setSelectedRange(NSRange(location: 18, length: 0))
-        editor.markError(NSRange(location: 14, length: 4))
+        editor.setProblems(
+            [CodeProblem(range: NSRange(location: 14, length: 4), message: "No such table", version: editor.version)], from: "run")
         #expect(editor.selectedRange() == NSRange(location: 18, length: 0))
         #expect(editor.drawn(.underlineStyle, at: 15) != nil)
         editor.insertText(";", replacementRange: editor.selectedRange())

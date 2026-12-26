@@ -39,7 +39,11 @@ final class CodeTextView: NSTextView {
         lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
     }
 
-    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
+    override func setFrameSize(_ size: NSSize) {
+        let old = frame.size
+        super.setFrameSize(filling(size))
+        if frame.size != old { problems.layoutChanged() }
+    }
 
     // MARK: The look
 
@@ -58,6 +62,7 @@ final class CodeTextView: NSTextView {
             coloring.colors = look.colors
             highlight()
             placeholderMayHaveChanged()
+            problems.layoutChanged()
         }
     }
 
@@ -152,7 +157,7 @@ final class CodeTextView: NSTextView {
 
     /// Colors what changed, and takes off what marked the text as it was.
     private func highlight() {
-        clearErrorMark()
+        problems.textChanged()
         clearFlash()
         coloring.update()
         lineNumbers?.textChanged()
@@ -551,26 +556,18 @@ final class CodeTextView: NSTextView {
 
     // MARK: Marking
 
-    /// Underlines where an error points, in red, until the text changes, it
-    /// runs again or the tab runs somewhere else.
-    /// The cursor and the selection stay where they are.
-    func markError(_ range: NSRange) {
-        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
-        layoutManager.addTemporaryAttributes(
-            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], forCharacterRange: range)
-        hasErrorMark = true
-        scrollRangeToVisible(range)
-    }
+    /// What is wrong in the text, from whoever reports it.
+    private(set) lazy var problems = CodeProblems(self)
+    /// It goes up with every change to the text. A problem says which one it was found in.
+    var version: Int { coloring.document.version }
 
-    private var hasErrorMark = false
-
-    func clearErrorMark() {
-        guard hasErrorMark else { return }
-        hasErrorMark = false
-        let whole = NSRange(location: 0, length: string.utf16.count)
-        for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
-            layoutManager?.removeTemporaryAttribute(key, forCharacterRange: whole)
-        }
+    /// What `source` finds wrong with the text now, in place of what it
+    /// found before: nothing takes its marks off. Those of other sources
+    /// stay. All of them go when the text changes, and one for a text that
+    /// has changed already is not marked at all. The cursor and the
+    /// selection stay where they are.
+    func setProblems(_ found: [CodeProblem], from source: String) {
+        problems.set(found, from: source)
     }
 
     /// Takes the flash off again; kept for tests to wait on.

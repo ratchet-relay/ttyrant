@@ -429,9 +429,10 @@ final class QueryPane: NSObject, Pane {
             }
         }
         // The last run's error says nothing about this one.
-        editor.clearErrorMark()
+        clearErrorMark()
         if let flashed { editor.flash(flashed) }
         let before = (text as NSString).substring(to: offset)
+        ranVersion = editor.version
         running = Task { [weak self] in
             await self?.run(sql, after: before, on: driver)
         }
@@ -782,12 +783,24 @@ final class QueryPane: NSObject, Pane {
             sayStatus("Not connected")
         }
         // Marked, not selected: a selection would move the cursor, and the
-        // next Command-Return would run only what was selected.
-        if let position = error.position,
+        // next Command-Return would run only what was selected. Not in a
+        // text that was edited since it ran: where the error is in that one
+        // is not known.
+        if let position = error.position, editor.version == ranVersion,
             let range = QueryText.errorRange(position: position, in: sql, offset: before.utf16.count) {
-            editor.markError(QueryText.errorMark(range, in: editor.string))
+            let mark = QueryText.errorMark(range, in: editor.string)
+            editor.setProblems([CodeProblem(range: mark, message: error.message, version: ranVersion)], from: Self.running)
+            editor.scrollRangeToVisible(mark)
         }
     }
+
+    /// Whose problems in the editor are the ones a run came back with.
+    private static let running = "run"
+    /// The version of the text that last ran.
+    private var ranVersion = 0
+
+    /// Takes the mark of the last run's error off the text.
+    private func clearErrorMark() { editor.setProblems([], from: Self.running) }
 
     /// The line under the grid.
     private func say(_ text: String) {
@@ -1034,7 +1047,7 @@ final class QueryPane: NSObject, Pane {
             guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             let isFirst = !pane.hasPlace
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.savedConnectionID = id
             pane.usesURL = false
             pane.connectionField.stringValue = ""
@@ -1058,7 +1071,7 @@ final class QueryPane: NSObject, Pane {
             guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             pane.clearChoices()
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.database = name
             pane.nameSource()
             pane.sayStatus("Not connected")
@@ -1079,7 +1092,7 @@ final class QueryPane: NSObject, Pane {
                     return
                 }
             }
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.schema = name
             pane.sessionSchema = name
         }

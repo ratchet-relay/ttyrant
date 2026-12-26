@@ -159,7 +159,7 @@ private struct SeededNumbers: RandomNumberGenerator {
 
     @Test func anErrorsMarkAndTheFlashLeaveTheColors() async {
         let view = view(.sql, "select 'a';\nselect 2;")
-        view.markError(NSRange(location: 7, length: 3))
+        view.setProblems([CodeProblem(range: NSRange(location: 7, length: 3), message: "No such thing", version: view.version)], from: "run")
         view.flash(NSRange(location: 0, length: 11))
         #expect(view.drawn(.underlineStyle, at: 8) != nil && view.drawn(.backgroundColor, at: 8) != nil)
         expectColors(.sql, view, light, "marked")
