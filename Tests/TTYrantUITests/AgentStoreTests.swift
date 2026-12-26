@@ -162,8 +162,8 @@ import TTYrantKit
     }
 
     /// Long enough for git on a busy CI runner; a passing test never waits it out.
-    private func wait(until done: () -> Bool) async throws {
-        await waitUntil(done)
+    private func wait(until done: () throws -> Bool) async throws {
+        try await waitUntil(done)
     }
 
     private func event(_ name: String, cwd: String? = nil, tool: String? = nil, detail: String? = nil) -> AgentEvent {
@@ -490,7 +490,7 @@ import TTYrantKit
         try await wait { store.git["pane-1"]?.pull != nil }
 
         // Each look finds one more file, which says that git has answered; GitHub is asked after that.
-        func look(_ files: Int, with reply: FakeGitHub.Reply) async throws -> Int? {
+        func look(_ files: Int, with reply: FakeGitHub.Reply, until done: () throws -> Bool = { true }) async throws -> Int? {
             trouble.withLock { $0 = reply }
             try Data().write(to: repo.appendingPathComponent("\(files).txt"))
             store.apply(event("Stop", cwd: repo.path))
@@ -500,6 +500,7 @@ import TTYrantKit
             store.refreshPulls()
             try await wait { gitHub.requests.count > asked }
             try await Task.sleep(for: .milliseconds(300))
+            try await wait(until: done)
             return store.git["pane-1"]?.pull?.number
         }
         #expect(try await look(1, with: .init(isOffline: true)) == 7)
@@ -507,14 +508,16 @@ import TTYrantKit
         func agent() throws -> Agent { try #require(store.roster["pane-1"]) }
         #expect(try store.gitHubRefusals(for: agent()).isEmpty)
         let refused = "{\"message\":\"Resource protected by organization SAML enforcement.\"}"
-        #expect(try await look(3, with: .init(status: 403, body: refused)) == 7)
+        #expect(try await look(3, with: .init(status: 403, body: refused)) { try !store.gitHubRefusals(for: agent()).isEmpty } == 7)
         #expect(try store.gitHubRefusals(for: agent()) == [
             PullRequestRefusal(refusal: .init(.singleSignOn, organization: "o"), urls: ["https://github.com/o/r/pull/7"])])
         store.showSignIn = {}
         store.checkGitHub()
         try await wait { store.gitHub != nil }
         #expect(try store.gitHubNote(for: agent()) == nil)
-        #expect(try await look(4, with: .init(status: 401)) == 7)
+        #expect(try await look(4, with: .init(status: 401)) {
+            try store.gitHubNote(for: agent()) != nil && store.gitHubRefusals(for: agent()).isEmpty
+        } == 7)
         #expect(try store.gitHubRefusals(for: agent()).isEmpty)
         #expect(try store.gitHubNote(for: agent()) != nil)
     }

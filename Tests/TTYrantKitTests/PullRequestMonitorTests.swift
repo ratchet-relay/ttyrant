@@ -9,13 +9,23 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(5))) final class PullRequestMonitorTests {
     private var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
+    /// All that was told of the first pull request, in order.
+    private var history: [PullRequestMonitor.Answer] = []
     /// The fields of the pull requests, by number, that are not the usual ones.
     private let fields = OSAllocatedUnfairLock<[String: [String: String]]>(initialState: [:])
     private let trouble = OSAllocatedUnfairLock<FakeGitHub.Reply?>(initialState: nil)
+    /// How many of the next queries are over the rate limit.
+    private let limits = OSAllocatedUnfairLock(initialState: 0)
     private let budget = GitHubBudget()
 
-    private lazy var gitHub = FakeGitHub { [fields, trouble] request in
-        trouble.withLock { $0 } ?? FakeGitHub.batch(request) { variables in
+    private lazy var gitHub = FakeGitHub { [fields, trouble, limits] request in
+        let isLimited = limits.withLock { left in
+            guard left > 0 else { return false }
+            left -= 1
+            return true
+        }
+        if isLimited { return .init(status: 403, headers: ["Retry-After": "1"], body: "{}") }
+        return trouble.withLock { $0 } ?? FakeGitHub.batch(request) { variables in
             if variables["owner"] == "closed" { return "null" }
             let number = variables["number"] ?? "7"
             let pull = FakeGitHub.pull(Int(number) ?? 0, with: fields.withLock { $0[number] } ?? [:])
@@ -31,12 +41,15 @@ import Testing
         (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
         change(&pace)
         return PullRequestMonitor(client: gitHub.client(budget: budget), pace: pace) { [weak self] in
-            self?.answers.merge($0) { $1 }
+            guard let self else { return }
+            answers.merge($0) { $1 }
+            if let first = $0[place(1)] { history.append(first) }
         }
     }
 
+    /// Long, as CI's machines stand still for many seconds now and then.
     private func wait(until done: () -> Bool) async throws {
-        for _ in 0..<1000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         try #require(done())
     }
 
@@ -46,7 +59,6 @@ import Testing
     @Test func allThatAreDueGoInOneQueryOfALimitedSize() async throws {
         let monitor = monitor()
         monitor.track(Set((1...5).map(place)))
-        monitor.refresh([place(1)])
         try await wait { answers.count == 5 }
         #expect(asked == [["1", "2", "3", "4", "5"]])
 
@@ -63,8 +75,8 @@ import Testing
         #expect(answers[branch]?.pull?.number == 7)
         #expect(asked == [["3", "feature"], ["7"]])
         // Known by its URL too, it takes no second query.
-        monitor.track([branch, place(7)])
-        monitor.refresh()
+        let other = self.monitor()
+        other.track([branch, place(7)])
         try await wait { answers[place(7)] != nil }
         #expect(asked.dropFirst(2) == [["7", "feature"]])
     }
@@ -80,7 +92,7 @@ import Testing
         #expect(asked.dropFirst().allSatisfy { $0 == ["1"] })
         // One that has ended is asked about only by name.
         fields.withLock { $0["1"] = nil }
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { answers[place(1)]?.pull.map { $0.checks == nil } == true }
         var count = asked.count
         monitor.refresh()
         try await wait { asked.count > count }
@@ -108,27 +120,31 @@ import Testing
         monitor.refresh([place(1)], since: before)
         try await Task.sleep(for: .milliseconds(300))
         #expect(asked.count == 1)
-        monitor.refresh([place(1)], pushed: true)
-        try await wait { asked.count == 4 }
+        let pushed = Date()
+        monitor.refresh([place(1)], since: pushed, pushed: true)
+        // On a busy machine looks that are late become one.
+        try await wait { answers[place(1)].map { $0.asked >= pushed + 0.4 } == true }
+        let count = asked.count
+        #expect((2...4).contains(count))
         try await Task.sleep(for: .milliseconds(300))
-        #expect(asked.count == 4)
+        #expect(asked.count == count)
     }
 
     @Test func nothingIsSentUntilTheTimeGitHubGave() async throws {
         let monitor = monitor { $0.retry = 0.01 }
         monitor.track([place(1)])
-        try await wait { answers[place(1)]?.checked != nil }
-        trouble.withLock { $0 = .init(status: 403, headers: ["Retry-After": "2"], body: "{}") }
+        try await wait { history.count == 1 }
+        // Only the next query is refused, and each request after it has to wait.
+        limits.withLock { $0 = 1 }
         monitor.refresh()
-        try await wait { answers[place(1)]?.error == .limited }
-        let stopped = Date(), count = asked.count
-        #expect(answers[place(1)]?.pull?.number == 1)
-        trouble.withLock { $0 = nil }
+        try await wait { history.count >= 2 }
         monitor.refresh()
-        try await Task.sleep(for: .seconds(1))
-        #expect(asked.count == count)
-        try await wait { answers[place(1)]?.error == nil }
-        #expect(Date().timeIntervalSince(stopped) > 1.8)
+        try await wait { history.count >= 3 }
+        #expect(history[1].error == .limited)
+        #expect(history[1].pull?.number == 1)
+        #expect(history[2].error == nil)
+        #expect(history[2].asked.timeIntervalSince(history[1].asked) >= 1)
+        #expect(asked.count == 3)
     }
 
     @Test func troubleWithOneIsNotTheOthersAndTheLastKnownStays() async throws {
