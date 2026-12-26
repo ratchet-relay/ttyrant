@@ -458,9 +458,13 @@ import TTYrantKit
         let from = Ticket.Status(name: "Doing", category: .inProgress)
         let same = TicketMove(id: "review", name: "in review", status: .init(name: "In review", category: .inProgress))
         let bare = TicketMove(id: "x", name: "Archive")
-        let menu = StatusMenu(.init(from: from, list: Self.moves + [same, bare]))
-        // A move called what it leads to is the status alone. Dots for one that asks for more.
-        #expect(menu.items.map { $0.accessibilityTitle() } == ["Resolve → Done", "Close → Done…", "In review", "Archive"])
+        let font = NSFont.systemFont(ofSize: 11)
+        let menu = StatusMenu(.init(from: from, list: Self.moves + [same, bare]), font: font)
+        #expect(menu.font == font)
+        #expect(menu.items[0].attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == font)
+        // A move called what it leads to is the status alone. One that asks for more is made in the browser.
+        #expect(menu.items.map { $0.accessibilityTitle() } == ["Resolve → Done", "Close → Done, in the browser", "In review", "Archive"])
+        #expect(!menu.items.contains { $0.attributedTitle?.string.contains("…") ?? true })
         // The status is drawn as its pill, where there is one.
         #expect(menu.items.map { $0.attributedTitle?.containsAttachments ?? false } == [true, true, true, false])
         #expect(menu.items[0].attributedTitle?.string.hasPrefix("Resolve  →  ") == true)

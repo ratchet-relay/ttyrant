@@ -213,7 +213,7 @@ private struct StatusDropDown: View {
     /// Shows the menu under the button, and tells the model what came of it.
     private func open() {
         guard let moves = shown.moves, let view = anchor.view else { return }
-        let menu = StatusMenu(moves)
+        let menu = StatusMenu(moves, font: model.font)
         isOpen = true
         // A turn later: the menu holds the main thread until it closes, which no view update may.
         DispatchQueue.main.async {
@@ -259,10 +259,12 @@ final class StatusMenu: NSMenu {
     private(set) var pickedLink: URL?
     private let link: URL?
 
-    init(_ moves: TicketsPanelModel.Moves) {
+    /// `font` is the one of the button it opens from, so that the statuses are the size of the one clicked.
+    init(_ moves: TicketsPanelModel.Moves, font: NSFont = .menuFont(ofSize: 0)) {
         self.moves = moves.list ?? []
         link = moves.problem?.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
         super.init(title: "")
+        self.font = font
         autoenablesItems = false
         if let problem = moves.problem {
             addNote(problem.message)
@@ -278,7 +280,7 @@ final class StatusMenu: NSMenu {
             let item = NSMenuItem(title: Self.title(of: move), action: #selector(pick), keyEquivalent: "")
             item.target = self
             item.tag = index
-            item.attributedTitle = Self.row(for: move)
+            item.attributedTitle = Self.row(for: move, font: font)
             // The picture of the status has no words of its own.
             item.setAccessibilityTitle(Self.title(of: move))
             if asksForMore { item.toolTip = "This move asks for more, so it is made in the browser." }
@@ -295,27 +297,35 @@ final class StatusMenu: NSMenu {
     }
 
     /// In words, for who hears the menu: "Resolve → Done", or the status alone when the move has no name of its own.
-    /// Dots at the end say that there is more to fill in, as in every menu.
     static func title(of move: TicketMove) -> String {
-        let dots = move.asksForMore == true ? "…" : ""
-        guard let status = move.status else { return move.name + dots }
-        return (isNamed(move) ? "\(move.name) → \(status.name)" : status.name) + dots
+        let place = move.asksForMore == true ? ", in the browser" : ""
+        guard let status = move.status else { return move.name + place }
+        return (isNamed(move) ? "\(move.name) → \(status.name)" : status.name) + place
     }
 
-    /// As it is drawn: the move's name, an arrow, and the status it leads to as a pill.
-    private static func row(for move: TicketMove) -> NSAttributedString {
-        let font = NSFont.menuFont(ofSize: 0)
+    /// As it is drawn: the move's name, an arrow, and the status it leads to as a pill. One that is made in
+    /// the browser has the globe that opens the browser everywhere else.
+    private static func row(for move: TicketMove, font: NSFont) -> NSAttributedString {
         let words: [NSAttributedString.Key: Any] = [.font: font]
-        let dots = move.asksForMore == true ? "…" : ""
-        guard let status = move.status else { return NSAttributedString(string: move.name + dots, attributes: words) }
-        let row = NSMutableAttributedString(string: isNamed(move) ? "\(move.name)  →  " : "", attributes: words)
-        let pill = AgentTicket.Progress(status.category).pill(status.name, font: font)
-        let attachment = NSTextAttachment()
-        attachment.image = pill
-        // On the line as its words would be.
-        attachment.bounds = NSRect(x: 0, y: font.descender - 2, width: pill.size.width, height: pill.size.height)
-        row.append(NSAttributedString(attachment: attachment))
-        row.append(NSAttributedString(string: dots.isEmpty ? "" : " " + dots, attributes: words))
+        let row = NSMutableAttributedString()
+        func add(_ image: NSImage, lift: CGFloat) {
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = NSRect(x: 0, y: lift, width: image.size.width, height: image.size.height)
+            row.append(NSAttributedString(attachment: attachment))
+        }
+        if let status = move.status {
+            if isNamed(move) { row.append(NSAttributedString(string: "\(move.name)  →  ", attributes: words)) }
+            // On the line as its words would be.
+            add(AgentTicket.Progress(status.category).pill(status.name, font: font), lift: font.descender - 2)
+        } else {
+            row.append(NSAttributedString(string: move.name, attributes: words))
+        }
+        if move.asksForMore == true {
+            row.append(NSAttributedString(string: "  ", attributes: words))
+            let size = (font.pointSize * 0.95).rounded()
+            add(Icon.globe.image(size: size, color: .secondaryLabelColor), lift: font.descender + 1)
+        }
         return row
     }
 
