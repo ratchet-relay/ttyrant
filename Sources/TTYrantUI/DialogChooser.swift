@@ -20,7 +20,6 @@ struct DialogChooser: View {
 
     @State private var marked = 0
     @FocusState private var hasFocus: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,13 +45,7 @@ struct DialogChooser: View {
         .padding(.horizontal, 40)
         .frame(minWidth: 640)
         .frame(height: 420)
-        .background {
-            if colorScheme == .dark {
-                WelcomeBackground()
-            } else {
-                LinearGradient(colors: [Color(hex: 0xfcfcfd), Color(hex: 0xebecef)], startPoint: .top, endPoint: .bottom)
-            }
-        }
+        .background { DialogBackground() }
         // It takes the arrows for all its buttons, as a sidebar does.
         .focusable()
         .focused($hasFocus)
@@ -65,6 +58,20 @@ struct DialogChooser: View {
     private func mark(_ index: Int) -> KeyPress.Result {
         marked = min(max(index, 0), choices.count - 1)
         return .handled
+    }
+}
+
+/// What is behind a window that asks or tells one thing: the welcome
+/// window's in the dark, and nearly white in the light.
+struct DialogBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            WelcomeBackground()
+        } else {
+            LinearGradient(colors: [Color(hex: 0xfcfcfd), Color(hex: 0xebecef)], startPoint: .top, endPoint: .bottom)
+        }
     }
 }
 

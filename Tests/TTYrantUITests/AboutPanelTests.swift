@@ -47,16 +47,6 @@ import Testing
         }
     }
 
-    /// One text for the library and for what it ports to Swift, each with its notice.
-    @Test func shikiSwiftsTextHasThoseOfWhatItPorts() throws {
-        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-ShikiSwift" })
-        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
-        for path in ["LICENSE", "LICENSES/vscode-textmate.txt", "LICENSES/Shiki.txt", "LICENSES/vscode-oniguruma.txt"] {
-            let source = try String(contentsOf: Self.root.appendingPathComponent("Vendor/shiki-swift/" + path), encoding: .utf8)
-            #expect(text.contains(source.trimmingCharacters(in: .newlines)), "\(path) is not in License-ShikiSwift: put it together again")
-        }
-    }
-
     @Test func sparklesTextNamesSparkle() throws {
         let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-Sparkle" })
         let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
@@ -72,15 +62,48 @@ import Testing
         #expect(try String(contentsOf: #require(AboutPanel.url(of: cmark)), encoding: .utf8).contains("John MacFarlane"))
     }
 
-    @Test func theWindowShowsEveryNotice() throws {
-        let view = NSHostingView(rootView: AboutView().background(Color(nsColor: .windowBackgroundColor)))
-        view.appearance = NSAppearance(named: .darkAqua)
-        view.frame = NSRect(x: 0, y: 0, width: 520, height: 700)
-        view.layoutSubtreeIfNeeded()
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        if let path = ProcessInfo.processInfo.environment["ABOUT_SHOT"] {
-            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    /// On a window, as New Connection is, and one at a time.
+    @Test func itIsASheetThatCloseTakesAway() throws {
+        let parent = NSWindow(
+            contentRect: NSRect(x: -4000, y: 0, width: 800, height: 600), styleMask: .titled, backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        let shown = try #require(AboutPanel.show(on: parent))
+        let sheet = try #require(parent.attachedSheet)
+        #expect(sheet.standardWindowButton(.closeButton) == nil)
+        #expect(AboutPanel.show(on: parent) === shown)
+        AboutPanel.close()
+        #expect(parent.attachedSheet == nil)
+        parent.close()
+    }
+
+    /// One text for the library and for what it ports to Swift, each with its notice.
+    @Test func shikiSwiftsTextHasThoseOfWhatItPorts() throws {
+        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-ShikiSwift" })
+        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
+        for path in ["LICENSE", "LICENSES/vscode-textmate.txt", "LICENSES/Shiki.txt", "LICENSES/vscode-oniguruma.txt"] {
+            let source = try String(contentsOf: Self.root.appendingPathComponent("Vendor/shiki-swift/" + path), encoding: .utf8)
+            #expect(text.contains(source.trimmingCharacters(in: .newlines)), "\(path) is not in License-ShikiSwift: put it together again")
+        }
+    }
+
+    @Test func theLicensesLinkShowsEveryText() {
+        #expect(AboutPanel.licenses.count == AboutPanel.thirdParty.count + 1)
+    }
+
+    /// Draws the window in the dark and in the light: set `ABOUT_SHOT` to a file, for the dark one.
+    @Test func theWindowIsDrawn() throws {
+        for (name, suffix) in [(NSAppearance.Name.darkAqua, ""), (.aqua, "-light")] {
+            let view = NSHostingView(rootView: AboutView())
+            view.appearance = NSAppearance(named: name)
+            view.frame = NSRect(x: 0, y: 0, width: 520, height: 470)
+            view.layoutSubtreeIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let path = ProcessInfo.processInfo.environment["ABOUT_SHOT"] {
+                let url = URL(fileURLWithPath: path)
+                let file = url.deletingPathExtension().lastPathComponent + suffix + "." + url.pathExtension
+                try rep.representation(using: .png, properties: [:])?.write(to: url.deletingLastPathComponent().appendingPathComponent(file))
+            }
         }
         #expect(AboutPanel.version == "Development build")
     }

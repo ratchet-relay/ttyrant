@@ -47,8 +47,9 @@ not in the app, which comes with no grammar.
 
 The app carries these license texts, and its own, in
 `Sources/TTYrantUI/Resources/License-*.txt`, those of shiki-swift and of what it
-ports to Swift in one file, and links each one from its About
-panel (`AboutPanel.thirdParty`). A test checks that the copies match the files
+ports to Swift in one file. Its About panel has one link that shows them all
+(`AboutPanel.thirdParty`), with Connector/C's copyright notice beside the
+app's own. A test checks that the copies match the files
 above.
 
 When this list changes, update this file, the license texts beside the code, the

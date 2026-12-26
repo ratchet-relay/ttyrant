@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The About window: version, copyright, the license, and the third-party
-/// software the app includes, each linked to its license text in the bundle.
-/// The texts ship in the app because the licenses of what it includes require
-/// them to travel with the binary.
+/// The About dialog, on a window: version, copyright and the license. The
+/// third-party software the app includes is not listed: one link shows the
+/// license texts, which ship in the app because those licenses require them
+/// to travel with the binary.
 enum AboutPanel {
     struct Notice: Identifiable {
         var id: String { resource }
@@ -12,8 +12,8 @@ enum AboutPanel {
         let license: String
         /// The text's file name in the resource bundle, without `.txt`.
         let resource: String
-        /// Its copyright line, shown with the app's own, for a license that
-        /// asks for that (the LGPL does).
+        /// Its copyright line, shown in the window with the app's own, for a
+        /// license that asks for that (the LGPL does).
         var copyright: String? = nil
     }
 
@@ -31,7 +31,6 @@ enum AboutPanel {
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
         Notice(name: "Iconaut", license: "MIT", resource: "License-Iconaut"),
-        // With those of what it ports to Swift: vscode-textmate, Shiki and vscode-oniguruma.
         Notice(name: "shiki-swift", license: "MIT", resource: "License-ShikiSwift"),
         Notice(name: "Oniguruma", license: "BSD 2-Clause", resource: "License-Oniguruma"),
     ]
@@ -50,40 +49,37 @@ enum AboutPanel {
         return "Version \(short)"
     }
 
-    @MainActor private static var window: NSWindow?
+    @MainActor private static var shown: DialogSheet?
 
-    /// Shows the window, or brings forward the one already open.
-    @MainActor static func show() {
-        NSApp.activate(ignoringOtherApps: true)
-        if let window {
-            window.makeKeyAndOrderFront(nil)
-            return
-        }
-        let window = AboutWindow(contentViewController: NSHostingController(rootView: AboutView()))
-        window.styleMask = [.titled, .closable, .fullSizeContentView]
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.title = "About TTYrant"
-        window.setContentSize(NSSize(width: 520, height: 700))
-        window.center()
-        self.window = window
-        window.makeKeyAndOrderFront(nil)
+    /// Shows it on a window, as the dialogs that make something are shown.
+    /// Its Close button, and so Escape, takes it away.
+    @MainActor @discardableResult static func show(on window: NSWindow?) -> DialogSheet? {
+        if let shown { return shown }
+        shown = DialogSheet.show(AboutView(close: { close() }), titled: "About TTYrant", on: window)
+        return shown
     }
 
-    /// Opens a license text in the app that handles plain text.
+    @MainActor static func close() {
+        shown?.close()
+        shown = nil
+    }
+
     @MainActor static func open(_ notice: Notice) {
         if let url = url(of: notice) { NSWorkspace.shared.open(url) }
     }
-}
 
-/// Closes on Escape as well as Command-W.
-private final class AboutWindow: NSWindow {
-    override func cancelOperation(_ sender: Any?) { close() }
+    /// The text of every license the app carries, its own first.
+    static var licenses: [URL] { ([ownLicense] + thirdParty).compactMap(url(of:)) }
+
+    /// Shows the license texts in the Finder, where each opens.
+    @MainActor static func showLicenses() {
+        NSWorkspace.shared.activateFileViewerSelecting(licenses)
+    }
 }
 
 struct AboutView: View {
+    var close: () -> Void = {}
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
@@ -111,45 +107,38 @@ struct AboutView: View {
             .font(.callout)
             .padding(.top, 18)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("INCLUDES")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-                VStack(spacing: 0) {
-                    ForEach(Array(AboutPanel.thirdParty.enumerated()), id: \.element.id) { index, notice in
-                        if index > 0 { Divider().padding(.leading, 12) }
-                        HStack(alignment: .firstTextBaseline) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(notice.name)
-                                if let copyright = notice.copyright {
-                                    Text(copyright)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            Spacer(minLength: 12)
-                            LicenseLink(title: notice.license, notice: notice)
-                        }
-                        .font(.callout)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                    }
-                }
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
-            }
-            .padding(.horizontal, 40)
-            .padding(.top, 28)
-
             Spacer(minLength: 16)
-            Text(AboutPanel.copyright)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 20)
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    Text("Includes open source software, each under its own license.")
+                    LinkButton(title: "Licenses", help: "Show the license texts") { AboutPanel.showLicenses() }
+                }
+                // The LGPL asks for the library's copyright notice beside the app's own.
+                if let library = AboutPanel.thirdParty.first(where: { $0.copyright != nil }), let copyright = library.copyright {
+                    HStack(spacing: 4) {
+                        Text("\(library.name), under the")
+                        LicenseLink(title: library.license, notice: library)
+                    }
+                    .padding(.top, 6)
+                    Text(copyright)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(AboutPanel.copyright)
+                    .padding(.top, 10)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 40)
+            Button("Close", action: close)
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .keyboardShortcut(.cancelAction)
+                .padding(.top, 22)
+                .padding(.bottom, 26)
         }
-        .frame(width: 520, height: 700)
+        .frame(width: 520, height: 470)
+        .background { DialogBackground() }
     }
 }
 
@@ -157,15 +146,26 @@ struct AboutView: View {
 private struct LicenseLink: View {
     let title: String
     let notice: AboutPanel.Notice
+
+    var body: some View {
+        LinkButton(title: title, help: "Read the license") { AboutPanel.open(notice) }
+            .disabled(AboutPanel.url(of: notice) == nil)
+    }
+}
+
+/// Text in the accent color that does something, underlined under the pointer.
+private struct LinkButton: View {
+    let title: String
+    let help: String
+    let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        Button(title) { AboutPanel.open(notice) }
+        Button(title, action: action)
             .buttonStyle(.plain)
             .foregroundStyle(Color.accentColor)
             .underline(isHovered)
             .onHover { isHovered = $0 }
-            .help("Read the license")
-            .disabled(AboutPanel.url(of: notice) == nil)
+            .help(help)
     }
 }
