@@ -349,7 +349,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         area.usageRing.width = appearance.agentUsageBorderWidth
         usageBorderMark = appearance.agentUsageBorder ? appearance.agentClearMark : nil
         showPaneUsage()
-        area.islandColor = appearance.backgroundColor
+        area.panelColor = appearance.panelColor
+        area.centerColor = appearance.backgroundColor
         // A window lets what is behind it through only when it says it is
         // not solid; one that is solid is cheaper to draw, so it stays so
         // unless asked.

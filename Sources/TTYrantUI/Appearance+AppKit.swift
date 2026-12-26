@@ -15,9 +15,15 @@ extension Appearance {
         return .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
-    /// The terminal's background, which the window's islands share.
+    /// The terminal's background, which the other panes in the center share.
     var backgroundColor: NSColor {
         NSColor(hex: backgroundHex) ?? .black
+    }
+
+    /// Behind the docks' panels: the theme's own background, whatever the
+    /// user set for the terminals.
+    var panelColor: NSColor {
+        NSColor(hex: theme.background) ?? .black
     }
 
     /// The font for the app's own text, or the system font when the family

@@ -14,8 +14,9 @@ struct DockPanel {
 
 /// Everything between the tab bar and the status bar: a strip of panel
 /// buttons on each side, the docks, and the center, which takes the rest.
-/// The docks and the center are islands: rounded boxes in the terminal's
-/// color, apart from each other on the window's frame, as in IntelliJ.
+/// The docks and the center are islands: rounded boxes apart from each other
+/// on the window's frame, as in IntelliJ. The docks are in the theme's color,
+/// the center in the terminal's.
 ///
 /// A side dock shows up to two panels, its upper slot above its lower one.
 /// The bottom dock lies under the center and shows one panel, with a tab for
@@ -40,9 +41,14 @@ final class DockAreaView: NSView {
     /// Between two groups of buttons in a strip, with a line across.
     static let separatorHeight: CGFloat = 13
 
-    /// What the islands are filled with: the terminal's background.
-    var islandColor = NSColor.black {
-        didSet { paint() }
+    /// What the docks' islands are filled with: the theme's background.
+    var panelColor = NSColor.black {
+        didSet { if panelColor != oldValue { paint() } }
+    }
+
+    /// What the center island is filled with: the terminal's background.
+    var centerColor = NSColor.black {
+        didSet { if centerColor != oldValue { paint() } }
     }
 
     /// True when the terminals' background lets through what is behind the
@@ -234,8 +240,8 @@ final class DockAreaView: NSView {
     }
 
     private func paint() {
-        for island in islands.values { island.layer?.backgroundColor = islandColor.cgColor }
-        center.layer?.backgroundColor = isTranslucent ? NSColor.clear.cgColor : islandColor.cgColor
+        for island in islands.values { island.layer?.backgroundColor = panelColor.cgColor }
+        center.layer?.backgroundColor = isTranslucent ? NSColor.clear.cgColor : centerColor.cgColor
         blur.isHidden = !(isTranslucent && blursBehind)
         paintFrame()
     }
