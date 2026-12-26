@@ -249,6 +249,46 @@ import TTYrantKit
         #expect(hinter.asked == 4)
     }
 
+    // MARK: A language read with a grammar
+
+    @Test func aGrammarColorsItsLanguageInTheOneEditor() throws {
+        let view = CodeTextView()
+        view.language = EditorLanguages.withC.language("c")
+        show(view)
+        view.string = "/* a\n b */ int main(void) { return \"x\"; }"
+        func color(of word: String) -> NSColor? {
+            view.drawn(.foregroundColor, at: (view.string as NSString).range(of: word).location) as? NSColor
+        }
+        #expect(color(of: "b */") == colors.comment)
+        #expect(color(of: "int") == colors.typeName)
+        #expect(color(of: "return") == colors.keyword)
+        #expect(color(of: "\"x\"") == colors.string)
+        // It lists nothing, and Tab is a tab.
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("\nre", in: view)
+        #expect(!view.completions.isOpen)
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(view.string.hasSuffix("re\t"))
+    }
+
+    /// One that would end the app, and others that cannot be read.
+    @Test(arguments: [
+        ##"{"scopeName":"source.t","patterns":[{"include":"#a"}],"repository":{"a":{"patterns":[{"include":"#a"}]}}}"##,
+        ##"{"scopeName":"source.t","patterns":[{"include":"##,
+        ##"{"scopeName":"source.t","patterns":[{"match":"(x","name":"keyword"}]}"##,
+    ])
+    func aGrammarThatCannotBeUsedLeavesTheTextPlain(json: String) {
+        let languages = EditorLanguages()
+        #expect(!languages.register(grammar: Data(json.utf8), as: "t"))
+        #expect(languages.language("t") == nil)
+        let view = CodeTextView()
+        view.language = languages.language("t")
+        show(view)
+        type("x (x) 1", in: view)
+        #expect(view.string == "x (x) 1")
+        #expect((0..<7).allSatisfy { (view.drawn(.foregroundColor, at: $0) as? NSColor ?? colors.text) == colors.text })
+    }
+
     // MARK: To look at
 
     /// Draws editors to files, with what floats over them: set `EDITOR_SHOTS` to a folder.
@@ -307,6 +347,33 @@ import TTYrantKit
             sql.editor.setProblems([problem("peple", "No table peple")], from: "run")
             sql.editor.setSelectedRange(NSRange(location: sql.editor.string.utf16.count, length: 0))
             try shot("problems\(name)", sql.editor)
+
+            let c = CodeTextView()
+            c.language = EditorLanguages.withC.language("c")
+            place(c, appearance)
+            c.string = """
+                #include <stdio.h>
+                #define MAX(a, b) ((a) > (b) ? (a) : (b))
+
+                /* Counts the arguments,
+                   and says so. */
+                static const char *names[] = { "none", "one", "ma\\"ny" };
+
+                int main(int argc, char **argv) {
+                    unsigned long total = 0x1F + 2.5e3f; // made up
+                    for (int i = 0; i < argc; i++) {
+                        total += sizeof(argv[i]) + 'a';
+                    }
+                    #if 0
+                    printf("never\\n");
+                    #endif
+                    return printf("%s: %lu\\n", names[MAX(argc, 2) - 2], total) > 0 ? 0 : 1;
+                }
+                """
+            c.setSelectedRange(NSRange(location: 0, length: 0))
+            // A grammar reads in slices, with the rest after the keys there are.
+            #expect(await waitUntil { c.coloring.document.isUpToDate })
+            try shot("c\(name)", c)
 
             let script = "#!/bin/bash\n# Ships it.\nset -euo pipefail\nfor region in us eu; do\n  ./deploy.sh --out=\"$HOME/out\" \"$region\"\ndone\n"
             for (kind, languages) in [("script", EditorLanguages.standard), ("script-plain", EditorLanguages())] {

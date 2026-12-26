@@ -22,7 +22,11 @@ private struct SeededNumbers: RandomNumberGenerator {
 
 @MainActor
 @Suite struct CodeColoringTests {
-    enum Editor: CaseIterable { case sql, bash }
+    enum Editor: CaseIterable {
+        case sql, bash
+        /// Read by a grammar, a line at a time.
+        case c
+    }
 
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
@@ -43,6 +47,9 @@ private struct SeededNumbers: RandomNumberGenerator {
             sql.dialect = PostgresDriver().dialect
             view = sql.editor
         case .bash: view = BashEditing().editor
+        case .c:
+            view = CodeTextView()
+            view.language = EditorLanguages.withC.language("c")
         }
         view.fill(scroll)
         window.isReleasedWhenClosed = false
@@ -61,6 +68,17 @@ private struct SeededNumbers: RandomNumberGenerator {
     /// The color each character should have, from reading all of the text now.
     private func expected(_ editor: Editor, _ text: String, _ colors: EditorColors) -> [NSColor] {
         var all = Array(repeating: colors.text, count: text.utf16.count)
+        if editor == .c {
+            let fresh = CodeDocument(text, syntax: EditorLanguages.withC.language("c")?.syntax)
+            while !fresh.isUpToDate { _ = fresh.update(within: .seconds(1)) }
+            for line in 0..<fresh.count {
+                let start = fresh.range(of: line).location
+                for token in fresh.tokens(of: line) {
+                    for at in token.range.location..<NSMaxRange(token.range) { all[start + at] = colors.color(token.kind) }
+                }
+            }
+            return all
+        }
         let tokens = editor == .bash
             ? BashSyntax().read(text) : SQLSyntax(dialect: PostgresDriver().dialect, marksMacroValues: true).read(text)
         for token in tokens { for at in token.range.location..<NSMaxRange(token.range) { all[at] = colors.color(token.kind) } }

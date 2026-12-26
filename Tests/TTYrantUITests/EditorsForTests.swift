@@ -1,4 +1,5 @@
 import AppKit
+import TestGrammars
 import TTYrantKit
 @testable import TTYrantUI
 
@@ -68,6 +69,16 @@ struct NumbersSyntax: LineSyntax {
         }
         return (tokens, 0)
     }
+}
+
+extension EditorLanguages {
+    /// With C, read by its grammar, as a plugin's language would be: no
+    /// grammar comes with the app.
+    static let withC: EditorLanguages = {
+        let languages = EditorLanguages()
+        languages.register(grammar: TestGrammars.c, as: "c")
+        return languages
+    }()
 }
 
 extension LanguageKey where Context == WordsCompleter {

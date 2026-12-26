@@ -31,6 +31,9 @@ enum AboutPanel {
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
         Notice(name: "Iconaut", license: "MIT", resource: "License-Iconaut"),
+        // With those of what it ports to Swift: vscode-textmate, Shiki and vscode-oniguruma.
+        Notice(name: "shiki-swift", license: "MIT", resource: "License-ShikiSwift"),
+        Notice(name: "Oniguruma", license: "BSD 2-Clause", resource: "License-Oniguruma"),
     ]
 
     static let copyright = "Copyright © 2026 Will Fitch"
@@ -63,7 +66,7 @@ enum AboutPanel {
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.title = "About TTYrant"
-        window.setContentSize(NSSize(width: 520, height: 640))
+        window.setContentSize(NSSize(width: 520, height: 700))
         window.center()
         self.window = window
         window.makeKeyAndOrderFront(nil)
@@ -146,7 +149,7 @@ struct AboutView: View {
                 .foregroundStyle(.tertiary)
                 .padding(.bottom, 20)
         }
-        .frame(width: 520, height: 640)
+        .frame(width: 520, height: 700)
     }
 }
 

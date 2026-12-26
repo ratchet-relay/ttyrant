@@ -14,6 +14,8 @@ import TTYrantKit
         case sql, bash
         /// A language made up for tests, registered as a plugin's would be.
         case words
+        /// A language read with a grammar, which colors and lists nothing.
+        case c
         /// A script where bash is not registered, which is plain text.
         case plain
 
@@ -66,6 +68,9 @@ import TTYrantKit
                 languages.register(.words) { .words($0) }
                 (view, language) = (CodeTextView(), nil)
                 view.language = languages.language(.words, WordsCompleter())
+            case .c:
+                (view, language) = (CodeTextView(), nil)
+                view.language = EditorLanguages.withC.language("c")
             case .plain:
                 let bash = BashEditing(languages: EditorLanguages())
                 (view, language) = (bash.editor, bash)

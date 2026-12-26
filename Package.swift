@@ -32,10 +32,14 @@ let package = Package(
         .package(path: "Vendor/SwiftTerm"),
         // Checks for, downloads and installs new releases; see decisions.md, "Updates".
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        // Reads a text with a TextMate grammar; see Vendor/shiki-swift/VENDORED.md. Only GrammarSyntax may import it.
+        .package(path: "Vendor/shiki-swift"),
     ],
     targets: [
         .target(name: "TTYrantKit", dependencies: ["GitHubAPI", .product(name: "Markdown", package: "swift-markdown")]),
         .target(name: "TerminalEngine"),
+        // A TextMate grammar as a syntax an editor can read with. No AppKit.
+        .target(name: "GrammarSyntax", dependencies: ["TTYrantKit", .product(name: "ShikiCore", package: "shiki-swift")]),
         // A form's fields as data: what a database connection and a plugin's settings are drawn from.
         .target(name: "SettingFields"),
         // The messages between the app and a plugin, and a plugin's side of them.
@@ -70,8 +74,8 @@ let package = Package(
         .target(
             name: "TTYrantUI",
             dependencies: [
-                "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "DatabaseDriver", "PostgresDriver", "MySQLDriver",
-                "PluginHost", "SettingFields", "Accounts", "GitHubAPI",
+                "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "GrammarSyntax", "DatabaseDriver", "PostgresDriver",
+                "MySQLDriver", "PluginHost", "SettingFields", "Accounts", "GitHubAPI",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -89,9 +93,12 @@ let package = Package(
         .target(name: "FakeGitHubAPI", dependencies: ["GitHubAPI"], path: "Tests/FakeGitHubAPI"),
         .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit", "FakeGitHubAPI"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
+        // The C grammar the tests read with. No grammar comes with the app.
+        .target(name: "TestGrammars", path: "Tests/TestGrammars", resources: [.copy("c.json")]),
+        .testTarget(name: "GrammarSyntaxTests", dependencies: ["GrammarSyntax", "TTYrantKit", "TestGrammars"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "FakeGitHubAPI"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "FakeGitHubAPI", "TestGrammars"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues", "jira"]),

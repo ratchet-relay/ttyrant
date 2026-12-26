@@ -13,10 +13,17 @@ license, and all of them are compatible with the GPL-3.0.
 | [Swift Markdown](https://github.com/swiftlang/swift-markdown) | 0.9.0 | Apache License 2.0, with its NOTICE | Swift package, compiled into the app | [LICENSE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/LICENSE.txt) and [NOTICE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/NOTICE.txt) at 0.9.0 |
 | [cmark-gfm](https://github.com/swiftlang/swift-cmark) (swift-cmark) | 0.9.0 | BSD 2-Clause, with MIT parts | Swift package Swift Markdown uses, compiled into the app | [COPYING at 0.9.0](https://github.com/swiftlang/swift-cmark/blob/0.9.0/COPYING) |
 | [Iconaut](https://github.com/iconaut-design/icons) | 2.8.0 | MIT | `Sources/TTYrantUI/Resources/Icons`, the app's icons | [`Vendor/iconaut/LICENSE`](Vendor/iconaut/LICENSE) |
+| [shiki-swift](https://github.com/fayazara/shiki-swift) | 0.1.2, its `ShikiCore` only | MIT | `Vendor/shiki-swift`, compiled into the app | [`Vendor/shiki-swift/LICENSE`](Vendor/shiki-swift/LICENSE) |
+| [vscode-textmate](https://github.com/microsoft/vscode-textmate) | 10.0.2, as shiki-swift ports it to Swift | MIT | Part of `Vendor/shiki-swift` | [`Vendor/shiki-swift/LICENSES/vscode-textmate.txt`](Vendor/shiki-swift/LICENSES/vscode-textmate.txt) |
+| [Shiki](https://github.com/shikijs/shiki) | 4.4.3, the parts shiki-swift ports to Swift | MIT | Part of `Vendor/shiki-swift` | [`Vendor/shiki-swift/LICENSES/Shiki.txt`](Vendor/shiki-swift/LICENSES/Shiki.txt) |
+| [vscode-oniguruma](https://github.com/microsoft/vscode-oniguruma) | 1.7.0, which shiki-swift's use of Oniguruma follows | MIT | Part of `Vendor/shiki-swift` | [`Vendor/shiki-swift/LICENSES/vscode-oniguruma.txt`](Vendor/shiki-swift/LICENSES/vscode-oniguruma.txt) |
+| [Oniguruma](https://github.com/kkos/oniguruma) | 6.9.8 | BSD 2-Clause | `Vendor/shiki-swift/Sources/COniguruma`, compiled into the app | [`Vendor/shiki-swift/Sources/COniguruma/LICENSE.txt`](Vendor/shiki-swift/Sources/COniguruma/LICENSE.txt) |
 | [Simple Icons](https://github.com/simple-icons/simple-icons) | 16.41.0 | CC0 1.0 | `Plugins/jira/mark.svg`, the Jira mark. Jira is a trademark of Atlassian, which has nothing to do with TTYrant | [LICENSE.md at 16.41.0](https://github.com/simple-icons/simple-icons/blob/16.41.0/LICENSE.md) |
 
 How SwiftTerm differs from upstream is described in
-[`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md). OpenSSL and libpq
+[`Vendor/SwiftTerm/VENDORED.md`](Vendor/SwiftTerm/VENDORED.md), and what of
+shiki-swift is here in
+[`Vendor/shiki-swift/VENDORED.md`](Vendor/shiki-swift/VENDORED.md). OpenSSL and libpq
 are built from unmodified source, and MariaDB Connector/C from source changed by
 [`Vendor/mariadb/mariadb-connector-c-3.4.12-ttyrant.patch`](Vendor/mariadb/mariadb-connector-c-3.4.12-ttyrant.patch),
 which keeps passwords from servers without TLS, by
@@ -33,8 +40,14 @@ The exact source it is built from is kept at
 release offers both for download next to its disk images. TTYrant's own source, which
 the library can be relinked with, is this repository.
 
+The tests read C with the grammar of
+[Visual Studio Code](https://github.com/microsoft/vscode) (MIT), as tm-grammars
+1.32.3 has it: `Tests/TestGrammars/c.json`, with its license beside it. It is
+not in the app, which comes with no grammar.
+
 The app carries these license texts, and its own, in
-`Sources/TTYrantUI/Resources/License-*.txt`, and links each one from its About
+`Sources/TTYrantUI/Resources/License-*.txt`, those of shiki-swift and of what it
+ports to Swift in one file, and links each one from its About
 panel (`AboutPanel.thirdParty`). A test checks that the copies match the files
 above.
 
