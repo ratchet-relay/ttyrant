@@ -1761,12 +1761,7 @@ final class QueryTextView: CodeTextView {
     var onRun: (() -> Void)?
     var onCancel: (() -> Void)?
     /// How the text is colored; nil leaves it plain.
-    var dialect: SQLDialect? {
-        didSet {
-            closeCompletions()
-            readAgain()
-        }
-    }
+    var dialect: SQLDialect? { didSet { readAgain() } }
     /// The colors alone, with the font the text has.
     var colors: EditorColors? {
         get { look?.colors }
@@ -1795,27 +1790,14 @@ final class QueryTextView: CodeTextView {
     /// The names to complete from, asked for each time.
     var names: (() -> SQLCompletion.Names)?
 
-    private(set) lazy var completions: CompletionPopup = {
-        let popup = CompletionPopup()
-        popup.onAccept = { [weak self] in self?.acceptCompletion() }
-        return popup
-    }()
     let parameterHint = ParameterHintPopup()
     /// Where the call opens whose hint was dismissed: it stays away until the
     /// cursor has left the call.
     private var dismissedHint: Int?
-    /// While text goes in, which scrolls to the cursor after the change is made.
-    private var isInserting = false
-    /// Where the name starts whose completions were dismissed: they stay
-    /// away until another is typed.
-    private var dismissed: Int?
     /// The parentheses that accepting a function wrote. Typing the closing
     /// one steps over it, once, as the user was not the one to write it, and
     /// deleting the opening one takes it along.
     private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
-    /// The list was asked for, and shows with nothing typed.
-    private var isAsked = false
-
     /// Makes the text another, as one edit to undo, of no more than differs.
     func rewrite(as new: String) {
         let (old, new) = (Array(string.unicodeScalars), Array(new.unicodeScalars))
@@ -1840,11 +1822,6 @@ final class QueryTextView: CodeTextView {
         let may = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if may, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
         return may
-    }
-
-    override func textChanged() {
-        if completions.isOpen { updateCompletions() }
-        updateHint()
     }
 
     // MARK: Completing
@@ -1880,25 +1857,7 @@ final class QueryTextView: CodeTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         if string as? String == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
-        isInserting = true
         super.insertText(string, replacementRange: replacementRange)
-        isInserting = false
-        keepByItsWord(completions)
-        // After the completions, which it keeps clear of.
-        defer { updateHint() }
-        guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
-            text.count == 1, let typed = text.first
-        else { return }
-        if typed.isLetter || typed.isNumber || typed == "_" || typed == "." {
-            updateCompletions()
-        } else {
-            dismissed = nil
-        }
-    }
-
-    override func insertNewline(_ sender: Any?) {
-        dismissed = nil
-        super.insertNewline(sender)
     }
 
     // MARK: Deleting
@@ -1949,21 +1908,12 @@ final class QueryTextView: CodeTextView {
         return true
     }
 
-    /// Option-Escape or F5: the list, even with nothing typed.
-    override func complete(_ sender: Any?) {
-        dismissed = nil
-        isAsked = true
-        updateCompletions()
-        if !completions.isOpen { NSSound.beep() }
-        updateHint()
-    }
-
     /// There are more names than when the last key was pressed. The list
     /// waits for the next one, not to move under the user's hand.
     func namesArrived() { updateHint() }
 
     /// Shows what the call at the cursor takes, or nothing outside of one.
-    private func updateHint() {
+    override func updateHint() {
         let cursor = selectedRange()
         guard assistance.hintsParameters, let dialect, let colors, let window, window.firstResponder === self,
             !hasMarkedText(), cursor.length == 0, let names = names?(),
@@ -2017,49 +1967,15 @@ final class QueryTextView: CodeTextView {
         return farthest
     }
 
-    /// Shows what fits at the cursor now, or nothing.
-    private func updateCompletions() {
-        let cursor = selectedRange()
-        var names = names?() ?? .init()
-        if !assistance.completesObjects {
-            names.catalog = []
-            names.triggerColumns = []
-        }
-        guard isEditable, assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
-            cursor.length == 0, !(marksMacroValues && MacroPlaceholder.isBeingWritten(at: cursor.location, of: string)),
-            let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),
-            found.range.location != dismissed
-        else { return closeCompletions() }
-        dismissed = nil
-        let start = firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil)
-        completions.show(
-            CodeCompletions(found), at: start, of: window, font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular),
-            background: backgroundColor, colors: colors)
-    }
+    override func closeHint() { parameterHint.close() }
+    override var isHintOpen: Bool { parameterHint.isOpen }
 
-    override func closeCompletions() {
-        isAsked = false
-        completions.close()
-    }
-
-    private func dismissCompletions() {
-        dismissed = completions.completion?.range.location
-        closeCompletions()
-    }
-
-    private func acceptCompletion() {
-        guard let completion = completions.completion, let item = completions.selected else { return }
-        closeCompletions()
-        guard NSMaxRange(completion.range) <= (string as NSString).length else { return }
-        // Undone by itself, leaving what was typed.
-        breakUndoCoalescing()
-        insertText(item.text, replacementRange: completion.range)
-        if item.caretFromEnd > 0 {
-            let close = selectedRange().location - item.caretFromEnd
-            filledIn.append((close - 1, close, false))
-            setSelectedRange(NSRange(location: close, length: 0))
-        }
-        breakUndoCoalescing()
+    /// Accepting a function leaves the cursor inside its parentheses.
+    override func didWrite(_ item: CodeCompletions.Item) {
+        guard item.caretFromEnd > 0 else { return }
+        let close = selectedRange().location - item.caretFromEnd
+        filledIn.append((close - 1, close, false))
+        setSelectedRange(NSRange(location: close, length: 0))
     }
 
     override func doCommand(by selector: Selector) {
@@ -2070,68 +1986,7 @@ final class QueryTextView: CodeTextView {
             dismissedHint = parameterHint.hint?.open
             return parameterHint.close()
         }
-        guard completions.isOpen else { return super.doCommand(by: selector) }
-        switch selector {
-        case #selector(moveUp(_:)): completions.move(by: -1)
-        case #selector(moveDown(_:)): completions.move(by: 1)
-        case #selector(cancelOperation(_:)): dismissCompletions()
-        case #selector(insertNewline(_:)), #selector(insertTab(_:)):
-            // With the word written out already, Return is a new line.
-            if let item = completions.selected, completions.completion?.isWritten(item) == true {
-                closeCompletions()
-                if selector == #selector(insertNewline(_:)) { super.doCommand(by: selector) }
-                return
-            }
-            acceptCompletion()
-        default: super.doCommand(by: selector)
-        }
-    }
-
-    override func setSelectedRanges(
-        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool
-    ) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
-        // The cursor went elsewhere.
-        guard !isEditing else { return }
-        closeCompletions()
-        if !stillSelectingFlag { updateHint() }
-    }
-
-    override func resignFirstResponder() -> Bool {
-        closeCompletions()
-        parameterHint.close()
-        return super.resignFirstResponder()
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        closeCompletions()
-        parameterHint.close()
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
-        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
-        guard let newWindow else { return }
-        center.addObserver(self, selector: #selector(windowLeft), name: NSWindow.didResignKeyNotification, object: newWindow)
-        center.addObserver(self, selector: #selector(viewMovedAway), name: NSWindow.didResizeNotification, object: newWindow)
-        if let clip = enclosingScrollView?.contentView {
-            clip.postsBoundsChangedNotifications = true
-            center.addObserver(self, selector: #selector(viewMovedAway), name: NSView.boundsDidChangeNotification, object: clip)
-        }
-    }
-
-    /// The list would no longer be by its word. Typing scrolls too, and then
-    /// shows it again where the word is.
-    @objc private func viewMovedAway() {
-        guard !isEditing, !isInserting else { return }
-        closeCompletions()
-        // It follows its line instead.
-        if parameterHint.isOpen { updateHint() }
-    }
-
-    @objc private func windowLeft() {
-        closeCompletions()
-        parameterHint.close()
+        super.doCommand(by: selector)
     }
 
     // MARK: Marking and coloring
@@ -2183,8 +2038,9 @@ final class QueryTextView: CodeTextView {
 
     /// For another dialect, or other things to mark.
     private func readAgain() {
-        coloring.document.syntax = .byText(SQLSyntax(dialect: dialect, marksMacroValues: marksMacroValues))
-        highlight()
+        language = .sql(SQLContext(
+            dialect: dialect, marksMacroValues: marksMacroValues, assistance: { [weak self] in self?.assistance ?? .init() },
+            names: { [weak self] in self?.names?() ?? .init() }))
     }
 
     /// Colors what changed, and drops an error's mark.
@@ -2198,7 +2054,7 @@ final class QueryTextView: CodeTextView {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
             closeCompletions()
-            parameterHint.close()
+            closeHint()
             onRun?()
             return true
         }

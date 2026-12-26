@@ -2,6 +2,55 @@ import AppKit
 import DatabaseDriver
 import TTYrantKit
 
+/// What an editor of SQL reads and completes with. The names and the
+/// settings are asked for each time they are needed.
+@MainActor
+struct SQLContext {
+    /// Whose SQL it is; without one it stays plain, and nothing is completed.
+    var dialect: SQLDialect?
+    /// Whether each `{$name}` is colored, in a macro's query.
+    var marksMacroValues = false
+    var assistance: () -> EditorAssistance = { .init() }
+    /// The names to complete from.
+    var names: () -> SQLCompletion.Names = { .init() }
+}
+
+extension EditorLanguage {
+    /// SQL in a dialect: Return and Tab write the completion that is selected.
+    static func sql(_ context: SQLContext) -> EditorLanguage {
+        EditorLanguage(
+            id: "sql", syntax: .byText(SQLSyntax(dialect: context.dialect, marksMacroValues: context.marksMacroValues)),
+            completer: SQLCompleter(context), returnAccepts: true)
+    }
+}
+
+@MainActor
+final class SQLCompleter: CodeCompleter {
+    private let context: SQLContext
+
+    init(_ context: SQLContext) { self.context = context }
+
+    func complete(_ request: CodeRequest, later: @escaping @MainActor (CodeAnswer) -> Void) -> CodeAnswer {
+        // A letter opens the list, and anything changes one that is open.
+        let opens = request.typed.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
+        if !request.isAsked, !request.isListOpen {
+            guard let opens else { return .unchanged }
+            if !opens { return .notHere }
+        }
+        let assistance = context.assistance()
+        var names = context.names()
+        if !assistance.completesObjects {
+            names.catalog = []
+            names.triggerColumns = []
+        }
+        guard assistance.completes, let dialect = context.dialect,
+            !(context.marksMacroValues && MacroPlaceholder.isBeingWritten(at: request.cursor, of: request.text)),
+            let found = SQLCompletion.at(request.cursor, in: request.text, dialect: dialect, names: names, isAsked: request.isAsked)
+        else { return opens == false ? .notHere : .nothing }
+        return .found(CodeCompletions(found))
+    }
+}
+
 // MARK: What SQL offers, as an editor shows it
 
 extension CodeCompletions {

@@ -168,7 +168,8 @@ import Testing
         #expect(titles.isEmpty)
     }
 
-    @Test func aListThatWasAskedForGoesWithTheNextLetterOfAPlainWord() async throws {
+    /// As any list does. It closes with the word: the next one is not asked for.
+    @Test func aListThatWasAskedForNarrowsWithEachLetterOfAPlainWord() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         type("cat m")
         try await settle()
@@ -177,15 +178,24 @@ import Testing
         #expect(titles == ["my app/", "my apps/"])
         type("y")
         try await settle()
-        #expect(titles.isEmpty && view.string == "cat my")
+        #expect(titles == ["my app/", "my apps/"] && view.string == "cat my")
+        type("\\ apps")
+        try await settle()
+        #expect(titles == ["my apps/"])
+        // The next word was not asked for.
+        type(" m")
+        try await settle()
+        #expect(titles.isEmpty && view.string == "cat my\\ apps m")
     }
 
-    /// Option-Escape or F5.
-    @Test func askingWhereNoPathFitsIsATab() async throws {
+    /// Option-Escape or F5. Only Tab is a tab where there is nothing.
+    @Test func askingWhereNoPathFitsLeavesTheTextAsItIs() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         type("echo nothing")
         view.complete(nil)
         try await settle()
+        #expect(view.string == "echo nothing" && titles.isEmpty)
+        try await tab()
         #expect(view.string == "echo nothing\t")
     }
 

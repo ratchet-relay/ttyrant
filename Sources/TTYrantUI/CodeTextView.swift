@@ -71,6 +71,19 @@ class CodeTextView: NSTextView {
         if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
     }
 
+    // MARK: The language
+
+    /// How the text is read, and what completes it. Without one the text is
+    /// plain. Setting one reads the text again.
+    var language: EditorLanguage? {
+        didSet {
+            closeCompletions()
+            coloring.document.syntax = language?.syntax
+            highlight()
+            updateHint()
+        }
+    }
+
     /// Shown while there is no text. It is a view of its own: a text view that
     /// draws for itself gets AppKit's older text system, where undoing and
     /// moving by line differ.
@@ -118,11 +131,22 @@ class CodeTextView: NSTextView {
         told = coloring.document.version
         highlight()
         onEdit?()
-        textChanged()
+        if !keepsListClosed { updateCompletions(after: .edit) }
+        // After typing it follows the list, which it keeps clear of.
+        if !isInserting { updateHint() }
     }
 
-    /// For an editor that has more to do after a change.
-    func textChanged() {}
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? string as? String
+        typed = text?.count == 1 ? text?.first : nil
+        isInserting = true
+        super.insertText(string, replacementRange: replacementRange)
+        isInserting = false
+        typed = nil
+        // The change may have scrolled.
+        keepByItsWord(completions)
+        updateHint()
+    }
 
     /// Colors what changed.
     func highlight() {
@@ -161,14 +185,231 @@ class CodeTextView: NSTextView {
         return NSRange(location: start, length: end - start)
     }
 
-    /// For an editor that lists completions.
-    func closeCompletions() {}
+    // MARK: The list of completions
+
+    private(set) lazy var completions: CompletionPopup = {
+        let popup = CompletionPopup()
+        popup.onAccept = { [weak self] in self?.acceptCompletion() }
+        return popup
+    }()
+    /// While text goes in, which scrolls to the cursor after the change is made.
+    private var isInserting = false
+    /// The one character being typed.
+    private var typed: Character?
+    /// During a change that is not to open the list, such as writing a completion.
+    private var keepsListClosed = false
+    /// Where the word starts whose completions were sent away: they stay
+    /// away until another is typed.
+    private var dismissed: Int?
+    /// The list was asked for, which it stays for as long as it is open.
+    private var isAsked = false
+    /// How a list is come to: by a change to the text, or by a key that asks.
+    private enum Asking { case edit, key, tab }
+    /// Counts what was asked, for an answer that comes late.
+    private var requests = 0
+    /// The key that asked, while the first answer to it is still to come.
+    private var awaited: Asking?
+    /// Whether the last request listed or wrote something.
+    private var wasOffered = false
+
+    func closeCompletions() {
+        isAsked = false
+        completions.close()
+    }
+
+    private func dismissCompletions() {
+        dismissed = completions.completion?.range.location
+        closeCompletions()
+    }
+
+    /// Option-Escape or F5: the list, even with nothing typed.
+    override func complete(_ sender: Any?) {
+        ask(.key)
+        updateHint()
+    }
+
+    private func ask(_ asking: Asking) {
+        dismissed = nil
+        isAsked = true
+        updateCompletions(after: asking)
+    }
+
+    /// Asks the language what fits at the cursor now, and shows that.
+    private func updateCompletions(after asking: Asking) {
+        let cursor = selectedRange()
+        requests += 1
+        awaited = nil
+        wasOffered = false
+        guard isEditable, let completer = language?.completer, window?.firstResponder === self, !hasMarkedText(), cursor.length == 0
+        else {
+            closeCompletions()
+            return nothingToComplete(asking)
+        }
+        let request = CodeRequest(
+            text: string, cursor: cursor.location, version: coloring.document.version, typed: asking == .edit ? typed : nil,
+            asks: asking != .edit, isAsked: isAsked, isListOpen: completions.isOpen)
+        let number = requests
+        let answer = completer.complete(request) { [weak self] answer in
+            // It may have taken a while.
+            guard let self, number == requests, request.version == coloring.document.version,
+                selectedRange() == NSRange(location: request.cursor, length: 0), window?.firstResponder === self
+            else { return }
+            takeLater(answer, to: request)
+        }
+        if case .pending = answer { awaited = asking }
+        take(answer, to: request, asking: asking)
+    }
+
+    /// The first answer to come after a wait stands for the key that asked.
+    /// Any other is news of the same: the list as it is stays once a row in
+    /// it was chosen or it was sent away, and nothing is written by itself.
+    private func takeLater(_ answer: CodeAnswer, to request: CodeRequest) {
+        if let asking = awaited {
+            awaited = nil
+            return take(answer, to: request, asking: asking)
+        }
+        guard completions.isOpen ? completions.selected == completions.completion?.items.first : !wasOffered else { return }
+        var request = request
+        (request.asks, request.isAsked) = (false, false)
+        take(answer, to: request, asking: .edit)
+        if isHintOpen { updateHint() }
+    }
+
+    private func take(_ answer: CodeAnswer, to request: CodeRequest, asking: Asking) {
+        switch answer {
+        case .pending: break
+        case .unchanged: nothingToComplete(asking)
+        case .notHere:
+            // Another word: its list may open.
+            dismissed = nil
+            closeCompletions()
+            nothingToComplete(asking)
+        case .nothing:
+            closeCompletions()
+            if asking != .edit { NSSound.beep() }
+        case .found(let found):
+            guard let first = found.items.first else { return take(.nothing, to: request, asking: asking) }
+            guard let look, let window, request.isAsked || found.range.location != dismissed else { return closeCompletions() }
+            dismissed = nil
+            wasOffered = true
+            if asking != .edit, language?.fillsInOnlyOne == true, found.items.count == 1 {
+                closeCompletions()
+                if !found.isWritten(first) { write(first, in: found.range) }
+                return
+            }
+            completions.show(
+                found, at: firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil),
+                of: window, font: look.font, background: backgroundColor, colors: look.colors)
+        }
+    }
+
+    /// A key asked where there is nothing to complete: it does what it does
+    /// anywhere else.
+    private func nothingToComplete(_ asking: Asking) {
+        switch asking {
+        case .edit: break
+        case .key: NSSound.beep()
+        case .tab: super.doCommand(by: #selector(insertTab(_:)))
+        }
+    }
+
+    private func acceptCompletion() {
+        guard let completion = completions.completion, let item = completions.selected else { return }
+        closeCompletions()
+        if !completion.isWritten(item) { write(item, in: completion.range) }
+    }
+
+    /// Writes a completion in place of what was typed of it.
+    private func write(_ item: CodeCompletions.Item, in range: NSRange) {
+        closeCompletions()
+        guard NSMaxRange(range) <= (string as NSString).length else { return }
+        // Undone by itself, leaving what was typed.
+        breakUndoCoalescing()
+        keepsListClosed = !item.continues
+        insertText(item.text, replacementRange: range)
+        keepsListClosed = false
+        didWrite(item)
+        breakUndoCoalescing()
+    }
+
+    /// For an editor that has more to do with a completion it wrote.
+    func didWrite(_ item: CodeCompletions.Item) {}
+
+    override func doCommand(by selector: Selector) {
+        switch selector {
+        case #selector(moveUp(_:)) where completions.isOpen: completions.move(by: -1)
+        case #selector(moveDown(_:)) where completions.isOpen: completions.move(by: 1)
+        case #selector(cancelOperation(_:)) where completions.isOpen: dismissCompletions()
+        case #selector(insertTab(_:)) where completions.isOpen: acceptCompletion()
+        case #selector(insertTab(_:)) where language?.tabAsks == true: ask(.tab)
+        case #selector(insertNewline(_:)) where completions.isOpen:
+            // With the word written out already, Return is a new line, as
+            // it always is where the language says so.
+            if language?.returnAccepts == true, let item = completions.selected, completions.completion?.isWritten(item) == false {
+                acceptCompletion()
+            } else {
+                closeCompletions()
+                super.doCommand(by: selector)
+            }
+        default: super.doCommand(by: selector)
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        language?.completer?.prepare()
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        closeCompletions()
+        closeHint()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        closeCompletions()
+        closeHint()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSView.boundsDidChangeNotification] {
+            center.removeObserver(self, name: name, object: nil)
+        }
+        guard let newWindow else { return }
+        center.addObserver(self, selector: #selector(windowLeft), name: NSWindow.didResignKeyNotification, object: newWindow)
+        center.addObserver(self, selector: #selector(viewMovedAway), name: NSWindow.didResizeNotification, object: newWindow)
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(viewMovedAway), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+    }
+
+    /// The list would no longer be by its word. Typing scrolls too, and then
+    /// shows it again where the word is.
+    @objc private func viewMovedAway() {
+        guard !isEditing, !isInserting else { return }
+        closeCompletions()
+        // It follows its line instead.
+        if isHintOpen { updateHint() }
+    }
+
+    @objc private func windowLeft() {
+        closeCompletions()
+        closeHint()
+    }
+
+    // MARK: The hint of what a call takes
+
+    /// For an editor that shows one.
+    func updateHint() {}
+    func closeHint() {}
+    var isHintOpen: Bool { false }
 
     // MARK: Indentation
 
     /// Return starts the new line with the spaces and tabs of this one, up to
     /// the cursor when that is among them.
     override func insertNewline(_ sender: Any?) {
+        dismissed = nil
         let cursor = selectedRange().location
         let text = string as NSString
         guard cursor <= text.length, !hasMarkedText() else { return super.insertNewline(sender) }
@@ -202,6 +443,9 @@ class CodeTextView: NSTextView {
         }
         guard !ranges.isEmpty else { return }
         closeCompletions()
+        // It is not to open the list.
+        keepsListClosed = true
+        defer { keepsListClosed = false }
         // One change, undone by itself.
         breakUndoCoalescing()
         guard remove(ranges) else { return }
@@ -260,6 +504,10 @@ class CodeTextView: NSTextView {
         _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool
     ) {
         super.setSelectedRanges(stoppingAtText(ranges), affinity: affinity, stillSelecting: stillSelectingFlag)
+        // The cursor went elsewhere.
+        guard !isEditing else { return }
+        closeCompletions()
+        if !stillSelectingFlag { updateHint() }
     }
 
     /// Where a move to the start of a line goes instead. It is changed on its
