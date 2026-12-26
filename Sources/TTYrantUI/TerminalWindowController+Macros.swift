@@ -55,7 +55,7 @@ extension TerminalWindowController {
     func showMacroSheet(_ id: String) {
         guard let window, window.attachedSheet == nil, let macro = app?.macros.saved[id] else { return NSSound.beep() }
         let model = MacroRunModel(macro: macro, connections: app?.connections)
-        model.colors = app.map { SQLColors($0.appearance) }
+        model.colors = app.map { EditorColors($0.appearance) }
         if let direct = macro.direct, model.placeProblem == nil {
             model.runsNow = direct == .run
             model.onRun = { [weak self] in self?.run(macro, $0) }
@@ -82,7 +82,7 @@ extension TerminalWindowController {
     func tryMacro(_ macro: Macro, from editor: MacroEditorModel) {
         guard let window, window.attachedSheet == nil else { return NSSound.beep() }
         let model = MacroRunModel(macro: macro, connections: app?.connections, isTrial: true)
-        model.colors = app.map { SQLColors($0.appearance) }
+        model.colors = app.map { EditorColors($0.appearance) }
         model.values = editor.lastValues.filter { value in model.fields.contains { $0.id == value.key } }
         guard !model.fields.isEmpty else {
             model.onRun = { [weak self] in self?.run(macro, $0) }

@@ -143,7 +143,8 @@ final class QueryPane: NSObject, Pane {
     }
     /// Says that the text of a view's tab cannot be saved, and why.
     var refuseView: @MainActor (String) -> Void = { Confirm.tell("This cannot be saved as a view.", detail: $0) }
-    private let editor = QueryTextView()
+    private let sql = SQLEditing()
+    private var editor: CodeTextView { sql.editor }
     /// Only in a view's tab: the start of the statement its text is the rest of.
     private let viewStatement = StatementHead()
     private let editorScroll = NSScrollView()
@@ -273,12 +274,11 @@ final class QueryPane: NSObject, Pane {
         wasEdited = isEdited
         showViewBar()
         editor.onEdit = { [weak self] in
-            self?.editor.placeholderMayHaveChanged()
             self?.editedStateMayHaveChanged()
             self?.readNamesToType()
         }
         followConnectionLine()
-        editor.dialect = driver?.dialect
+        sql.dialect = driver?.dialect
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
@@ -316,7 +316,7 @@ final class QueryPane: NSObject, Pane {
         showsSystemSchemas = appearance.connectionsShowSystemSchemas
         for picker in pickers { picker.font = appearance.appFont }
         let assistance = EditorAssistance(appearance)
-        if editor.assistance != assistance { editor.assistance = assistance }
+        if sql.assistance != assistance { sql.assistance = assistance }
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -429,9 +429,10 @@ final class QueryPane: NSObject, Pane {
             }
         }
         // The last run's error says nothing about this one.
-        editor.clearErrorMark()
+        clearErrorMark()
         if let flashed { editor.flash(flashed) }
         let before = (text as NSString).substring(to: offset)
+        ranVersion = editor.version
         running = Task { [weak self] in
             await self?.run(sql, after: before, on: driver)
         }
@@ -531,7 +532,7 @@ final class QueryPane: NSObject, Pane {
     /// place it runs on. A run tries again. Only on a saved connection: a URL
     /// may be half typed.
     private func readNamesToType() {
-        guard editor.assistance.usesNames, running == nil, let driver,
+        guard sql.assistance.usesNames, running == nil, let driver,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
         else { return }
         let place = namesTarget
@@ -565,7 +566,7 @@ final class QueryPane: NSObject, Pane {
         case .loading, .loaded: return
         case .failed, nil: break
         }
-        guard editor.assistance.usesNames, readingNames?.key != key else { return }
+        guard sql.assistance.usesNames, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }
         let place = self.target
         let target = namesTarget
@@ -579,7 +580,7 @@ final class QueryPane: NSObject, Pane {
             readingNames = nil
             if let catalog {
                 ownNames = OwnNames(key: key, target: target, catalog: catalog)
-                editor.namesArrived()
+                sql.namesArrived()
             }
         })
     }
@@ -782,12 +783,24 @@ final class QueryPane: NSObject, Pane {
             sayStatus("Not connected")
         }
         // Marked, not selected: a selection would move the cursor, and the
-        // next Command-Return would run only what was selected.
-        if let position = error.position,
+        // next Command-Return would run only what was selected. Not in a
+        // text that was edited since it ran: where the error is in that one
+        // is not known.
+        if let position = error.position, editor.version == ranVersion,
             let range = QueryText.errorRange(position: position, in: sql, offset: before.utf16.count) {
-            editor.markError(QueryText.errorMark(range, in: editor.string))
+            let mark = QueryText.errorMark(range, in: editor.string)
+            editor.setProblems([CodeProblem(range: mark, message: error.message, version: ranVersion)], from: Self.running)
+            editor.scrollRangeToVisible(mark)
         }
     }
+
+    /// Whose problems in the editor are the ones a run came back with.
+    private static let running = "run"
+    /// The version of the text that last ran.
+    private var ranVersion = 0
+
+    /// Takes the mark of the last run's error off the text.
+    private func clearErrorMark() { editor.setProblems([], from: Self.running) }
 
     /// The line under the grid.
     private func say(_ text: String) {
@@ -1034,7 +1047,7 @@ final class QueryPane: NSObject, Pane {
             guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             let isFirst = !pane.hasPlace
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.savedConnectionID = id
             pane.usesURL = false
             pane.connectionField.stringValue = ""
@@ -1044,7 +1057,7 @@ final class QueryPane: NSObject, Pane {
             pane.connections?.register(pane)
             pane.nameSource()
             if isFirst, let driver = pane.driver { pane.sayHint(driver) }
-            pane.editor.dialect = pane.driver?.dialect
+            pane.sql.dialect = pane.driver?.dialect
             pane.sayStatus(pane.driver == nil ? "Unavailable" : "Not connected")
             pane.onTitleChange?()
         }
@@ -1058,7 +1071,7 @@ final class QueryPane: NSObject, Pane {
             guard await pane.mayLeaveSession() else { return }
             pane.dropConnection()
             pane.clearChoices()
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.database = name
             pane.nameSource()
             pane.sayStatus("Not connected")
@@ -1079,7 +1092,7 @@ final class QueryPane: NSObject, Pane {
                     return
                 }
             }
-            pane.editor.clearErrorMark()
+            pane.clearErrorMark()
             pane.schema = name
             pane.sessionSchema = name
         }
@@ -1350,8 +1363,9 @@ final class QueryPane: NSObject, Pane {
 
         editor.onRun = { [weak self] in self?.run() }
         editor.onCancel = { [weak self] in self?.cancel() }
-        editor.names = { [weak self] in self?.completionNames ?? .init() }
+        sql.names = { [weak self] in self?.completionNames ?? .init() }
         editor.fill(editorScroll)
+        editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
 
         resultPicker.isHidden = true
         resultPicker.controlSize = .small
@@ -1420,7 +1434,7 @@ final class QueryPane: NSObject, Pane {
         dropConnection()
         driverID = chosen.id
         driver = chosen
-        editor.dialect = chosen.dialect
+        sql.dialect = chosen.dialect
         showTarget()
     }
 
@@ -1604,12 +1618,6 @@ extension StackedView {
     }
 }
 
-/// Lets clicks through to the editor it is on.
-private final class PlaceholderLabel: NSTextField {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func isAccessibilityElement() -> Bool { false }
-}
-
 /// The start of a statement, over the editor that has the rest of it: in line
 /// with its text, dimmed, and not to be edited.
 final class StatementHead: NSView {
@@ -1739,577 +1747,6 @@ final class RowView: NSView {
             let y = placement.size.height < height && height < 40 ? ((height - placement.size.height) / 2).rounded() : 0
             placement.view.frame = NSRect(origin: NSPoint(x: placement.x, y: y), size: placement.size)
         }
-    }
-}
-
-/// How the query editor helps with what is typed, from the settings.
-struct EditorAssistance: Equatable {
-    var completes = true
-    /// Schemas, tables, columns and the user's functions among them.
-    var completesObjects = true
-    var hintsParameters = true
-
-    /// Whether anything needs the names in the database.
-    var usesNames: Bool { completesObjects || hintsParameters }
-}
-
-extension EditorAssistance {
-    init(_ appearance: Appearance) {
-        completes = appearance.databaseCompletes
-        completesObjects = completes && appearance.databaseCompletesObjects
-        hintsParameters = completes && appearance.databaseHintsParameters
-    }
-}
-
-/// The query editor: plain text, with Command-Return to run and
-/// Command-Period or Escape to cancel. It offers to finish what is typed.
-final class QueryTextView: CodeTextView {
-    var onRun: (() -> Void)?
-    var onCancel: (() -> Void)?
-    var onEdit: (() -> Void)?
-    /// How the text is colored; nil leaves it plain.
-    var dialect: SQLDialect? {
-        didSet {
-            closeCompletions()
-            readAgain()
-        }
-    }
-    var colors: SQLColors? {
-        didSet {
-            closeCompletions()
-            if let colors { coloring.setBase([.foregroundColor: colors.text]) }
-            coloring.colors = colors
-            highlight()
-        }
-    }
-    private(set) var lineNumbers: LineNumbers?
-    override var string: String {
-        didSet {
-            lineNumbers?.textChanged()
-            highlight()
-        }
-    }
-    override var font: NSFont? { didSet { lineNumbers?.textChanged() } }
-    /// Whether each `{$name}` is colored, in a macro's query.
-    var marksMacroValues = false { didSet { readAgain() } }
-    var assistance = EditorAssistance() {
-        didSet {
-            closeCompletions()
-            updateHint()
-        }
-    }
-    /// Shown while there is no text. It is a view of its own: a text view that
-    /// draws for itself gets AppKit's older text system, where undoing and
-    /// moving by line differ.
-    var placeholder: String? {
-        didSet {
-            guard placeholder != oldValue else { return }
-            placeholderLabel.stringValue = placeholder ?? ""
-            if placeholderLabel.superview == nil { addSubview(placeholderLabel) }
-            setAccessibilityPlaceholderValue(placeholder)
-            placeholderMayHaveChanged()
-        }
-    }
-    private let placeholderLabel = PlaceholderLabel(labelWithString: "")
-
-    /// Shows it, or hides it, once there is no text, or some.
-    func placeholderMayHaveChanged() {
-        placeholderLabel.isHidden = placeholder == nil || !string.isEmpty
-        guard !placeholderLabel.isHidden else { return }
-        placeholderLabel.font = font
-        placeholderLabel.textColor = (textColor ?? .textColor).withAlphaComponent(0.4)
-        placeholderLabel.sizeToFit()
-        // A label's text starts 2 points in.
-        placeholderLabel.setFrameOrigin(NSPoint(
-            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0) - 2, y: textContainerInset.height))
-    }
-
-    /// The names to complete from, asked for each time.
-    var names: (() -> SQLCompletion.Names)?
-
-    private(set) lazy var completions: CompletionPopup = {
-        let popup = CompletionPopup()
-        popup.onAccept = { [weak self] in self?.acceptCompletion() }
-        return popup
-    }()
-    let parameterHint = ParameterHintPopup()
-    /// Where the call opens whose hint was dismissed: it stays away until the
-    /// cursor has left the call.
-    private var dismissedHint: Int?
-    /// Between a change being allowed and made, when the cursor moves with it.
-    private var isEditing = false
-    /// While text goes in, which scrolls to the cursor after the change is made.
-    private var isInserting = false
-    /// The version of the text that was last told of.
-    private var told = 0
-    /// Where the name starts whose completions were dismissed: they stay
-    /// away until another is typed.
-    private var dismissed: Int?
-    /// The parentheses that accepting a function wrote. Typing the closing
-    /// one steps over it, once, as the user was not the one to write it, and
-    /// deleting the opening one takes it along.
-    private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
-    /// The list was asked for, and shows with nothing typed.
-    private var isAsked = false
-
-    /// For an editor beside fields that write into it: undoing here is not to
-    /// undo what was typed in a field, whose own text would not follow.
-    var ownUndoManager: UndoManager?
-    override var undoManager: UndoManager? { ownUndoManager ?? super.undoManager }
-    /// The Edit menu's. The window has these too, but undoes only what is in
-    /// its own manager.
-    @objc func undo(_ sender: Any?) { undoManager?.undo() }
-    @objc func redo(_ sender: Any?) { undoManager?.redo() }
-
-    /// Makes the text another, as one edit to undo, of no more than differs.
-    func rewrite(as new: String) {
-        let (old, new) = (Array(string.unicodeScalars), Array(new.unicodeScalars))
-        guard old != new else { return }
-        let most = min(old.count, new.count)
-        var (start, end) = (0, 0)
-        while start < most, old[start] == new[start] { start += 1 }
-        while end < most - start, old[old.count - 1 - end] == new[new.count - 1 - end] { end += 1 }
-        func text(_ scalars: ArraySlice<UnicodeScalar>) -> String {
-            var text = String.UnicodeScalarView()
-            text.append(contentsOf: scalars)
-            return String(text)
-        }
-        let range = NSRange(location: text(old[..<start]).utf16.count, length: text(old[start..<(old.count - end)]).utf16.count)
-        let replacement = text(new[start..<(new.count - end)])
-        guard shouldChangeText(in: range, replacementString: replacement) else { return }
-        textStorage?.replaceCharacters(in: range, with: replacement)
-        didChangeText()
-    }
-
-    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        isEditing = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
-        if isEditing, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
-        return isEditing
-    }
-
-    override func didChangeText() {
-        super.didChangeText()
-        isEditing = false
-        told = coloring.document.version
-        lineNumbers?.textChanged()
-        highlight()
-        onEdit?()
-        if completions.isOpen { updateCompletions() }
-        updateHint()
-    }
-
-    /// Undo and redo can change the text without saying so.
-    @objc private func undidOrRedid(_ notification: Notification) {
-        guard let undoManager, notification.object as? UndoManager === undoManager, coloring.document.version != told else { return }
-        didChangeText()
-    }
-
-    // MARK: Setting up
-
-    /// Makes it a plain SQL editor that scrolls in `scroll`. One only to
-    /// read has no line numbers, and the background of its pane.
-    func fill(_ scroll: NSScrollView, isToRead: Bool = false) {
-        isRichText = false
-        allowsUndo = true
-        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
-            // Once, for a view put in another scroll view.
-            NotificationCenter.default.removeObserver(self, name: name, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: nil)
-        }
-        usesFindBar = true
-        isIncrementalSearchingEnabled = true
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticTextReplacementEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        isContinuousSpellCheckingEnabled = false
-        isGrammarCheckingEnabled = false
-        smartInsertDeleteEnabled = false
-        textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
-        scrollSideways(in: scroll)
-        scroll.documentView = self
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
-    }
-
-    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
-
-    /// The theme's font and colors, for it and what it scrolls in.
-    func apply(_ appearance: Appearance) {
-        let text = NSColor(hex: appearance.textHex) ?? .textColor
-        font = appearance.font
-        textColor = text
-        colors = SQLColors(appearance)
-        backgroundColor = appearance.backgroundColor
-        insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
-        enclosingScrollView?.backgroundColor = appearance.backgroundColor
-        if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
-        placeholderMayHaveChanged()
-    }
-
-    // MARK: Completing
-
-    /// Keeps them where they are in the text through a change to it, and
-    /// forgets those the change takes away.
-    private func moveFilledIn(_ range: NSRange, by change: Int) {
-        filledIn = filledIn.compactMap { pair in
-            func moved(_ at: Int) -> Int? {
-                NSMaxRange(range) <= at ? at + change : range.location > at ? at : nil
-            }
-            guard let open = moved(pair.open), let close = moved(pair.close) else { return nil }
-            return (open, close, pair.isPassed)
-        }
-    }
-
-    /// Moves past a closing parenthesis that was filled in, when that is the
-    /// one being typed.
-    private func stepOverFilledIn() -> Bool {
-        let cursor = selectedRange()
-        let text = string as NSString
-        guard let dialect, cursor.length == 0, !hasMarkedText(), cursor.location < text.length,
-            text.character(at: cursor.location) == 41,
-            let index = filledIn.firstIndex(where: { $0.close == cursor.location && !$0.isPassed })
-        else { return false }
-        let start = filledIn[index].open + 1
-        let inside = text.substring(with: NSRange(location: start, length: cursor.location - start))
-        guard SQLCompletion.closesWhatIsAround(inside, dialect: dialect) else { return false }
-        filledIn[index].isPassed = true
-        setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
-        return true
-    }
-
-    override func insertText(_ string: Any, replacementRange: NSRange) {
-        if string as? String == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
-        isInserting = true
-        super.insertText(string, replacementRange: replacementRange)
-        isInserting = false
-        keepByItsWord(completions)
-        // After the completions, which it keeps clear of.
-        defer { updateHint() }
-        guard !completions.isOpen, let text = (string as? NSAttributedString)?.string ?? string as? String,
-            text.count == 1, let typed = text.first
-        else { return }
-        if typed.isLetter || typed.isNumber || typed == "_" || typed == "." {
-            updateCompletions()
-        } else {
-            dismissed = nil
-        }
-    }
-
-    override func insertNewline(_ sender: Any?) {
-        dismissed = nil
-        super.insertNewline(sender)
-    }
-
-    // MARK: Deleting
-
-    override func remove(_ ranges: [NSRange]) -> Bool {
-        // Moved here for every range, and not while asking whether the text may change.
-        let pairs = filledIn
-        guard super.remove(ranges) else { return false }
-        filledIn = pairs
-        for range in ranges.reversed() { moveFilledIn(range, by: -range.length) }
-        return true
-    }
-
-    override func deleteBackward(_ sender: Any?) {
-        let selected = selectedRange()
-        let range = selected.length > 0 ? selected : NSRange(location: selected.location - 1, length: 1)
-        if !deleteWithClosing(range) { super.deleteBackward(sender) }
-    }
-
-    override func deleteForward(_ sender: Any?) {
-        let selected = selectedRange()
-        let range = selected.length > 0 ? selected : NSRange(location: selected.location, length: 1)
-        if !deleteWithClosing(range) { super.deleteForward(sender) }
-    }
-
-    /// Deletes an opening parenthesis with its closing one, when that was
-    /// filled in or nothing is between them. False when `range` is no such
-    /// parenthesis, with nothing done.
-    override func deleteWithClosing(_ range: NSRange) -> Bool {
-        let text = string as NSString
-        guard range.length == 1, range.location >= 0, NSMaxRange(range) <= text.length, !hasMarkedText(),
-            text.character(at: range.location) == 40
-        else { return false }
-        let open = range.location
-        let isEmpty = open + 1 < text.length && text.character(at: open + 1) == 41
-        guard let close = filledIn.first(where: { $0.open == open })?.close ?? (isEmpty ? open + 1 : nil) else { return false }
-        // One change, so that one undo brings both back.
-        let whole = NSRange(location: open, length: close - open + 1)
-        let inside = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
-        let nested = filledIn.filter { $0.open > open && $0.close < close }
-        breakUndoCoalescing()
-        guard shouldChangeText(in: whole, replacementString: inside) else { return true }
-        textStorage?.replaceCharacters(in: whole, with: inside)
-        filledIn += nested.map { ($0.open - 1, $0.close - 1, $0.isPassed) }
-        setSelectedRange(NSRange(location: open, length: 0))
-        didChangeText()
-        breakUndoCoalescing()
-        return true
-    }
-
-    /// Option-Escape or F5: the list, even with nothing typed.
-    override func complete(_ sender: Any?) {
-        dismissed = nil
-        isAsked = true
-        updateCompletions()
-        if !completions.isOpen { NSSound.beep() }
-        updateHint()
-    }
-
-    /// There are more names than when the last key was pressed. The list
-    /// waits for the next one, not to move under the user's hand.
-    func namesArrived() { updateHint() }
-
-    /// Shows what the call at the cursor takes, or nothing outside of one.
-    private func updateHint() {
-        let cursor = selectedRange()
-        guard assistance.hintsParameters, let dialect, let colors, let window, window.firstResponder === self,
-            !hasMarkedText(), cursor.length == 0, let names = names?(),
-            let hint = SQLParameterHint.at(cursor.location, in: string, dialect: dialect, names: names)
-        else {
-            dismissedHint = nil
-            return parameterHint.close()
-        }
-        guard hint.open != dismissedHint else { return parameterHint.close() }
-        dismissedHint = nil
-        let editor = window.convertToScreen(convert(visibleRect, to: nil))
-        func isInView(_ rect: NSRect) -> Bool {
-            rect.midY > editor.minY && rect.midY < editor.maxY && rect.minX >= editor.minX - 1 && rect.minX <= editor.maxX + 1
-        }
-        let caret = caretRect(cursor.location)
-        let place: ParameterHintPopup.Place
-        let line = lineOfText(at: cursor.location)
-        if hint.open >= line.location {
-            // By the parenthesis, or the cursor when that has scrolled away.
-            guard let anchor = [caretRect(hint.open), caret].first(where: isInView) else { return parameterHint.close() }
-            place = .above(anchor)
-        } else {
-            guard isInView(caret) else { return parameterHint.close() }
-            place = .beside(.init(start: line.location, cursor: caret, end: endOfText(around: line), editor: editor))
-        }
-        parameterHint.show(
-            hint, at: place, avoiding: completions.frame, of: window,
-            font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), background: backgroundColor, colors: colors)
-    }
-
-    /// Where the cursor would be, on the screen.
-    private func caretRect(_ location: Int) -> NSRect {
-        firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
-    }
-
-    /// How far right the text goes in a line and the ones directly above and
-    /// below, on the screen. A line that wraps fills the editor in all of its
-    /// rows but the last, and only the line above has its last one here.
-    private func endOfText(around line: NSRange) -> CGFloat {
-        func end(_ line: NSRange) -> CGFloat {
-            let end = caretRect(NSMaxRange(line))
-            return abs(end.midY - caretRect(line.location).midY) < end.height / 2 ? end.maxX : .infinity
-        }
-        var farthest = end(line)
-        if line.location > 0 {
-            farthest = max(farthest, caretRect(NSMaxRange(lineOfText(at: line.location - 1))).maxX)
-        }
-        var next = 0
-        (string as NSString).getLineStart(nil, end: &next, contentsEnd: nil, for: line)
-        if next > NSMaxRange(line) { farthest = max(farthest, end(lineOfText(at: next))) }
-        return farthest
-    }
-
-    /// Shows what fits at the cursor now, or nothing.
-    private func updateCompletions() {
-        let cursor = selectedRange()
-        var names = names?() ?? .init()
-        if !assistance.completesObjects {
-            names.catalog = []
-            names.triggerColumns = []
-        }
-        guard isEditable, assistance.completes, let dialect, let colors, let window, window.firstResponder === self, !hasMarkedText(),
-            cursor.length == 0, !(marksMacroValues && MacroPlaceholder.isBeingWritten(at: cursor.location, of: string)),
-            let found = SQLCompletion.at(cursor.location, in: string, dialect: dialect, names: names, isAsked: isAsked),
-            found.range.location != dismissed
-        else { return closeCompletions() }
-        dismissed = nil
-        let start = firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil)
-        completions.show(
-            found, at: start, of: window, font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular),
-            background: backgroundColor, colors: colors)
-    }
-
-    override func closeCompletions() {
-        isAsked = false
-        completions.close()
-    }
-
-    private func dismissCompletions() {
-        dismissed = completions.completion?.range.location
-        closeCompletions()
-    }
-
-    private func acceptCompletion() {
-        guard let completion = completions.completion, let item = completions.selected else { return }
-        closeCompletions()
-        guard NSMaxRange(completion.range) <= (string as NSString).length else { return }
-        // Undone by itself, leaving what was typed.
-        breakUndoCoalescing()
-        insertText(item.text, replacementRange: completion.range)
-        if item.caretFromEnd > 0 {
-            let close = selectedRange().location - item.caretFromEnd
-            filledIn.append((close - 1, close, false))
-            setSelectedRange(NSRange(location: close, length: 0))
-        }
-        breakUndoCoalescing()
-    }
-
-    override func doCommand(by selector: Selector) {
-        // Command-Period stops the query, whatever is showing.
-        if selector == #selector(cancelOperation(_:)), !completions.isOpen, parameterHint.isOpen,
-            NSApp?.currentEvent?.modifierFlags.contains(.command) != true
-        {
-            dismissedHint = parameterHint.hint?.open
-            return parameterHint.close()
-        }
-        guard completions.isOpen else { return super.doCommand(by: selector) }
-        switch selector {
-        case #selector(moveUp(_:)): completions.move(by: -1)
-        case #selector(moveDown(_:)): completions.move(by: 1)
-        case #selector(cancelOperation(_:)): dismissCompletions()
-        case #selector(insertNewline(_:)), #selector(insertTab(_:)):
-            // With the word written out already, Return is a new line.
-            if let item = completions.selected, completions.completion?.isWritten(item) == true {
-                closeCompletions()
-                if selector == #selector(insertNewline(_:)) { super.doCommand(by: selector) }
-                return
-            }
-            acceptCompletion()
-        default: super.doCommand(by: selector)
-        }
-    }
-
-    override func setSelectedRanges(
-        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool
-    ) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
-        // The cursor went elsewhere.
-        guard !isEditing else { return }
-        closeCompletions()
-        if !stillSelectingFlag { updateHint() }
-    }
-
-    override func resignFirstResponder() -> Bool {
-        closeCompletions()
-        parameterHint.close()
-        return super.resignFirstResponder()
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        closeCompletions()
-        parameterHint.close()
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
-        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
-        guard let newWindow else { return }
-        center.addObserver(self, selector: #selector(windowLeft), name: NSWindow.didResignKeyNotification, object: newWindow)
-        center.addObserver(self, selector: #selector(viewMovedAway), name: NSWindow.didResizeNotification, object: newWindow)
-        if let clip = enclosingScrollView?.contentView {
-            clip.postsBoundsChangedNotifications = true
-            center.addObserver(self, selector: #selector(viewMovedAway), name: NSView.boundsDidChangeNotification, object: clip)
-        }
-    }
-
-    /// The list would no longer be by its word. Typing scrolls too, and then
-    /// shows it again where the word is.
-    @objc private func viewMovedAway() {
-        guard !isEditing, !isInserting else { return }
-        closeCompletions()
-        // It follows its line instead.
-        if parameterHint.isOpen { updateHint() }
-    }
-
-    @objc private func windowLeft() {
-        closeCompletions()
-        parameterHint.close()
-    }
-
-    // MARK: Marking and coloring
-
-    /// Underlines where an error points, in red, until the text changes, it
-    /// runs again or the tab runs somewhere else.
-    /// The cursor and the selection stay where they are.
-    func markError(_ range: NSRange) {
-        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
-        layoutManager.addTemporaryAttributes(
-            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], forCharacterRange: range)
-        hasErrorMark = true
-        scrollRangeToVisible(range)
-    }
-
-    private var hasErrorMark = false
-
-    func clearErrorMark() {
-        guard hasErrorMark else { return }
-        hasErrorMark = false
-        let whole = NSRange(location: 0, length: string.utf16.count)
-        for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
-            layoutManager?.removeTemporaryAttribute(key, forCharacterRange: whole)
-        }
-    }
-
-    /// Takes the flash off again; kept for tests to wait on.
-    private(set) var flashing: Task<Void, Never>?
-
-    /// Lights up what runs for half a second, or until the text changes.
-    func flash(_ range: NSRange) {
-        clearFlash()
-        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
-        layoutManager.addTemporaryAttribute(
-            .backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), forCharacterRange: range)
-        flashing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { self?.clearFlash() }
-        }
-    }
-
-    private func clearFlash() {
-        guard flashing != nil else { return }
-        flashing?.cancel()
-        flashing = nil
-        layoutManager?.removeTemporaryAttribute(
-            .backgroundColor, forCharacterRange: NSRange(location: 0, length: string.utf16.count))
-    }
-
-    /// For another dialect, or other things to mark.
-    private func readAgain() {
-        coloring.document.syntax = .byText(SQLSyntax(dialect: dialect, marksMacroValues: marksMacroValues))
-        highlight()
-    }
-
-    /// Colors what changed, and drops an error's mark.
-    private func highlight() {
-        clearErrorMark()
-        clearFlash()
-        coloring.update()
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
-            closeCompletions()
-            parameterHint.close()
-            onRun?()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    /// Escape and Command-Period.
-    override func cancelOperation(_ sender: Any?) {
-        onCancel?()
     }
 }
 

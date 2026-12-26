@@ -25,4 +25,16 @@ public enum BundledPlugins {
         }
         return nil
     }
+
+    private static let queue = DispatchQueue(label: "ttyrant.bundled-plugins", qos: .utility)
+
+    /// What `objection` says, asked on a thread of its own. macOS checks a
+    /// signature on other threads and waits for them. Asked on the few that
+    /// Swift's tasks share, checks that hold them all wait forever, and every
+    /// other task with them.
+    public static func ask(_ objection: @escaping @Sendable () -> String?) async -> String? {
+        await withCheckedContinuation { answer in
+            queue.async { answer.resume(returning: objection()) }
+        }
+    }
 }

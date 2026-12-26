@@ -17,7 +17,7 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
     private var isWaiting = false
 
     /// Without them the text stays plain.
-    var colors: SQLColors? {
+    var colors: EditorColors? {
         didSet { if colors != oldValue { color(IndexSet(integersIn: 0..<document.count)) } }
     }
 

@@ -460,10 +460,12 @@ private struct TriggerEditor: View {
     var isLocked = false
 
     var body: some View {
-        SQLEditor(
-            text: text, label: label, isEditable: !model.isHalfApplied && !isLocked, dialect: model.driver?.dialect,
-            colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background,
-            assistance: model.assistance, names: { [weak model] in model?.triggerNames ?? .init() })
+        CodeEditor(
+            text: text, label: label, isEditable: !model.isHalfApplied && !isLocked,
+            language: .sql(
+                dialect: model.driver?.dialect, assistance: model.assistance,
+                names: { [weak model] in model?.triggerNames ?? .init() }),
+            look: .init(font: model.codeFont, text: model.text, colors: model.sqlColors), background: model.background)
             .opacity(isLocked ? 0.45 : 1)
     }
 }
@@ -541,110 +543,34 @@ struct ToolButton: View {
 private struct SQLPreview: NSViewRepresentable {
     let sql: String
     let dialect: SQLDialect?
-    let colors: SQLColors
+    let colors: EditorColors
     let font: NSFont
     let background: NSColor
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let view = QueryTextView()
-        view.isEditable = false
-        view.isRichText = false
-        view.usesFindBar = true
-        view.textContainerInset = NSSize(width: 8, height: 8)
-        let scroll = NSScrollView()
-        view.scrollSideways(in: scroll)
-        scroll.documentView = view
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? QueryTextView else { return }
-        if view.string != sql { view.string = sql }
-        view.font = font
-        view.backgroundColor = background
-        scroll.backgroundColor = background
-        view.dialect = dialect
-        view.colors = colors
-    }
-}
-
-/// SQL to write, colored as in a query tab: the statement of a trigger or a
-/// function.
-struct SQLEditor: NSViewRepresentable {
-    @Binding var text: String
-    let label: String
-    let isEditable: Bool
-    let dialect: SQLDialect?
-    let colors: SQLColors
-    let font: NSFont
-    let textColor: NSColor
-    let background: NSColor
-    let assistance: EditorAssistance
-    /// The names to complete from, unless the owner of `view` has set them there.
-    var names: (() -> SQLCompletion.Names)?
-    /// The view to write in, for an owner that has to reach it.
-    var view: QueryTextView?
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let view = view ?? QueryTextView()
-        // The window's is shared: an undo in one editor would have the others
-        // write what they show over what they are about to.
-        if view.ownUndoManager == nil { view.ownUndoManager = UndoManager() }
-        let scroll = NSScrollView()
-        view.fill(scroll)
-        view.textContainerInset = NSSize(width: 6, height: 4)
-        view.setAccessibilityLabel(label)
-        return scroll
+    final class Coordinator {
+        var sql: SQLEditing?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// What the view was last given: asking it would be answered with what
-    /// the coloring made of it.
-    final class Coordinator {
-        var font: NSFont?
-        var textColor: NSColor?
-        var colors: SQLColors?
+    func makeNSView(context: Context) -> NSScrollView {
+        let sql = SQLEditing()
+        let scroll = NSScrollView()
+        sql.editor.fill(scroll, isToRead: true)
+        sql.editor.isEditable = false
+        sql.editor.textContainerInset = NSSize(width: 8, height: 8)
+        context.coordinator.sql = sql
+        return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? QueryTextView else { return }
-        let (binding, shown) = ($text, context.coordinator)
-        view.onEdit = { [weak view] in
-            guard let view, binding.wrappedValue != view.string else { return }
-            binding.wrappedValue = view.string
-        }
-        view.isEditable = isEditable
-        if let names { view.names = names }
-        if view.assistance != assistance { view.assistance = assistance }
-        view.standOut(from: background, text: textColor, numbers: view.lineNumbers)
-        // Only what changed: coloring it again closes the list of completions.
-        var isStale = false
-        if view.string != text {
-            view.string = text
-            // What it could undo was in the text before.
-            view.ownUndoManager?.removeAllActions()
-            isStale = true
-        }
-        if shown.font != font {
-            shown.font = font
-            view.font = font
-            isStale = true
-        }
-        if shown.textColor != textColor {
-            shown.textColor = textColor
-            view.textColor = textColor
-            view.insertionPointColor = textColor
-            isStale = true
-        }
-        if shown.colors != colors {
-            shown.colors = colors
-            view.colors = colors
-            isStale = view.dialect == nil
-        }
-        if isStale || view.dialect != dialect { view.dialect = dialect }
+        guard let sql = context.coordinator.sql else { return }
+        let view = sql.editor
+        if view.string != self.sql { view.string = self.sql }
+        view.look = .init(font: font, text: colors.text, colors: colors)
+        view.backgroundColor = background
+        scroll.backgroundColor = background
+        if sql.dialect != dialect { sql.dialect = dialect }
     }
 }
 

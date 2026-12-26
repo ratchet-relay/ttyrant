@@ -104,7 +104,7 @@ final class TableDesignModel {
     var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     var text = NSColor.textColor
     var background = NSColor.black
-    var sqlColors = SQLColors(Appearance())
+    var sqlColors = EditorColors(Appearance())
     /// How the editors of a trigger help, as in a query tab.
     var assistance = EditorAssistance(Appearance())
 
@@ -1179,7 +1179,7 @@ final class TableDesignPane: NSObject, ReviewedPane {
         model.codeFont = appearance.font
         model.text = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
-        model.sqlColors = SQLColors(appearance)
+        model.sqlColors = EditorColors(appearance)
         model.assistance = EditorAssistance(appearance)
     }
 

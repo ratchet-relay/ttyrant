@@ -26,6 +26,18 @@ if [ -n "$identity" ]; then
         DEVELOPMENT_TEAM="$(printf '%s\n' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
 fi
 
+# X.Y.999, from the latest vX.Y.0 tag this commit has: above that version and its patches,
+# which the updater would otherwise offer though they are behind main, and below the next
+# minor version, which it still offers. Without a tag the build keeps the project's 0.0.0.
+if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.0' 2>/dev/null); then
+    version=${tag#v}
+    version=${version%.0}.999
+    set -- "$@" MARKETING_VERSION="$version"
+    echo "Building $version"
+else
+    echo "No vX.Y.0 tag here (git fetch --tags), so the updater will offer the latest release." >&2
+fi
+
 # The generic destination builds for Apple silicon and Intel; without it, only for this Mac.
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \

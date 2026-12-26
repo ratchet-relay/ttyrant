@@ -171,17 +171,17 @@ private struct FakeServer: DatabaseDriver {
 
     @Test func theEditorCompletesFromWhatThePanelHasReadOfItsDatabase() async throws {
         let pane = pane(["connection": "t", "database": "other", "schema": "sales"])
-        let editor = try #require(pane.keyView as? QueryTextView)
-        #expect(editor.names?().catalog.isEmpty == true)
+        let editor = try #require(pane.keyView as? CodeTextView)
+        #expect(editor.names?.catalog.isEmpty == true)
         store.connect("t")
         await wait { if case .connected = store.state("t") { true } else { false } }
         store.loadCatalog("t", database: "app")
         await wait { if case .loaded = store.catalog("t", database: "app") { true } else { false } }
         // Another database's names are not this tab's.
-        #expect(editor.names?().catalog.isEmpty == true)
+        #expect(editor.names?.catalog.isEmpty == true)
         store.loadCatalog("t", database: "other")
         await wait { if case .loaded = store.catalog("t", database: "other") { true } else { false } }
-        let names = try #require(editor.names?())
+        let names = try #require(editor.names)
         #expect(names.catalog.map(\.name) == ["public", "sales", "sys"])
         #expect(names.schema == "sales")
         #expect(names.isSystemSchema("sys"))
@@ -190,8 +190,8 @@ private struct FakeServer: DatabaseDriver {
 
     @Test func aTabReadsItsOwnNamesAfterARunWhenThePanelHasNone() async throws {
         let pane = pane(["connection": "t"])
-        let editor = try #require(pane.keyView as? QueryTextView)
-        func hasNames() -> Bool { editor.names?().catalog.isEmpty == false }
+        let editor = try #require(pane.keyView as? CodeTextView)
+        func hasNames() -> Bool { editor.names?.catalog.isEmpty == false }
         #expect(!hasNames())
         #expect(log.catalogReads == 0)
         await run("q", in: pane)
@@ -225,10 +225,10 @@ private struct FakeServer: DatabaseDriver {
         known.terminate()
 
         let url = pane(["url": "tree://somewhere"])
-        let editor = try #require(url.keyView as? QueryTextView)
+        let editor = try #require(url.keyView as? CodeTextView)
         await run("schema sales", in: url)
-        await wait { editor.names?().catalog.isEmpty == false }
-        #expect(editor.names?().schema == "sales")
+        await wait { editor.names?.catalog.isEmpty == false }
+        #expect(editor.names?.schema == "sales")
         url.terminate()
     }
 
@@ -278,6 +278,34 @@ private struct FakeServer: DatabaseDriver {
         pane.terminate()
     }
 
+    @Test func aRunThatFailsIsMarkedWithWhatTheDatabaseSaid() async throws {
+        let pane = pane(["connection": "t", "schema": "sales"])
+        let editor = try #require(pane.keyView as? CodeTextView)
+        await run("orders where 1", in: pane)
+        #expect(editor.problems.shown == [
+            CodeProblem(range: NSRange(location: 0, length: 6), message: "no orders", version: editor.version)
+        ])
+        pane.terminate()
+    }
+
+    /// Where the error is in the text as it is now, nothing says.
+    @Test func aRunThatFailsIsNotMarkedInATextEditedWhileItRan() async throws {
+        let pane = pane(["connection": "t", "schema": "sales"])
+        let editor = try #require(pane.keyView as? CodeTextView)
+        editor.string = "orders where 1"
+        pane.run()
+        editor.insertText(" and 2", replacementRange: NSRange(location: 14, length: 0))
+        await settle(pane)
+        #expect(editor.problems.shown.isEmpty && editor.drawn(.underlineStyle, at: 0) == nil)
+        #expect(log.runs.isEmpty)
+        // The next run is of the text as it is.
+        pane.run()
+        await settle(pane)
+        #expect(editor.string == "orders where 1 and 2")
+        #expect(editor.problems.shown.map(\.range) == [NSRange(location: 0, length: 6)])
+        pane.terminate()
+    }
+
     /// The red line under a name that was not found goes once it no longer
     /// says anything: the tab runs elsewhere, or the same text runs again.
     @Test func anErrorsMarkGoesWithTheErrorItMarked() async throws {
@@ -306,7 +334,7 @@ private struct FakeServer: DatabaseDriver {
 
     @Test func withoutASelectionTheStatementAtTheCursorRunsAndFlashes() async throws {
         let pane = pane(["connection": "t"])
-        let editor = try #require(pane.keyView as? QueryTextView)
+        let editor = try #require(pane.keyView as? CodeTextView)
         editor.string = "a;\nb 1;\nc;"
         func flashed() -> NSRange? {
             var range = NSRange()
@@ -344,7 +372,7 @@ private struct FakeServer: DatabaseDriver {
 
     @Test func whereARoutineEndsUnclearlyOnlyASelectionRuns() async throws {
         let pane = pane(["connection": "t"])
-        let editor = try #require(pane.keyView as? QueryTextView)
+        let editor = try #require(pane.keyView as? CodeTextView)
         editor.string = "create procedure p() begin a; end; drop table t"
         editor.setSelectedRange(NSRange(location: 40, length: 0))
         pane.run()

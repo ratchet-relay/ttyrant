@@ -1,5 +1,4 @@
 import AppKit
-import DatabaseDriver
 
 /// The list of completions under the cursor. The editor keeps the keyboard
 /// and passes on the keys that are for the list.
@@ -9,7 +8,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private static let widths: ClosedRange<CGFloat> = 180...480
     private static let rowID = NSUserInterfaceItemIdentifier("row")
 
-    private(set) var completion: SQLCompletion?
+    private(set) var completion: CodeCompletions?
     /// A row was clicked.
     var onAccept: (() -> Void)?
 
@@ -18,12 +17,12 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let box = NSBox()
     private var panel: NSPanel?
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    private var colors: SQLColors?
+    private var colors: EditorColors?
 
     var isOpen: Bool { completion != nil }
     /// Where it is on the screen, while it is open.
     var frame: NSRect? { isOpen ? panel?.frame : nil }
-    var selected: SQLCompletion.Item? {
+    var selected: CodeCompletions.Item? {
         guard let completion, completion.items.indices.contains(table.selectedRow) else { return nil }
         return completion.items[table.selectedRow]
     }
@@ -58,7 +57,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Shows them by `anchor`, on the screen, where the name being typed
     /// starts: under it, or over it when there is no room.
     func show(
-        _ completion: SQLCompletion, at anchor: NSRect, of parent: NSWindow, font: NSFont, background: NSColor, colors: SQLColors
+        _ completion: CodeCompletions, at anchor: NSRect, of parent: NSWindow, font: NSFont, background: NSColor, colors: EditorColors
     ) {
         self.completion = completion
         self.font = font
@@ -164,18 +163,18 @@ private final class CompletionRow: NSTableRowView {
     private static let gap: CGFloat = 16
     static let textStart = inset + iconSize + 6
 
-    private var item: SQLCompletion.Item?
+    private var item: CodeCompletions.Item?
     private var font = NSFont.systemFont(ofSize: 12)
-    private var colors: SQLColors?
+    private var colors: EditorColors?
 
     override var isSelected: Bool { didSet { needsDisplay = true } }
 
-    static func width(_ item: SQLCompletion.Item, font: NSFont) -> CGFloat {
+    static func width(_ item: CodeCompletions.Item, font: NSFont) -> CGFloat {
         let text = { (text: String) in (text as NSString).size(withAttributes: [.font: font]).width }
         return textStart + text(item.title) + (item.detail.map { gap + text($0) } ?? 0) + inset + 4
     }
 
-    func show(_ item: SQLCompletion.Item, font: NSFont, colors: SQLColors) {
+    func show(_ item: CodeCompletions.Item, font: NSFont, colors: EditorColors) {
         self.item = item
         self.font = font
         self.colors = colors
@@ -192,21 +191,9 @@ private final class CompletionRow: NSTableRowView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let item, let colors else { return }
-        var color = colors.text
-        var icon: CatalogIcon.Style?
-        switch item.kind {
-        case .keyword: color = colors.keyword
-        case .type: color = colors.typeName
-        case .function: icon = CatalogIcon.style(CatalogNode(name: "", kind: "function"))
-        case .object(let node): icon = CatalogIcon.style(node)
-        case .folder: icon = .init(icon: .folderSolid, color: colors.keyword)
-        case .file: icon = .init(icon: .document, color: colors.text.withAlphaComponent(0.55))
-        case .program: icon = .init(icon: .terminalFilled, color: colors.text.withAlphaComponent(0.55))
-        case .variable: icon = .init(icon: .circle, color: colors.number)
-        case .argument: icon = .init(icon: .braces, color: colors.parameter)
-        }
-        if let icon {
-            icon.icon.image(size: Self.iconSize, color: icon.color).draw(
+        let color = item.color.map(colors.color) ?? colors.text
+        if let icon = item.icon {
+            icon.icon.image(size: Self.iconSize, color: icon.color(in: colors)).draw(
                 in: NSRect(x: Self.inset, y: ((bounds.height - Self.iconSize) / 2).rounded(), width: Self.iconSize, height: Self.iconSize),
                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
