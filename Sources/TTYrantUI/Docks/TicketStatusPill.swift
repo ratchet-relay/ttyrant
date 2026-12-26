@@ -61,6 +61,8 @@ struct TicketStatusPill<Trailing: View>: View {
     let name: String
     let progress: AgentTicket.Progress
     var markSize: CGFloat = 12
+    /// Room above and below the name.
+    var padding: CGFloat = 2
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -73,7 +75,7 @@ struct TicketStatusPill<Trailing: View>: View {
         .lineLimit(1)
         .padding(.leading, 5)
         .padding(.trailing, 7)
-        .padding(.vertical, 2)
+        .padding(.vertical, padding)
         .background(RoundedRectangle(cornerRadius: 5).fill(color.opacity(0.16)))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(color.opacity(0.55)))
         .contentShape(RoundedRectangle(cornerRadius: 5))
@@ -82,7 +84,7 @@ struct TicketStatusPill<Trailing: View>: View {
 
 extension TicketStatusPill where Trailing == EmptyView {
     init(name: String, progress: AgentTicket.Progress, markSize: CGFloat = 12) {
-        self.init(name: name, progress: progress, markSize: markSize) { EmptyView() }
+        self.init(name: name, progress: progress, markSize: markSize, trailing: { EmptyView() })
     }
 }
 

@@ -185,6 +185,10 @@ private struct StatusDropDown: View {
     @State private var anchor = MenuAnchor.Holder()
     @State private var isOpen = false
 
+    /// The menu's font, which the button shares so that a status is one size in both.
+    static let font = NSFont.menuFont(ofSize: 0)
+    static let width: CGFloat = 300
+
     /// Asked for the moves, or making one.
     private var isBusy: Bool { shown.sending == .move || (shown.moves != nil && !isAnswered) }
     private var isAnswered: Bool { shown.moves?.list != nil || shown.moves?.problem != nil }
@@ -193,16 +197,22 @@ private struct StatusDropDown: View {
         Button {
             model.openMoves()
         } label: {
-            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress) {
+            // A combo box: wide, with its arrow at the far end, in the size its menu is in.
+            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress, markSize: 14, padding: 5) {
+                Spacer(minLength: 8)
                 if isBusy {
-                    ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+                    ProgressView().controlSize(.small).frame(width: 14, height: 14)
                 } else {
-                    IconView(.chevronDown, size: 12).foregroundStyle(Color.ink(0.6))
+                    IconView(.chevronDown, size: 14).foregroundStyle(Color.ink(0.6))
                 }
             }
+            .font(Font(Self.font as CTFont))
+            .frame(minWidth: 150, idealWidth: Self.width, maxWidth: Self.width)
         }
         .buttonStyle(.plain)
-        .disabled(shown.sending != nil || shown.moves != nil)
+        // Not dimmed while its menu is open.
+        .disabled(shown.sending != nil)
+        .allowsHitTesting(shown.moves == nil)
         .textSelection(.disabled)
         .help("Change the status")
         .background(MenuAnchor(holder: anchor))
@@ -213,7 +223,8 @@ private struct StatusDropDown: View {
     /// Shows the menu under the button, and tells the model what came of it.
     private func open() {
         guard let moves = shown.moves, let view = anchor.view else { return }
-        let menu = StatusMenu(moves, font: model.font)
+        let menu = StatusMenu(moves, font: Self.font)
+        menu.minimumWidth = view.bounds.width
         isOpen = true
         // A turn later: the menu holds the main thread until it closes, which no view update may.
         DispatchQueue.main.async {
@@ -259,7 +270,7 @@ final class StatusMenu: NSMenu {
     private(set) var pickedLink: URL?
     private let link: URL?
 
-    /// `font` is the one of the button it opens from, so that the statuses are the size of the one clicked.
+    /// `font` is the one of the button it opens from, so that a status is one size in both.
     init(_ moves: TicketsPanelModel.Moves, font: NSFont = .menuFont(ofSize: 0)) {
         self.moves = moves.list ?? []
         link = moves.problem?.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
