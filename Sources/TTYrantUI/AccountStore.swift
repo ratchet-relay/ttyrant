@@ -91,7 +91,7 @@ final class AccountStore {
     func client(fallsBack: @escaping @MainActor @Sendable () -> Bool) -> GitHubClient {
         GitHubClient(
             token: { await self.token() },
-            fallback: { await fallsBack() ? await self.cliToken() : nil })
+            fallback: { await fallsBack() ? await self.cliToken() : nil }, budget: GitHubBudget())
     }
 
     /// Whose sign-in `token()` gives, in words, for where it is used.

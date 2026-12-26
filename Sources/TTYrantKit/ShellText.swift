@@ -11,6 +11,15 @@ enum ShellText {
         return scripts(in: command).contains { $0.contains(run) }
     }
 
+    /// Whether a command may change how a pull request stands: `git push`, or
+    /// a `gh pr` that does more than read.
+    static func changesPullRequest(_ command: String) -> Bool {
+        guard command.contains("push") || command.contains("gh") else { return false }
+        let push = /(?:^|[\n;&|{!]|\b(?:then|do|else|if|while|until)\s)\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|exec|time|timeout\s+\S+)\s+)*(?:\S*\/)?git(?:\s+-[Cc]\s+\S+|\s+-\S+)*\s+push(?:$|[\s;&|])/
+        let pull = /(?:^|[\n;&|{!]|\b(?:then|do|else|if|while|until)\s)\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|exec|time|timeout\s+\S+)\s+)*(?:\S*\/)?gh(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+pr(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:create|new|merge|close|reopen|ready|edit|review|update-branch|revert)(?:$|[\s;&|])/
+        return scripts(in: command).contains { $0.contains(push) || $0.contains(pull) }
+    }
+
     /// The command and each one substituted into it, with a `_` for every
     /// quoted text and substitution.
     static func scripts(in command: String) -> [String] {

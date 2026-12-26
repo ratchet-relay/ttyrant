@@ -1,88 +1,162 @@
 import Foundation
 import GitHubAPI
 
-/// Asking GitHub.
-extension PullRequest {
-    /// How a pull request stands now, by its URL: no working tree is needed,
-    /// so one gone since is still found. Nil when it is not there, or not for
-    /// the user to see. Throws a `GitHubError` when GitHub did not say.
-    public static func find(url: String, with client: GitHubClient) async throws -> PullRequest? {
-        guard let match = url.wholeMatch(of: /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([0-9]+)/),
-            let number = Int(match.3)
-        else { return nil }
-        return try await find(number, in: GitHubRepository(owner: String(match.1), name: String(match.2)), with: client)
-    }
+/// What a pull request is looked up by.
+public enum PullRequestPlace: Hashable, Sendable {
+    /// Its URL: no working tree is needed, so one gone since is still found.
+    case url(String)
+    case branch(PullRequestBranch)
 
-    /// A branch's pull request. Nil when it has none, and when it is not
-    /// certain which repository and branch on GitHub are meant. Runs git
-    /// first, blocking. Throws a `GitHubError` when GitHub did not say.
-    public static func find(branch: String, in directory: String, with client: GitHubClient) async throws -> PullRequest? {
+    /// A branch's. Nil when it is not certain which repository and branch on
+    /// GitHub are meant. Runs git, blocking.
+    public init?(branch: String, in directory: String) {
         guard let place = PullRequestBranch(branch, in: directory) else { return nil }
-        switch place.head {
-        case .number(let number): return try await find(number, in: place.base, with: client)
-        case .branch(let name, let owner): return try await find(name, of: owner, in: place.base, with: client)
-        }
+        self = .branch(place)
     }
+}
 
-    private static func find(_ number: Int, in repository: GitHubRepository, with client: GitHubClient) async throws -> PullRequest? {
-        struct Answer: Decodable {
-            struct Repository: Decodable { var pullRequest: Found? }
-            var repository: Repository?
+/// Asks GitHub about many pull requests at once.
+struct PullRequestLookup {
+    typealias Outcome = Result<PullRequest?, GitHubError>
+
+    var client: GitHubClient
+
+    /// How the pull request at each place stands. Nil when there is none, or
+    /// none for the user to see. One query for them all; another for those
+    /// the branches turn out to have, and more for checks that did not fit.
+    /// Throws a `GitHubError` when GitHub said nothing at all.
+    func look(at places: [PullRequestPlace]) async throws -> [PullRequestPlace: Outcome] {
+        var outcomes: [PullRequestPlace: Outcome] = [:]
+        var asked: [(place: PullRequestPlace, owner: String, part: GitHubClient.Part)] = []
+        for place in places {
+            if let part = part(for: place) { asked.append((place, part.owner, part.part)) } else { outcomes[place] = .success(nil) }
         }
+        let answers: [Result<Answer, GitHubError>]
         do {
-            let answer: Answer = try await client.query(
-                """
-                query($owner: String!, $name: String!, $number: Int!) {
-                  repository(owner: $owner, name: $name) { pullRequest(number: $number) { \(Found.fields) } }
-                }
-                """,
-                ["owner": repository.owner, "name": repository.name], numbers: ["number": number])
-            return try await answer.repository?.pullRequest?.pull(with: client)
-        } catch GitHubError.notFound {
-            return nil
+            answers = try await client.batch(asked.map(\.part), fragments: Found.fragment)
         } catch GitHubError.refused(let refusal) {
-            throw GitHubError.refused(refusal.from(repository.owner))
+            // One organization's refusal of the whole query is not the others'.
+            let owners = Dictionary(grouping: asked) { $0.owner.lowercased() }
+            for (_, asked) in owners {
+                if owners.count > 1 {
+                    outcomes.merge(try await look(at: asked.map(\.place))) { $1 }
+                } else {
+                    for one in asked { outcomes[one.place] = .failure(.refused(refusal.from(one.owner))) }
+                }
+            }
+            return outcomes
+        }
+
+        /// The branches of each pull request still to be asked about, by its URL.
+        var later: [String: [PullRequestPlace]] = [:]
+        for (asked, answer) in zip(asked, answers) {
+            switch answer {
+            case .failure(.notFound): outcomes[asked.place] = .success(nil)
+            case .failure(let error): outcomes[asked.place] = .failure(error.from(asked.owner))
+            case .success(let answer):
+                if case .branch(let branch) = asked.place, case .branch(let name, let owner) = branch.head {
+                    if let url = answer.pick(name, of: owner)?.url {
+                        later[url, default: []].append(asked.place)
+                    } else {
+                        outcomes[asked.place] = .success(nil)
+                    }
+                } else {
+                    outcomes[asked.place] = await pull(answer.pullRequest)
+                }
+            }
+        }
+        // Those asked about by their URLs too are known by now.
+        for (url, branches) in later {
+            guard let known = outcomes[.url(url)] else { continue }
+            for branch in branches { outcomes[branch] = known }
+            later[url] = nil
+        }
+        guard !later.isEmpty else { return outcomes }
+        let found = try await look(at: later.keys.sorted().map { .url($0) })
+        for (url, branches) in later {
+            for branch in branches { outcomes[branch] = found[.url(url)] }
+        }
+        return outcomes
+    }
+
+    /// With the checks that did not fit in the answer.
+    private func pull(_ found: Found?) async -> Outcome {
+        do {
+            return .success(try await found?.pull(with: client))
+        } catch {
+            return .failure(error as? GitHubError ?? .unreachable)
         }
     }
 
-    /// As `gh` picks it: an open one before the others, then the newest.
-    private static func find(
-        _ branch: String, of owner: String?, in repository: GitHubRepository, with client: GitHubClient
-    ) async throws -> PullRequest? {
-        struct Answer: Decodable {
-            struct Name: Decodable { var name: String }
-            struct Repository: Decodable {
-                var defaultBranchRef: Name?
-                var pullRequests: Nodes<Found>
-            }
-            var repository: Repository?
-        }
-        do {
-            let answer: Answer = try await client.query(
-                """
-                query($owner: String!, $name: String!, $branch: String!) {
-                  repository(owner: $owner, name: $name) {
-                    defaultBranchRef { name }
-                    pullRequests(headRefName: $branch, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
-                      nodes { \(Found.fields) }
+    private func part(for place: PullRequestPlace) -> (owner: String, part: GitHubClient.Part)? {
+        let repository: GitHubRepository, number: Int
+        switch place {
+        case .url(let url):
+            guard let match = url.wholeMatch(of: /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([0-9]+)/),
+                let named = Int(match.3)
+            else { return nil }
+            (repository, number) = (GitHubRepository(owner: String(match.1), name: String(match.2)), named)
+        case .branch(let branch):
+            repository = branch.base
+            switch branch.head {
+            case .number(let named): number = named
+            case .branch(let name, _):
+                // Only which there are: with their checks, each would cost as much as thirty.
+                return (repository.owner, .init(
+                    """
+                    repository(owner: $owner, name: $name) {
+                      defaultBranchRef { name }
+                      pullRequests(headRefName: $branch, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
+                        nodes { url state isCrossRepository headRepositoryOwner { login } }
+                      }
                     }
-                  }
-                }
-                """,
-                ["owner": repository.owner, "name": repository.name, "branch": branch])
-            guard let there = answer.repository else { return nil }
+                    """, ["owner": repository.owner, "name": repository.name, "branch": name]))
+            }
+        }
+        return (repository.owner, .init(
+            "repository(owner: $owner, name: $name) { pullRequest(number: $number) { ...Pull } }",
+            ["owner": repository.owner, "name": repository.name], numbers: ["number": number]))
+    }
+
+    /// A repository, with what was asked of it.
+    private struct Answer: Decodable {
+        struct Name: Decodable { var name: String }
+        var pullRequest: Found?
+        var defaultBranchRef: Name?
+        var pullRequests: Nodes<Candidate>?
+
+        /// As `gh` picks it: an open one before the others, then the newest.
+        func pick(_ branch: String, of owner: String?) -> Candidate? {
             // The default branch has no pull request of its own. `gh` still
             // gives an open one, which for a branch that only follows the
             // default one would be somebody else's.
-            if owner == nil, there.defaultBranchRef?.name == branch { return nil }
+            if owner == nil, defaultBranchRef?.name == branch { return nil }
             // Forks have branches of the same name.
-            let own = there.pullRequests.all.filter { $0.isFrom(owner) }
-            return try await (own.first { $0.state == State.open.rawValue } ?? own.first)?.pull(with: client)
-        } catch GitHubError.notFound {
-            return nil
-        } catch GitHubError.refused(let refusal) {
-            throw GitHubError.refused(refusal.from(repository.owner))
+            let own = (pullRequests?.all ?? []).filter { $0.isFrom(owner) }
+            return own.first { $0.state == PullRequest.State.open.rawValue } ?? own.first
         }
+    }
+}
+
+extension GitHubError {
+    /// A refusal names the owner of what was asked for, where GitHub did not.
+    fileprivate func from(_ owner: String) -> GitHubError {
+        if case .refused(let refusal) = self { .refused(refusal.from(owner)) } else { self }
+    }
+}
+
+/// One of a branch's pull requests, with what it is picked by.
+private struct Candidate: Decodable {
+    struct Owner: Decodable { var login: String }
+    var url: String
+    var state: String
+    var isCrossRepository: Bool
+    /// Nil when the fork is gone.
+    var headRepositoryOwner: Owner?
+
+    func isFrom(_ owner: String?) -> Bool {
+        guard let owner else { return !isCrossRepository }
+        return isCrossRepository && headRepositoryOwner?.login.caseInsensitiveCompare(owner) == .orderedSame
     }
 }
 
@@ -100,7 +174,6 @@ private struct Nodes<Element: Decodable>: Decodable {
 
 /// A pull request as GitHub's API gives it.
 private struct Found: Decodable {
-    struct Owner: Decodable { var login: String }
     struct Entry: Decodable {
         struct Commit: Decodable {
             struct Rollup: Decodable { var state: String }
@@ -124,28 +197,21 @@ private struct Found: Decodable {
     var isDraft: Bool
     var headRefOid: String?
     var reviewDecision: String?
-    var isCrossRepository: Bool
-    /// Nil when the fork is gone.
-    var headRepositoryOwner: Owner?
     var isInMergeQueue: Bool
     var mergeQueueEntry: Entry?
     var timelineItems: Nodes<Removal>?
     var commits: Nodes<LastCommit>?
 
-    static let fields = """
+    static let fragment = """
+        fragment Pull on PullRequest {
         id number title url state closedAt isDraft headRefOid reviewDecision
-        isCrossRepository headRepositoryOwner { login }
         isInMergeQueue mergeQueueEntry { position state headCommit { statusCheckRollup { state } } }
         timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
           nodes { ... on RemovedFromMergeQueueEvent { id reason } }
         }
         \(LastCommit.fields(after: nil))
+        }
         """
-
-    func isFrom(_ owner: String?) -> Bool {
-        guard let owner else { return !isCrossRepository }
-        return isCrossRepository && headRepositoryOwner?.login.caseInsensitiveCompare(owner) == .orderedSame
-    }
 
     /// Asks for the checks that did not fit in the answer too.
     func pull(with client: GitHubClient) async throws -> PullRequest? {

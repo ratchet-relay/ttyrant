@@ -182,10 +182,10 @@ import TTYrantKit
     private nonisolated static let refused = FakeGitHub.Reply(
         headers: ["X-OAuth-Client-Id": "Ov23abc"],
         body: """
-            {"data":{"repository":null},"errors":[{"type":"FORBIDDEN","message":"Although you appear to have the \
+            {"data":{"p0":null},"errors":[{"path":["p0"],"type":"FORBIDDEN","message":"Although you appear to have the \
             correct authorization credentials, the `o` organization has enabled OAuth App access restrictions."}]}
             """)
-    private nonisolated static let found = FakeGitHub.Reply(body: "{\"data\":{\"repository\":{\"pullRequest\":\(FakeGitHub.pull(7))}}}")
+    private nonisolated static let found = FakeGitHub.Reply(body: "{\"data\":{\"p0\":{\"pullRequest\":\(FakeGitHub.pull(7))}}}")
 
     private func store(defaults: UserDefaults? = nil, _ reply: OSAllocatedUnfairLock<FakeGitHub.Reply>) -> (AgentStore, FakeGitHub) {
         let gitHub = FakeGitHub { _ in reply.withLock { $0 } }
