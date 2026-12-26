@@ -168,6 +168,27 @@ import Testing
         #expect(titles.isEmpty)
     }
 
+    @Test func aListThatWasAskedForGoesWithTheNextLetterOfAPlainWord() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("cat m")
+        try await settle()
+        #expect(titles.isEmpty)
+        try await tab()
+        #expect(titles == ["my app/", "my apps/"])
+        type("y")
+        try await settle()
+        #expect(titles.isEmpty && view.string == "cat my")
+    }
+
+    /// Option-Escape or F5.
+    @Test func askingWhereNoPathFitsIsATab() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("echo nothing")
+        view.complete(nil)
+        try await settle()
+        #expect(view.string == "echo nothing\t")
+    }
+
     @Test func shiftTabDoesNotOpenTheList() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         for text in ["\tdo", "\tcat ./d"] {

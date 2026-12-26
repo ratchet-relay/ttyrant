@@ -1,34 +1,105 @@
 import AppKit
+import DatabaseDriver
+import PostgresDriver
 import Testing
+import TTYrantKit
 @testable import TTYrantUI
 
-/// The keys that do the same in every editor of code. A new editor goes in
-/// `Editor`, and is held to all of this.
+/// The keys that do the same in every editor of code, the list of completions
+/// and undo among them. A new editor goes in `Editor`, and is held to all of
+/// this. Where a language decides, `Editor` says what.
 @MainActor
 @Suite struct CodeEditorKeysTests {
-    enum Editor: CaseIterable { case sql, bash }
+    enum Editor: CaseIterable {
+        case sql, bash
+
+        /// Whether Return writes the completion that is selected.
+        var returnAccepts: Bool { self == .sql }
+        /// Whether Tab asks for completions when none are listed.
+        var tabAsks: Bool { self == .bash }
+        /// Whether the only completion is written at once when asked for.
+        var fillsInOnlyOne: Bool { self == .bash }
+        /// Typed, it lists more than one completion.
+        var some: String { self == .sql ? "select * from ord" : "di" }
+        /// Typed after that, another word that lists some.
+        var another: String { self == .sql ? ", ord" : "; di" }
+        /// Typed, it lists one completion, which makes it `whole`.
+        var one: String { self == .sql ? "select * from order_" : "dis" }
+        var whole: String { self == .sql ? "select * from order_totals" : "disown" }
+    }
 
     /// Fills a window, which has to stay for as long as the view is used.
-    private final class Shown {
+    @MainActor private final class Shown {
         let view: CodeTextView
         let window: NSWindow
 
-        init(_ editor: Editor) {
+        /// One that `completes` has what its list needs: a font, colors and
+        /// names. `beside` puts it in the window of another, as two tabs are.
+        init(_ editor: Editor, completes: Bool = false, beside other: Shown? = nil) {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+            let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
             switch editor {
             case .sql:
                 let view = QueryTextView()
                 view.fill(scroll)
+                if completes {
+                    let tables = ["orders", "order_totals", "customers"].map { CatalogNode(name: $0, kind: "table") }
+                    view.font = font
+                    view.names = {
+                        .init(catalog: [CatalogNode(name: "public", kind: "schema", children: tables)], schema: "public", database: "app")
+                    }
+                    view.dialect = PostgresDriver().dialect
+                    view.colors = SQLColors(Appearance())
+                }
                 self.view = view
             case .bash:
                 let view = BashTextView()
                 view.fill(scroll)
+                // Without the names of a shell: only what bash itself has.
+                if completes { view.look = .init(font: font, text: .white, colors: SQLColors(Appearance())) }
                 self.view = view
             }
-            window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = scroll
+            if let other, let above = other.view.enclosingScrollView {
+                window = other.window
+                let both = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 600))
+                window.setContentSize(both.frame.size)
+                window.contentView = both
+                above.setFrameOrigin(NSPoint(x: 0, y: 300))
+                both.addSubview(above)
+                both.addSubview(scroll)
+            } else {
+                window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = scroll
+            }
             window.makeFirstResponder(view)
+        }
+
+        var list: CompletionPopup { (view as? QueryTextView)?.completions ?? (view as? BashTextView)?.completions ?? CompletionPopup() }
+        var titles: [String] { list.completion?.items.map(\.title) ?? [] }
+
+        func onEdit(_ told: @escaping () -> Void) {
+            (view as? QueryTextView)?.onEdit = told
+            (view as? BashTextView)?.onEdit = told
+        }
+
+        /// A key for each character.
+        func type(_ text: String) {
+            for character in text { view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        }
+
+        /// As the Edit menu asks: of whoever has the keyboard.
+        func menu(_ action: String) {
+            _ = window.firstResponder?.tryToPerform(Selector((action)), with: nil)
+            nextEvent()
+        }
+
+        /// The end of a key's event, which ends what is undone as one.
+        func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+
+        /// What the text is with `text` written for the word being completed.
+        func written(_ text: String) -> String? {
+            list.completion.map { (view.string as NSString).replacingCharacters(in: $0.range, with: text) }
         }
 
         /// Presses a key with the cursor at `|`, or with what is in `[` and
@@ -42,10 +113,10 @@ import Testing
             return press(key)
         }
 
+        @discardableResult
         func press(_ key: Selector) -> String {
             view.doCommand(by: key)
-            // The end of the key's event, which ends what is undone as one.
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            nextEvent()
             return marked
         }
 
@@ -66,6 +137,10 @@ import Testing
     private static let newline = #selector(NSResponder.insertNewline(_:))
     private static let backtab = #selector(NSResponder.insertBacktab(_:))
     private static let deleteWord = #selector(NSResponder.deleteWordBackward(_:))
+    private static let tab = #selector(NSResponder.insertTab(_:))
+    private static let escape = #selector(NSResponder.cancelOperation(_:))
+    private static let up = #selector(NSResponder.moveUp(_:))
+    private static let down = #selector(NSResponder.moveDown(_:))
     // Command-Left is the first of each, and the Edit menu's item the other.
     private nonisolated static let toLineStart = [
         #selector(NSResponder.moveToLeftEndOfLine(_:)), #selector(NSResponder.moveToBeginningOfLine(_:)),
@@ -192,5 +267,161 @@ import Testing
     func findingGoesAlongWithTyping(_ kind: Editor) {
         let editor = Shown(kind)
         #expect(editor.view.usesFindBar && editor.view.isIncrementalSearchingEnabled)
+    }
+
+    // MARK: The list of completions
+
+    @Test(arguments: Editor.allCases)
+    func theArrowsGoThroughTheListAndRound(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.some)
+        let titles = editor.titles
+        #expect(titles.count > 1 && editor.list.selected?.title == titles.first)
+        let cursor = editor.view.selectedRange()
+        editor.press(Self.up)
+        #expect(editor.list.selected?.title == titles.last)
+        editor.press(Self.down)
+        #expect(editor.list.selected?.title == titles.first)
+        editor.press(Self.down)
+        #expect(editor.list.selected?.title == titles[1])
+        // The cursor stays in its line.
+        #expect(editor.view.selectedRange() == cursor && editor.view.string == kind.some)
+    }
+
+    @Test(arguments: Editor.allCases)
+    func escapeSendsTheListAwayUntilAnotherWord(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(String(kind.some.dropLast()))
+        #expect(editor.list.isOpen)
+        editor.press(Self.escape)
+        #expect(!editor.list.isOpen)
+        // More of the same word.
+        editor.type(String(kind.some.suffix(1)))
+        #expect(!editor.list.isOpen && editor.view.string == kind.some)
+        editor.type(kind.another)
+        #expect(editor.list.isOpen)
+    }
+
+    @Test(arguments: Editor.allCases)
+    func tabWritesWhatIsSelected(_ kind: Editor) throws {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.some)
+        let second = try #require(editor.list.completion?.items.dropFirst().first)
+        let written = try #require(editor.written(second.text))
+        editor.press(Self.down)
+        editor.press(Self.tab)
+        #expect(editor.view.string == written && !editor.list.isOpen)
+    }
+
+    @Test(arguments: Editor.allCases)
+    func returnWritesWhatIsSelectedWhereTheLanguageSaysSo(_ kind: Editor) throws {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.some)
+        let first = try #require(editor.list.selected)
+        let written = try #require(editor.written(first.text))
+        editor.press(Self.newline)
+        #expect(editor.view.string == (kind.returnAccepts ? written : kind.some + "\n"))
+        #expect(!editor.list.isOpen)
+    }
+
+    @Test(arguments: Editor.allCases)
+    func whatIsWrittenForAWordIsUndoneByItself(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.some)
+        editor.nextEvent()
+        editor.press(Self.tab)
+        #expect(editor.view.string != kind.some)
+        #expect(editor.undo() == kind.some)
+    }
+
+    @Test(arguments: Editor.allCases)
+    func theListClosesWhenTheCursorOrTheKeyboardLeaves(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.some)
+        #expect(editor.list.isOpen)
+        editor.view.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(!editor.list.isOpen)
+        editor.view.setSelectedRange(NSRange(location: kind.some.utf16.count, length: 0))
+        #expect(!editor.list.isOpen)
+        editor.type(kind.another)
+        #expect(editor.list.isOpen)
+        editor.window.makeFirstResponder(nil)
+        #expect(!editor.list.isOpen)
+    }
+
+    /// Option-Escape or F5.
+    @Test(arguments: Editor.allCases)
+    func askingListsWhatFitsOrWritesTheOnlyOne(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.one)
+        #expect(editor.titles.count == 1)
+        editor.press(Self.escape)
+        #expect(!editor.list.isOpen)
+        editor.view.complete(nil)
+        if kind.fillsInOnlyOne {
+            #expect(editor.view.string == kind.whole && !editor.list.isOpen)
+        } else {
+            #expect(editor.view.string == kind.one && editor.titles.count == 1)
+        }
+    }
+
+    @Test(arguments: Editor.allCases)
+    func tabWithNoListAsksOrIsATab(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.one)
+        editor.press(Self.escape)
+        editor.press(Self.tab)
+        #expect(editor.view.string == (kind.tabAsks ? kind.whole : kind.one + "\t"))
+        #expect(!editor.list.isOpen)
+    }
+
+    /// Only Option-Escape and F5 ask for completions.
+    @Test(arguments: Editor.allCases)
+    func escapeWithNoListLeavesTheTextAsItIs(_ kind: Editor) {
+        let editor = Shown(kind, completes: true)
+        editor.type(kind.one)
+        editor.press(Self.escape)
+        editor.press(Self.escape)
+        #expect(editor.view.string == kind.one && !editor.list.isOpen)
+    }
+
+    // MARK: Undo
+
+    @Test(arguments: Editor.allCases)
+    func undoTakesBackOnlyWhatWasTypedInItsEditor(_ kind: Editor) {
+        let first = Shown(kind)
+        first.type("a")
+        first.nextEvent()
+        let second = Shown(kind, beside: first)
+        second.type("b")
+        second.nextEvent()
+        second.menu("undo:")
+        #expect(second.view.string.isEmpty && first.view.string == "a")
+        second.menu("redo:")
+        #expect(second.view.string == "b" && first.view.string == "a")
+        second.menu("undo:")
+        // Query tabs are on the window's history, until they get their own.
+        withKnownIssue {
+            // It has no more of its own.
+            second.menu("undo:")
+            #expect(first.view.string == "a")
+        } when: {
+            kind == .sql
+        }
+    }
+
+    /// Undo and redo change the text without saying so.
+    @Test(arguments: Editor.allCases)
+    func undoAndRedoTellOfTheChange(_ kind: Editor) {
+        let editor = Shown(kind)
+        var edits = 0
+        editor.onEdit { edits += 1 }
+        editor.type("a")
+        editor.nextEvent()
+        #expect(edits == 1)
+        editor.menu("undo:")
+        #expect(editor.view.string.isEmpty && edits == 2)
+        editor.menu("redo:")
+        #expect(editor.view.string == "a" && edits == 3)
     }
 }
