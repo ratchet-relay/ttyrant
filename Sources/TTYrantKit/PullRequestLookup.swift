@@ -40,6 +40,8 @@ extension PullRequest {
             return try await answer.repository?.pullRequest?.pull(with: client)
         } catch GitHubError.notFound {
             return nil
+        } catch GitHubError.refused(let refusal) {
+            throw GitHubError.refused(refusal.from(repository.owner))
         }
     }
 
@@ -78,6 +80,8 @@ extension PullRequest {
             return try await (own.first { $0.state == State.open.rawValue } ?? own.first)?.pull(with: client)
         } catch GitHubError.notFound {
             return nil
+        } catch GitHubError.refused(let refusal) {
+            throw GitHubError.refused(refusal.from(repository.owner))
         }
     }
 }

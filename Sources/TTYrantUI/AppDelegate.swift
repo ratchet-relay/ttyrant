@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if gitHubFellBack != appearance.gitHubFallsBackToCLI {
                 gitHubFellBack = appearance.gitHubFallsBackToCLI
                 plugins.accountsChanged()
+                agents.signInChanged()
             }
         }
         appearanceStore.start()

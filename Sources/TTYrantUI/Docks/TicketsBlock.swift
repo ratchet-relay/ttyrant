@@ -39,7 +39,7 @@ struct TicketsBlock: View {
             }
             earlier
             if let note = finder.note(for: agent) {
-                TicketNote(standing: note) { finder.dismiss(note) }
+                AccessNote(message: note.message ?? "", page: note.url.flatMap(URL.init(string:))) { finder.dismiss(note) }
             }
         }
         // Kept current while it is on screen.
@@ -283,28 +283,5 @@ private struct RowButton: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(help)
-    }
-}
-
-/// Why tickets could not be looked up, and where to do something about it.
-private struct TicketNote: View {
-    let standing: TicketStanding
-    let dismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(standing.message ?? "")
-                    .foregroundStyle(Color.ink(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                PanelHeaderButton(icon: .dismiss, help: "Dismiss", action: dismiss)
-            }
-            if let url = standing.url.flatMap(URL.init(string:)), url.scheme == "https" {
-                Button("Open in Browser") { NSWorkspace.shared.open(url) }
-                    .help(url.absoluteString)
-            }
-        }
-        .textSelection(.disabled)
     }
 }

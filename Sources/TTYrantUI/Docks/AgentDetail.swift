@@ -65,6 +65,7 @@ struct AgentDetailView: View {
                             session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
                             branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
                         gitHubNote: model.store.gitHubNote(for: agent),
+                        gitHubRefusals: model.store.gitHubRefusals(for: agent),
                         isCheckingGitHub: model.store.isCheckingGitHub,
                         checkGitHub: { model.store.checkGitHub() },
                         dismissGitHubNote: { model.store.dismissGitHubNote() },
@@ -261,8 +262,10 @@ private struct AgentDetailBody: View {
     let store: AgentStore
     let git: AgentGit?
     var pulls = AgentPulls()
-    /// How `gh` stands, when there are none for want of a sign-in to GitHub.
+    /// How `gh` stands, when there is no sign-in to GitHub to look them up with.
     var gitHubNote: GitHubCLI.Standing?
+    /// The organizations that keep some of them from being looked up.
+    var gitHubRefusals: [PullRequestRefusal] = []
     var isCheckingGitHub = false
     var checkGitHub: () -> Void = {}
     var dismissGitHubNote: () -> Void = {}
@@ -365,7 +368,7 @@ private struct AgentDetailBody: View {
                 }
             }
             let undoesPulls = agent.canUndoClearingPullRequests
-            if !pulls.isEmpty || undoesPulls {
+            if !pulls.isEmpty || undoesPulls || gitHubNote != nil || !gitHubRefusals.isEmpty {
                 block("Pull Requests") {
                     // Folded anew for each session.
                     PullRequestList(pulls: pulls.session) { removePull($0, false) }
@@ -398,6 +401,17 @@ private struct AgentDetailBody: View {
                         PullRequestList(pulls: pulls.earlier) { removePull($0, true) }
                             .id("earlier \(agent.paneID) \(agent.sessionID ?? "")")
                     }
+                    if let gitHubNote {
+                        GitHubNote(
+                            standing: gitHubNote, signIn: store.showSignIn, hasPulls: !pulls.isEmpty,
+                            isChecking: isCheckingGitHub, check: checkGitHub, dismiss: dismissGitHubNote)
+                    }
+                    ForEach(gitHubRefusals, id: \.refusal.message) { refused in
+                        AccessNote(
+                            message: refused.message, page: refused.refusal.page,
+                            button: refused.refusal.reason == .approval ? "Request Access…" : "Grant Access…"
+                        ) { store.dismiss(refused.refusal) }
+                    }
                 }
                 // Kept current while it is on screen.
                 .task(id: agent.paneID) {
@@ -405,12 +419,6 @@ private struct AgentDetailBody: View {
                         refreshPulls()
                         try? await Task.sleep(for: .seconds(60))
                     }
-                }
-            } else if let gitHubNote {
-                block("Pull Requests") {
-                    GitHubNote(
-                        standing: gitHubNote, signIn: store.showSignIn, isChecking: isCheckingGitHub,
-                        check: checkGitHub, dismiss: dismissGitHubNote)
                 }
             }
             if TicketsBlock.isShown(for: agent, finder: store.tickets) {

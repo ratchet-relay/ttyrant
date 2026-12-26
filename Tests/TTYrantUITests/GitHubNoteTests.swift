@@ -156,4 +156,141 @@ import TTYrantKit
         try await check(second)
         try await wait { try note(second) == .signedOut }
     }
+
+    /// Signing out takes nothing off the list, and is said at once.
+    @Test func signedOutThePullRequestsStayWithTheNote() async throws {
+        token.withLock { $0 = "ours" }
+        let store = store()
+        store.showSignIn = {}
+        try await check(store)
+        try start(store)
+        try openPullRequest(store)
+        try await wait { store.pulls[url] != nil }
+        #expect(try note(store) == nil)
+
+        token.withLock { $0 = nil }
+        store.signInChanged()
+        try await wait { try note(store) == .missing }
+        #expect(store.pulls[url]?.number == 7)
+        store.dismissGitHubNote()
+        #expect(try note(store) == nil)
+        #expect(store.pulls[url]?.number == 7)
+    }
+
+    // MARK: Organizations that refuse TTYrant
+
+    private nonisolated static let refused = FakeGitHub.Reply(
+        headers: ["X-OAuth-Client-Id": "Ov23abc"],
+        body: """
+            {"data":{"repository":null},"errors":[{"type":"FORBIDDEN","message":"Although you appear to have the \
+            correct authorization credentials, the `o` organization has enabled OAuth App access restrictions."}]}
+            """)
+    private nonisolated static let found = FakeGitHub.Reply(body: "{\"data\":{\"repository\":{\"pullRequest\":\(FakeGitHub.pull(7))}}}")
+
+    private func store(defaults: UserDefaults? = nil, _ reply: OSAllocatedUnfairLock<FakeGitHub.Reply>) -> (AgentStore, FakeGitHub) {
+        let gitHub = FakeGitHub { _ in reply.withLock { $0 } }
+        return (AgentStore(defaults: defaults, client: gitHub.client(), cli: GitHubCLI(places: [folder.path])), gitHub)
+    }
+
+    private func refusals(_ store: AgentStore) throws -> [PullRequestRefusal] {
+        store.gitHubRefusals(for: try #require(store.roster["p"]))
+    }
+
+    @Test func anOrganizationThatRefusesIsSaidWithItsPage() async throws {
+        let reply = OSAllocatedUnfairLock(initialState: Self.refused)
+        let (store, _) = store(reply)
+        try start(store)
+        #expect(try refusals(store).isEmpty)
+        try openPullRequest(store)
+        try await wait { try !refusals(store).isEmpty }
+        let refusal = try #require(try refusals(store).first)
+        #expect(refusal.message == "Can’t check PR 7 in o/r. An owner of o has to approve TTYrant on GitHub.")
+        #expect(refusal.refusal.page?.absoluteString == "https://github.com/settings/connections/applications/Ov23abc")
+        #expect(try note(store) == nil)
+
+        // Let in, the pull request takes the note's place.
+        reply.withLock { $0 = Self.found }
+        store.signInChanged()
+        try await wait { store.pulls[url] != nil }
+        #expect(try refusals(store).isEmpty)
+
+        // Kept out again, it stays beside the note.
+        reply.withLock { $0 = Self.refused }
+        store.signInChanged()
+        try await wait { try !refusals(store).isEmpty }
+        #expect(store.pulls[url]?.number == 7)
+
+        // Removed from the list, it is not missed.
+        store.remove(pullRequest: url, earlier: false, paneID: "p")
+        #expect(try refusals(store).isEmpty)
+    }
+
+    @Test func aRefusalNamesWhatIsMissed() {
+        func message(_ reason: GitHubRefusal.Reason, _ paths: String...) -> String {
+            PullRequestRefusal(
+                refusal: GitHubRefusal(reason, organization: "acme"), urls: paths.map { "https://github.com/acme/\($0)" }).message
+        }
+        let approve = " An owner of acme has to approve TTYrant on GitHub."
+        #expect(message(.approval, "app/pull/12") == "Can’t check PR 12 in acme/app." + approve)
+        #expect(message(.approval, "app/pull/15", "app/pull/12") == "Can’t check PRs 12 and 15 in acme/app." + approve)
+        #expect(message(.approval, "app/pull/12", "site/pull/3") == "Can’t check PRs 3 and 12 in acme." + approve)
+        #expect(
+            message(.singleSignOn)
+                == "Can’t check acme for this session’s pull requests. acme uses single sign-on. Give TTYrant access to it on GitHub.")
+    }
+
+    @Test func theSignInNoteSaysWhatItIsForBesideListedPullRequests() {
+        #expect(GitHubNote.text(.missing, canSignIn: true, hasPulls: false) == "Sign in to GitHub to see pull requests.")
+        #expect(GitHubNote.text(.missing, canSignIn: true, hasPulls: true) == "Sign in to GitHub to keep pull requests up to date.")
+        #expect(
+            GitHubNote.text(.signedOut, canSignIn: false, hasPulls: true)
+                == "Sign in to the GitHub CLI to keep pull requests up to date:")
+    }
+
+    @Test func aRefusalOutlastsTroubleOnTheWay() async throws {
+        let reply = OSAllocatedUnfairLock(initialState: Self.refused)
+        let (store, gitHub) = store(reply)
+        try start(store)
+        try openPullRequest(store)
+        try await wait { try !refusals(store).isEmpty }
+        reply.withLock { $0 = .init(isOffline: true) }
+        // The second look starts once the first has been taken in.
+        for _ in 0..<2 {
+            let asked = gitHub.requests.count
+            store.signInChanged()
+            try await wait { gitHub.requests.count > asked }
+        }
+        #expect(try refusals(store).count == 1)
+    }
+
+    @Test func aDismissedRefusalStaysAwayUntilItComesBack() async throws {
+        let suite = "ttyrant-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reply = OSAllocatedUnfairLock(initialState: Self.refused)
+        let (first, _) = store(defaults: defaults, reply)
+        try start(first)
+        try openPullRequest(first)
+        try await wait { try !refusals(first).isEmpty }
+        first.dismiss(try #require(try refusals(first).first).refusal)
+        #expect(try refusals(first).isEmpty)
+
+        // The next run remembers.
+        #expect(defaults.stringArray(forKey: "dismissedGitHubRefusals")?.count == 1)
+        let (second, gitHub) = store(defaults: defaults, reply)
+        try start(second)
+        try openPullRequest(second)
+        for count in 1...2 {
+            try await wait { gitHub.requests.count >= count }
+            second.signInChanged()
+        }
+        #expect(try refusals(second).isEmpty)
+
+        reply.withLock { $0 = Self.found }
+        first.signInChanged()
+        try await wait { first.pulls[url] != nil }
+        reply.withLock { $0 = Self.refused }
+        first.signInChanged()
+        try await wait { try !refusals(first).isEmpty }
+    }
 }
