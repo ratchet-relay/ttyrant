@@ -10,7 +10,7 @@ import Testing
     /// The meter as an agent's row shows it, on one of the row's backgrounds.
     private func meter(fill: Double, on background: some View, shades: ChromeShades) -> some View {
         ContextMeter(
-            gauge: ClearMark.Gauge(fill: fill, mark: 0.6), label: "Clear at 60%",
+            gauge: ClearMark.Gauge(fill: fill, mark: 0.6), threshold: "60% full",
             color: Color(nsColor: UsageColor.at(fill / 0.6, in: Appearance.defaultAgentUsageColors)),
             isLight: shades.isLight
         )
@@ -34,6 +34,22 @@ import Testing
     private func contrast(_ a: NSColor, _ b: NSColor) -> Double {
         let (a, b) = (luminance(a), luminance(b))
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// The mark once stretched the bar to 10 points.
+    @Test func theBarIsSixPointsTallWithItsMark() throws {
+        let shades = ChromeShades(background: try #require(RGB(hex: Theme.all[0].background)))
+        let renderer = ImageRenderer(content: meter(fill: 0.25, on: Color.clear, shades: shades))
+        renderer.scale = 2
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        func color(_ x: Int, _ y: Int) throws -> NSColor {
+            try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+        }
+        let behind = try color(2, 2)
+        // Down the used part, the mark and the unused part.
+        for x in [60, 260, 360] {
+            #expect(try (0..<bitmap.pixelsHigh).filter { try contrast(color(x, $0), behind) > 1.05 }.count == 12)
+        }
     }
 
     @Test func theUnusedPartShowsToItsEndOnEveryThemeAndRow() throws {

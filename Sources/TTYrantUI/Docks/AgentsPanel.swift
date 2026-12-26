@@ -112,7 +112,7 @@ final class AgentsPanelModel {
         guard showsUsageBar, let gauge = clearMark.gauge(agent) ?? clearMark.emptyGauge(agent) else { return nil }
         let progress = clearMark.progress(agent) ?? 0
         return ContextMeter(
-            gauge: gauge, label: clearMark.isDue(agent) ? "Time to clear" : "Clear at \(clearMark.shortThreshold)",
+            gauge: gauge, threshold: clearMark.threshold,
             color: Color(nsColor: UsageColor.at(progress, in: usageColors)), compactions: agent.compactions)
     }
 
@@ -741,8 +741,8 @@ enum UsageColor {
 /// mark, colored from green through yellow to red as it comes to the mark.
 struct ContextMeter: View {
     let gauge: ClearMark.Gauge
-    /// Where the mark is, such as `Clear at 60%`.
-    let label: String
+    /// Where the mark is, such as `60% full`, for the tooltip.
+    let threshold: String
     let color: Color
     /// How many times the session was compacted, shown when it was.
     var compactions = 0
@@ -751,21 +751,17 @@ struct ContextMeter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(label)
-                    .layoutPriority(1)
-                if compactions > 0 {
-                    Spacer(minLength: 0)
-                    Text("Compacted \(compactions)×")
-                        .help(
-                            "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
-                                + "and works from a summary of what came before")
-                }
+            if compactions > 0 {
+                Text("Compacted \(compactions)×")
+                    .lineLimit(1)
+                    .monospacedDigit()
+                    .foregroundStyle(ink(0.5))
+                    .font(.system(size: 10, weight: .medium))
+                    .help(
+                        "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
+                            + "and works from a summary of what came before")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .lineLimit(1)
-            .monospacedDigit()
-            .foregroundStyle(ink(0.5))
-            .font(.system(size: 10, weight: .medium))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     // See-through, so the track shows on any theme and on a
@@ -781,9 +777,10 @@ struct ContextMeter: View {
                             .frame(width: max(6, geometry.size.width * gauge.fill))
                     }
                     if let mark = gauge.mark {
+                        // No height of its own: a taller one stretches the bar.
                         Rectangle()
                             .fill(ink(0.85))
-                            .frame(width: 2, height: 10)
+                            .frame(width: 2)
                             .offset(x: min(geometry.size.width - 2, max(0, geometry.size.width * mark - 1)))
                     }
                 }
@@ -793,9 +790,10 @@ struct ContextMeter: View {
         }
         .animation(.easeOut(duration: 0.3), value: gauge.fill)
         .help(
-            gauge.fill > 0
+            (gauge.fill > 0
                 ? "\(Int((gauge.fill * 100).rounded()))% of the context is in use"
                 : "How much of the context is in use shows after Claude's next reply")
+                + "\nA /clear is due at \(threshold)")
     }
 
     /// A gray as `Color.ink` gives it, for this bar's own theme.
@@ -898,6 +896,7 @@ private struct AgentRow: View {
                 meter
                     .padding(.leading, 14)
                     .padding(.top, 2)
+                    .padding(.bottom, 4)
             }
             // A denial takes the last of the lines.
             Reserved(lines: activityLines) {
