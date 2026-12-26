@@ -14,25 +14,9 @@ struct AgentsPane: View {
             set: { on in store.edit { $0.agentClearPercent = on ? Appearance.defaultAgentClearPercent : 0 } })
     }
 
-    /// A color well for one of the usage colors.
-    private func usageWell(_ name: String, _ path: WritableKeyPath<UsageColors, RGB>) -> some View {
-        let shown = appearance.agentUsageColors[keyPath: path].hex
-        return ColorPicker(
-            selection: Binding(
-                get: { Color(nsColor: NSColor(hex: shown) ?? .gray) },
-                set: { picked in
-                    // The well reports its color back as it opens; that is not a choice.
-                    guard let hex = NSColor(picked).hex, hex != shown, let rgb = RGB(hex: hex) else { return }
-                    store.edit { $0.agentUsageColors[keyPath: path] = rgb }
-                }),
-            supportsOpacity: false
-        ) { Text(name) }
-        .help(name)
-    }
-
     var body: some View {
         SettingsPage(section: .agents) {
-            AppearanceProblems(problems: appearance.problems)
+            AppearanceProblems(problems: store.problems)
             activity
             context
             pullRequests
@@ -92,15 +76,6 @@ struct AgentsPane: View {
                             Text(String(format: "%.2f pt", appearance.agentUsageBorderWidth))
                                 .monospacedDigit()
                                 .frame(width: 56, alignment: .trailing)
-                        }
-                    }
-                }
-                if appearance.agentUsageBar || appearance.agentUsageBorder {
-                    LabeledContent("Usage colors") {
-                        HStack(spacing: 10) {
-                            usageWell("With room", \.start)
-                            usageWell("Halfway", \.middle)
-                            usageWell("At the mark", \.full)
                         }
                     }
                 }

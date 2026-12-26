@@ -6,9 +6,9 @@ extension Appearance {
     /// The font these settings ask for, or the system monospaced one when
     /// the family is not installed.
     var font: NSFont {
-        let size = CGFloat(fontSize)
-        if let fontFamily, let font = NSFont(descriptor: NSFontDescriptor().withFamily(fontFamily), size: size),
-            font.familyName == fontFamily
+        let size = CGFloat(terminalFont.size)
+        if let family = terminalFont.family,
+            let font = NSFont(descriptor: NSFontDescriptor().withFamily(family), size: size), font.familyName == family
         {
             return font
         }
@@ -20,10 +20,9 @@ extension Appearance {
         NSColor(hex: backgroundHex) ?? .black
     }
 
-    /// Behind the docks' panels: the theme's own background, whatever the
-    /// user set for the terminals.
+    /// Behind the docks' panels, whatever the terminals' background is.
     var panelColor: NSColor {
-        NSColor(hex: theme.background) ?? .black
+        NSColor(hex: colors.panelBackground) ?? .black
     }
 
     /// The font for the app's own text, or the system font when the family
@@ -58,13 +57,13 @@ extension Appearance {
 
     var terminalCursor: TerminalCursor {
         let shape: TerminalCursor.Shape =
-            switch cursorShape {
+            switch theme.cursorShape {
             case .block: .block
             case .box: .box
             case .bar: .bar
             case .underline: .underline
             }
-        return TerminalCursor(shape: shape, blinks: cursorBlinks)
+        return TerminalCursor(shape: shape, blinks: theme.cursorBlinks)
     }
 
     /// The installed families a terminal can use, by name.

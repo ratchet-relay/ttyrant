@@ -398,7 +398,7 @@ private extension View {
 
 /// A row's fill: selected, under the pointer, or nothing.
 @MainActor private func rowFill(selected: Bool, hovered: Bool) -> Color {
-    selected ? Color.accentColor.opacity(0.35) : Color(nsColor: hovered ? ChromeColors.shared.tab : .clear)
+    selected ? Color.accentColor.opacity(0.35) : Color(nsColor: hovered ? ChromeColors.shared.raised : .clear)
 }
 
 struct ConnectionsPanelView: View {

@@ -131,7 +131,7 @@ import TTYrantKit
 
         let config = FileFormat.config.read(json(#"{"font": {"size": 14}}"#))
         #expect(config.status.allowsWriting)
-        #expect(Appearance(json: config.body).fontSize == 14)
+        #expect(Appearance(json: config.body).terminalFont.size == 14)
 
         let connections = FileFormat.connections.read(json(
             #"{"connections": [{"id": "a", "name": "Local", "driver": "postgres", "values": {}}]}"#))

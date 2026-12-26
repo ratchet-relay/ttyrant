@@ -15,7 +15,7 @@ final class StatusBarView: NSView {
     static let leadingInset = DockAreaView.stripWidth
     private static let trailingInset: CGFloat = 10
     private static let spacing: CGFloat = 16
-    private static var textColor: NSColor { NSColor.ink(0.72, alpha: 1) }
+    private static var textColor: NSColor { NSColor.inkOnBorder(0.72) }
 
     var onOpenDirectory: (() -> Void)?
     var onShowGit: (() -> Void)?
@@ -235,7 +235,7 @@ final class StatusBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         // Part of the window's frame, which is the selected tab's color.
-        ChromeColors.shared.tab.setFill()
+        ChromeColors.shared.border.setFill()
         bounds.fill()
     }
 }

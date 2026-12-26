@@ -433,7 +433,7 @@ private struct AgentPlacement<Content: View>: View {
             .background {
                 if isMoving {
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(nsColor: ChromeColors.shared.tab))
+                        .fill(Color(nsColor: ChromeColors.shared.raised))
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                 }
             }
@@ -768,7 +768,7 @@ struct ContextMeter: View {
                     // row that is selected or under the pointer. Fainter on a
                     // light theme, where the pale colors would blend into it.
                     Capsule()
-                        .fill(ink(1, opacity: isLight ? 0.05 : 0.16))
+                        .fill(ink(1, opacity: isLight ? 0.045 : 0.16))
                         .overlay(outline)
                     if gauge.fill > 0 {
                         Capsule()
@@ -929,7 +929,7 @@ private struct AgentRow: View {
                 .fill(
                     isCurrent
                         ? Color.accentColor.opacity(0.35)
-                        : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
+                        : Color(nsColor: isHovered ? ChromeColors.shared.raised : .clear))
         )
         // Outlined in the badge's color while the panel's badge counts it:
         // red while blocked on the user, orange while a finished turn is

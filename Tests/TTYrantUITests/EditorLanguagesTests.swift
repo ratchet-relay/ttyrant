@@ -256,7 +256,7 @@ import TTYrantKit
     func drawTheEditors() async throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["EDITOR_SHOTS"]!)
         var light = Appearance()
-        light.themeID = Theme.softLight.id
+        light.systemIsDark = false
         func shot(_ name: String, _ view: CodeTextView, _ appearance: Appearance = Appearance()) throws {
             let scroll = try #require(view.enclosingScrollView)
             scroll.layoutSubtreeIfNeeded()

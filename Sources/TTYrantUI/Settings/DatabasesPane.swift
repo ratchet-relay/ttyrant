@@ -33,7 +33,7 @@ struct DatabasesPane: View {
 
     var body: some View {
         SettingsPage(section: .databases) {
-            AppearanceProblems(problems: store.appearance.problems)
+            AppearanceProblems(problems: store.problems)
 
             Section {
                 Toggle("Close a connection that sits unused", isOn: closes)

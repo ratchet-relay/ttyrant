@@ -179,7 +179,53 @@ extension FileFormat {
             },
         ])
     /// `~/.config/ttyrant/config.json`: the look and the settings.
-    public static let config = FileFormat(name: "config")
+    public static let config = FileFormat(
+        name: "config",
+        migrations: [
+            // 1 to 2: each theme has a dark and a light half, and holds the opacity, the cursor
+            // and the colors the user set, which were in this file. Those go to `carriedOver`,
+            // in the shape of a theme's file, for the app to put in the file of the theme in use.
+            // Which half shows follows the system, so `matchSystem` has nothing left to say.
+            { file in
+                var colors = file["colors"] as? [String: Any] ?? [:]
+                let pairs = [
+                    "solarized-dark": "solarized", "solarized-light": "solarized", "classic-light": "classic",
+                    "soft-light": "soft", "catppuccin-mocha": "catppuccin", "gruvbox-dark": "gruvbox",
+                ]
+                let lightIDs: Set<String> = ["soft-light", "classic-light", "solarized-light"]
+                let old = colors["theme"] as? String ?? "soft"
+                let theme = pairs[old] ?? old
+                let matches = colors["matchSystem"] as? Bool == true
+                let oldLight = colors["lightTheme"] as? String ?? "soft-light"
+
+                var carried: [String: Any] = [:]
+                // The user's own colors were for dark themes only.
+                var dark: [String: Any] = [:]
+                for key in ["foreground", "background", "cursor", "selection", "ansi"] {
+                    dark[key] = colors.removeValue(forKey: key)
+                }
+                // An agent's usage had the same colors with every theme.
+                if var agents = file["agents"] as? [String: Any], let usage = agents.removeValue(forKey: "usageColors") {
+                    dark["usageColors"] = usage
+                    carried["light"] = ["usageColors": usage]
+                    file["agents"] = agents.isEmpty ? nil : agents
+                }
+                if !dark.isEmpty { carried["dark"] = dark }
+                for key in ["backgroundOpacity", "backgroundBlur"] { carried[key] = colors.removeValue(forKey: key) }
+                carried["cursor"] = file.removeValue(forKey: "cursor")
+                // A light theme picked apart from the dark one becomes the light half.
+                if matches, lightIDs.contains(oldLight), let light = pairs[oldLight], light != theme {
+                    carried["lightFrom"] = light
+                }
+
+                for key in ["theme", "matchSystem", "lightTheme"] { colors[key] = nil }
+                if theme != "soft" { colors["theme"] = theme }
+                file["colors"] = colors.isEmpty ? nil : colors
+                file["carriedOver"] = carried.isEmpty ? nil : carried
+            },
+        ])
+    /// `~/.config/ttyrant/themes/<id>.json`: a theme of the user's own, or the changes to a built-in one.
+    public static let theme = FileFormat(name: "theme")
     /// `~/.config/ttyrant/connections.json`: the saved database connections.
     public static let connections = FileFormat(name: "connections")
     /// `~/.config/ttyrant/macros.json`: the saved macros.

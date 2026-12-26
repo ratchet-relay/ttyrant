@@ -5,60 +5,138 @@ import TTYrantKit
 
 @MainActor
 @Suite struct AppearanceStoreTests {
-    /// A theme pick drops the colors the user had set by hand; trying a
-    /// theme must not cost them those.
-    @Test func aThemePickSetsTheUsersOwnColorsAsideAndTheyComeBack() {
-        let store = AppearanceStore()
-        store.edit {
-            $0.foreground = "#d3d3d3"
-            $0.cursor = "#e7e8ff"
-            $0.selection = "#334455"
-        }
-        #expect(store.colorsSetAside == nil)
-
-        store.use(Theme.named("nord")!)
-        #expect(store.appearance.textHex == "#d8dee9")
-        #expect(!store.appearance.overridesThemeColors)
-
-        // A second pick has nothing of the user's to drop, and keeps what was set aside.
-        store.use(Theme.named("dracula")!)
-        #expect(store.colorsSetAside?.foreground == "#d3d3d3")
-
-        store.putOwnColorsBack()
-        #expect(store.appearance.theme.id == "dracula")
-        #expect(store.appearance.textHex == "#d3d3d3")
-        #expect(store.appearance.cursorHex == "#e7e8ff")
-        #expect(store.appearance.selectionHex == "#334455")
-        #expect(store.appearance.backgroundHex == "#282a36")
-        #expect(store.colorsSetAside == nil)
+    /// A store on files of its own, in a folder to remove after.
+    private func store(config: String? = nil, themes: [String: String] = [:]) throws -> (AppearanceStore, URL) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let themesURL = folder.appendingPathComponent("themes")
+        try FileManager.default.createDirectory(at: themesURL, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("config.json")
+        if let config { try Data(config.utf8).write(to: file) }
+        for (id, text) in themes { try Data(text.utf8).write(to: themesURL.appendingPathComponent("\(id).json")) }
+        let store = AppearanceStore(fileURL: file)
+        store.start()
+        return (store, folder)
     }
 
-    /// A background set by hand is the terminals' alone; a theme colors the
-    /// whole window.
-    @Test func aBackgroundOfTheUsersOwnLeavesTheFrameAndPanelsAlone() {
-        let chrome = ChromeColors.shared
-        defer { chrome.follow(Appearance()) }
+    private func object(_ url: URL) -> [String: Any]? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    @Test func aChangeStaysInItsThemeAndRestoringTakesItBack() throws {
+        let (store, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let nordFile = store.themesURL.appendingPathComponent("nord.json")
+        store.use(Theme.builtIn("nord")!)
+        store.editTheme {
+            $0.dark.foreground = "#ffffff"
+            $0.backgroundOpacity = 0.8
+        }
+        store.use(Theme.builtIn("dracula")!)
+        #expect(store.appearance.theme == Theme.builtIn("dracula"))
+        store.use(store.library.theme("nord")!)
+        #expect(store.appearance.textHex == "#ffffff")
+        store.flush()
+        #expect(object(nordFile)?["version"] as? Int == 1)
+
+        let again = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"))
+        again.start()
+        #expect(again.appearance.theme == store.appearance.theme)
+
+        store.removeTheme("nord")
+        #expect(store.appearance.theme == Theme.builtIn("nord"))
+        #expect(!FileManager.default.fileExists(atPath: nordFile.path))
+    }
+
+    @Test func aDuplicateIsUsedRenamedAndDeleted() throws {
+        let (store, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        store.duplicateTheme()
+        #expect(store.appearance.theme.id == "soft-copy")
+        store.renameTheme("soft-copy", to: "Mine")
+        store.editTheme { $0.light.background = "#ffffff" }
+        store.flush()
+        #expect(object(store.themesURL.appendingPathComponent("soft-copy.json"))?["name"] as? String == "Mine")
+        #expect(store.library.theme("soft") == .standard)
+
+        store.removeTheme("soft-copy")
+        #expect(store.appearance.themeID == "soft")
+        #expect(store.library == ThemeLibrary())
+        #expect(store.problems.isEmpty)
+    }
+
+    @Test func anOldConfigFilesColorsMoveToTheThemesFile() throws {
+        let (store, folder) = try store(
+            config: ##"{"colors": {"theme": "nord", "foreground": "#ffffff"}, "cursor": {"shape": "bar"}}"##)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        store.flush()
+        #expect(store.appearance.textHex == "#ffffff")
+        #expect(store.appearance.theme.cursorShape == .bar)
+        #expect(object(store.themesURL.appendingPathComponent("nord.json"))?["dark"] as? [String: String] == ["foreground": "#ffffff"])
+        let config = object(folder.appendingPathComponent("config.json"))
+        #expect(config?["version"] as? Int == 2)
+        #expect(config?["carriedOver"] == nil)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.json.v1.bak").path))
+    }
+
+    @Test func anEditToAThemesFileShowsAndAMistakeInItIsKept() async throws {
+        let (store, folder) = try store(
+            config: #"{"version": 2, "colors": {"theme": "nord"}}"#, themes: ["nord": ##"{"dark": {"foreground": "#111111"}}"##])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.textHex == "#111111")
+        let file = store.themesURL.appendingPathComponent("nord.json")
+
+        func write(_ text: String, until done: () -> Bool) async throws {
+            // In place, as some editors save.
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(text.utf8))
+            try handle.close()
+            for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(done())
+        }
+        try await write(##"{"dark": {"foreground": "#222222"}}"##) { store.appearance.textHex == "#222222" }
+        let broken = #"{"dark": {"foreground": "teal"}}"#
+        try await write(broken) { !store.problems.isEmpty }
+        #expect(store.appearance.textHex == "#222222")
+        store.editTheme { $0.dark.foreground = "#333333" }
+        store.flush()
+        #expect(try String(contentsOf: file, encoding: .utf8) == broken)
+    }
+
+    @Test func aThemesFileFromANewerBuildIsUsedAndNotSavedOver() throws {
+        let (store, folder) = try store(
+            config: #"{"version": 2, "colors": {"theme": "nord"}}"#,
+            themes: ["nord": ##"{"version": 99, "dark": {"foreground": "#111111"}}"##])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.textHex == "#111111")
+        #expect(!store.canChangeTheme)
+        #expect(store.problems.count == 1)
+    }
+
+    /// The app's border, the panels and the terminals each have a color of their own.
+    @Test func theWindowsColorsChangeApart() {
+        let chrome = ChromeColors()
         var appearance = Appearance()
         chrome.follow(appearance)
-        let (bar, tab, panel) = (chrome.bar, chrome.tab, appearance.panelColor)
+        let (bar, border, panel) = (chrome.bar, chrome.border, appearance.panelColor)
 
-        appearance.background = "#212734"
-        chrome.follow(appearance)
+        func change(_ path: WritableKeyPath<Theme.Colors, String>, to hex: String) {
+            var theme = Theme.standard
+            theme.dark[keyPath: path] = hex
+            appearance.use(theme)
+            chrome.follow(appearance)
+        }
+        change(\.background, to: "#212734")
         #expect(appearance.backgroundColor == NSColor(hex: "#212734"))
-        #expect(appearance.panelColor == panel)
-        #expect(chrome.bar == bar)
-        #expect(chrome.tab == tab)
+        #expect(appearance.panelColor == panel && chrome.bar == bar && chrome.border == border)
 
-        appearance.use(Theme.named("nord")!)
-        chrome.follow(appearance)
-        #expect(appearance.panelColor == NSColor(hex: "#2e3440"))
-        #expect(chrome.bar != bar)
-        #expect(chrome.tab != tab)
-    }
+        change(\.appBorder, to: "#f0f0f0")
+        #expect(chrome.border == NSColor(hex: "#f0f0f0"))
+        #expect(chrome.borderIsLight && !chrome.isLight)
+        #expect(appearance.panelColor == panel && chrome.bar == bar)
 
-    @Test func aPickWithNoColorsOfTheUsersSetsNothingAside() {
-        let store = AppearanceStore()
-        store.use(Theme.named("nord")!)
-        #expect(store.colorsSetAside == nil)
+        change(\.panelBackground, to: "#402020")
+        #expect(appearance.panelColor == NSColor(hex: "#402020"))
+        #expect(chrome.bar != bar && chrome.border == border)
     }
 }

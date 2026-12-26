@@ -135,7 +135,7 @@ final class TabBarView: NSView {
     /// Repaints the bar in the window's colors, which follow the theme.
     func paintChrome() {
         layer?.backgroundColor = ChromeColors.shared.bar.cgColor
-        strip.layer?.backgroundColor = ChromeColors.shared.tab.cgColor
+        strip.layer?.backgroundColor = ChromeColors.shared.border.cgColor
         addButton.contentTintColor = NSColor.ink(0.62, alpha: 1)
         // Their text turns over with a light theme.
         views.values.forEach { $0.refresh() }
@@ -741,9 +741,11 @@ private final class TabItemView: NSView {
         // A tab that is not selected has no shape of its own: it is part of
         // the bar, and the pointer only brightens its text.
         let white: CGFloat = isSelected ? 0.93 : isHovered ? 0.82 : 0.62
-        label.textColor = NSColor.ink(white, alpha: 1)
-        icon.contentTintColor = NSColor.ink(white, alpha: 1)
-        closeButton.contentTintColor = NSColor.ink(isSelected || isHovered ? 0.8 : 0.55, alpha: 1)
+        // The selected tab is one shape with the app's border.
+        let ink = { (white: CGFloat) in self.isSelected ? NSColor.inkOnBorder(white) : NSColor.ink(white) }
+        label.textColor = ink(white)
+        icon.contentTintColor = ink(white)
+        closeButton.contentTintColor = ink(isSelected || isHovered ? 0.8 : 0.55)
         needsDisplay = true
     }
 
@@ -783,7 +785,7 @@ private final class TabItemView: NSView {
             path.appendArc(
                 from: NSPoint(x: bounds.width - flare, y: 0), to: NSPoint(x: bounds.width, y: 0), radius: flare)
             path.close()
-            ChromeColors.shared.tab.setFill()
+            ChromeColors.shared.border.setFill()
             path.fill()
             if let accent {
                 accent.setFill()

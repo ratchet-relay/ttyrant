@@ -10,7 +10,7 @@ struct GitPane: View {
 
     var body: some View {
         SettingsPage(section: .git) {
-            AppearanceProblems(problems: appearance.problems)
+            AppearanceProblems(problems: store.problems)
             git
             diff
             AppearanceFileButtons(store: store, openFile: openFile, defaults: \.withDefaultGit)

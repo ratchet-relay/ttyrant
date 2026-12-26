@@ -842,11 +842,14 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
             func linear(_ value: CGFloat) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
             return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
         }
-        for theme in Theme.all {
-            let background = try luminance(try #require(NSColor(hex: theme.background)))
-            let color = try luminance(try #require(NSColor(hex: theme.palette[13])))
+        for (theme, isDark) in Theme.builtIns.flatMap({ [($0, true), ($0, false)] }) {
+            var appearance = Appearance()
+            appearance.use(theme)
+            appearance.systemIsDark = isDark
+            let background = try luminance(appearance.backgroundColor)
+            let color = try luminance(EditorColors(appearance).parameter)
             let contrast = (max(background, color) + 0.05) / (min(background, color) + 0.05)
-            #expect(contrast >= 3, "\(theme.name)")
+            #expect(contrast >= 3, "\(theme.name), \(isDark ? "dark" : "light")")
         }
     }
 

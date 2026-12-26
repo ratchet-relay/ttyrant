@@ -25,7 +25,14 @@ struct EditorColors: Equatable {
         number = color(3, .systemYellow)
         comment = color(8, text.withAlphaComponent(0.5))
         quotedIdentifier = color(6, .systemTeal)
-        parameter = color(13, .systemPurple)
+        // Some light themes have a pink too pale to read on their background.
+        if let own = palette.indices.contains(13) ? RGB(hex: palette[13]) : nil,
+            let background = RGB(hex: appearance.backgroundHex), let ink = RGB(hex: appearance.textHex)
+        {
+            parameter = NSColor(hex: own.readable(on: background, toward: ink).hex) ?? .systemPurple
+        } else {
+            parameter = .systemPurple
+        }
         typeName = color(14, .systemCyan)
     }
 
