@@ -11,6 +11,7 @@ enum ForeignKeyField: String, DesignListField {
     case onUpdate = "On Update"
 
     var isTyped: Bool { self == .name }
+    var picksSeveral: Bool { self == .columns || self == .referencedColumns }
     var width: CGFloat {
         switch self {
         case .name: 210
@@ -73,6 +74,7 @@ enum IndexField: String, DesignListField {
     case method = "Method"
 
     var isTyped: Bool { self == .name }
+    var picksSeveral: Bool { self == .columns }
     var width: CGFloat {
         switch self {
         case .name: 210
@@ -128,6 +130,7 @@ enum ConstraintField: String, DesignListField {
     case expression = "Expression"
 
     var isTyped: Bool { self == .name || self == .expression }
+    var picksSeveral: Bool { self == .columns }
     var width: CGFloat {
         switch self {
         case .name: 210

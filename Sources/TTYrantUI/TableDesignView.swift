@@ -274,10 +274,12 @@ private struct DesignFields: View {
         case .columns: columns
         case .indexes:
             VStack(spacing: 0) {
-                DesignListView(
-                    list: IndexList(model: model), design: model.design, selection: model.pickedIndexes,
-                    rowToEdit: model.indexToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
-                    background: model.background)
+                FormLook {
+                    DesignListView(
+                        list: IndexList(model: model), design: model.design, selection: model.pickedIndexes,
+                        rowToEdit: model.indexToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                        background: model.background)
+                }
                 if let note = model.indexNote {
                     Divider()
                     Text(note)
@@ -289,15 +291,19 @@ private struct DesignFields: View {
                 }
             }
         case .foreignKeys:
-            DesignListView(
-                list: ForeignKeyList(model: model), design: model.design, selection: model.pickedForeignKeys,
-                rowToEdit: model.foreignKeyToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
-                background: model.background)
+            FormLook {
+                DesignListView(
+                    list: ForeignKeyList(model: model), design: model.design, selection: model.pickedForeignKeys,
+                    rowToEdit: model.foreignKeyToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                    background: model.background)
+            }
         case .constraints:
-            DesignListView(
-                list: ConstraintList(model: model), design: model.design, selection: model.pickedConstraints,
-                rowToEdit: model.constraintToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
-                background: model.background)
+            FormLook {
+                DesignListView(
+                    list: ConstraintList(model: model), design: model.design, selection: model.pickedConstraints,
+                    rowToEdit: model.constraintToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                    background: model.background)
+            }
         case .triggers: triggers
         case .options: options
         }
@@ -308,10 +314,12 @@ private struct DesignFields: View {
     private var triggers: some View {
         let picked = model.pickedTrigger.flatMap { $0.isDropped ? nil : $0 }
         return VStack(spacing: 0) {
-            DesignListView(
-                list: TriggerList(model: model), design: model.design, selection: model.pickedTriggers,
-                rowToEdit: model.triggerToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
-                background: model.background)
+            FormLook {
+                DesignListView(
+                    list: TriggerList(model: model), design: model.design, selection: model.pickedTriggers,
+                    rowToEdit: model.triggerToEdit, isLocked: model.isHalfApplied, font: model.font, text: model.text,
+                    background: model.background)
+            }
                 .frame(maxHeight: picked == nil ? .infinity : 112)
             if let picked {
                 Divider()
@@ -368,9 +376,11 @@ private struct DesignFields: View {
 
     private var columns: some View {
         VStack(spacing: 0) {
-            TableDesignGridView(
-                model: model, design: model.design, selection: model.selection, rowToEdit: model.rowToEdit,
-                isLocked: model.isHalfApplied, font: model.font, text: model.text, background: model.background)
+            FormLook {
+                TableDesignGridView(
+                    model: model, design: model.design, selection: model.selection, rowToEdit: model.rowToEdit,
+                    isLocked: model.isHalfApplied, font: model.font, text: model.text, background: model.background)
+            }
             if let id = model.selected, let row = model.design.rows.first(where: { $0.id == id }), !row.isDropped {
                 Divider()
                 details(row)

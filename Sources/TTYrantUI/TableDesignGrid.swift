@@ -344,7 +344,8 @@ final class TableDesignCell: NSTableCellView {
     var onToggle: (Bool) -> Void = { _ in }
     var onPick: (String) -> Void = { _ in }
     private(set) var button: NSButton?
-    private let types: [String]
+    /// The types to pick from, beside the text.
+    private(set) var typePicker: GridPopUpButton?
 
     /// Says when the keyboard comes to it.
     private final class Field: NSTextField {
@@ -357,7 +358,6 @@ final class TableDesignCell: NSTableCellView {
 
     init(_ field: TableDesignField, types: [String]) {
         self.field = field
-        self.types = types
         super.init(frame: .zero)
         switch field {
         case .notNull:
@@ -387,10 +387,12 @@ final class TableDesignCell: NSTableCellView {
             addSubview(text)
             textField = text
             if field == .type {
-                let arrow = NSButton(image: Icon.chevronDown.image(size: 12), target: self, action: #selector(showTypes))
-                arrow.isBordered = false
-                arrow.setAccessibilityLabel("Types")
-                add(arrow)
+                let picker = GridPopUpButton(pullsDown: true, label: "Types")
+                picker.menuToOpen = { [weak self] in
+                    NSMenu(types.map { type in DesignChoice(title: type, isPicked: false) { self?.onPick(type) } })
+                }
+                addSubview(picker)
+                typePicker = picker
             }
         }
     }
@@ -411,7 +413,8 @@ final class TableDesignCell: NSTableCellView {
             // The text field insets its text by 2 of its own.
             textField.frame = NSRect(
                 x: 4, y: ((bounds.height - height) / 2).rounded(), width: max(bounds.width - 8 - arrow, 0), height: height)
-            button?.frame = NSRect(x: bounds.maxX - arrow - 2, y: 0, width: arrow, height: bounds.height)
+            // Only its arrow, with room for the edge that shows under the pointer.
+            typePicker?.frame = NSRect(x: bounds.maxX - 32, y: ((bounds.height - 24) / 2).rounded(), width: 28, height: 24)
         } else if let button {
             let size = field == .key ? bounds.size : button.fittingSize
             button.frame = NSRect(
@@ -423,8 +426,7 @@ final class TableDesignCell: NSTableCellView {
     func show(_ string: String, font: NSFont, color: NSColor, isDropped: Bool, isEditable: Bool) {
         guard let textField else { return }
         textField.isEditable = isEditable
-        button?.isEnabled = isEditable
-        button?.contentTintColor = color
+        typePicker?.show(NSAttributedString(), color: color, isEnabled: isEditable)
         // Not while it is typed in.
         guard textField.currentEditor() == nil else { return }
         textField.font = font
@@ -455,15 +457,4 @@ final class TableDesignCell: NSTableCellView {
     }
 
     @objc private func toggled() { onToggle(button?.state == .on) }
-
-    @objc private func showTypes() {
-        let menu = NSMenu()
-        for type in types {
-            let item = menu.addItem(withTitle: type, action: #selector(picked), keyEquivalent: "")
-            item.target = self
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY : 0), in: self)
-    }
-
-    @objc private func picked(_ item: NSMenuItem) { onPick(item.title) }
 }

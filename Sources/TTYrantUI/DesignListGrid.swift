@@ -8,6 +8,12 @@ protocol DesignListField: RawRepresentable<String>, CaseIterable, Equatable, Sen
     var width: CGFloat { get }
     /// Whether it is typed in; otherwise it is picked from a menu.
     var isTyped: Bool { get }
+    /// Whether more than one can be picked.
+    var picksSeveral: Bool { get }
+}
+
+extension DesignListField {
+    var picksSeveral: Bool { false }
 }
 
 struct DesignListRow {
@@ -322,14 +328,12 @@ extension NSMenu {
     func say(_ text: String) { addItem(withTitle: text, action: nil, keyEquivalent: "").isEnabled = false }
 }
 
-/// One cell of the grid: text to type, or a button that opens a menu.
+/// One cell of the grid: text to type, or a drop-down.
 final class DesignListCell<Field: DesignListField>: NSTableCellView {
     let field: Field
     var onFocus: () -> Void = {}
     var menuToOpen: () -> NSMenu? = { nil }
-    private(set) var button: NSButton?
-    /// Kept while it is open: its items are their own targets.
-    private var menuShown: NSMenu?
+    private(set) var button: GridPopUpButton?
 
     init(_ field: Field) {
         self.field = field
@@ -348,12 +352,8 @@ final class DesignListCell<Field: DesignListField>: NSTableCellView {
             textField = text
             return
         }
-        let button = NSButton(title: "", target: self, action: #selector(open))
-        button.isBordered = false
-        button.alignment = .left
-        button.imagePosition = .imageTrailing
-        button.lineBreakMode = .byTruncatingTail
-        button.setAccessibilityLabel(field.rawValue)
+        let button = GridPopUpButton(pullsDown: field.picksSeveral, label: field.rawValue)
+        button.menuToOpen = { [weak self] in self?.menuToOpen() }
         addSubview(button)
         self.button = button
     }
@@ -369,7 +369,7 @@ final class DesignListCell<Field: DesignListField>: NSTableCellView {
             textField.frame = NSRect(
                 x: 4, y: ((bounds.height - height) / 2).rounded(), width: max(bounds.width - 8, 0), height: height)
         }
-        button?.frame = bounds.insetBy(dx: 6, dy: 0)
+        button?.place(in: bounds)
     }
 
     func show(_ string: String, font: NSFont, color: NSColor, isGone: Bool, isEnabled: Bool) {
@@ -380,11 +380,8 @@ final class DesignListCell<Field: DesignListField>: NSTableCellView {
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             attributes[.paragraphStyle] = style
-            button.isEnabled = isEnabled
-            button.image = isEnabled ? Icon.chevronDown.image(size: 12) : nil
-            button.contentTintColor = color
-            button.attributedTitle = NSAttributedString(string: string, attributes: attributes)
-            button.setAccessibilityValue(string)
+            button.show(NSAttributedString(string: string, attributes: attributes), color: color, isEnabled: isEnabled)
+            needsLayout = true
         }
         guard let textField else { return }
         textField.isEditable = isEnabled
@@ -397,11 +394,6 @@ final class DesignListCell<Field: DesignListField>: NSTableCellView {
         } else {
             textField.stringValue = string
         }
-    }
-
-    @objc private func open() {
-        menuShown = menuToOpen()
-        menuShown?.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY : 0), in: self)
     }
 }
 
