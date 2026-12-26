@@ -134,7 +134,16 @@ private struct TypedSettingRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Group {
-                    if field.kind == .secret {
+                    if case .combo(let choices) = field.kind {
+                        LabeledContent(field.label) {
+                            CollationPicker(
+                                name: $draft, names: choices.map(\.label), label: field.label, placeholder: placeholder,
+                                onCommit: commit, onCancel: { draft = field.shown(value) })
+                                .frame(maxWidth: 240)
+                                // Its text is in its middle, and the label goes level with that.
+                                .alignmentGuide(.firstTextBaseline) { ($0.height + NSFont.systemFont(ofSize: 0).capHeight) / 2 }
+                        }
+                    } else if field.kind == .secret {
                         SecureField(field.label, text: $draft, prompt: prompt)
                     } else {
                         TextField(field.label, text: $draft, prompt: prompt)
@@ -160,22 +169,6 @@ private struct TypedSettingRow: View {
                     Stepper(field.label) { step(up: true) } onDecrement: { step(up: false) }
                         .labelsHidden()
                 }
-                if case .combo(let choices) = field.kind {
-                    Menu {
-                        ForEach(choices, id: \.value) { choice in
-                            Button(choice.label) {
-                                draft = choice.value
-                                commit()
-                            }
-                        }
-                    } label: {
-                        IconView(.chevronDown)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .accessibilityLabel("Choices for \(field.label)")
-                }
             }
             if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
             ProblemText(problem)
@@ -186,10 +179,11 @@ private struct TypedSettingRow: View {
         .onChange(of: value) { old, new in if draft == field.shown(old) { draft = field.shown(new) } }
     }
 
-    private var prompt: Text? {
-        if !field.placeholder.isEmpty { return Text(field.placeholder) }
-        if case .combo(let choices) = field.kind { return choices.first.map { Text($0.label) } }
-        return nil
+    private var prompt: Text? { placeholder.isEmpty ? nil : Text(placeholder) }
+
+    private var placeholder: String {
+        if field.placeholder.isEmpty, case .combo(let choices) = field.kind { return choices.first?.label ?? "" }
+        return field.placeholder
     }
 
     /// What the choice that is set means.

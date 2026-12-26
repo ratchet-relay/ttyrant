@@ -1,7 +1,8 @@
-import Foundation
+import AppKit
 import os
 import PluginHost
 import SettingFields
+import SwiftUI
 import Testing
 @testable import TTYrantUI
 
@@ -280,5 +281,78 @@ struct PluginSettingsPageTests {
         #expect(model.tidied(" Large ", was: "") == "l" && model.tidied("other", was: "l") == "other")
         #expect(SettingField(id: "a", label: "A").tidied(" x\n", was: "") == "x")
         #expect(SettingField(id: "a", label: "A", kind: .secret).tidied(" x ", was: "") == " x ")
+    }
+
+    /// A setting that is typed or chosen, in the form of the settings window.
+    @Test func aSettingIsPickedOrTypedInAComboBox() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("jira")
+        let manifest = """
+            {"id": "jira", "name": "jira", "version": "1", "api": 1, "program": "run.sh", "logo": "logo.svg", "interpreter": "sh",
+             "provides": {"tickets": {}}, "settings": {"fields": [
+                {"id": "site", "type": "text", "label": "Site"},
+                {"id": "model", "type": "choice", "label": "Model", "custom": true, "choices": [
+                    {"value": "s", "label": "Small", "note": "Quick."}, {"value": "l", "label": "Large", "note": "Slow."}]},
+                {"id": "size", "type": "choice", "label": "Size", "custom": true, "choices": [{"value": "1", "label": "One"}],
+                 "when": {"field": "site", "is": ["never"], "otherwise": "dim"}}]}}
+            """
+        try Data(manifest.utf8).write(to: folder("jira").appendingPathComponent("plugin.json"))
+        let store = makeStore()
+        let entry = try #require(store.entries.first)
+        let view = NSHostingView(
+            rootView: Form { PluginSettingsRows(store: store, entry: entry) }.formStyle(.grouped).frame(width: 520, height: 300))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = view
+        window.orderFrontRegardless()
+
+        func boxes(in view: NSView) -> [NSComboBox] {
+            (view as? NSComboBox).map { [$0] } ?? view.subviews.flatMap(boxes)
+        }
+        func box(_ label: String) -> NSComboBox? { boxes(in: view).first { $0.accessibilityLabel() == label } }
+        #expect(await eventually { box("Model") != nil && box("Size") != nil })
+        let model = try #require(box("Model"))
+        #expect(model.placeholderString == "Small" && model.stringValue.isEmpty)
+        #expect(await eventually { model.isEnabled && box("Size")?.isEnabled == false })
+
+        // Picked: kept at once, by its value.
+        model.selectItem(at: 1)
+        #expect(entry.values["model"] == "l")
+        #expect(await eventually { model.stringValue == "Large" })
+
+        func gap() -> CGFloat? {
+            box("Size").map { abs($0.convert($0.bounds, to: nil).midY - model.convert(model.bounds, to: nil).midY) }
+        }
+        let noted = try #require(gap())
+
+        // Typed: kept once the field is left, without the spaces around it.
+        func type(_ text: String) throws {
+            #expect(window.makeFirstResponder(model))
+            let editor = try #require(model.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        try type(" mine ")
+        #expect(entry.values["model"] == "l")
+        window.makeFirstResponder(nil)
+        #expect(entry.values["model"] == "mine")
+        #expect(model.stringValue == "mine")
+        // It has no note, so the row below moves up. The form is up to date then.
+        #expect(await eventually { gap().map { $0 < noted - 5 } ?? false })
+
+        // Escape puts back what is set, and leaves the field.
+        try type("other")
+        model.currentEditor()?.doCommand(by: #selector(NSResponder.cancelOperation))
+        #expect(model.stringValue == "mine")
+        #expect(model.currentEditor() == nil)
+        #expect(entry.values["model"] == "mine")
+
+        // A label typed out is that choice.
+        try type("Small")
+        window.makeFirstResponder(nil)
+        #expect(entry.values["model"] == "s")
+        #expect(await eventually { model.stringValue == "Small" })
     }
 }
