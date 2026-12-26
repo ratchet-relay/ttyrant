@@ -273,7 +273,6 @@ final class QueryPane: NSObject, Pane {
         wasEdited = isEdited
         showViewBar()
         editor.onEdit = { [weak self] in
-            self?.editor.placeholderMayHaveChanged()
             self?.editedStateMayHaveChanged()
             self?.readNamesToType()
         }
@@ -1352,6 +1351,7 @@ final class QueryPane: NSObject, Pane {
         editor.onCancel = { [weak self] in self?.cancel() }
         editor.names = { [weak self] in self?.completionNames ?? .init() }
         editor.fill(editorScroll)
+        editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
 
         resultPicker.isHidden = true
         resultPicker.controlSize = .small
@@ -1604,12 +1604,6 @@ extension StackedView {
     }
 }
 
-/// Lets clicks through to the editor it is on.
-private final class PlaceholderLabel: NSTextField {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func isAccessibilityElement() -> Bool { false }
-}
-
 /// The start of a statement, over the editor that has the rest of it: in line
 /// with its text, dimmed, and not to be edited.
 final class StatementHead: NSView {
@@ -1766,7 +1760,6 @@ extension EditorAssistance {
 final class QueryTextView: CodeTextView {
     var onRun: (() -> Void)?
     var onCancel: (() -> Void)?
-    var onEdit: (() -> Void)?
     /// How the text is colored; nil leaves it plain.
     var dialect: SQLDialect? {
         didSet {
@@ -1774,22 +1767,23 @@ final class QueryTextView: CodeTextView {
             readAgain()
         }
     }
+    /// The colors alone, with the font the text has.
     var colors: EditorColors? {
-        didSet {
-            closeCompletions()
-            if let colors { coloring.setBase([.foregroundColor: colors.text]) }
-            coloring.colors = colors
-            highlight()
+        get { look?.colors }
+        set {
+            guard let newValue else { return }
+            look = Look(font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), text: newValue.text, colors: newValue)
         }
     }
-    private(set) var lineNumbers: LineNumbers?
-    override var string: String {
+    override var font: NSFont? {
         didSet {
             lineNumbers?.textChanged()
-            highlight()
+            if let font, var look, look.font != font {
+                look.font = font
+                self.look = look
+            }
         }
     }
-    override var font: NSFont? { didSet { lineNumbers?.textChanged() } }
     /// Whether each `{$name}` is colored, in a macro's query.
     var marksMacroValues = false { didSet { readAgain() } }
     var assistance = EditorAssistance() {
@@ -1798,32 +1792,6 @@ final class QueryTextView: CodeTextView {
             updateHint()
         }
     }
-    /// Shown while there is no text. It is a view of its own: a text view that
-    /// draws for itself gets AppKit's older text system, where undoing and
-    /// moving by line differ.
-    var placeholder: String? {
-        didSet {
-            guard placeholder != oldValue else { return }
-            placeholderLabel.stringValue = placeholder ?? ""
-            if placeholderLabel.superview == nil { addSubview(placeholderLabel) }
-            setAccessibilityPlaceholderValue(placeholder)
-            placeholderMayHaveChanged()
-        }
-    }
-    private let placeholderLabel = PlaceholderLabel(labelWithString: "")
-
-    /// Shows it, or hides it, once there is no text, or some.
-    func placeholderMayHaveChanged() {
-        placeholderLabel.isHidden = placeholder == nil || !string.isEmpty
-        guard !placeholderLabel.isHidden else { return }
-        placeholderLabel.font = font
-        placeholderLabel.textColor = (textColor ?? .textColor).withAlphaComponent(0.4)
-        placeholderLabel.sizeToFit()
-        // A label's text starts 2 points in.
-        placeholderLabel.setFrameOrigin(NSPoint(
-            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0) - 2, y: textContainerInset.height))
-    }
-
     /// The names to complete from, asked for each time.
     var names: (() -> SQLCompletion.Names)?
 
@@ -1836,12 +1804,8 @@ final class QueryTextView: CodeTextView {
     /// Where the call opens whose hint was dismissed: it stays away until the
     /// cursor has left the call.
     private var dismissedHint: Int?
-    /// Between a change being allowed and made, when the cursor moves with it.
-    private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
     private var isInserting = false
-    /// The version of the text that was last told of.
-    private var told = 0
     /// Where the name starts whose completions were dismissed: they stay
     /// away until another is typed.
     private var dismissed: Int?
@@ -1851,15 +1815,6 @@ final class QueryTextView: CodeTextView {
     private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
     /// The list was asked for, and shows with nothing typed.
     private var isAsked = false
-
-    /// For an editor beside fields that write into it: undoing here is not to
-    /// undo what was typed in a field, whose own text would not follow.
-    var ownUndoManager: UndoManager?
-    override var undoManager: UndoManager? { ownUndoManager ?? super.undoManager }
-    /// The Edit menu's. The window has these too, but undoes only what is in
-    /// its own manager.
-    @objc func undo(_ sender: Any?) { undoManager?.undo() }
-    @objc func redo(_ sender: Any?) { undoManager?.redo() }
 
     /// Makes the text another, as one edit to undo, of no more than differs.
     func rewrite(as new: String) {
@@ -1882,71 +1837,14 @@ final class QueryTextView: CodeTextView {
     }
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        isEditing = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
-        if isEditing, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
-        return isEditing
+        let may = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if may, let replacementString { moveFilledIn(affectedCharRange, by: replacementString.utf16.count - affectedCharRange.length) }
+        return may
     }
 
-    override func didChangeText() {
-        super.didChangeText()
-        isEditing = false
-        told = coloring.document.version
-        lineNumbers?.textChanged()
-        highlight()
-        onEdit?()
+    override func textChanged() {
         if completions.isOpen { updateCompletions() }
         updateHint()
-    }
-
-    /// Undo and redo can change the text without saying so.
-    @objc private func undidOrRedid(_ notification: Notification) {
-        guard let undoManager, notification.object as? UndoManager === undoManager, coloring.document.version != told else { return }
-        didChangeText()
-    }
-
-    // MARK: Setting up
-
-    /// Makes it a plain SQL editor that scrolls in `scroll`. One only to
-    /// read has no line numbers, and the background of its pane.
-    func fill(_ scroll: NSScrollView, isToRead: Bool = false) {
-        isRichText = false
-        allowsUndo = true
-        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
-            // Once, for a view put in another scroll view.
-            NotificationCenter.default.removeObserver(self, name: name, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: nil)
-        }
-        usesFindBar = true
-        isIncrementalSearchingEnabled = true
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticTextReplacementEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        isContinuousSpellCheckingEnabled = false
-        isGrammarCheckingEnabled = false
-        smartInsertDeleteEnabled = false
-        textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
-        scrollSideways(in: scroll)
-        scroll.documentView = self
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
-    }
-
-    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
-
-    /// The theme's font and colors, for it and what it scrolls in.
-    func apply(_ appearance: Appearance) {
-        let text = NSColor(hex: appearance.textHex) ?? .textColor
-        font = appearance.font
-        textColor = text
-        colors = EditorColors(appearance)
-        backgroundColor = appearance.backgroundColor
-        insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
-        enclosingScrollView?.backgroundColor = appearance.backgroundColor
-        if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
-        placeholderMayHaveChanged()
     }
 
     // MARK: Completing
@@ -2290,10 +2188,10 @@ final class QueryTextView: CodeTextView {
     }
 
     /// Colors what changed, and drops an error's mark.
-    private func highlight() {
+    override func highlight() {
         clearErrorMark()
         clearFlash()
-        coloring.update()
+        super.highlight()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

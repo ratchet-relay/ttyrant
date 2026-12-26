@@ -428,7 +428,6 @@ final class RoutinePane: NSObject, ReviewedPane {
         hosting = NSHostingView(rootView: RoutineView(model: model, editor: editor))
         hosting.sizingOptions = []
         super.init()
-        editor.ownUndoManager = UndoManager()
         editor.names = { [weak self] in self?.model.names.known ?? .init() }
         model.onChange = { [weak self] in self?.changed() }
         model.rewrite = { [weak self] text in

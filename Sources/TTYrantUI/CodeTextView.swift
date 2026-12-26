@@ -1,12 +1,157 @@
 import AppKit
+import TTYrantKit
 
-/// What the keys do in every editor of code: Return, Shift-Tab, and moving
-/// and deleting by the line and the word. An editor adds what is only its own,
-/// such as its completions. `CodeEditorKeysTests` holds them all to it.
+/// An editor of code, in any language: its setup, its look, its own undo
+/// history, and what the keys do, such as Return, Shift-Tab, and moving and
+/// deleting by the line and the word. `CodeEditorKeysTests` holds every
+/// language to the same.
 class CodeTextView: NSTextView {
     private(set) lazy var coloring = CodeColoring(self)
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
+
+    // MARK: Setting up
+
+    private(set) var lineNumbers: LineNumbers?
+
+    /// Makes it a plain editor of code that scrolls in `scroll`. One only to
+    /// read has no line numbers.
+    func fill(_ scroll: NSScrollView, isToRead: Bool = false) {
+        isRichText = false
+        allowsUndo = true
+        usesFindBar = true
+        isIncrementalSearchingEnabled = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        smartInsertDeleteEnabled = false
+        textContainerInset = NSSize(width: 6, height: 4)
+        scrollSideways(in: scroll)
+        scroll.documentView = self
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        lineNumbers = isToRead ? nil : LineNumbers(for: self, in: scroll)
+    }
+
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
+
+    // MARK: The look
+
+    struct Look: Equatable {
+        var font: NSFont
+        var text: NSColor
+        var colors: EditorColors
+    }
+
+    /// The font and the colors of the text. Without it the text stays plain.
+    var look: Look? {
+        didSet {
+            guard let look, look != oldValue else { return }
+            closeCompletions()
+            coloring.setBase([.font: look.font, .foregroundColor: look.text])
+            coloring.colors = look.colors
+            highlight()
+            placeholderMayHaveChanged()
+        }
+    }
+
+    /// The theme's font and colors, for it and what it scrolls in.
+    func apply(_ appearance: Appearance) {
+        let text = NSColor(hex: appearance.textHex) ?? .textColor
+        look = Look(font: appearance.font, text: text, colors: EditorColors(appearance))
+        backgroundColor = appearance.backgroundColor
+        insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
+        enclosingScrollView?.backgroundColor = appearance.backgroundColor
+        if let lineNumbers { standOut(from: appearance.backgroundColor, text: text, numbers: lineNumbers) }
+    }
+
+    /// Shown while there is no text. It is a view of its own: a text view that
+    /// draws for itself gets AppKit's older text system, where undoing and
+    /// moving by line differ.
+    var placeholder: String? {
+        didSet {
+            guard placeholder != oldValue else { return }
+            placeholderLabel.stringValue = placeholder ?? ""
+            if placeholderLabel.superview == nil { addSubview(placeholderLabel) }
+            setAccessibilityPlaceholderValue(placeholder)
+            placeholderMayHaveChanged()
+        }
+    }
+    private let placeholderLabel = PlaceholderLabel(labelWithString: "")
+
+    /// Shows it, or hides it, once there is no text, or some.
+    private func placeholderMayHaveChanged() {
+        placeholderLabel.isHidden = placeholder == nil || !string.isEmpty
+        guard !placeholderLabel.isHidden else { return }
+        placeholderLabel.font = look?.font ?? font
+        placeholderLabel.textColor = (look?.text ?? .textColor).withAlphaComponent(0.4)
+        placeholderLabel.sizeToFit()
+        // A label's text starts 2 points in.
+        placeholderLabel.setFrameOrigin(NSPoint(
+            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0) - 2, y: textContainerInset.height))
+    }
+
+    // MARK: The text
+
+    /// The text is another, by typing or by undoing.
+    var onEdit: (() -> Void)?
+    override var string: String { didSet { highlight() } }
+    /// The version of the text that was last told of.
+    private var told = 0
+    /// Between a change being allowed and made, when the cursor moves with it.
+    private(set) var isEditing = false
+
+    override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
+        isEditing = super.shouldChangeText(in: range, replacementString: replacementString)
+        return isEditing
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        isEditing = false
+        told = coloring.document.version
+        highlight()
+        onEdit?()
+        textChanged()
+    }
+
+    /// For an editor that has more to do after a change.
+    func textChanged() {}
+
+    /// Colors what changed.
+    func highlight() {
+        coloring.update()
+        lineNumbers?.textChanged()
+        placeholderMayHaveChanged()
+    }
+
+    // MARK: Undo
+
+    // An editor's own history: undoing here is not to undo what was typed in
+    // another editor of the window, or in a field beside it.
+    private lazy var ownUndoManager: UndoManager = {
+        let manager = UndoManager()
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: manager)
+        }
+        return manager
+    }()
+    override var undoManager: UndoManager? { ownUndoManager }
+    /// The Edit menu's. The window has these too, but undoes only what is in
+    /// its own manager.
+    @objc func undo(_ sender: Any?) { undoManager?.undo() }
+    @objc func redo(_ sender: Any?) { undoManager?.redo() }
+
+    /// Undo and redo can change the text without saying so.
+    @objc private func undidOrRedid(_ notification: Notification) {
+        if coloring.document.version != told { didChangeText() }
+    }
 
     /// The line that `location` is in, without its line break.
     func lineOfText(at location: Int) -> NSRange {
@@ -192,4 +337,10 @@ class CodeTextView: NSTextView {
     /// For an editor that writes closing marks: deletes one with its other
     /// half. False when `range` is no such mark, with nothing done.
     func deleteWithClosing(_ range: NSRange) -> Bool { false }
+}
+
+/// Lets clicks through to the editor it is on.
+private final class PlaceholderLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
 }

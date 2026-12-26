@@ -59,7 +59,6 @@ final class MacroEditorModel {
         let macro = draft ?? store?.saved[id] ?? Macro(id: id, query: kind == .query ? MacroQuery() : nil)
         self.draft = macro
         placed = Dictionary(macro.arguments.map { ($0.id, $0.variable) }, uniquingKeysWith: { first, _ in first })
-        queryEditor.ownUndoManager = UndoManager()
         queryEditor.marksMacroValues = true
         queryEditor.onRun = { [weak self] in self?.run() }
     }

@@ -40,7 +40,6 @@ private struct SeededNumbers: RandomNumberGenerator {
         case .sql:
             let sql = QueryTextView()
             sql.fill(scroll)
-            sql.ownUndoManager = UndoManager()
             sql.marksMacroValues = true
             sql.dialect = PostgresDriver().dialect
             view = sql

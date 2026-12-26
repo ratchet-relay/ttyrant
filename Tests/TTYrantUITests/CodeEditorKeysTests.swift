@@ -400,14 +400,47 @@ import TTYrantKit
         second.menu("redo:")
         #expect(second.view.string == "b" && first.view.string == "a")
         second.menu("undo:")
-        // Query tabs are on the window's history, until they get their own.
-        withKnownIssue {
-            // It has no more of its own.
-            second.menu("undo:")
-            #expect(first.view.string == "a")
-        } when: {
-            kind == .sql
+        // It has no more of its own.
+        second.menu("undo:")
+        #expect(first.view.string == "a")
+        // The window has nothing of either.
+        #expect(first.window.undoManager?.canUndo == false)
+    }
+
+    /// As the Edit menu asks: from whoever has the keyboard, up the chain of
+    /// responders, where the window has a history too.
+    @Test func undoInAQueryTabTakesBackOnlyWhatWasTypedInThatTab() throws {
+        let panes = [QueryPane(settings: ["text": ""], appearance: Appearance()), QueryPane(settings: ["text": ""], appearance: Appearance())]
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let both = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 800))
+        window.contentView = both
+        for (index, pane) in panes.enumerated() {
+            pane.view.frame = NSRect(x: 0, y: index * 400, width: 600, height: 400)
+            both.addSubview(pane.view)
         }
+        let editors = try panes.map { try #require($0.keyView as? NSTextView) }
+        func menu(_ action: String) {
+            _ = window.firstResponder?.tryToPerform(Selector((action)), with: nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        for (editor, text) in zip(editors, ["select 1", "select 2"]) {
+            #expect(window.makeFirstResponder(editor))
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        menu("undo:")
+        #expect(editors.map(\.string) == ["select 1", ""])
+        // The second tab has no more of its own, and the first keeps its text.
+        menu("undo:")
+        #expect(editors.map(\.string) == ["select 1", ""])
+        menu("redo:")
+        #expect(editors.map(\.string) == ["select 1", "select 2"])
+        #expect(window.makeFirstResponder(editors[0]))
+        menu("undo:")
+        #expect(editors.map(\.string) == ["", "select 2"])
+        #expect(window.undoManager?.canUndo == false)
     }
 
     /// Undo and redo change the text without saying so.

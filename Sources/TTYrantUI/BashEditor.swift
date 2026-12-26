@@ -44,23 +44,6 @@ struct BashEditor: NSViewRepresentable {
 }
 
 final class BashTextView: CodeTextView {
-    struct Look: Equatable {
-        var font: NSFont
-        var text: NSColor
-        var colors: EditorColors
-    }
-
-    var onEdit: (() -> Void)?
-    var look: Look? {
-        didSet {
-            guard let look, look != oldValue else { return }
-            coloring.setBase([.font: look.font, .foregroundColor: look.text])
-            coloring.colors = look.colors
-            highlight()
-        }
-    }
-    override var string: String { didSet { highlight() } }
-    private(set) var lineNumbers: LineNumbers?
     /// Where `~` is; tests have their own.
     var home = NSHomeDirectory()
     var arguments: [MacroArgument] = []
@@ -68,24 +51,12 @@ final class BashTextView: CodeTextView {
     /// the script and bash have is offered.
     var shellNames: ShellNames?
 
-    /// The version of the text that was last told of.
-    private var told = 0
-    // Undoing here is not to undo what was typed in a field beside it.
-    private let ownUndoManager = UndoManager()
-    override var undoManager: UndoManager? { ownUndoManager }
-    /// The Edit menu's. The window has these too, but undoes only what is in
-    /// its own manager.
-    @objc func undo(_ sender: Any?) { undoManager?.undo() }
-    @objc func redo(_ sender: Any?) { undoManager?.redo() }
-
     private(set) lazy var completions: CompletionPopup = {
         let popup = CompletionPopup()
         popup.onAccept = { [weak self] in self?.acceptCompletion() }
         return popup
     }()
     private(set) var folder = FolderListing()
-    /// Between a change being allowed and made, when the cursor moves with it.
-    private var isEditing = false
     /// While text goes in, which scrolls to the cursor after the change is made.
     private var isInserting = false
     /// During a change that is not to open the list, such as filling in a name.
@@ -93,39 +64,9 @@ final class BashTextView: CodeTextView {
     /// Where the name starts whose completions were dismissed: they stay away until another is typed.
     private var dismissed: Int?
 
-    /// Makes it a plain editor that scrolls in `scroll`.
-    func fill(_ scroll: NSScrollView) {
-        isRichText = false
-        allowsUndo = true
+    override func fill(_ scroll: NSScrollView, isToRead: Bool = false) {
+        super.fill(scroll, isToRead: isToRead)
         coloring.document.syntax = .byText(BashSyntax())
-        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
-            NotificationCenter.default.addObserver(self, selector: #selector(undidOrRedid), name: name, object: ownUndoManager)
-        }
-        usesFindBar = true
-        isIncrementalSearchingEnabled = true
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticTextReplacementEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        isContinuousSpellCheckingEnabled = false
-        isAutomaticLinkDetectionEnabled = false
-        isAutomaticDataDetectionEnabled = false
-        smartInsertDeleteEnabled = false
-        textContainerInset = NSSize(width: 6, height: 4)
-        scrollSideways(in: scroll)
-        scroll.documentView = self
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        lineNumbers = LineNumbers(for: self, in: scroll)
-    }
-
-    override func setFrameSize(_ size: NSSize) { super.setFrameSize(filling(size)) }
-
-    // MARK: Editing
-
-    override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
-        isEditing = super.shouldChangeText(in: range, replacementString: replacementString)
-        return isEditing
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
@@ -135,22 +76,9 @@ final class BashTextView: CodeTextView {
         keepByItsWord(completions)
     }
 
-    override func didChangeText() {
-        super.didChangeText()
-        isEditing = false
-        told = coloring.document.version
-        highlight()
+    override func textChanged() {
         guard !hasMarkedText() else { return }
-        onEdit?()
         if !keepsListClosed { complete(isAsked: false) }
-    }
-
-    /// Undo and redo can change the text without saying so.
-    @objc private func undidOrRedid(_ notification: Notification) { if coloring.document.version != told { didChangeText() } }
-
-    private func highlight() {
-        coloring.update()
-        lineNumbers?.textChanged()
     }
 
     override func doCommand(by selector: Selector) {

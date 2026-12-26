@@ -379,11 +379,11 @@ private final class FieldWindow: NSWindow {
         let model = pane.model
         await waitFor { editor(in: pane.view)?.string == model.text }
         let editor = try #require(editor(in: pane.view))
-        editor.ownUndoManager?.groupsByEvent = false
+        editor.undoManager?.groupsByEvent = false
         func one(_ change: () -> Void) {
-            editor.ownUndoManager?.beginUndoGrouping()
+            editor.undoManager?.beginUndoGrouping()
             change()
-            editor.ownUndoManager?.endUndoGrouping()
+            editor.undoManager?.endUndoGrouping()
         }
         one { model.addArgument() }
         one { model.edit { $0.name = "Total" } }

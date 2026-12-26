@@ -44,9 +44,7 @@ import Testing
     /// As the Edit menu asks for it: of the view, and then of the window,
     /// which knows nothing of an editor's own undo manager.
     @Test func theMenuUndoesEachPressByItself() {
-        let (bash, query, own) = (BashTextView(), QueryTextView(), QueryTextView())
-        own.ownUndoManager = UndoManager()
-        for view in [bash, query, own] as [NSTextView] {
+        for view in [BashTextView(), QueryTextView()] as [NSTextView] {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
             (view as? BashTextView)?.fill(scroll)
             (view as? QueryTextView)?.fill(scroll)
