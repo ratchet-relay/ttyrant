@@ -456,15 +456,29 @@ import TTYrantKit
 
     @Test func theMenuListsTheMovesWithWhereTheyLead() throws {
         let from = Ticket.Status(name: "Doing", category: .inProgress)
-        let same = TicketMove(id: "open", name: "Reopen", status: .init(name: "reopen", category: .toDo))
-        let menu = StatusMenu(.init(from: from, list: Self.moves + [same]))
-        #expect(menu.items.map(\.title) == ["Resolve", "Close…", "Reopen"])
-        // Not said twice where the move is called what it leads to.
-        #expect(menu.items.map { $0.badge != nil } == [true, true, false])
+        let same = TicketMove(id: "review", name: "in review", status: .init(name: "In review", category: .inProgress))
+        let bare = TicketMove(id: "x", name: "Archive")
+        let menu = StatusMenu(.init(from: from, list: Self.moves + [same, bare]))
+        // A move called what it leads to is the status alone. Dots for one that asks for more.
+        #expect(menu.items.map { $0.accessibilityTitle() } == ["Resolve → Done", "Close → Done…", "In review", "Archive"])
+        // The status is drawn as its pill, where there is one.
+        #expect(menu.items.map { $0.attributedTitle?.containsAttachments ?? false } == [true, true, true, false])
+        #expect(menu.items[0].attributedTitle?.string.hasPrefix("Resolve  →  ") == true)
         #expect(menu.items[1].toolTip != nil && menu.items[0].toolTip == nil)
         #expect(menu.picked == nil)
         menu.performActionForItem(at: 1)
         #expect(menu.picked == Self.moves[1])
+    }
+
+    @Test func aStatusHasTheSignAndColorOfWhatItMeans() throws {
+        let font = NSFont.menuFont(ofSize: 0)
+        for progress in [AgentTicket.Progress.toDo, .inProgress, .done] {
+            let mark = progress.mark(size: 12, color: progress.nsColor)
+            #expect(mark.size == NSSize(width: 12, height: 12))
+            let pill = progress.pill("In review", font: font)
+            #expect(pill.size.width > NSAttributedString(string: "In review", attributes: [.font: font]).size().width + 12)
+        }
+        #expect(Set([AgentTicket.Progress.toDo, .inProgress, .done].map(\.nsColor)).count == 3)
     }
 
     @Test func theMenuSaysWhyThereIsNothingToPick() throws {

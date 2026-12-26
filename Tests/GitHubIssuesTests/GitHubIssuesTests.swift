@@ -153,20 +153,108 @@ import Testing
 
     // MARK: Changing
 
-    private static func now(_ state: String = "OPEN", mayClose: Bool = true, mayReopen: Bool = true) -> String {
+    private static let statuses = """
+        {"nodes":[{"id":"S1","name":"Todo","category":{"key":"planned"}},{"id":"S2","name":"In progress","category":{"key":"started"}},
+        {"id":"S3","name":"Done","category":{"key":"completed"}},{"id":"S4","name":"Not planned","category":{"key":"not_planned"}},
+        {"id":"S5","name":"Duplicate","category":{"key":"duplicate"}}]}
         """
-        {"data":{"repository":{"issue":{"id":"I_12","state":"\(state)","viewerCanClose":\(mayClose),"viewerCanReopen":\(mayReopen)}}}}
-        """
+
+    /// An issue as it is now. With `status`, the id of one of `statuses`, it is in a repository that has them.
+    private static func now(
+        _ state: String = "OPEN", status: String? = nil, maySet: Bool = true, mayClose: Bool = true, mayReopen: Bool = true
+    ) -> String {
+        let names = ["S1": "Todo", "S2": "In progress", "S3": "Done", "S4": "Not planned"]
+        let keys = ["S1": "planned", "S2": "started", "S3": "completed", "S4": "not_planned"]
+        let fields = status.map {
+            ",\"viewerCanSetStatus\":\(maySet),\"status\":{\"id\":\"\($0)\",\"name\":\"\(names[$0] ?? "")\",\"category\":{\"key\":\"\(keys[$0] ?? "")\"}}"
+        }
+        let issue = Self.issue.replacingOccurrences(
+            of: "\"state\":\"OPEN\"",
+            with: "\"id\":\"I_12\",\"state\":\"\(state)\",\"viewerCanClose\":\(mayClose),\"viewerCanReopen\":\(mayReopen)\(fields ?? "")")
+        let list = status == nil ? "" : "\"planningStatuses\":\(statuses),"
+        return "{\"data\":{\"repository\":{\(list)\"issueOrPullRequest\":\(issue)}}}"
     }
 
     /// Answers what an issue is now, and a change with `change`.
-    private static func changing(_ change: FakeGitHub.Reply, from state: String = "OPEN") -> FakeGitHub {
-        FakeGitHub { $0.body.contains("mutation") ? change : .init(body: now(state)) }
+    private static func changing(_ change: FakeGitHub.Reply, from state: String = "OPEN", status: String? = nil) -> FakeGitHub {
+        FakeGitHub { $0.body.contains("mutation") ? change : .init(body: now(state, status: status)) }
     }
 
     private static func done(_ mutation: String) -> FakeGitHub.Reply {
         .init(body: "{\"data\":{\"\(mutation)\":{\"clientMutationId\":null}}}")
     }
+
+    // Where issues have statuses
+
+    @Test func anIssueHasGitHubsOwnStatus() async throws {
+        func status(_ state: String, _ id: String) async throws -> Ticket.Status? {
+            try await GitHubIssues(client: FakeGitHub(Self.now(state, status: id)).client()).find("#12", in: app).ticket?.status
+        }
+        #expect(try await status("OPEN", "S1") == .init(name: "Todo", category: .toDo))
+        #expect(try await status("OPEN", "S2") == .init(name: "In progress", category: .inProgress))
+        #expect(try await status("CLOSED", "S3") == .init(name: "Done", category: .done))
+        // Over, under its own name.
+        #expect(try await status("CLOSED", "S4") == .init(name: "Not planned", category: .done))
+    }
+
+    @Test func theMovesAreTheOtherStatusesAndTakeNoQuestionToGitHub() async throws {
+        let gitHub = FakeGitHub(Self.now(status: "S2"))
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.find("#12", in: app).ticket != nil)
+        let moves = try await issues.moves(of: "octo/app#12").moves
+        #expect(moves.map(\.id) == ["status.S1", "status.S3", "status.S4", "status.S5"])
+        #expect(moves.map(\.name) == ["Todo", "Done", "Not planned", "Duplicate"])
+        #expect(moves.map(\.status?.category) == [.toDo, .done, .done, .done])
+        // GitHub asks which issue it is a duplicate of.
+        #expect(moves.map(\.asksForMore) == [nil, nil, nil, true])
+        #expect(gitHub.requests.count == 1)
+        // One that was not read yet is read first.
+        let other = GitHubIssues(client: gitHub.client())
+        #expect(try await other.moves(of: "octo/app#12").moves.count == 4)
+        #expect(gitHub.requests.count == 2)
+    }
+
+    @Test func anIssueIsMovedToAStatusByItsId() async throws {
+        let gitHub = Self.changing(Self.done("setIssueStatus"), status: "S2")
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.move("octo/app#12", by: "status.S3") == TicketChange(.done))
+        #expect(gitHub.requests.count == 2)
+        #expect(gitHub.requests.last?.body.contains("setIssueStatus") == true)
+        #expect(gitHub.requests.last?.variables == ["id": "I_12", "status": "S3"])
+        // What was kept is from before the move: the next one reads the issue again.
+        _ = try await issues.moves(of: "octo/app#12")
+        #expect(gitHub.requests.count == 3)
+    }
+
+    @Test(arguments: [
+        ("status.S2", "This issue is In progress already."), ("status.S5", "GitHub has no such move for this issue."),
+        ("status.S9", "GitHub has no such move for this issue."), ("close.completed", "This issue is closed already."),
+    ])
+    func aStatusItCannotMoveToChangesNothing(_ move: String, _ message: String) async throws {
+        let state = move == "close.completed" ? "CLOSED" : "OPEN"
+        let gitHub = Self.changing(Self.done("setIssueStatus"), from: state, status: "S2")
+        #expect(try await GitHubIssues(client: gitHub.client()).move("octo/app#12", by: move) == TicketChange(.refused, message: message))
+        #expect(!gitHub.requests.contains { $0.body.contains("mutation") })
+    }
+
+    @Test func whoMayNotSetTheStatusHasNoMovesAndIsToldSo() async throws {
+        let issues = GitHubIssues(client: FakeGitHub(Self.now(status: "S2", maySet: false)).client())
+        #expect(
+            try await issues.find("#12", in: app).ticket?.unavailable
+                == ["status.change": "You may not change the status of issues in octo/app."])
+        #expect(try await issues.moves(of: "octo/app#12") == TicketMoves())
+    }
+
+    @Test func whenGitHubNoLongerKnowsTheStatusesIssuesAreStillRead() async throws {
+        let unknown = "{\"errors\":[{\"message\":\"Field 'planningStatuses' doesn't exist on type 'Repository'\"}]}"
+        let gitHub = FakeGitHub { .init(body: $0.body.contains("planningStatuses") ? unknown : Self.now()) }
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.find("#12", in: app).ticket?.status == .init(name: "Open", category: .toDo))
+        #expect(gitHub.requests.count == 2)
+        #expect(try await issues.moves(of: "octo/app#12").moves.map(\.id) == ["close.completed", "close.not_planned", "close.duplicate"])
+    }
+
+    // Where they have none
 
     @Test func anOpenIssueCanBeClosedAndAClosedOneReopened() async throws {
         let open = try await GitHubIssues(client: FakeGitHub(Self.now()).client()).moves(of: "octo/app#12")
@@ -178,7 +266,7 @@ import Testing
         #expect(closed.moves == [TicketMove(id: "reopen", name: "Reopen", status: .init(name: "Open", category: .toDo))])
     }
 
-    @Test(arguments: [now(mayClose: false), now("CLOSED", mayReopen: false), "{\"data\":{\"repository\":{\"issue\":null}}}"])
+    @Test(arguments: [now(mayClose: false), now("CLOSED", mayReopen: false), found("null")])
     func whoMayNotMoveItHasNoMoves(_ body: String) async throws {
         #expect(try await GitHubIssues(client: FakeGitHub(body).client()).moves(of: "octo/app#12") == TicketMoves())
     }
@@ -258,7 +346,7 @@ import Testing
         let restricted = Self.changing(.init(body: Self.failure("FORBIDDEN", Self.restricted, data: "{\"addComment\":null}")))
         let change = try await GitHubIssues(client: restricted.client()).addComment("Hello", to: "octo/app#12", under: nil)
         #expect(change.outcome == .refused && change.standing?.state == .notAuthorized)
-        let gone = FakeGitHub(Self.failure("NOT_FOUND", "Could not resolve to an Issue with the number of 12."))
+        let gone = FakeGitHub(Self.failure("NOT_FOUND", "Could not resolve to an issue or pull request with the number of 12."))
         #expect(
             try await GitHubIssues(client: gone.client()).addComment("Hello", to: "octo/app#12", under: nil)
                 == TicketChange(.refused, message: "This issue is not there anymore, or you may not change it."))

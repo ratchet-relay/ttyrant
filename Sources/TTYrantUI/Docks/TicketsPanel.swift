@@ -116,13 +116,12 @@ private struct TicketBody: View {
 
     /// A drop-down of the moves it can make, where the plugin moves tickets.
     @ViewBuilder private var status: some View {
-        let name = Text(shown.listed.status).foregroundStyle(shown.listed.progress.color)
         if model.movesStatus || shown.sending == .move {
-            StatusDropDown(model: model, shown: shown, name: name)
+            StatusDropDown(model: model, shown: shown)
         } else if let reason = model.statusUnavailable {
-            name.help(reason)
+            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress).help(reason)
         } else {
-            name
+            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress)
         }
     }
 
@@ -183,7 +182,6 @@ private struct TicketBody: View {
 private struct StatusDropDown: View {
     let model: TicketsPanelModel
     let shown: TicketsPanelModel.Known
-    let name: Text
     @State private var anchor = MenuAnchor.Holder()
     @State private var isOpen = false
 
@@ -195,21 +193,13 @@ private struct StatusDropDown: View {
         Button {
             model.openMoves()
         } label: {
-            HStack(spacing: 5) {
-                name
+            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress) {
                 if isBusy {
                     ProgressView().controlSize(.mini).frame(width: 12, height: 12)
                 } else {
-                    IconView(.chevronDown, size: 12).foregroundStyle(Color.ink(0.55))
+                    IconView(.chevronDown, size: 12).foregroundStyle(Color.ink(0.6))
                 }
             }
-            .lineLimit(1)
-            .padding(.leading, 8)
-            .padding(.trailing, 5)
-            .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.ink(1, opacity: 0.07)))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.ink(1, opacity: 0.22)))
-            .contentShape(RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
         .disabled(shown.sending != nil || shown.moves != nil)
@@ -285,13 +275,12 @@ final class StatusMenu: NSMenu {
         }
         for (index, move) in self.moves.enumerated() {
             let asksForMore = move.asksForMore == true
-            // The dots say that there is more to fill in, as in every menu.
-            let item = NSMenuItem(title: move.name + (asksForMore ? "…" : ""), action: #selector(pick), keyEquivalent: "")
+            let item = NSMenuItem(title: Self.title(of: move), action: #selector(pick), keyEquivalent: "")
             item.target = self
             item.tag = index
-            if let status = move.status, status.name.caseInsensitiveCompare(move.name) != .orderedSame {
-                item.badge = NSMenuItemBadge(string: status.name)
-            }
+            item.attributedTitle = Self.row(for: move)
+            // The picture of the status has no words of its own.
+            item.setAccessibilityTitle(Self.title(of: move))
             if asksForMore { item.toolTip = "This move asks for more, so it is made in the browser." }
             addItem(item)
         }
@@ -299,6 +288,36 @@ final class StatusMenu: NSMenu {
 
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError("Not used.") }
+
+    /// Whether the move is called something else than the status it leads to.
+    private static func isNamed(_ move: TicketMove) -> Bool {
+        move.status.map { $0.name.caseInsensitiveCompare(move.name) != .orderedSame } ?? true
+    }
+
+    /// In words, for who hears the menu: "Resolve → Done", or the status alone when the move has no name of its own.
+    /// Dots at the end say that there is more to fill in, as in every menu.
+    static func title(of move: TicketMove) -> String {
+        let dots = move.asksForMore == true ? "…" : ""
+        guard let status = move.status else { return move.name + dots }
+        return (isNamed(move) ? "\(move.name) → \(status.name)" : status.name) + dots
+    }
+
+    /// As it is drawn: the move's name, an arrow, and the status it leads to as a pill.
+    private static func row(for move: TicketMove) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let words: [NSAttributedString.Key: Any] = [.font: font]
+        let dots = move.asksForMore == true ? "…" : ""
+        guard let status = move.status else { return NSAttributedString(string: move.name + dots, attributes: words) }
+        let row = NSMutableAttributedString(string: isNamed(move) ? "\(move.name)  →  " : "", attributes: words)
+        let pill = AgentTicket.Progress(status.category).pill(status.name, font: font)
+        let attachment = NSTextAttachment()
+        attachment.image = pill
+        // On the line as its words would be.
+        attachment.bounds = NSRect(x: 0, y: font.descender - 2, width: pill.size.width, height: pill.size.height)
+        row.append(NSAttributedString(attachment: attachment))
+        row.append(NSAttributedString(string: dots.isEmpty ? "" : " " + dots, attributes: words))
+        return row
+    }
 
     private func addNote(_ text: String) {
         let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
@@ -402,15 +421,5 @@ private struct ProblemNote: View {
 extension AgentTicket {
     @MainActor func openInBrowser() {
         if let url = URL(string: url), ["https", "http"].contains(url.scheme?.lowercased()) { NSWorkspace.shared.open(url) }
-    }
-}
-
-extension AgentTicket.Progress {
-    @MainActor var color: Color {
-        switch self {
-        case .toDo: Color.hue(red: 0.45, green: 0.78, blue: 0.5)
-        case .inProgress: Color.hue(red: 0.9, green: 0.75, blue: 0.4)
-        case .done: Color.hue(red: 0.69, green: 0.55, blue: 0.95)
-        }
     }
 }

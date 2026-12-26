@@ -230,7 +230,7 @@ private struct TicketRow: View {
                             .monospacedDigit()
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text(ticket.status).foregroundStyle(ticket.progress.color).lineLimit(1).fixedSize()
+                        TicketStatusPill(name: ticket.status, progress: ticket.progress, markSize: 11).fixedSize()
                     }
                     .contentShape(Rectangle())
                 }
