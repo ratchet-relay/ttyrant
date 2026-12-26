@@ -74,6 +74,7 @@ struct AgentDetailView: View {
                         undoClearingPulls: { model.store.undoClearingPullRequests(paneID: agent.paneID) },
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
                         refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: true) },
+                        checkPulls: { model.store.checkPulls(pane: agent.paneID) },
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
                         openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
@@ -115,7 +116,7 @@ struct AgentDetailView: View {
 
 /// Where the turns' cards are scrolled to. Not observed, so scrolling draws nothing again.
 @MainActor
-private final class ScrollPlace {
+final class ScrollPlace {
     static let space = "agent turns"
     /// The top of the cards, above their part of the panel once scrolled.
     var top: CGFloat = 0
@@ -222,6 +223,9 @@ struct DetailBlock<Accessory: View, Content: View>: View {
                 Text(title.uppercased())
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.ink(0.45))
+                    // Beside a long accessory, a second line would move what is under it.
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 0)
                 accessory.textSelection(.disabled)
             }
@@ -257,7 +261,7 @@ struct HeadingButton: View {
     }
 }
 
-private struct AgentDetailBody: View {
+struct AgentDetailBody: View {
     let agent: Agent
     let store: AgentStore
     let git: AgentGit?
@@ -280,6 +284,8 @@ private struct AgentDetailBody: View {
     var removePull: (String, Bool) -> Void = { _, _ in }
     /// Asks GitHub again how the pull requests stand.
     var refreshPulls: () -> Void = {}
+    /// The same because the user wants it, who is shown that it is under way.
+    var checkPulls: () -> Void = {}
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
@@ -307,7 +313,15 @@ private struct AgentDetailBody: View {
     /// Told where the cards are scrolled to.
     let place: ScrollPlace
 
+    #if DEBUG
+    /// The pane of each panel built, for the tests.
+    static var built: [String] = []
+    #endif
+
     var body: some View {
+        #if DEBUG
+        let _ = Self.built.append(agent.paneID)
+        #endif
         PinnedOver {
             ScrollView {
                 about
@@ -369,9 +383,15 @@ private struct AgentDetailBody: View {
             }
             let undoesPulls = agent.canUndoClearingPullRequests
             if !pulls.isEmpty || undoesPulls || gitHubNote != nil || !gitHubRefusals.isEmpty {
-                block("Pull Requests") {
+                let trouble = PullRequestTrouble(
+                    isSignedOut: gitHubNote != nil, refusals: gitHubRefusals.map(\.refusal))
+                let mark = { PullRequestMark(url: $0, checks: store.checks, trouble: trouble) }
+                block("Pull Requests", accessory: {
+                    PullRequestChecksHeading(
+                        pulls: pulls, pane: agent.paneID, checks: store.checks, trouble: trouble, check: checkPulls)
+                }) {
                     // Folded anew for each session.
-                    PullRequestList(pulls: pulls.session) { removePull($0, false) }
+                    PullRequestList(pulls: pulls.session, mark: mark) { removePull($0, false) }
                         .id("pulls \(agent.paneID) \(agent.sessionID ?? "")")
                     if let pull = pulls.branch {
                         Text("On this branch, not from this session")
@@ -379,7 +399,7 @@ private struct AgentDetailBody: View {
                             .foregroundStyle(Color.ink(0.4))
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, pulls.session.isEmpty ? 0 : 4)
-                        PullRequestRow(pull: pull)
+                        PullRequestRow(pull: pull, mark: mark(pull.url))
                     }
                     if !pulls.earlier.isEmpty || undoesPulls {
                         HStack(spacing: 6) {
@@ -398,7 +418,7 @@ private struct AgentDetailBody: View {
                         }
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.top, pulls.session.isEmpty && pulls.branch == nil ? 0 : 4)
-                        PullRequestList(pulls: pulls.earlier) { removePull($0, true) }
+                        PullRequestList(pulls: pulls.earlier, mark: mark) { removePull($0, true) }
                             .id("earlier \(agent.paneID) \(agent.sessionID ?? "")")
                     }
                     if let gitHubNote {
@@ -689,6 +709,8 @@ struct PullRequestFold: Equatable {
 
 private struct PullRequestList: View {
     let pulls: [PullRequest]
+    /// What says of one, by its URL, that its last check failed.
+    let mark: (String) -> PullRequestMark
     /// Removes one, by its URL.
     let remove: (String) -> Void
     @State private var isOpen = false
@@ -726,15 +748,16 @@ private struct PullRequestList: View {
 
     private func rows(_ pulls: [PullRequest]) -> some View {
         ForEach(pulls, id: \.url) { pull in
-            PullRequestRow(pull: pull) { remove(pull.url) }
+            PullRequestRow(pull: pull, mark: mark(pull.url)) { remove(pull.url) }
         }
     }
 }
 
 /// A pull request and its title, with a button to remove it on hover when
 /// it can be.
-private struct PullRequestRow: View {
+struct PullRequestRow: View {
     let pull: PullRequest
+    let mark: PullRequestMark
     var remove: (() -> Void)?
     @State private var isHovered = false
     @State private var isOverRemove = false
@@ -770,6 +793,7 @@ private struct PullRequestRow: View {
 
     @ViewBuilder private var line: some View {
         PullRequestLink(pull: pull).fixedSize()
+        mark
         Text(pull.title)
             .lineLimit(1)
             .truncationMode(.tail)

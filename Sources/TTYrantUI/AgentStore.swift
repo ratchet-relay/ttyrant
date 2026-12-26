@@ -104,6 +104,9 @@ final class AgentStore {
     @ObservationIgnored private var tracked: (places: Set<PullRequestPlace>, awaited: Set<PullRequestPlace>) = ([], [])
     /// What it last found out.
     @ObservationIgnored private var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
+    /// When GitHub last said so, for the few views that show it.
+    let checks = PullRequestChecks()
+    @ObservationIgnored private let budget: GitHubBudget?
     /// The branches each pane's session worked in, by pane.
     @ObservationIgnored private var sessionBranches: [String: SessionBranches] = [:]
     /// Its sign-in is used by those who have none in TTYrant.
@@ -164,6 +167,7 @@ final class AgentStore {
         self.archive = archive
         self.usage = usage
         self.cli = cli
+        budget = client.budget
         pullWatch = PullRequestWatch(defaults: defaults)
         tickets = TicketFinder(defaults: defaults)
         dismissedRefusals = Set(defaults?.stringArray(forKey: Self.dismissedRefusalsKey) ?? [])
@@ -794,7 +798,7 @@ final class AgentStore {
         pullsLoading.remove(pane)
         defer { if let pushed = pullsAgain.removeValue(forKey: pane) { loadPulls(pane: pane, now: true, pushed: pushed) } }
         // A `/clear` since starts the list over without these.
-        guard let agent = roster[pane], agent.sessionID == found.session else { return }
+        guard let agent = roster[pane], agent.sessionID == found.session else { return checks.end(pane: pane) }
         sessionBranches[pane] = found
         track()
         if let asked { monitor.refresh(places(of: agent), since: asked, pushed: pushed) }
@@ -815,9 +819,11 @@ final class AgentStore {
     private func track() {
         let places = roster.agents.reduce(into: Set<PullRequestPlace>()) { $0.formUnion(self.places(of: $1)) }
         let awaited = Set(pullWatch.awaited.map { PullRequestPlace.url($0) })
+        defer { endChecks() }
         guard places != tracked.places || awaited != tracked.awaited else { return }
         tracked = (places, awaited)
         answers = answers.filter { places.contains($0.key) }
+        checks.take(answers)
         monitor.track(places, awaited: awaited)
     }
 
@@ -831,6 +837,24 @@ final class AgentStore {
     /// Asks GitHub about all that is shown, as when the Mac has slept.
     func refreshPulls() { monitor.refresh() }
 
+    /// The user wants to know how an agent's pull requests stand now.
+    func checkPulls(pane: String) {
+        // Nothing is sent before then: the heading says so.
+        checks.limit(until: budget?.pause())
+        guard checks.limitedUntil == nil, checks.checking[pane] == nil, roster[pane] != nil else { return }
+        checks.start(pane: pane, at: Date())
+        loadPulls(pane: pane, now: true)
+    }
+
+    /// Ends what the user asked for once GitHub was asked about all of it,
+    /// whether or not it did say.
+    private func endChecks() {
+        for (pane, date) in checks.checking {
+            let isDone = roster[pane].map { places(of: $0).allSatisfy { answers[$0].map { $0.asked >= date } ?? false } }
+            if isDone ?? true { checks.end(pane: pane) }
+        }
+    }
+
     /// GitHub has said how some pull requests stand, or did not say.
     private func answered(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
         var changed: Set<PullRequestPlace> = []
@@ -838,6 +862,8 @@ final class AgentStore {
             if answers[place].map({ $0.pull != answer.pull || $0.error != answer.error }) ?? true { changed.insert(place) }
             answers[place] = answer
         }
+        checks.take(answers)
+        checks.limit(until: budget?.pause())
         if !changed.isEmpty {
             for pane in git.keys {
                 guard var facts = git[pane], let place = facts.pullPlace, changed.contains(place) else { continue }
@@ -845,8 +871,26 @@ final class AgentStore {
                 show(facts, pane: pane)
             }
             for agent in roster.agents where !changed.isDisjoint(with: places(of: agent)) { takePulls(agent.paneID) }
+            askBranches(ofGone: changed)
         }
+        endChecks()
         pullWatch.answered()
+    }
+
+    /// Whether GitHub says there is no such pull request, or none for the user to see.
+    private func isGone(_ url: String) -> Bool {
+        answers[.url(url)].map { $0.error == nil && $0.pull == nil } ?? false
+    }
+
+    /// A branch is seldom asked about once its pull request is known: when
+    /// that one is gone, what the branch said of it is out of date.
+    private func askBranches(ofGone changed: Set<PullRequestPlace>) {
+        let gone = Set(changed.compactMap { if case .url(let url) = $0, isGone(url) { url } else { nil } })
+        guard !gone.isEmpty else { return }
+        let branches = answers.filter { place, answer in
+            if case .branch = place, let url = answer.pull?.url { gone.contains(url) } else { false }
+        }
+        if !branches.isEmpty { monitor.refresh(Set(branches.keys)) }
     }
 
     /// Puts what is known of the branch's pull request with the rest.
@@ -938,6 +982,7 @@ final class AgentStore {
     /// and those listed, whose note may come or go.
     func signInChanged() {
         monitor.forgetLimits()
+        checks.limit(until: nil)
         for agent in roster.agents {
             let isMissed = agent.sessionID.map { signedOutSessions.contains($0) || refusals[$0] != nil } == true
             let facts = git[agent.paneID]
@@ -1033,7 +1078,9 @@ final class AgentStore {
         }
         for pull in found + earlier where pulls[pull.url] != pull { pulls[pull.url] = pull }
         let listed = Set(roster.agents.flatMap { $0.pullRequests + $0.earlierPullRequests + $0.pullRequestsToBringBack })
-        for url in pulls.keys where !listed.contains(url) { pulls[url] = nil }
+        // One that is gone stays with its session, and shows again if GitHub does.
+        let shown = Set((found + earlier).map(\.url))
+        for url in pulls.keys where !listed.contains(url) || (isGone(url) && !shown.contains(url)) { pulls[url] = nil }
     }
 
     private func loadedGit(_ pane: String, _ loaded: AgentGit?, asked: Date?) {
