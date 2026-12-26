@@ -6,7 +6,7 @@ import TTYrantKit
 /// editor, which never asks which language it has.
 @MainActor
 struct EditorLanguage {
-    /// Such as `sql`.
+    /// The name it registers under.
     var id: String
     /// Without one the text stays plain.
     var syntax: CodeSyntax?
@@ -61,9 +61,9 @@ enum CodeAnswer {
 @MainActor
 protocol CodeCompleter: AnyObject {
     /// What can be written at the cursor. `later` is for what takes long to
-    /// find out, such as what is in a folder or what the user's shell has. It
-    /// can be called any number of times, also after an answer was given: the
-    /// editor drops what comes for a text or a cursor that has moved on.
+    /// find out, such as what is in a folder. It can be called any number of
+    /// times, also after an answer was given: the editor drops what comes for
+    /// a text or a cursor that has moved on.
     func complete(_ request: CodeRequest, later: @escaping @MainActor (CodeAnswer) -> Void) -> CodeAnswer
     /// The editor has the keyboard: the time to start what takes long.
     func prepare()

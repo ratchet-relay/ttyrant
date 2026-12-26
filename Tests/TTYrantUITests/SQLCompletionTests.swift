@@ -527,7 +527,8 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
 
 @MainActor
 @Suite struct QueryEditorCompletionTests {
-    private let editor = QueryTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    private let sql = SQLEditing(CodeTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300)))
+    private var editor: CodeTextView { sql.editor }
     private let window = NSWindow(
         contentRect: NSRect(x: 100, y: 300, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
 
@@ -535,8 +536,8 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         window.isReleasedWhenClosed = false
         editor.isRichText = false
         editor.allowsUndo = true
-        editor.names = { names() }
-        editor.dialect = .postgres
+        sql.names = { names() }
+        sql.dialect = .postgres
         editor.colors = EditorColors(Appearance())
         window.contentView = editor
         window.makeFirstResponder(editor)
@@ -703,7 +704,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     }
 
     @Test func theHintShowsInACallAndFollowsTheCursor() {
-        editor.names = { routines }
+        sql.names = { routines }
         editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         type("select get_us")
         press(#selector(NSResponder.insertTab(_:)))
@@ -726,7 +727,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     private var caret: NSRect { caret(editor.selectedRange().location) }
     private var hintText: String { editor.parameterHint.text.string.replacingOccurrences(of: "\u{a0}", with: " ") }
     private func startHints() {
-        editor.names = { routines }
+        sql.names = { routines }
         editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
     }
 
@@ -855,7 +856,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
             change(&appearance)
             editor.selectAll(nil)
             editor.insertText("", replacementRange: editor.selectedRange())
-            editor.assistance = EditorAssistance(appearance)
+            sql.assistance = EditorAssistance(appearance)
         }
         start { $0.databaseCompletesObjects = false }
         type("select * from ord")
@@ -864,7 +865,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         type("select cou")
         #expect(offered == ["count()"])
 
-        editor.names = { routines }
+        sql.names = { routines }
         // Hints are another matter.
         start { $0.databaseCompletesObjects = false }
         type("select get_users(")
@@ -886,7 +887,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
     }
 
     @Test func escapeHidesTheHintUntilAnotherCall() {
-        editor.names = { routines }
+        sql.names = { routines }
         var canceled = 0
         editor.onCancel = { canceled += 1 }
         type("select get_users(")

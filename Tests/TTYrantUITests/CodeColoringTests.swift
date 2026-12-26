@@ -38,16 +38,13 @@ private struct SeededNumbers: RandomNumberGenerator {
         let view: CodeTextView
         switch editor {
         case .sql:
-            let sql = QueryTextView()
-            sql.fill(scroll)
+            let sql = SQLEditing()
             sql.marksMacroValues = true
             sql.dialect = PostgresDriver().dialect
-            view = sql
-        case .bash:
-            let bash = BashTextView()
-            bash.fill(scroll)
-            view = bash
+            view = sql.editor
+        case .bash: view = BashEditing().editor
         }
+        view.fill(scroll)
         window.isReleasedWhenClosed = false
         window.contentView = scroll
         window.makeFirstResponder(view)
@@ -58,9 +55,7 @@ private struct SeededNumbers: RandomNumberGenerator {
 
     private func color(_ view: CodeTextView, _ colors: EditorColors, size: CGFloat = 12) {
         let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-        (view as? BashTextView)?.look = .init(font: font, text: colors.text, colors: colors)
-        (view as? QueryTextView)?.font = font
-        (view as? QueryTextView)?.colors = colors
+        view.look = .init(font: font, text: colors.text, colors: colors)
     }
 
     /// The color each character should have, from reading all of the text now.
@@ -163,7 +158,7 @@ private struct SeededNumbers: RandomNumberGenerator {
     }
 
     @Test func anErrorsMarkAndTheFlashLeaveTheColors() async {
-        let view = view(.sql, "select 'a';\nselect 2;") as! QueryTextView
+        let view = view(.sql, "select 'a';\nselect 2;")
         view.markError(NSRange(location: 7, length: 3))
         view.flash(NSRange(location: 0, length: 11))
         #expect(view.drawn(.underlineStyle, at: 8) != nil && view.drawn(.backgroundColor, at: 8) != nil)

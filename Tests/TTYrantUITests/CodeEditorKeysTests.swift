@@ -12,52 +12,68 @@ import TTYrantKit
 @Suite struct CodeEditorKeysTests {
     enum Editor: CaseIterable {
         case sql, bash
+        /// A language made up for tests, registered as a plugin's would be.
+        case words
+        /// A script where bash is not registered, which is plain text.
+        case plain
+
+        /// Those that list completions.
+        static let listing: [Editor] = [.sql, .bash, .words]
 
         /// Whether Return writes the completion that is selected.
-        var returnAccepts: Bool { self == .sql }
+        var returnAccepts: Bool { self == .sql || self == .words }
         /// Whether Tab asks for completions when none are listed.
-        var tabAsks: Bool { self == .bash }
+        var tabAsks: Bool { self == .bash || self == .words }
         /// Whether the only completion is written at once when asked for.
         var fillsInOnlyOne: Bool { self == .bash }
         /// Typed, it lists more than one completion.
-        var some: String { self == .sql ? "select * from ord" : "di" }
+        var some: String { self == .sql ? "select * from ord" : self == .bash ? "di" : "ord" }
         /// Typed after that, another word that lists some.
-        var another: String { self == .sql ? ", ord" : "; di" }
+        var another: String { self == .sql ? ", ord" : self == .bash ? "; di" : " ord" }
         /// Typed, it lists one completion, which makes it `whole`.
-        var one: String { self == .sql ? "select * from order_" : "dis" }
-        var whole: String { self == .sql ? "select * from order_totals" : "disown" }
+        var one: String { self == .sql ? "select * from order_" : self == .bash ? "dis" : "order_" }
+        var whole: String { self == .sql ? "select * from order_totals" : self == .bash ? "disown" : "order_totals" }
     }
 
     /// Fills a window, which has to stay for as long as the view is used.
     @MainActor private final class Shown {
         let view: CodeTextView
         let window: NSWindow
+        /// What gave the view its language, which reads from it.
+        private let language: AnyObject?
 
         /// One that `completes` has what its list needs: a font, colors and
         /// names. `beside` puts it in the window of another, as two tabs are.
         init(_ editor: Editor, completes: Bool = false, beside other: Shown? = nil) {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
-            let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
             switch editor {
             case .sql:
-                let view = QueryTextView()
-                view.fill(scroll)
+                let sql = SQLEditing()
                 if completes {
                     let tables = ["orders", "order_totals", "customers"].map { CatalogNode(name: $0, kind: "table") }
-                    view.font = font
-                    view.names = {
+                    sql.names = {
                         .init(catalog: [CatalogNode(name: "public", kind: "schema", children: tables)], schema: "public", database: "app")
                     }
-                    view.dialect = PostgresDriver().dialect
-                    view.colors = EditorColors(Appearance())
+                    sql.dialect = PostgresDriver().dialect
                 }
-                self.view = view
+                (view, language) = (sql.editor, sql)
             case .bash:
-                let view = BashTextView()
-                view.fill(scroll)
                 // Without the names of a shell: only what bash itself has.
-                if completes { view.look = .init(font: font, text: .white, colors: EditorColors(Appearance())) }
-                self.view = view
+                let bash = BashEditing()
+                (view, language) = (bash.editor, bash)
+            case .words:
+                let languages = EditorLanguages()
+                languages.register(.words) { .words($0) }
+                (view, language) = (CodeTextView(), nil)
+                view.language = languages.language(.words, WordsCompleter())
+            case .plain:
+                let bash = BashEditing(languages: EditorLanguages())
+                (view, language) = (bash.editor, bash)
+            }
+            view.fill(scroll)
+            if completes {
+                let colors = EditorColors(Appearance())
+                view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: colors.text, colors: colors)
             }
             if let other, let above = other.view.enclosingScrollView {
                 window = other.window
@@ -75,12 +91,11 @@ import TTYrantKit
             window.makeFirstResponder(view)
         }
 
-        var list: CompletionPopup { (view as? QueryTextView)?.completions ?? (view as? BashTextView)?.completions ?? CompletionPopup() }
+        var list: CompletionPopup { view.completions }
         var titles: [String] { list.completion?.items.map(\.title) ?? [] }
 
         func onEdit(_ told: @escaping () -> Void) {
-            (view as? QueryTextView)?.onEdit = told
-            (view as? BashTextView)?.onEdit = told
+            view.onEdit = told
         }
 
         /// A key for each character.
@@ -271,7 +286,7 @@ import TTYrantKit
 
     // MARK: The list of completions
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func theArrowsGoThroughTheListAndRound(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.some)
@@ -288,7 +303,7 @@ import TTYrantKit
         #expect(editor.view.selectedRange() == cursor && editor.view.string == kind.some)
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func escapeSendsTheListAwayUntilAnotherWord(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(String(kind.some.dropLast()))
@@ -302,7 +317,7 @@ import TTYrantKit
         #expect(editor.list.isOpen)
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func tabWritesWhatIsSelected(_ kind: Editor) throws {
         let editor = Shown(kind, completes: true)
         editor.type(kind.some)
@@ -313,7 +328,7 @@ import TTYrantKit
         #expect(editor.view.string == written && !editor.list.isOpen)
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func returnWritesWhatIsSelectedWhereTheLanguageSaysSo(_ kind: Editor) throws {
         let editor = Shown(kind, completes: true)
         editor.type(kind.some)
@@ -324,7 +339,7 @@ import TTYrantKit
         #expect(!editor.list.isOpen)
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func whatIsWrittenForAWordIsUndoneByItself(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.some)
@@ -334,7 +349,7 @@ import TTYrantKit
         #expect(editor.undo() == kind.some)
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func theListClosesWhenTheCursorOrTheKeyboardLeaves(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.some)
@@ -350,7 +365,7 @@ import TTYrantKit
     }
 
     /// Option-Escape or F5.
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func askingListsWhatFitsOrWritesTheOnlyOne(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.one)
@@ -365,18 +380,44 @@ import TTYrantKit
         }
     }
 
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func tabWithNoListAsksOrIsATab(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.one)
         editor.press(Self.escape)
         editor.press(Self.tab)
-        #expect(editor.view.string == (kind.tabAsks ? kind.whole : kind.one + "\t"))
+        if !kind.tabAsks {
+            #expect(editor.view.string == kind.one + "\t" && !editor.list.isOpen)
+        } else if kind.fillsInOnlyOne {
+            #expect(editor.view.string == kind.whole && !editor.list.isOpen)
+        } else {
+            #expect(editor.view.string == kind.one && editor.titles.count == 1)
+        }
+    }
+
+    /// As a script is where bash is not registered.
+    @Test func withoutALanguageTheTextIsPlainAndNothingIsListed() {
+        let editor = Shown(.plain, completes: true)
+        #expect(editor.view.language == nil)
+        editor.type("echo \"di")
         #expect(!editor.list.isOpen)
+        let whole = NSRange(location: 0, length: editor.view.string.utf16.count)
+        var colors = Set<NSColor>()
+        editor.view.layoutManager?.enumerateLineFragments(forGlyphRange: whole) { _, _, _, _, _ in }
+        for at in 0..<whole.length {
+            if let color = editor.view.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: at, effectiveRange: nil) as? NSColor {
+                colors.insert(color)
+            }
+        }
+        #expect(colors.count <= 1)
+        editor.view.complete(nil)
+        #expect(!editor.list.isOpen && editor.view.string == "echo \"di")
+        editor.press(Self.tab)
+        #expect(!editor.list.isOpen && editor.view.string == "echo \"di\t")
     }
 
     /// Only Option-Escape and F5 ask for completions.
-    @Test(arguments: Editor.allCases)
+    @Test(arguments: Editor.listing)
     func escapeWithNoListLeavesTheTextAsItIs(_ kind: Editor) {
         let editor = Shown(kind, completes: true)
         editor.type(kind.one)

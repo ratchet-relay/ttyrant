@@ -268,7 +268,7 @@ private struct ViewServer: DatabaseDriver {
         let pane = try #require(controller.activePane as? QueryPane)
         var refusals: [String] = []
         pane.refuseView = { refusals.append($0) }
-        let editor = try #require(pane.keyView as? QueryTextView)
+        let editor = try #require(pane.keyView as? CodeTextView)
         let label = try #require(editor.subviews.compactMap { $0 as? NSTextField }.first)
         #expect(!label.isHidden && label.stringValue == editor.placeholder)
         #expect(pane.viewTab?.head == "CREATE VIEW (named when you save) AS")

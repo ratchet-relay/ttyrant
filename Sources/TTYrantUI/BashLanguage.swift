@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import TTYrantKit
 
 /// What a script's editor completes from. Each is asked for when it is needed.
@@ -13,12 +14,55 @@ struct BashContext {
     var home: () -> String = { NSHomeDirectory() }
 }
 
+extension LanguageKey where Context == BashContext {
+    static var bash: LanguageKey { .init("bash") }
+}
+
 extension EditorLanguage {
     /// Bash: it completes commands, variables, a macro's arguments and paths.
     /// Tab asks for them and writes the only one, and Return is always a new line.
     static func bash(_ context: BashContext) -> EditorLanguage {
         EditorLanguage(
-            id: "bash", syntax: .byText(BashSyntax()), completer: BashCompleter(context), tabAsks: true, fillsInOnlyOne: true)
+            id: LanguageKey.bash.id, syntax: .byText(BashSyntax()), completer: BashCompleter(context), tabAsks: true,
+            fillsInOnlyOne: true)
+    }
+}
+
+/// A script in an editor, for whoever has the editor: it gives the editor
+/// bash, and holds what bash completes from. Where bash is not registered,
+/// the script is plain text.
+@MainActor
+final class BashEditing {
+    let editor: CodeTextView
+    /// Where `~` is; tests have their own.
+    var home = NSHomeDirectory()
+    /// What `{$` can be followed by.
+    var arguments: [MacroArgument] = []
+    /// The programs and variables of the user's shell. Without it, only what
+    /// the script and bash have is offered.
+    var shellNames: ShellNames?
+    /// What reads the folders that paths are completed from.
+    var folder: FolderListing? { (editor.language?.completer as? BashCompleter)?.folder }
+
+    init(_ editor: CodeTextView = CodeTextView(), languages: EditorLanguages = .standard) {
+        self.editor = editor
+        editor.language = languages.language(.bash, BashContext(
+            arguments: { [weak self] in self?.arguments ?? [] }, shellNames: { [weak self] in self?.shellNames },
+            home: { [weak self] in self?.home ?? NSHomeDirectory() }))
+    }
+}
+
+@MainActor
+extension CodeEditor.Language {
+    /// A bash script, which completes the macro's arguments after `{$`.
+    static func bash(arguments: [MacroArgument] = [], languages: EditorLanguages = .standard) -> Self {
+        .init(
+            make: { view in
+                let bash = BashEditing(view, languages: languages)
+                bash.shellNames = .standard
+                return bash
+            },
+            update: { ($0 as? BashEditing)?.arguments = arguments })
     }
 }
 

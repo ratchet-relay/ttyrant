@@ -344,8 +344,8 @@ private final class FieldWindow: NSWindow {
         defer { window.close() }
         window.makeFirstResponder(pane.keyView)
         pane.viewDidAttach()
-        await waitFor { window.firstResponder is QueryTextView }
-        let editor = try #require(window.firstResponder as? QueryTextView)
+        await waitFor { window.firstResponder is CodeTextView }
+        let editor = try #require(window.firstResponder as? CodeTextView)
         #expect(pane.keyView === editor && editor.string == "CREATE FUNCTION shop.sum(a int) one")
         editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
         #expect(pane.model.text.hasSuffix("one!") && pane.title == "• sum")
@@ -369,8 +369,8 @@ private final class FieldWindow: NSWindow {
         return (pane, window)
     }
 
-    private func editor(in view: NSView) -> QueryTextView? {
-        (view as? QueryTextView) ?? view.subviews.lazy.compactMap { self.editor(in: $0) }.first
+    private func editor(in view: NSView) -> CodeTextView? {
+        (view as? CodeTextView) ?? view.subviews.lazy.compactMap { self.editor(in: $0) }.first
     }
 
     @Test func theFieldsAndTheTextFollowEachOther() async throws {
@@ -471,7 +471,7 @@ private final class FieldWindow: NSWindow {
 
     /// Or Save would run what is no longer shown.
     @Test func undoingIsAnEditToo() {
-        let (scroll, editor) = (NSScrollView(), QueryTextView())
+        let (scroll, editor) = (NSScrollView(), CodeTextView())
         editor.fill(scroll)
         let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

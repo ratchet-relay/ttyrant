@@ -22,7 +22,7 @@ import Testing
     }
 
     @Test func commandDeleteTakesWholeLinesFromTheStartOfOne() {
-        for view in [BashTextView(), QueryTextView()] as [NSTextView] {
+        for view in [BashEditing().editor, SQLEditing().editor] {
             view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
             // The ones below move up, and then it goes up.
             #expect(presses("a\n|b\nc\nd", in: view) == ["a\n|c\nd", "a\n|d", "|a", "|"])
@@ -44,10 +44,9 @@ import Testing
     /// As the Edit menu asks for it: of the view, and then of the window,
     /// which knows nothing of an editor's own undo manager.
     @Test func theMenuUndoesEachPressByItself() {
-        for view in [BashTextView(), QueryTextView()] as [NSTextView] {
+        for view in [BashEditing().editor, SQLEditing().editor] {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-            (view as? BashTextView)?.fill(scroll)
-            (view as? QueryTextView)?.fill(scroll)
+            view.fill(scroll)
             let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = scroll
@@ -81,7 +80,7 @@ import Testing
     }
 
     @Test func aTextThatCannotBeEditedStays() {
-        let view = QueryTextView()
+        let view = CodeTextView()
         view.isEditable = false
         #expect(presses("|a\nb", in: view) == ["|a\nb"])
     }

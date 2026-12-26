@@ -460,10 +460,12 @@ private struct TriggerEditor: View {
     var isLocked = false
 
     var body: some View {
-        SQLEditor(
-            text: text, label: label, isEditable: !model.isHalfApplied && !isLocked, dialect: model.driver?.dialect,
-            colors: model.sqlColors, font: model.codeFont, textColor: model.text, background: model.background,
-            assistance: model.assistance, names: { [weak model] in model?.triggerNames ?? .init() })
+        CodeEditor(
+            text: text, label: label, isEditable: !model.isHalfApplied && !isLocked,
+            language: .sql(
+                dialect: model.driver?.dialect, assistance: model.assistance,
+                names: { [weak model] in model?.triggerNames ?? .init() }),
+            look: .init(font: model.codeFont, text: model.text, colors: model.sqlColors), background: model.background)
             .opacity(isLocked ? 0.45 : 1)
     }
 }
@@ -545,70 +547,30 @@ private struct SQLPreview: NSViewRepresentable {
     let font: NSFont
     let background: NSColor
 
+    final class Coordinator {
+        var sql: SQLEditing?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSScrollView {
-        let view = QueryTextView()
+        let sql = SQLEditing()
         let scroll = NSScrollView()
-        view.fill(scroll, isToRead: true)
-        view.isEditable = false
-        view.textContainerInset = NSSize(width: 8, height: 8)
+        sql.editor.fill(scroll, isToRead: true)
+        sql.editor.isEditable = false
+        sql.editor.textContainerInset = NSSize(width: 8, height: 8)
+        context.coordinator.sql = sql
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? QueryTextView else { return }
-        if view.string != sql { view.string = sql }
+        guard let sql = context.coordinator.sql else { return }
+        let view = sql.editor
+        if view.string != self.sql { view.string = self.sql }
         view.look = .init(font: font, text: colors.text, colors: colors)
         view.backgroundColor = background
         scroll.backgroundColor = background
-        if view.dialect != dialect { view.dialect = dialect }
-    }
-}
-
-/// SQL to write, colored as in a query tab: the statement of a trigger or a
-/// function.
-struct SQLEditor: NSViewRepresentable {
-    @Binding var text: String
-    let label: String
-    let isEditable: Bool
-    let dialect: SQLDialect?
-    let colors: EditorColors
-    let font: NSFont
-    let textColor: NSColor
-    let background: NSColor
-    let assistance: EditorAssistance
-    /// The names to complete from, unless the owner of `view` has set them there.
-    var names: (() -> SQLCompletion.Names)?
-    /// The view to write in, for an owner that has to reach it.
-    var view: QueryTextView?
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let view = view ?? QueryTextView()
-        let scroll = NSScrollView()
-        view.fill(scroll)
-        view.setAccessibilityLabel(label)
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? QueryTextView else { return }
-        let binding = $text
-        view.onEdit = { [weak view] in
-            guard let view, binding.wrappedValue != view.string else { return }
-            binding.wrappedValue = view.string
-        }
-        view.isEditable = isEditable
-        if let names { view.names = names }
-        if view.assistance != assistance { view.assistance = assistance }
-        view.standOut(from: background, text: textColor, numbers: view.lineNumbers)
-        if view.string != text {
-            view.string = text
-            // What it could undo was in the text before.
-            view.undoManager?.removeAllActions()
-        }
-        view.insertionPointColor = textColor
-        // Only when it is another: coloring again closes the list of completions.
-        view.look = .init(font: font, text: textColor, colors: colors)
-        if view.dialect != dialect { view.dialect = dialect }
+        if sql.dialect != dialect { sql.dialect = dialect }
     }
 }
 

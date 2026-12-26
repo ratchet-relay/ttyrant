@@ -5,7 +5,7 @@ import TTYrantKit
 /// history, and what the keys do, such as Return, Shift-Tab, and moving and
 /// deleting by the line and the word. `CodeEditorKeysTests` holds every
 /// language to the same.
-class CodeTextView: NSTextView {
+final class CodeTextView: NSTextView {
     private(set) lazy var coloring = CodeColoring(self)
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
@@ -150,8 +150,10 @@ class CodeTextView: NSTextView {
         updateHint()
     }
 
-    /// Colors what changed.
-    func highlight() {
+    /// Colors what changed, and takes off what marked the text as it was.
+    private func highlight() {
+        clearErrorMark()
+        clearFlash()
         coloring.update()
         lineNumbers?.textChanged()
         placeholderMayHaveChanged()
@@ -523,6 +525,75 @@ class CodeTextView: NSTextView {
         filledIn[index].isPassed = true
         setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
         return true
+    }
+
+    // MARK: Running
+
+    /// Command-Return, for an editor whose text can be run from it.
+    var onRun: (() -> Void)?
+    /// Escape and Command-Period, with nothing showing to send away.
+    var onCancel: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if let onRun, window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
+            closeCompletions()
+            closeHint()
+            onRun()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+
+    // MARK: Marking
+
+    /// Underlines where an error points, in red, until the text changes, it
+    /// runs again or the tab runs somewhere else.
+    /// The cursor and the selection stay where they are.
+    func markError(_ range: NSRange) {
+        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
+        layoutManager.addTemporaryAttributes(
+            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], forCharacterRange: range)
+        hasErrorMark = true
+        scrollRangeToVisible(range)
+    }
+
+    private var hasErrorMark = false
+
+    func clearErrorMark() {
+        guard hasErrorMark else { return }
+        hasErrorMark = false
+        let whole = NSRange(location: 0, length: string.utf16.count)
+        for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
+            layoutManager?.removeTemporaryAttribute(key, forCharacterRange: whole)
+        }
+    }
+
+    /// Takes the flash off again; kept for tests to wait on.
+    private(set) var flashing: Task<Void, Never>?
+
+    /// Lights up what runs for half a second, or until the text changes.
+    func flash(_ range: NSRange) {
+        clearFlash()
+        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
+        layoutManager.addTemporaryAttribute(
+            .backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), forCharacterRange: range)
+        flashing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { self?.clearFlash() }
+        }
+    }
+
+    private func clearFlash() {
+        guard flashing != nil else { return }
+        flashing?.cancel()
+        flashing = nil
+        layoutManager?.removeTemporaryAttribute(
+            .backgroundColor, forCharacterRange: NSRange(location: 0, length: string.utf16.count))
     }
 
     // MARK: Indentation

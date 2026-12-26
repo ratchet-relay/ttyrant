@@ -990,17 +990,17 @@ private struct ServerDriver: DatabaseDriver {
         await waitFor { pane.model.phase == .ready }
         pane.model.page = .triggers
         pane.model.addTrigger()
-        func editors(in view: NSView) -> [QueryTextView] {
-            view.subviews.flatMap { ($0 as? QueryTextView).map { [$0] } ?? editors(in: $0) }
+        func editors(in view: NSView) -> [CodeTextView] {
+            view.subviews.flatMap { ($0 as? CodeTextView).map { [$0] } ?? editors(in: $0) }
         }
-        func shown() -> [QueryTextView] {
+        func shown() -> [CodeTextView] {
             pane.view.layoutSubtreeIfNeeded()
             return editors(in: pane.view).filter(\.isEditable)
         }
         await waitFor { shown().count == 2 }
         for editor in shown() {
             #expect(editor.assistance == EditorAssistance(appearance))
-            #expect(editor.names?().triggerColumns.map(\.name) == ["id", "note"])
+            #expect(editor.names?.triggerColumns.map(\.name) == ["id", "note"])
         }
         pane.apply(Appearance())
         await waitFor { shown().allSatisfy { $0.assistance == EditorAssistance(Appearance()) } }
@@ -1093,8 +1093,8 @@ private struct ServerDriver: DatabaseDriver {
         defer { window.close() }
         window.contentView = view
         window.orderFrontRegardless()
-        func editor(_ label: String, in view: NSView) -> QueryTextView? {
-            if let editor = view as? QueryTextView, editor.accessibilityLabel() == label { return editor }
+        func editor(_ label: String, in view: NSView) -> CodeTextView? {
+            if let editor = view as? CodeTextView, editor.accessibilityLabel() == label { return editor }
             return view.subviews.lazy.compactMap { editor(label, in: $0) }.first
         }
         await waitFor {
@@ -1102,7 +1102,7 @@ private struct ServerDriver: DatabaseDriver {
             return editor("Function", in: view)?.string.isEmpty == false && editor("Trigger", in: view)?.string.isEmpty == false
         }
         let (trigger, function) = (try #require(editor("Trigger", in: view)), try #require(editor("Function", in: view)))
-        func type(_ text: String, in editor: QueryTextView, fromEnd: Int = 0) {
+        func type(_ text: String, in editor: CodeTextView, fromEnd: Int = 0) {
             window.makeFirstResponder(editor)
             editor.setSelectedRange(NSRange(location: (editor.string as NSString).length - fromEnd, length: 0))
             editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))

@@ -218,7 +218,7 @@ import TTYrantKit
 @Suite struct QueryEditorHighlightTests {
     @Test func theEditorColorsWhatIsTypedAndUndoesOnlyTheTyping() throws {
         let pane = QueryPane(settings: ["text": "select 1"], appearance: Appearance())
-        let editor = try #require(pane.keyView as? QueryTextView)
+        let editor = try #require(pane.keyView as? CodeTextView)
         let colors = try #require(editor.colors)
         #expect(editor.drawn(.foregroundColor, at: 0) as? NSColor == colors.keyword)
         #expect(editor.drawn(.foregroundColor, at: 7) as? NSColor == colors.number)
@@ -254,7 +254,7 @@ import TTYrantKit
 @Suite struct QueryEditorErrorMarkTests {
     @Test func theMarkLeavesTheCursorAndGoesAtTheNextEdit() throws {
         let pane = QueryPane(settings: ["text": "select * from nope"], appearance: Appearance())
-        let editor = try #require(pane.keyView as? QueryTextView)
+        let editor = try #require(pane.keyView as? CodeTextView)
         editor.setSelectedRange(NSRange(location: 18, length: 0))
         editor.markError(NSRange(location: 14, length: 4))
         #expect(editor.selectedRange() == NSRange(location: 18, length: 0))

@@ -143,7 +143,8 @@ final class QueryPane: NSObject, Pane {
     }
     /// Says that the text of a view's tab cannot be saved, and why.
     var refuseView: @MainActor (String) -> Void = { Confirm.tell("This cannot be saved as a view.", detail: $0) }
-    private let editor = QueryTextView()
+    private let sql = SQLEditing()
+    private var editor: CodeTextView { sql.editor }
     /// Only in a view's tab: the start of the statement its text is the rest of.
     private let viewStatement = StatementHead()
     private let editorScroll = NSScrollView()
@@ -277,7 +278,7 @@ final class QueryPane: NSObject, Pane {
             self?.readNamesToType()
         }
         followConnectionLine()
-        editor.dialect = driver?.dialect
+        sql.dialect = driver?.dialect
         apply(appearance)
         if let driver {
             sayStatus("Not connected")
@@ -315,7 +316,7 @@ final class QueryPane: NSObject, Pane {
         showsSystemSchemas = appearance.connectionsShowSystemSchemas
         for picker in pickers { picker.font = appearance.appFont }
         let assistance = EditorAssistance(appearance)
-        if editor.assistance != assistance { editor.assistance = assistance }
+        if sql.assistance != assistance { sql.assistance = assistance }
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         let background = appearance.backgroundColor
         padded.edgeColor = background
@@ -530,7 +531,7 @@ final class QueryPane: NSObject, Pane {
     /// place it runs on. A run tries again. Only on a saved connection: a URL
     /// may be half typed.
     private func readNamesToType() {
-        guard editor.assistance.usesNames, running == nil, let driver,
+        guard sql.assistance.usesNames, running == nil, let driver,
             let saved = savedConnectionID.flatMap({ connections?.saved.connection($0) })
         else { return }
         let place = namesTarget
@@ -564,7 +565,7 @@ final class QueryPane: NSObject, Pane {
         case .loading, .loaded: return
         case .failed, nil: break
         }
-        guard editor.assistance.usesNames, readingNames?.key != key else { return }
+        guard sql.assistance.usesNames, readingNames?.key != key else { return }
         if let ownNames, ownNames.key == key, ownNames.target == namesTarget, !ownNames.isStale { return }
         let place = self.target
         let target = namesTarget
@@ -578,7 +579,7 @@ final class QueryPane: NSObject, Pane {
             readingNames = nil
             if let catalog {
                 ownNames = OwnNames(key: key, target: target, catalog: catalog)
-                editor.namesArrived()
+                sql.namesArrived()
             }
         })
     }
@@ -1043,7 +1044,7 @@ final class QueryPane: NSObject, Pane {
             pane.connections?.register(pane)
             pane.nameSource()
             if isFirst, let driver = pane.driver { pane.sayHint(driver) }
-            pane.editor.dialect = pane.driver?.dialect
+            pane.sql.dialect = pane.driver?.dialect
             pane.sayStatus(pane.driver == nil ? "Unavailable" : "Not connected")
             pane.onTitleChange?()
         }
@@ -1349,7 +1350,7 @@ final class QueryPane: NSObject, Pane {
 
         editor.onRun = { [weak self] in self?.run() }
         editor.onCancel = { [weak self] in self?.cancel() }
-        editor.names = { [weak self] in self?.completionNames ?? .init() }
+        sql.names = { [weak self] in self?.completionNames ?? .init() }
         editor.fill(editorScroll)
         editor.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
 
@@ -1420,7 +1421,7 @@ final class QueryPane: NSObject, Pane {
         dropConnection()
         driverID = chosen.id
         driver = chosen
-        editor.dialect = chosen.dialect
+        sql.dialect = chosen.dialect
         showTarget()
     }
 
@@ -1733,142 +1734,6 @@ final class RowView: NSView {
             let y = placement.size.height < height && height < 40 ? ((height - placement.size.height) / 2).rounded() : 0
             placement.view.frame = NSRect(origin: NSPoint(x: placement.x, y: y), size: placement.size)
         }
-    }
-}
-
-/// How the query editor helps with what is typed, from the settings.
-struct EditorAssistance: Equatable {
-    var completes = true
-    /// Schemas, tables, columns and the user's functions among them.
-    var completesObjects = true
-    var hintsParameters = true
-
-    /// Whether anything needs the names in the database.
-    var usesNames: Bool { completesObjects || hintsParameters }
-}
-
-extension EditorAssistance {
-    init(_ appearance: Appearance) {
-        completes = appearance.databaseCompletes
-        completesObjects = completes && appearance.databaseCompletesObjects
-        hintsParameters = completes && appearance.databaseHintsParameters
-    }
-}
-
-/// The query editor: plain text, with Command-Return to run and
-/// Command-Period or Escape to cancel. It offers to finish what is typed.
-final class QueryTextView: CodeTextView {
-    var onRun: (() -> Void)?
-    var onCancel: (() -> Void)?
-    /// How the text is colored; nil leaves it plain.
-    var dialect: SQLDialect? { didSet { readAgain() } }
-    /// The colors alone, with the font the text has.
-    var colors: EditorColors? {
-        get { look?.colors }
-        set {
-            guard let newValue else { return }
-            look = Look(font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), text: newValue.text, colors: newValue)
-        }
-    }
-    override var font: NSFont? {
-        didSet {
-            lineNumbers?.textChanged()
-            if let font, var look, look.font != font {
-                look.font = font
-                self.look = look
-            }
-        }
-    }
-    /// Whether each `{$name}` is colored, in a macro's query.
-    var marksMacroValues = false { didSet { readAgain() } }
-    var assistance = EditorAssistance() {
-        didSet {
-            closeCompletions()
-            updateHint()
-        }
-    }
-    /// The names to complete from, asked for each time.
-    var names: (() -> SQLCompletion.Names)?
-
-    /// There are more names than when the last key was pressed. The list
-    /// waits for the next one, not to move under the user's hand.
-    func namesArrived() { updateHint() }
-
-    // MARK: Marking and coloring
-
-    /// Underlines where an error points, in red, until the text changes, it
-    /// runs again or the tab runs somewhere else.
-    /// The cursor and the selection stay where they are.
-    func markError(_ range: NSRange) {
-        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
-        layoutManager.addTemporaryAttributes(
-            [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor.systemRed], forCharacterRange: range)
-        hasErrorMark = true
-        scrollRangeToVisible(range)
-    }
-
-    private var hasErrorMark = false
-
-    func clearErrorMark() {
-        guard hasErrorMark else { return }
-        hasErrorMark = false
-        let whole = NSRange(location: 0, length: string.utf16.count)
-        for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
-            layoutManager?.removeTemporaryAttribute(key, forCharacterRange: whole)
-        }
-    }
-
-    /// Takes the flash off again; kept for tests to wait on.
-    private(set) var flashing: Task<Void, Never>?
-
-    /// Lights up what runs for half a second, or until the text changes.
-    func flash(_ range: NSRange) {
-        clearFlash()
-        guard let layoutManager, NSMaxRange(range) <= string.utf16.count, range.length > 0 else { return }
-        layoutManager.addTemporaryAttribute(
-            .backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.35), forCharacterRange: range)
-        flashing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { self?.clearFlash() }
-        }
-    }
-
-    private func clearFlash() {
-        guard flashing != nil else { return }
-        flashing?.cancel()
-        flashing = nil
-        layoutManager?.removeTemporaryAttribute(
-            .backgroundColor, forCharacterRange: NSRange(location: 0, length: string.utf16.count))
-    }
-
-    /// For another dialect, or other things to mark.
-    private func readAgain() {
-        language = .sql(SQLContext(
-            dialect: dialect, marksMacroValues: marksMacroValues, assistance: { [weak self] in self?.assistance ?? .init() },
-            names: { [weak self] in self?.names?() }))
-    }
-
-    /// Colors what changed, and drops an error's mark.
-    override func highlight() {
-        clearErrorMark()
-        clearFlash()
-        super.highlight()
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if window?.firstResponder === self, modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
-            closeCompletions()
-            closeHint()
-            onRun?()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    /// Escape and Command-Period.
-    override func cancelOperation(_ sender: Any?) {
-        onCancel?()
     }
 }
 

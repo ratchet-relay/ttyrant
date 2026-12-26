@@ -34,7 +34,10 @@ final class MacroEditorModel {
     /// What the query's editor completes from, for the place it was made for.
     @ObservationIgnored private var names: (connection: String, database: String?, known: EditorNames)?
     /// The query's editor, to put a value where its cursor is.
-    @ObservationIgnored let queryEditor = QueryTextView()
+    @ObservationIgnored let querySQL = SQLEditing()
+    var queryEditor: CodeTextView { querySQL.editor }
+    /// Where the editors get their languages.
+    @ObservationIgnored var languages = EditorLanguages.standard
     /// Arguments whose variable still follows their name.
     @ObservationIgnored private var namesVariable: Set<String> = []
     /// The variable each argument has in the text, which one being typed anew leaves for later.
@@ -59,7 +62,7 @@ final class MacroEditorModel {
         let macro = draft ?? store?.saved[id] ?? Macro(id: id, query: kind == .query ? MacroQuery() : nil)
         self.draft = macro
         placed = Dictionary(macro.arguments.map { ($0.id, $0.variable) }, uniquingKeysWith: { first, _ in first })
-        queryEditor.marksMacroValues = true
+        querySQL.marksMacroValues = true
         queryEditor.onRun = { [weak self] in self?.run() }
     }
 
@@ -444,16 +447,22 @@ private struct MacroText: View {
 
     @ViewBuilder private var editor: some View {
         if model.kind == .query {
-            SQLEditor(
-                text: $model.query.text, label: "Query", isEditable: true, dialect: model.dialect,
-                colors: model.colors ?? EditorColors(Appearance()), font: model.codeFont, textColor: model.text,
-                background: model.background, assistance: model.assistance,
-                names: { [weak model] in model?.completionNames ?? .init() }, view: model.queryEditor)
+            CodeEditor(
+                text: $model.query.text, label: "Query",
+                language: .sql(
+                    model.querySQL, dialect: model.dialect, assistance: model.assistance,
+                    names: { [weak model] in model?.completionNames ?? .init() }),
+                look: look, background: model.background)
         } else {
-            BashEditor(
-                text: $model.draft.command.text, label: "Script", arguments: model.draft.arguments, colors: model.colors ?? EditorColors(Appearance()),
-                font: model.codeFont, textColor: model.text, background: model.background)
+            CodeEditor(
+                text: $model.draft.command.text, label: "Script",
+                language: .bash(arguments: model.draft.arguments, languages: model.languages), look: look,
+                background: model.background)
         }
+    }
+
+    private var look: CodeTextView.Look {
+        .init(font: model.codeFont, text: model.text, colors: model.colors ?? EditorColors(Appearance()))
     }
 }
 
