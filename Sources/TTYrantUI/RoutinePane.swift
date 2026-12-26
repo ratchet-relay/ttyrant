@@ -70,7 +70,7 @@ final class RoutineModel {
     var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     var textColor = NSColor.textColor
     var background = NSColor.black
-    var sqlColors = SQLColors(Appearance())
+    var sqlColors = EditorColors(Appearance())
     /// How the editor helps, as in a query tab.
     var assistance = EditorAssistance(Appearance())
 
@@ -417,7 +417,8 @@ final class RoutinePane: NSObject, ReviewedPane {
     let model: RoutineModel
     private let padded = PaddedView()
     private let hosting: NSHostingView<RoutineView>
-    private let editor = QueryTextView()
+    private let sql = SQLEditing()
+    private var editor: CodeTextView { sql.editor }
 
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
@@ -425,11 +426,10 @@ final class RoutinePane: NSObject, ReviewedPane {
 
     init(place: RoutinePlace, connections: ConnectionStore?, appearance: Appearance) {
         model = RoutineModel(place: place, store: connections)
-        hosting = NSHostingView(rootView: RoutineView(model: model, editor: editor))
+        hosting = NSHostingView(rootView: RoutineView(model: model, editor: sql))
         hosting.sizingOptions = []
         super.init()
-        editor.ownUndoManager = UndoManager()
-        editor.names = { [weak self] in self?.model.names.known ?? .init() }
+        sql.names = { [weak self] in self?.model.names.known ?? .init() }
         model.onChange = { [weak self] in self?.changed() }
         model.rewrite = { [weak self] text in
             guard let self, editor.window != nil, editor.string == model.text else { return false }
@@ -517,7 +517,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         model.codeFont = appearance.font
         model.textColor = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
-        model.sqlColors = SQLColors(appearance)
+        model.sqlColors = EditorColors(appearance)
         model.assistance = EditorAssistance(appearance)
     }
 
@@ -532,7 +532,7 @@ final class RoutinePane: NSObject, ReviewedPane {
 
 struct RoutineView: View {
     @Bindable var model: RoutineModel
-    let editor: QueryTextView
+    let editor: SQLEditing
 
     var body: some View {
         VStack(spacing: 0) {
@@ -601,16 +601,16 @@ struct RoutineView: View {
 
 private struct RoutineText: View {
     @Bindable var model: RoutineModel
-    let editor: QueryTextView
+    let editor: SQLEditing
 
     var body: some View {
         VStack(spacing: 0) {
             EditorBar(icon: model.place.routine.kind == .procedure ? .procedure : .function, title: model.kind.capitalized)
             Divider()
-            SQLEditor(
-                text: $model.text, label: "Definition", isEditable: true, dialect: model.driver?.dialect,
-                colors: model.sqlColors, font: model.codeFont, textColor: model.textColor, background: model.background,
-                assistance: model.assistance, view: editor)
+            CodeEditor(
+                text: $model.text, label: "Definition",
+                language: .sql(editor, dialect: model.driver?.dialect, assistance: model.assistance),
+                look: .init(font: model.codeFont, text: model.textColor, colors: model.sqlColors), background: model.background)
         }
         .font(Font(model.font as CTFont))
         .foregroundStyle(Color(nsColor: model.textColor))
@@ -640,7 +640,7 @@ struct RoutineChanges: View {
     let codeFont: NSFont
     let textColor: NSColor
     let background: NSColor
-    let sqlColors: SQLColors
+    let sqlColors: EditorColors
 
     var body: some View {
         let diff = GitDiff(from: original, to: text)

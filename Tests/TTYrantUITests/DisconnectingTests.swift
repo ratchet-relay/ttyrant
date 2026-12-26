@@ -316,7 +316,7 @@ private struct FakeServer: DatabaseDriver {
         window.openDDL("s", database: "app", of: CatalogObject(kind: .table, schema: "public", name: "orders"))
         await wait { window.activePane is DDLPane }
         let pane = try #require(window.activePane as? DDLPane)
-        let text = try #require(pane.keyView as? QueryTextView)
+        let text = try #require(pane.keyView as? CodeTextView)
         #expect(pane.title == "orders · DDL" && text.string == "select * from orders")
         #expect(!text.isEditable && text.isSelectable)
         // Colored as the driver's SQL.
@@ -430,7 +430,7 @@ private struct FakeServer: DatabaseDriver {
         QueryPane(settings: settings, appearance: appearance, connections: store)
     }
     private func hasNames(_ pane: QueryPane) -> Bool {
-        (pane.keyView as? QueryTextView)?.names?().catalog.isEmpty == false
+        (pane.keyView as? CodeTextView)?.names?.catalog.isEmpty == false
     }
     private var connects: Int { server.state.withLock { $0.connects } }
 

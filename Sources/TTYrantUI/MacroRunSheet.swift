@@ -16,7 +16,7 @@ final class MacroRunModel {
     /// Whether to do the same from now on, without the dialog. Offered when it asks for nothing.
     var skipsDialog = false
     private(set) var showsProblems = false
-    var colors: SQLColors?
+    var colors: EditorColors?
     @ObservationIgnored var onCancel: () -> Void = {}
     @ObservationIgnored var onEdit: () -> Void = {}
     @ObservationIgnored var onRun: (Run) -> Void = { _ in }

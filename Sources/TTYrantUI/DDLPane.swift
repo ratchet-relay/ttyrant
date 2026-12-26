@@ -14,7 +14,8 @@ final class DDLPane: NSObject, Pane {
     /// Whose SQL it is, for its colors.
     private let driver: String
     private let padded = PaddedView()
-    private let text = QueryTextView()
+    private let sql = SQLEditing()
+    private var text: CodeTextView { sql.editor }
 
     var onTitleChange: (() -> Void)?
     var onDirectoryChange: (() -> Void)?
@@ -26,9 +27,10 @@ final class DDLPane: NSObject, Pane {
         super.init()
         let scroll = NSScrollView()
         text.fill(scroll, isToRead: true)
+        text.textContainerInset = NSSize(width: PaddedView.padding + 2, height: 4)
         text.isEditable = false
         text.string = ddl
-        text.dialect = (connections?.registry ?? Drivers.registry).driver(driver)?.dialect
+        sql.dialect = (connections?.registry ?? Drivers.registry).driver(driver)?.dialect
         padded.contentInset = 0
         padded.content = scroll
         apply(appearance)

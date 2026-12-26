@@ -8,7 +8,8 @@ import Testing
 @MainActor
 @Suite struct BashEditorTests {
     private let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    private let view = BashTextView()
+    private let bash = BashEditing()
+    private var view: CodeTextView { bash.editor }
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
 
@@ -22,8 +23,8 @@ import Testing
         window.isReleasedWhenClosed = false
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
         view.fill(scroll)
-        view.home = home.path
-        view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: .white, colors: SQLColors(Appearance()))
+        bash.home = home.path
+        view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: .white, colors: EditorColors(Appearance()))
         window.contentView = scroll
         window.makeFirstResponder(view)
     }
@@ -37,7 +38,7 @@ import Testing
     /// The pause is for what must not happen by itself.
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(120))
-        #expect(await waitUntil { !view.folder.isReading })
+        #expect(await waitUntil { bash.folder?.isReading != true })
     }
     private var titles: [String] { view.completions.completion?.items.map(\.title) ?? [] }
 
@@ -99,7 +100,7 @@ import Testing
     /// Functions of the script, then what bash has, then programs.
     @Test func aCommandIsCompleted() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
-        view.shellNames = try await names(["dothing", "docker", "git", "git-lfs"], exported: [])
+        bash.shellNames = try await names(["dothing", "docker", "git", "git-lfs"], exported: [])
         type("dodge() { :; }\nd")
         #expect(titles == ["dodge", "declare", "dirs", "disown", "do", "done", "docker", "dothing"])
         type("o")
@@ -138,8 +139,8 @@ import Testing
 
     @Test func variablesAndArgumentsAreCompleted() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
-        view.shellNames = try await names([], exported: ["HOME", "HOMEBREW_PREFIX"])
-        view.arguments = [
+        bash.shellNames = try await names([], exported: ["HOME", "HOMEBREW_PREFIX"])
+        bash.arguments = [
             MacroArgument(name: "Host name", variable: "host", value: .text), MacroArgument(name: "Port", variable: "port", value: .text),
         ]
         type("region=eu\necho $")
@@ -168,6 +169,37 @@ import Testing
         #expect(titles.isEmpty)
     }
 
+    /// As any list does. It closes with the word: the next one is not asked for.
+    @Test func aListThatWasAskedForNarrowsWithEachLetterOfAPlainWord() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("cat m")
+        try await settle()
+        #expect(titles.isEmpty)
+        try await tab()
+        #expect(titles == ["my app/", "my apps/"])
+        type("y")
+        try await settle()
+        #expect(titles == ["my app/", "my apps/"] && view.string == "cat my")
+        type("\\ apps")
+        try await settle()
+        #expect(titles == ["my apps/"])
+        // The next word was not asked for.
+        type(" m")
+        try await settle()
+        #expect(titles.isEmpty && view.string == "cat my\\ apps m")
+    }
+
+    /// Option-Escape or F5. Only Tab is a tab where there is nothing.
+    @Test func askingWhereNoPathFitsLeavesTheTextAsItIs() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("echo nothing")
+        view.complete(nil)
+        try await settle()
+        #expect(view.string == "echo nothing" && titles.isEmpty)
+        try await tab()
+        #expect(view.string == "echo nothing\t")
+    }
+
     @Test func shiftTabDoesNotOpenTheList() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         for text in ["\tdo", "\tcat ./d"] {
@@ -188,7 +220,7 @@ import Testing
             answer.wait()
             return found
         }
-        view.shellNames = names
+        bash.shellNames = names
         type("do")
         #expect(titles == ["do", "done"])
         #expect(await waitUntil { titles == ["do", "done", "dothing"] })
@@ -288,7 +320,7 @@ import Testing
 
     @Test func aLongLineScrollsSideways() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
-        let sql = QueryTextView()
+        let sql = CodeTextView()
         sql.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         let other = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
         sql.fill(other)
@@ -307,7 +339,7 @@ import Testing
             expectNothingToScroll("empty")
             for lines in [1, 12, 120, 2] {
                 editor.string = Array(repeating: "ls", count: lines).joined(separator: "\n")
-                (editor as? BashTextView)?.lineNumbers?.textChanged()
+                (editor as? CodeTextView)?.lineNumbers?.textChanged()
                 window.contentView?.layoutSubtreeIfNeeded()
                 expectNothingToScroll("\(lines) lines")
             }
@@ -339,7 +371,7 @@ import Testing
     @Test func aLongLineStartsBesideTheNumbers() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         for lines in [1, 13] {
-            let editor = QueryTextView()
+            let editor = CodeTextView()
             let scroll = NSScrollView()
             editor.fill(scroll)
             editor.string = Array(repeating: String(repeating: "long ", count: 60), count: lines).joined(separator: "\n")
@@ -385,12 +417,13 @@ import Testing
 
     @Test func theListOfASQLEditorStaysWhileTypingScrolls() throws {
         defer { try? FileManager.default.removeItem(at: home) }
-        let sql = QueryTextView()
+        let editing = SQLEditing()
+        let sql = editing.editor
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
         sql.fill(scroll)
         sql.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        sql.dialect = PostgresDriver().dialect
-        sql.colors = SQLColors(Appearance())
+        editing.dialect = PostgresDriver().dialect
+        sql.colors = EditorColors(Appearance())
         window.contentView = scroll
         window.makeFirstResponder(sql)
         window.contentView?.layoutSubtreeIfNeeded()

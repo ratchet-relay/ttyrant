@@ -9,6 +9,10 @@ final class LineNumbers: NSRulerView {
     var fill = NSColor.clear { didSet { needsDisplay = true } }
     var color = NSColor.textColor { didSet { needsDisplay = true } }
     private var font: NSFont { editor?.font ?? .monospacedDigitSystemFont(ofSize: 12, weight: .regular) }
+    /// The lines whose number is in a color of its own, as one with an error is.
+    var marks: [Int: NSColor] = [:] {
+        didSet { if marks != oldValue { needsDisplay = true } }
+    }
     /// Where each line starts, in UTF-16 units.
     private var starts = [0]
 
@@ -75,7 +79,7 @@ final class LineNumbers: NSRulerView {
     }
 
     /// The number of the line that `location` is in.
-    private func number(at location: Int) -> Int {
+    func number(at location: Int) -> Int {
         var (low, high) = (0, starts.count)
         while high - low > 1 {
             let middle = (low + high) / 2
@@ -138,7 +142,10 @@ final class LineNumbers: NSRulerView {
         for line in lines(in: editor.visibleRect) {
             let label = NSAttributedString(
                 string: String(line.number),
-                attributes: [.font: font, .foregroundColor: color.withAlphaComponent(line.number == number ? 0.85 : 0.4)])
+                attributes: [
+                    .font: font,
+                    .foregroundColor: marks[line.number] ?? color.withAlphaComponent(line.number == number ? 0.85 : 0.4),
+                ])
             let size = label.size()
             let y = convert(NSPoint(x: 0, y: line.row.minY), from: editor).y
             label.draw(at: NSPoint(x: Self.padding, y: y + ((line.row.height - size.height) / 2).rounded()))

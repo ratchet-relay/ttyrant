@@ -1,5 +1,4 @@
 import AppKit
-import DatabaseDriver
 
 /// What the call at the cursor takes, in a strip above its line, or what the
 /// argument being written is, to the right of a later line of the call. It
@@ -31,7 +30,7 @@ final class ParameterHintPopup {
         var editor: NSRect
     }
 
-    private(set) var hint: SQLParameterHint?
+    private(set) var hint: CodeHint?
     /// Where it is on the screen, while it is open.
     var frame: NSRect? { isOpen ? panel?.frame : nil }
     /// How far into the editor it is, beside which line of which call. It
@@ -60,8 +59,8 @@ final class ParameterHintPopup {
     /// Shows it at `place`, clear of `list`, the completions when they are
     /// open.
     func show(
-        _ hint: SQLParameterHint, at place: Place, avoiding list: NSRect?, of parent: NSWindow, font: NSFont,
-        background: NSColor, colors: SQLColors
+        _ hint: CodeHint, at place: Place, avoiding list: NSRect?, of parent: NSWindow, font: NSFont,
+        background: NSColor, colors: EditorColors
     ) {
         self.hint = hint
         let fill = background.blended(withFraction: 0.07, of: colors.text) ?? background
@@ -152,17 +151,17 @@ final class ParameterHintPopup {
     static let faint: CGFloat = 0.6
     private static let unfit: CGFloat = 0.6
 
-    private static func bold(_ font: NSFont, _ colors: SQLColors) -> [NSAttributedString.Key: Any] {
+    private static func bold(_ font: NSFont, _ colors: EditorColors) -> [NSAttributedString.Key: Any] {
         [.font: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask), .foregroundColor: colors.parameter]
     }
 
     /// A solid color, which comes out the same even when it is drawn twice.
-    static func faintColor(_ colors: SQLColors, on fill: NSColor, _ strength: CGFloat = faint) -> NSColor {
+    static func faintColor(_ colors: EditorColors, on fill: NSColor, _ strength: CGFloat = faint) -> NSColor {
         fill.blended(withFraction: strength, of: colors.text) ?? colors.text.withAlphaComponent(strength)
     }
 
     private static func plain(
-        _ font: NSFont, _ colors: SQLColors, on fill: NSColor, _ strength: CGFloat = faint
+        _ font: NSFont, _ colors: EditorColors, on fill: NSColor, _ strength: CGFloat = faint
     ) -> [NSAttributedString.Key: Any] {
         [.font: font, .foregroundColor: faintColor(colors, on: fill, strength)]
     }
@@ -172,30 +171,29 @@ final class ParameterHintPopup {
 
     /// All that the call takes, a line for each overload. The argument being
     /// written is bold and in color, and the rest is fainter.
-    static func text(_ hint: SQLParameterHint, font: NSFont, colors: SQLColors, on fill: NSColor) -> NSAttributedString {
+    static func text(_ hint: CodeHint, font: NSFont, colors: EditorColors, on fill: NSColor) -> NSAttributedString {
         let text = NSMutableAttributedString()
-        let shown = hint.overloads.prefix(mostLines)
-        for (line, overload) in shown.enumerated() {
-            let plain = plain(font, colors, on: fill, overload.fits ? faint : faint * unfit)
+        let shown = hint.forms.prefix(mostLines)
+        for (line, form) in shown.enumerated() {
+            let plain = plain(font, colors, on: fill, form.fits ? faint : faint * unfit)
             func add(_ string: String) { text.append(NSAttributedString(string: string, attributes: plain)) }
             if line > 0 { add("\n") }
-            add(overload.routine.name + "(")
-            for (index, parameter) in (overload.routine.parameters ?? []).enumerated() {
+            add(form.name + "(")
+            for (index, parameter) in form.parameters.enumerated() {
                 if index > 0 { add(", ") }
-                let isCurrent = overload.fits && index == overload.current
-                text.append(NSAttributedString(
-                    string: unbroken(SQLParameterHint.text(parameter)), attributes: isCurrent ? bold(font, colors) : plain))
+                let isCurrent = form.fits && index == form.current
+                text.append(NSAttributedString(string: unbroken(parameter), attributes: isCurrent ? bold(font, colors) : plain))
             }
             add(")")
         }
-        if hint.overloads.count > shown.count {
-            text.append(NSAttributedString(string: "\n\(hint.overloads.count - shown.count) more", attributes: plain(font, colors, on: fill)))
+        if hint.forms.count > shown.count {
+            text.append(NSAttributedString(string: "\n\(hint.forms.count - shown.count) more", attributes: plain(font, colors, on: fill)))
         }
         return text
     }
 
     /// Only the argument being written, and its place.
-    static func currentText(_ hint: SQLParameterHint, font: NSFont, colors: SQLColors, on fill: NSColor) -> NSAttributedString {
+    static func currentText(_ hint: CodeHint, font: NSFont, colors: EditorColors, on fill: NSColor) -> NSAttributedString {
         let current = hint.current
         let text = NSMutableAttributedString()
         if let parameter = current.parameter {

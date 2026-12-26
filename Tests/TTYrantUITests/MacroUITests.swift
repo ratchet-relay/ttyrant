@@ -608,7 +608,7 @@ private final class NoSecrets: SecretStore {
         editor.model.draft = shown
         let run = MacroRunModel(macro: shown)
         run.values = ["out": "it's here", "t": "s3cret"]
-        run.colors = SQLColors(Appearance())
+        run.colors = EditorColors(Appearance())
         var query = queryMacro("select *\nfrom orders\nwhere user_id = {$user_id}\n  and note <> 'x' -- all\n  and total > {$total}", value: .number)
         app.macros.save(query)
         func queryPane() -> MacroPane {
@@ -619,7 +619,7 @@ private final class NoSecrets: SecretStore {
         let large = queryPane()
         let runQuery = MacroRunModel(macro: app.macros.saved["q"]!, connections: app.connections)
         runQuery.values = ["u": "42"]
-        runQuery.colors = SQLColors(Appearance())
+        runQuery.colors = EditorColors(Appearance())
         var short = macro
         short.command = MacroCommand(text: "echo {$out}", arguments: [macro.arguments[0]])
         let oneArgument = MacroPane(model: MacroEditorModel(id: nil, draft: short, store: nil), appearance: Appearance())
