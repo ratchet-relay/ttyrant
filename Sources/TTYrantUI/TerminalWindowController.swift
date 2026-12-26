@@ -355,7 +355,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // not solid; one that is solid is cheaper to draw, so it stays so
         // unless asked.
         area.isTranslucent = appearance.isTranslucent
-        area.blursBehind = appearance.backgroundBlur
+        area.blursBehind = appearance.theme.backgroundBlur
         if let window, window.isOpaque == appearance.isTranslucent {
             window.isOpaque = !appearance.isTranslucent
             window.backgroundColor = appearance.isTranslucent ? .clear : .windowBackgroundColor

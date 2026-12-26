@@ -38,7 +38,7 @@ import Testing
 
     /// The mark once stretched the bar to 10 points.
     @Test func theBarIsSixPointsTallWithItsMark() throws {
-        let shades = ChromeShades(background: try #require(RGB(hex: Theme.all[0].background)))
+        let shades = ChromeShades(background: try #require(RGB(hex: Theme.builtIns.flatMap { [$0.dark, $0.light] }[0].background)))
         let renderer = ImageRenderer(content: meter(fill: 0.25, on: Color.clear, shades: shades))
         renderer.scale = 2
         let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
@@ -55,8 +55,8 @@ import Testing
     @Test func theUnusedPartShowsToItsEndOnEveryThemeAndRow() throws {
         // The app's own colors stay as they are: every panel in the process
         // is drawn again when they change, under the tests that count that.
-        for theme in Theme.all {
-            let shades = ChromeShades(background: try #require(RGB(hex: theme.background)))
+        for (theme, half) in Theme.builtIns.flatMap({ [($0, $0.dark), ($0, $0.light)] }) {
+            let shades = ChromeShades(background: try #require(RGB(hex: half.panelBackground)))
             let rows: [(String, Color)] = [
                 ("plain", .clear), ("hovered", color(shades.tab)),
                 ("selected", Color.accentColor.opacity(0.35)),

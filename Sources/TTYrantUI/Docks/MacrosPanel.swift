@@ -213,7 +213,7 @@ private struct MacroGroupHeader: View {
         .padding(.trailing, 8)
         .padding(.vertical, 5)
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear)))
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: isHovered ? ChromeColors.shared.raised : .clear)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture { model.fold(kind) }

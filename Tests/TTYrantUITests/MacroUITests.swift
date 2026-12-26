@@ -631,7 +631,7 @@ private final class NoSecrets: SecretStore {
         panel.selected = "m"
         let trial = MacroRunModel(macro: app.macros.saved["q"]!, connections: app.connections, isTrial: true)
         var light = Appearance()
-        light.themeID = Theme.softLight.id
+        light.systemIsDark = false
         for (name, view, size) in [
             ("editor-light", MacroPane(model: MacroEditorModel(id: nil, draft: shown, store: nil), appearance: light).view, NSSize(width: 1000, height: 700)),
             ("editor", editor.view, NSSize(width: 1000, height: 1000)),

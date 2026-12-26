@@ -13,10 +13,12 @@ import TTYrantKit
         let terminal = try #require(pane.engine.view as? TerminalView)
         func colors() -> [String?] { [terminal.selectedTextBackgroundColor.hex, terminal.selectedTextForegroundColor.hex] }
         #expect(colors() == ["#515356", "#ffffff"])
-        appearance.use(try #require(Theme.named("classic")))
+        appearance.use(try #require(Theme.builtIn("classic")))
         pane.apply(appearance)
         #expect(colors() == ["#b3d7ff", "#000000"])
-        appearance.selection = "#334455"
+        var changed = appearance.theme
+        changed.dark.selection = "#334455"
+        appearance.use(changed)
         pane.apply(appearance)
         #expect(colors() == ["#334455", "#ffffff"])
     }

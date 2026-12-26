@@ -290,6 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         agents.saveNow(synchronously: true)
         saveState(quitting: true)
+        appearanceStore.flush()
         connections.stop()
         macros.stop()
         plugins.stopForQuit()

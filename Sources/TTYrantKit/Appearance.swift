@@ -1,12 +1,11 @@
 import Foundation
 
-/// How the app and its terminals look. The app's part is the font of its
-/// own text: tab titles and the status bar. The rest is the shell's: what a
-/// terminal draws. A nil font family is the system font (monospaced for
-/// terminals), and a nil color is the default one below.
+/// How the app looks and acts, from the config file: the theme, which has the
+/// colors, and the settings no theme changes. A nil font family is the system
+/// font (monospaced for terminals).
 ///
 /// The file is JSON:
-/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "diff": {"font": {"family": "Monaco", "size": 12}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "block", "blink": true}, "colors": {"theme": "nord", "foreground": "#d2d4da", "background": "#17191d", "cursor": "#ff9f0a", "ansi": [16 colors]}}`
+/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "diff": {"font": {"family": "Monaco", "size": 12}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "colors": {"theme": "nord"}}`
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -95,9 +94,8 @@ public struct Appearance: Equatable, Sendable {
     public var agentUsageBorderWidth = Appearance.defaultAgentUsageBorderWidth
     public static let defaultAgentUsageBorderWidth = 0.75
     public static let agentUsageBorderWidthRange = 0.25...3.0
-    /// The colors of usage toward the `/clear` mark: with room to spare,
-    /// halfway, and at the mark. Between them the color blends.
-    public var agentUsageColors = Appearance.defaultAgentUsageColors
+    /// The colors of usage toward the `/clear` mark, from the theme.
+    public var agentUsageColors: UsageColors { colors.usage }
     public static let defaultAgentUsageColors = UsageColors(
         start: RGB(red: 0x9a, green: 0xd9, blue: 0xa4), middle: RGB(red: 0xf2, green: 0xdc, blue: 0x8b),
         full: RGB(red: 0xf0, green: 0x9a, blue: 0x9a))
@@ -128,10 +126,10 @@ public struct Appearance: Equatable, Sendable {
     /// Whether it shows what a call takes while one is written.
     public var databaseHintsParameters = true
 
-    public var fontFamily: String?
-    public var fontSize = Appearance.defaultFontSize
-    /// Whether text a program marks as bold is drawn in a heavier font.
-    public var boldFont = false
+    /// The terminals' font with a theme that names none.
+    public var defaultFont = Theme.Font()
+    /// The terminals' font.
+    public var terminalFont: Theme.Font { theme.font ?? defaultFont }
     /// Whether text selected in the terminal goes to the clipboard as soon
     /// as the selection is made.
     public var copyOnSelect = false
@@ -140,108 +138,68 @@ public struct Appearance: Equatable, Sendable {
     public var scrollbackLines = Appearance.defaultScrollbackLines
     public static let defaultScrollbackLines = 5_000
     public static let scrollbackLinesRange = 100...100_000
-    /// Whether the cursor blinks or stays solid. A program can still ask
-    /// for its own cursor; this is what it gets otherwise.
-    public var cursorBlinks = true
-    public var cursorShape = CursorShape.block
-    /// The theme the file names (`Theme.id`); nil is the standard one.
-    public var themeID: String?
-    /// Colors as `#rrggbb`, each one the file's own in place of the theme's.
-    public var foreground: String?
-    public var background: String?
-    public var cursor: String?
-    public var selection: String?
-    /// How solid the terminals' background is, from 1, solid, down: what is
-    /// behind the window shows through it. Text stays as it is.
-    public var backgroundOpacity = 1.0
     public static let backgroundOpacityRange = 0.3...1.0
-    /// Whether what shows through the background is blurred.
-    public var backgroundBlur = false
-    /// True when the window has to let something show through.
-    public var isTranslucent: Bool { backgroundOpacity < 1 }
-    /// The 16 ANSI colors, when the file gives its own.
-    public var palette: [String]?
 
-    /// Whether the theme follows the system's light and dark mode: `theme`
-    /// in dark mode, `lightTheme` in light mode.
-    public var matchesSystem = false
-    /// The theme for the system's light mode (`Theme.id`); nil is Soft Light.
-    public var lightThemeID: String?
-    /// Whether the system is in dark mode. Not saved: the app sets it.
+    /// Whether the system is in dark mode, which picks the half of the theme
+    /// on show. Not saved: the app sets it.
     public var systemIsDark = true
 
-    /// The theme the file names, the only one unless it follows the system.
-    public var chosenTheme: Theme { themeID.flatMap(Theme.named) ?? .standard }
-    /// The theme for the system's light mode.
-    public var lightTheme: Theme { lightThemeID.flatMap(Theme.named) ?? .softLight }
-    /// The theme in use.
-    public var theme: Theme { matchesSystem && !systemIsDark ? lightTheme : chosenTheme }
-    /// The file's own colors are made for dark themes, and only used with one.
-    public var usesOwnColors: Bool { !theme.isLight }
-    /// The colors a terminal is drawn in: the file's own, else the theme's.
-    public var textHex: String { (usesOwnColors ? foreground : nil) ?? theme.foreground }
-    public var backgroundHex: String { (usesOwnColors ? background : nil) ?? theme.background }
+    /// The theme the file names (`Theme.id`). `theme` is the standard one
+    /// while there is none by that name.
+    public private(set) var themeID = Theme.standard.id
+    /// The theme in use, with the user's changes to it.
+    public private(set) var theme = Theme.standard
+    /// The half of the theme on show.
+    public var colors: Theme.Colors { systemIsDark ? theme.dark : theme.light }
+
+    public var textHex: String { colors.foreground }
+    /// Behind the terminals, and the panes in the center that share it.
+    public var backgroundHex: String { colors.background }
     /// Nil leaves the cursor in the terminal's own color.
-    public var cursorHex: String? { (usesOwnColors ? cursor : nil) ?? theme.cursor }
+    public var cursorHex: String? { colors.cursor }
     /// Behind selected text. A theme without one gets a shade of the background in use.
     public var selectionHex: String {
-        if let selection = (usesOwnColors ? selection : nil) ?? theme.selection { return selection }
-        guard let background = RGB(hex: backgroundHex) else { return theme.foreground }
+        if let selection = colors.selection { return selection }
+        guard let background = RGB(hex: backgroundHex) else { return textHex }
         return ChromeShades.selection(on: background).hex
     }
     /// Selected text: black or white, whichever reads better on the selection.
     public var selectionTextHex: String {
         RGB(hex: selectionHex)?.readsBetterInBlack == false ? "#ffffff" : "#000000"
     }
-    public var ansiHexes: [String] { (usesOwnColors ? palette : nil) ?? theme.palette }
-    /// True when the file has a color of its own on top of the theme.
-    public var overridesThemeColors: Bool { ownColors != OwnColors() }
+    public var ansiHexes: [String] { colors.palette }
+    /// True when the window has to let something show through.
+    public var isTranslucent: Bool { theme.backgroundOpacity < 1 }
 
-    /// The colors the file gives by itself, on top of the theme.
-    public struct OwnColors: Equatable, Sendable {
-        public var foreground: String?
-        public var background: String?
-        public var cursor: String?
-        public var selection: String?
-        public var palette: [String]?
-        public init() {}
-    }
-
-    public var ownColors: OwnColors {
-        get {
-            var colors = OwnColors()
-            colors.foreground = foreground
-            colors.background = background
-            colors.cursor = cursor
-            colors.selection = selection
-            colors.palette = palette
-            return colors
-        }
-        set {
-            foreground = newValue.foreground
-            background = newValue.background
-            cursor = newValue.cursor
-            selection = newValue.selection
-            palette = newValue.palette
-        }
-    }
-
-    /// Switches to a theme and shows all of it: colors the file had of its
-    /// own are dropped, unless it is light, as they are not used with it.
+    /// Shows a theme, whole.
     public mutating func use(_ theme: Theme) {
-        themeID = theme == .standard ? nil : theme.id
-        guard !theme.isLight else { return }
-        foreground = nil
-        background = nil
-        cursor = nil
-        selection = nil
-        palette = nil
+        themeID = theme.id
+        self.theme = theme
     }
-    /// Picks the theme for the system's light mode. The file's own colors
-    /// stay: they are not used with a light theme.
-    public mutating func useLight(_ theme: Theme) {
-        lightThemeID = theme == .softLight ? nil : theme.id
+
+    /// Takes the theme the file names from `library`, as it is there now.
+    public mutating func takeTheme(from library: ThemeLibrary) {
+        theme = library.theme(themeID) ?? .standard
     }
+
+    /// What an older config file had set that a theme holds now, in the
+    /// shape of a theme's file, until it is in one.
+    public private(set) var carriedOver: Data?
+
+    /// `theme` with what was carried over from an older config file in it.
+    public func carryingOver(to theme: Theme) -> Theme {
+        guard let carriedOver, let entries = try? JSONSerialization.jsonObject(with: carriedOver) as? [String: Any]
+        else { return theme }
+        var theme = theme
+        if let light = (entries["lightFrom"] as? String).flatMap(Theme.builtIn) { theme.light = light.light }
+        // What could not be used was skipped in the older file too.
+        var skipped: [String] = []
+        theme.change(by: entries, problems: &skipped)
+        return theme
+    }
+
+    /// Forgets what was carried over, once it is in the theme's own file.
+    public mutating func dropCarriedOver() { carriedOver = nil }
 
     /// Entries of the file that were skipped, in plain words.
     public private(set) var problems: [String] = []
@@ -294,15 +252,6 @@ public struct Appearance: Equatable, Sendable {
                     agentUsageBorderWidth = (width * 4).rounded() / 4
                 } else {
                     problems.append("agents.usageBorderWidth must be from 0.25 to 3.")
-                }
-            }
-            if let colors = agents["usageColors"] {
-                if let hexes = colors as? [String], hexes.count == 3, case let stops = hexes.compactMap(RGB.init(hex:)),
-                    stops.count == 3
-                {
-                    agentUsageColors = UsageColors(start: stops[0], middle: stops[1], full: stops[2])
-                } else {
-                    problems.append("agents.usageColors must be three colors, such as \"#9ad9a4\".")
                 }
             }
         }
@@ -377,67 +326,20 @@ public struct Appearance: Equatable, Sendable {
             if let system = connections["systemSchemas"] as? Bool { connectionsShowSystemSchemas = system }
             if let open = connections["openCurrentDatabase"] as? Bool { connectionsOpenCurrentDatabase = open }
         }
-        if let font = object["font"] as? [String: Any] {
-            if let family = font["family"] as? String, !family.isEmpty { fontFamily = family }
-            if let size = font["size"] as? Double {
-                if Self.fontSizeRange.contains(size) {
-                    fontSize = size
-                } else {
-                    problems.append("font.size must be between 6 and 72.")
-                }
-            }
-            if let bold = font["bold"] as? Bool { boldFont = bold }
-        }
-        if let cursor = object["cursor"] as? [String: Any] {
-            if let blink = cursor["blink"] as? Bool { cursorBlinks = blink }
-            if let shape = cursor["shape"] {
-                if let known = (shape as? String).flatMap(CursorShape.init(rawValue:)) {
-                    cursorShape = known
-                } else {
-                    let names = CursorShape.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
-                    problems.append("cursor.shape must be one of \(names).")
-                }
-            }
-        }
+        if let font = object["font"] as? [String: Any] { defaultFont = Theme.Font(font, problems: &problems) }
         if let colors = object["colors"] as? [String: Any] {
             if let theme = colors["theme"] {
-                if let known = (theme as? String).flatMap(Theme.named) {
-                    themeID = known == .standard ? nil : known.id
+                if let id = theme as? String, !id.isEmpty {
+                    themeID = id
                 } else {
-                    let names = Theme.all.map { "\"\($0.id)\"" }.joined(separator: ", ")
-                    problems.append("colors.theme must be one of \(names).")
-                }
-            }
-            if let match = colors["matchSystem"] as? Bool { matchesSystem = match }
-            if let light = colors["lightTheme"] {
-                if let known = (light as? String).flatMap(Theme.named), known.isLight {
-                    lightThemeID = known == .softLight ? nil : known.id
-                } else {
-                    let names = Theme.all.filter(\.isLight).map { "\"\($0.id)\"" }.joined(separator: ", ")
-                    problems.append("colors.lightTheme must be one of \(names).")
-                }
-            }
-            foreground = color("foreground", in: colors)
-            background = color("background", in: colors)
-            cursor = color("cursor", in: colors)
-            selection = color("selection", in: colors)
-            if let opacity = colors["backgroundOpacity"] as? Double {
-                if Self.backgroundOpacityRange.contains(opacity) {
-                    backgroundOpacity = opacity
-                } else {
-                    problems.append("colors.backgroundOpacity must be between 0.3 and 1.")
-                }
-            }
-            if let blur = colors["backgroundBlur"] as? Bool { backgroundBlur = blur }
-            if let ansi = colors["ansi"] {
-                let parsed = (ansi as? [String])?.compactMap { RGB(hex: $0)?.hex }
-                if let parsed, parsed.count == 16 {
-                    palette = parsed
-                } else {
-                    problems.append("colors.ansi must be a list of 16 colors such as \"#17191d\".")
+                    problems.append("colors.theme must be the name of a theme.")
                 }
             }
         }
+        if let carried = object["carriedOver"] as? [String: Any], !carried.isEmpty {
+            carriedOver = FileFormat.serialized(carried)
+        }
+        takeTheme(from: ThemeLibrary())
     }
 
     /// A whole number in its range, or nil with the problem noted.
@@ -452,41 +354,11 @@ public struct Appearance: Equatable, Sendable {
         return Int(double)
     }
 
-    private mutating func color(_ name: String, in colors: [String: Any]) -> String? {
-        guard let value = colors[name] else { return nil }
-        guard let text = value as? String, let rgb = RGB(hex: text) else {
-            problems.append("colors.\(name) must be a color such as \"#1e1e1e\".")
-            return nil
-        }
-        return rgb.hex
-    }
-
-    /// These settings with the Appearance page's part put back to the
-    /// defaults: the theme, which colors the whole window, and the app's font.
-    public var withDefaultAppearance: Appearance {
-        let defaults = Appearance()
-        var copy = self
-        copy.themeID = defaults.themeID
-        copy.matchesSystem = defaults.matchesSystem
-        copy.lightThemeID = defaults.lightThemeID
-        copy.appFontFamily = defaults.appFontFamily
-        copy.appFontSize = defaults.appFontSize
-        return copy
-    }
-
     /// These settings with the Terminal page's part put back to the
-    /// defaults: how a terminal looks on top of the theme, and how it acts.
+    /// defaults: how a terminal acts.
     public var withDefaultTerminal: Appearance {
         let defaults = Appearance()
         var copy = self
-        copy.fontFamily = defaults.fontFamily
-        copy.fontSize = defaults.fontSize
-        copy.boldFont = defaults.boldFont
-        copy.ownColors = defaults.ownColors
-        copy.backgroundOpacity = defaults.backgroundOpacity
-        copy.backgroundBlur = defaults.backgroundBlur
-        copy.cursorShape = defaults.cursorShape
-        copy.cursorBlinks = defaults.cursorBlinks
         copy.copyOnSelect = defaults.copyOnSelect
         copy.scrollbackLines = defaults.scrollbackLines
         return copy
@@ -519,7 +391,6 @@ public struct Appearance: Equatable, Sendable {
         copy.agentUsageBar = defaults.agentUsageBar
         copy.agentUsageBorder = defaults.agentUsageBorder
         copy.agentUsageBorderWidth = defaults.agentUsageBorderWidth
-        copy.agentUsageColors = defaults.agentUsageColors
         copy.agentActivityLines = defaults.agentActivityLines
         copy.agentShowsReviewCount = defaults.agentShowsReviewCount
         copy.agentSubmitsReview = defaults.agentSubmitsReview
@@ -544,21 +415,10 @@ public struct Appearance: Equatable, Sendable {
     }
 
     public func encoded() -> Data {
-        var font: [String: Any] = ["size": fontSize]
-        font["family"] = fontFamily
-        if boldFont { font["bold"] = true }
         var colors: [String: Any] = [:]
-        colors["theme"] = themeID
-        if matchesSystem { colors["matchSystem"] = true }
-        colors["lightTheme"] = lightThemeID
-        colors["foreground"] = foreground
-        colors["background"] = background
-        colors["cursor"] = cursor
-        colors["selection"] = selection
-        if backgroundOpacity != 1 { colors["backgroundOpacity"] = (backgroundOpacity * 100).rounded() / 100 }
-        if backgroundBlur { colors["backgroundBlur"] = true }
-        colors["ansi"] = palette
-        var object: [String: Any] = ["font": font]
+        if themeID != Theme.standard.id { colors["theme"] = themeID }
+        var object: [String: Any] = ["font": defaultFont.entries]
+        if let carriedOver { object["carriedOver"] = try? JSONSerialization.jsonObject(with: carriedOver) }
         var appFont: [String: Any] = [:]
         appFont["family"] = appFontFamily
         if appFontSize != Self.defaultAppFontSize { appFont["size"] = appFontSize }
@@ -589,9 +449,6 @@ public struct Appearance: Equatable, Sendable {
         if agentUsageBar != defaults.agentUsageBar { agents["usageBar"] = agentUsageBar }
         if agentUsageBorder != defaults.agentUsageBorder { agents["usageBorder"] = agentUsageBorder }
         if agentUsageBorderWidth != defaults.agentUsageBorderWidth { agents["usageBorderWidth"] = agentUsageBorderWidth }
-        if agentUsageColors != defaults.agentUsageColors {
-            agents["usageColors"] = [agentUsageColors.start, agentUsageColors.middle, agentUsageColors.full].map(\.hex)
-        }
         if agentActivityLines != defaults.agentActivityLines { agents["activityLines"] = agentActivityLines }
         if agentShowsReviewCount != defaults.agentShowsReviewCount { agents["reviewCount"] = agentShowsReviewCount }
         if agentSubmitsReview != defaults.agentSubmitsReview { agents["submitsReview"] = agentSubmitsReview }
@@ -622,10 +479,6 @@ public struct Appearance: Equatable, Sendable {
         if !database.isEmpty { object["database"] = database }
         if copyOnSelect { object["selection"] = ["copy": true] }
         if scrollbackLines != Self.defaultScrollbackLines { object["scrollback"] = ["lines": scrollbackLines] }
-        var cursor: [String: Any] = [:]
-        if !cursorBlinks { cursor["blink"] = false }
-        if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }
-        if !cursor.isEmpty { object["cursor"] = cursor }
         if !colors.isEmpty { object["colors"] = colors }
         let data = try? JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -671,13 +524,29 @@ public struct RGB: Equatable, Sendable {
 
     /// Whether black text has more contrast on it than white, by WCAG's
     /// contrast ratio. Not `isLight`: on a middle tone black wins earlier.
-    public var readsBetterInBlack: Bool {
+    public var readsBetterInBlack: Bool { (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) }
+
+    /// WCAG's contrast ratio, from 1 (none) to 21.
+    public func contrast(with other: RGB) -> Double {
+        (max(luminance, other.luminance) + 0.05) / (min(luminance, other.luminance) + 0.05)
+    }
+
+    /// This color, moved toward `text` as far as it takes to read on `background`.
+    public func readable(on background: RGB, toward text: RGB) -> RGB {
+        let blend = UsageColors(start: self, middle: self, full: text)
+        for step in 0..<10 {
+            let color = blend.at(0.5 + Double(step) / 20)
+            if color.contrast(with: background) >= 3 { return color }
+        }
+        return text
+    }
+
+    private var luminance: Double {
         func linear(_ byte: UInt8) -> Double {
             let value = Double(byte) / 255
             return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
-        let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
-        return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
 
     public var hex: String {

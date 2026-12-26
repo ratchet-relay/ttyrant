@@ -42,7 +42,8 @@ final class KeybindingStore {
     }
 }
 
-/// The terminals' look, kept in step with the config file in both directions.
+/// The settings and the themes, kept in step with the config file and the
+/// themes folder in both directions.
 @MainActor
 @Observable
 final class AppearanceStore {
@@ -50,12 +51,20 @@ final class AppearanceStore {
         .appendingPathComponent(".config/ttyrant/config.json")
 
     private(set) var appearance = Appearance()
-    /// The colors of the user's own that the last theme pick dropped, kept
-    /// until the app quits so the pick can be taken back.
-    private(set) var colorsSetAside: Appearance.OwnColors?
+    private(set) var library = ThemeLibrary()
     @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private var file: WatchedFile?
+    @ObservationIgnored private var folder: ThemeFolder?
     @ObservationIgnored private var systemWatch: NSKeyValueObservation?
+
+    /// Whether the system is dark. A test says, whatever its Mac is set to.
+    private let isDark: @MainActor () -> Bool
+
+    init(fileURL: URL = AppearanceStore.fileURL, isDark: @escaping @MainActor () -> Bool = { AppearanceStore.systemIsDark }) {
+        self.fileURL = fileURL
+        self.isDark = isDark
+    }
 
     /// Whether the system is in dark mode now. The windows' own appearance
     /// is set from the theme; the app's follows the system.
@@ -66,19 +75,40 @@ final class AppearanceStore {
         return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
+    var themesURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent("themes") }
+
+    /// What is wrong in the config file and in the themes' files.
+    var problems: [String] {
+        var problems = appearance.problems
+        if library.theme(appearance.themeID) == nil, library.problems[appearance.themeID] == nil {
+            problems.append("There is no theme named \"\(appearance.themeID)\"; using \(appearance.theme.name).")
+        }
+        return problems + library.problems.sorted { $0.key < $1.key }.map(\.value)
+    }
+
     func start() {
-        let file = WatchedFile(url: Self.fileURL, format: .config) { [weak self] data in
-            self?.set(Appearance(json: data))
+        // The themes first: the config file names one of them.
+        let folder = ThemeFolder(url: themesURL) { [weak self] library in self?.set(library) }
+        self.folder = folder
+        folder.start()
+        let file = WatchedFile(url: fileURL, format: .config) { [weak self] data in
+            self?.read(data)
         }
         self.file = file
         file.start()
         // Light and dark mode change at the user's word, or at sunset.
-        systemWatch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+        systemWatch = NSApp?.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.set(self.appearance)
             }
         }
+    }
+
+    /// Saves what was changed last, as the app quits.
+    func flush() {
+        folder?.flush()
+        file?.flush()
     }
 
     func ensureFileExists() {
@@ -93,28 +123,89 @@ final class AppearanceStore {
         set(updated)
     }
 
-    /// Switches to a theme. It shows whole, so colors the file had of its own
-    /// go; they are set aside for `putOwnColorsBack`.
     func use(_ theme: Theme) {
-        if appearance.overridesThemeColors, !theme.isLight { colorsSetAside = appearance.ownColors }
         edit { $0.use(theme) }
     }
 
-    /// Picks the theme for the system's light mode.
-    func useLight(_ theme: Theme) {
-        edit { $0.useLight(theme) }
+    /// Whether the theme in use can be changed: its file has no mistake in it.
+    var canChangeTheme: Bool { library.canChange(appearance.theme.id) }
+
+    /// Changes the theme in use, and keeps the change in that theme.
+    func editTheme(_ change: (inout Theme) -> Void) {
+        guard canChangeTheme else { return }
+        var theme = appearance.theme
+        change(&theme)
+        guard theme != appearance.theme else { return }
+        folder?.save(theme)
+        var updated = library
+        updated.set(theme)
+        set(updated)
     }
 
-    /// Puts back the colors the last theme pick dropped, over the theme in use now.
-    func putOwnColorsBack() {
-        guard let colors = colorsSetAside else { return }
-        colorsSetAside = nil
-        edit { $0.ownColors = colors }
+    /// Adds a copy of the theme in use, and uses it.
+    func duplicateTheme() { add(library.duplicate(of: appearance.theme)) }
+
+    /// Adds a theme that starts as the standard one, and uses it.
+    func newTheme() { add(library.newTheme()) }
+
+    /// Adds the theme in a file from elsewhere, and uses it.
+    func importTheme(from url: URL) throws {
+        add(try library.theme(importing: Data(contentsOf: url), from: url.deletingPathExtension().lastPathComponent))
+    }
+
+    private func add(_ theme: Theme) {
+        folder?.save(theme)
+        var updated = library
+        updated.set(theme)
+        set(updated)
+        use(theme)
+    }
+
+    /// Renames a theme of the user's own, in use or not. Its id stays.
+    func renameTheme(_ id: String, to name: String) {
+        guard library.canChange(id), var theme = library.theme(id), !theme.isBuiltIn, theme.name != name else { return }
+        theme.name = name
+        folder?.save(theme)
+        var updated = library
+        updated.set(theme)
+        set(updated)
+    }
+
+    /// Deletes a theme of the user's own, or takes back every change to a
+    /// built-in one. Deleting the one in use shows the standard one.
+    func removeTheme(_ id: String) {
+        folder?.remove(id)
+        var updated = library
+        updated.remove(id)
+        if updated.theme(id) == nil, appearance.themeID == id { use(updated.theme(Theme.standard.id) ?? .standard) }
+        set(updated)
+    }
+
+    private func read(_ data: Data?) {
+        var updated = Appearance(json: data)
+        updated.takeTheme(from: library)
+        if updated.carriedOver != nil, library.canChange(updated.theme.id) {
+            // Taken out of the config file only once it is safe in the theme's.
+            let theme = updated.carryingOver(to: updated.theme)
+            if folder?.saveNow(theme) ?? true {
+                library.set(theme)
+                updated.takeTheme(from: library)
+                updated.dropCarriedOver()
+                file?.write(updated.encoded())
+            }
+        }
+        set(updated)
+    }
+
+    private func set(_ library: ThemeLibrary) {
+        if library != self.library { self.library = library }
+        set(appearance)
     }
 
     private func set(_ updated: Appearance) {
         var updated = updated
-        updated.systemIsDark = Self.systemIsDark
+        updated.systemIsDark = isDark()
+        updated.takeTheme(from: library)
         guard updated != appearance else { return }
         appearance = updated
         onChange?()

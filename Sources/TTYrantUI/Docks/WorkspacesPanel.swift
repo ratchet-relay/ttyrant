@@ -208,7 +208,7 @@ private struct DragOverlay: View {
                     .fixedSize()
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color(nsColor: ChromeColors.shared.tab), in: RoundedRectangle(cornerRadius: 6))
+                    .background(Color(nsColor: ChromeColors.shared.raised), in: RoundedRectangle(cornerRadius: 6))
                     .shadow(radius: 4, y: 2)
                     .foregroundStyle(Color.ink(0.9))
                     .offset(x: drag.location.x + 8, y: drag.location.y - 12)
@@ -421,7 +421,7 @@ private struct WorkspaceHeader: View {
                 .fill(
                     isSelected
                         ? tint.opacity(0.14)
-                        : Color(nsColor: isHovered ? ChromeColors.shared.tab : .clear))
+                        : Color(nsColor: isHovered ? ChromeColors.shared.raised : .clear))
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

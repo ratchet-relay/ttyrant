@@ -4,8 +4,6 @@ import UniformTypeIdentifiers
 
 /// The plugins in a list, with the chosen one's details beside it.
 struct PluginsPane: View {
-    static let listWidth: CGFloat = 240
-
     let store: PluginStore
     let accounts: AccountStore
     let agents: AgentStore
@@ -20,22 +18,13 @@ struct PluginsPane: View {
 
     var body: some View {
         let entry = store.entries.first { $0.id == chosen } ?? store.entries.first
-        VStack(alignment: .leading, spacing: 0) {
-            // Only text up here: with a toolbar, macOS lays the fade of the scroll views below
-            // over it, which takes the clicks.
-            Text(SettingsSection.plugins.title)
-                .font(.system(size: 15, weight: .semibold))
-                .padding(.leading, 20)
-                .frame(height: SettingsView.titleBarHeight)
+        Group {
             if let entry {
-                HStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        PluginList(store: store, chosen: Binding(get: { entry.id }, set: { chosen = $0 }))
-                        Divider()
-                        installButton.padding(10)
-                    }
-                    .frame(width: Self.listWidth)
-                    Divider()
+                SettingsListPage(section: .plugins) {
+                    PluginList(store: store, chosen: Binding(get: { entry.id }, set: { chosen = $0 }))
+                } footer: {
+                    installButton
+                } details: {
                     PluginDetails(
                         store: store, entry: entry, accounts: accounts, agents: agents, isBusy: isBusy,
                         showAccounts: showAccounts, remove: { remove(entry) }, show: show)
@@ -44,14 +33,16 @@ struct PluginsPane: View {
                         .id(ObjectIdentifier(entry))
                 }
             } else {
-                VStack(spacing: 12) {
-                    Text("There are no plugins.").foregroundStyle(.secondary)
-                    installButton
+                VStack(alignment: .leading, spacing: 0) {
+                    SettingsListTitle(section: .plugins)
+                    VStack(spacing: 12) {
+                        Text("There are no plugins.").foregroundStyle(.secondary)
+                        installButton
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $package) { package in
             PluginInstallSheet(package: package) { agreed in
                 self.package = nil
@@ -215,64 +206,16 @@ private struct PluginList: View {
     let store: PluginStore
     @Binding var chosen: String
 
-    @FocusState private var hasFocus: Bool
-
     var body: some View {
-        ScrollViewReader { scroller in
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(store.entries) { row($0) }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+        SettingsList(items: store.entries, chosen: $chosen, name: \.name) { entry in
+            PluginLogo(logo: entry.logo, size: 28).opacity(entry.isOn ? 1 : 0.5)
+        } note: { entry, isChosen in
+            if entry.needsAttention {
+                Label("Not working", icon: .warning, size: 11).font(.caption)
+            } else if let note = entry.isOn ? entry.version : "Off" {
+                SettingsListNote(text: note, isChosen: isChosen)
             }
-            .focusable()
-            .focused($hasFocus)
-            .focusEffectDisabled()
-            .onKeyPress(.upArrow) { step(-1) }
-            .onKeyPress(.downArrow) { step(1) }
-            .onChange(of: chosen) { scroller.scrollTo(chosen) }
         }
-    }
-
-    private func row(_ entry: PluginStore.Entry) -> some View {
-        let isChosen = entry.id == chosen
-        return Button {
-            chosen = entry.id
-            hasFocus = true
-        } label: {
-            HStack(spacing: 8) {
-                PluginLogo(logo: entry.logo, size: 28).opacity(entry.isOn ? 1 : 0.5)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.name).lineLimit(1)
-                    if entry.needsAttention {
-                        Label("Not working", icon: .warning, size: 11).font(.caption)
-                    } else if let note = entry.isOn ? entry.version : "Off" {
-                        Text(note)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .foregroundStyle(isChosen ? .white.opacity(0.8) : .secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 42)
-            .foregroundStyle(isChosen ? Color.white : Color.primary)
-            .background(isChosen ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(entry.name)
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .id(entry.id)
-    }
-
-    private func step(_ offset: Int) -> KeyPress.Result {
-        let ids = store.entries.map(\.id)
-        guard let index = ids.firstIndex(of: chosen) else { return .ignored }
-        chosen = ids[min(max(index + offset, 0), ids.count - 1)]
-        return .handled
     }
 }
 

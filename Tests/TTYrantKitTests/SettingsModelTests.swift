@@ -153,139 +153,43 @@ import Testing
 @Suite struct AppearanceTests {
     @Test func noFileGivesTheDefaults() {
         let appearance = Appearance()
-        #expect(appearance.fontFamily == nil)
-        #expect(appearance.fontSize == 13)
-        #expect(appearance.foreground == nil)
+        #expect(appearance.terminalFont == Theme.Font(size: 13))
+        #expect(appearance.theme == .standard)
         #expect(appearance.problems.isEmpty)
     }
 
     @Test func aFileIsReadAndEveryKeyIsOptional() {
-        let json = ##"{"font": {"family": "Menlo", "size": 15}, "colors": {"background": "#1E1E1E"}}"##
+        let json = #"{"font": {"family": "Menlo", "size": 15}, "colors": {"theme": "nord"}}"#
         let appearance = Appearance(json: Data(json.utf8))
-        #expect(appearance.fontFamily == "Menlo")
-        #expect(appearance.fontSize == 15)
-        #expect(appearance.background == "#1e1e1e")
-        #expect(appearance.foreground == nil)
+        #expect(appearance.terminalFont == Theme.Font(family: "Menlo", size: 15))
+        #expect(appearance.theme.id == "nord")
         #expect(appearance.problems.isEmpty)
     }
 
     @Test func badValuesAreSkippedAndReported() {
-        let json = ##"{"font": {"size": 500}, "colors": {"cursor": "red", "foreground": "#ffffff"}}"##
+        let json = #"{"font": {"size": 500}, "app": {"font": {"size": 500}}, "colors": {"theme": "nord"}}"#
         let appearance = Appearance(json: Data(json.utf8))
-        #expect(appearance.fontSize == 13)
-        #expect(appearance.cursor == nil)
-        #expect(appearance.foreground == "#ffffff")
+        #expect(appearance.terminalFont.size == 13)
+        #expect(appearance.appFontSize == 13)
+        #expect(appearance.theme.id == "nord")
         #expect(appearance.problems.count == 2)
         #expect(Appearance(json: Data("[]".utf8)).problems.count == 1)
-
-        // A see-through background: kept through the file, solid unless asked.
-        #expect(!Appearance().isTranslucent)
-        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("backgroundOpacity"))
-        var glass = Appearance(json: Data(#"{"colors":{"backgroundOpacity":0.8,"backgroundBlur":true}}"#.utf8))
-        #expect(glass.backgroundOpacity == 0.8)
-        #expect(glass.backgroundBlur)
-        #expect(glass.isTranslucent)
-        #expect(glass.problems.isEmpty)
-        glass.backgroundOpacity = 0.654
-        #expect(Appearance(json: glass.encoded()).backgroundOpacity == 0.65)
-        let faint = Appearance(json: Data(#"{"colors":{"backgroundOpacity":0.1}}"#.utf8))
-        #expect(faint.backgroundOpacity == 1)
-        #expect(faint.problems == ["colors.backgroundOpacity must be between 0.3 and 1."])
     }
 
     @Test func whatIsSavedIsWhatIsLoaded() {
         var appearance = Appearance()
-        appearance.fontFamily = "JetBrains Mono"
-        appearance.fontSize = 14
-        appearance.foreground = "#d0d0d0"
-        appearance.cursor = "#ff9f0a"
-        appearance.selection = "#334455"
+        appearance.defaultFont = Theme.Font(family: "JetBrains Mono", size: 14, bold: true)
+        appearance.use(Theme.builtIn("nord")!)
         #expect(Appearance(json: appearance.encoded()) == appearance)
         #expect(Appearance(json: Appearance().encoded()) == Appearance())
-    }
-
-    @Test func theBoldSwitchAndThePaletteAreReadAndSaved() {
-        var appearance = Appearance()
-        #expect(!appearance.boldFont)
-        #expect(appearance.palette == nil)
-
-        appearance.boldFont = true
-        appearance.palette = Theme.standard.palette.reversed()
-        #expect(Appearance(json: appearance.encoded()) == appearance)
-
-        let short = Appearance(json: Data(##"{"colors": {"ansi": ["#000000"]}}"##.utf8))
-        #expect(short.palette == nil)
-        #expect(short.problems.count == 1)
-    }
-
-    @Test func everyThemeIsWholeAndNamedOnce() {
-        #expect(Set(Theme.all.map(\.id)).count == Theme.all.count)
-        #expect(Set(Theme.all.map(\.name)).count == Theme.all.count)
-        for theme in Theme.all {
-            let colors = [theme.foreground, theme.background] + theme.palette + [theme.cursor, theme.selection].compactMap(\.self)
-            #expect(theme.palette.count == 16, "\(theme.id)")
-            // Written as the file would write them, so equal colors compare equal.
-            #expect(colors.allSatisfy { RGB(hex: $0)?.hex == $0 }, "\(theme.id)")
-        }
-    }
-
-    @Test func theFileNamesAThemeAndItsOwnColorsWinOverIt() {
-        let plain = Appearance()
-        #expect(plain.theme == .standard)
-        #expect(plain.textHex == Theme.standard.foreground)
-        #expect(plain.ansiHexes == Theme.standard.palette)
-        #expect(plain.cursorHex == nil)
-
-        let nord = Appearance(json: Data(##"{"colors": {"theme": "nord", "foreground": "#ffffff"}}"##.utf8))
-        #expect(nord.problems.isEmpty)
-        #expect(nord.theme.id == "nord")
-        #expect(nord.textHex == "#ffffff")
-        #expect(nord.backgroundHex == "#2e3440")
-        #expect(nord.ansiHexes == Theme.named("nord")?.palette)
-        #expect(nord.overridesThemeColors)
-        #expect(Appearance(json: nord.encoded()) == nord)
-
-        let unknown = Appearance(json: Data(##"{"colors": {"theme": "beige"}}"##.utf8))
-        #expect(unknown.theme == .standard)
-        #expect(unknown.problems.count == 1)
-    }
-
-    @Test func theSelectionTakesTheThemesColorAndTheFilesOwnWinsOverIt() {
-        for theme in Theme.all {
-            var appearance = Appearance()
-            appearance.themeID = theme.id
-            #expect(appearance.selectionHex == theme.selection ?? appearance.selectionHex, "\(theme.id)")
-            // SwiftTerm's own.
-            #expect(appearance.selectionHex != "#00a6b2", "\(theme.id)")
-            #expect(appearance.selectionHex != appearance.backgroundHex, "\(theme.id)")
-        }
-
-        // Soft has none: it is made from the background in use.
-        var soft = Appearance()
-        #expect(soft.selectionHex == "#515356")
-        soft.background = "#000000"
-        #expect(soft.selectionHex == "#404040")
-        soft.background = "#ffffff"
-        #expect(soft.selectionHex == "#d1d1d1")
-
-        var nord = Appearance(json: Data(##"{"colors": {"theme": "nord", "selection": "#FFCC00"}}"##.utf8))
-        #expect(nord.problems.isEmpty)
-        #expect(nord.selectionHex == "#ffcc00")
-        #expect(nord.overridesThemeColors)
-        nord.use(nord.theme)
-        #expect(nord.selectionHex == "#4c566a")
-        #expect(!nord.overridesThemeColors)
-        #expect(!String(decoding: nord.encoded(), as: UTF8.self).contains("selection"))
-
-        let bad = Appearance(json: Data(##"{"colors": {"selection": "teal"}}"##.utf8))
-        #expect(bad.selection == nil)
-        #expect(bad.problems.count == 1)
     }
 
     @Test func selectedTextIsBlackOrWhiteWhicheverReadsBetter() {
         func text(on selection: String) -> String {
             var appearance = Appearance()
-            appearance.selection = selection
+            var theme = appearance.theme
+            theme.dark.selection = selection
+            appearance.use(theme)
             return appearance.selectionTextHex
         }
         #expect(text(on: "#000000") == "#ffffff")
@@ -295,22 +199,6 @@ import Testing
         // Either side of where the two contrasts meet, both darker than half.
         #expect(text(on: "#757575") == "#ffffff")
         #expect(text(on: "#767676") == "#000000")
-    }
-
-    @Test func pickingAThemeDropsTheColorsTheFileHadOfItsOwn() {
-        var appearance = Appearance(json: Data(##"{"colors": {"foreground": "#ffffff", "cursor": "#ff9f0a", "backgroundOpacity": 0.8}, "font": {"size": 14}}"##.utf8))
-        appearance.use(Theme.named("solarized-dark")!)
-        #expect(appearance.textHex == "#839496")
-        #expect(appearance.cursorHex == "#93a1a1")
-        #expect(!appearance.overridesThemeColors)
-        // The rest of the look is not the theme's to change.
-        #expect(appearance.backgroundOpacity == 0.8)
-        #expect(appearance.fontSize == 14)
-
-        // The standard theme is the absence of a name, so the file stays bare.
-        appearance.use(.standard)
-        #expect(appearance.themeID == nil)
-        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("theme"))
     }
 
     @Test func copyingOnSelectIsOffUnlessTheFileSaysOtherwise() {
@@ -330,31 +218,6 @@ import Testing
         #expect(Appearance(json: appearance.encoded()) == appearance)
         let bad = Appearance(json: Data(#"{"scrollback": {"lines": 5}}"#.utf8))
         #expect(bad.scrollbackLines == 5_000 && !bad.problems.isEmpty)
-    }
-
-    @Test func theCursorBlinksUnlessTheFileSaysOtherwise() {
-        var appearance = Appearance()
-        #expect(appearance.cursorBlinks)
-        #expect(!String(decoding: appearance.encoded(), as: UTF8.self).contains("blink"))
-
-        appearance.cursorBlinks = false
-        #expect(Appearance(json: appearance.encoded()) == appearance)
-        #expect(!Appearance(json: Data(#"{"cursor": {"blink": false}}"#.utf8)).cursorBlinks)
-        #expect(Appearance(json: Data(#"{"cursor": {"blink": "no"}}"#.utf8)).cursorBlinks)
-    }
-
-    @Test func theCursorShapeIsReadAndSaved() {
-        var appearance = Appearance()
-        #expect(appearance.cursorShape == .block)
-        for shape in CursorShape.allCases {
-            appearance.cursorShape = shape
-            #expect(Appearance(json: appearance.encoded()) == appearance)
-        }
-        #expect(Appearance(json: Data(#"{"cursor": {"shape": "underline"}}"#.utf8)).cursorShape == .underline)
-
-        let unknown = Appearance(json: Data(#"{"cursor": {"shape": "wedge"}}"#.utf8))
-        #expect(unknown.cursorShape == .block)
-        #expect(unknown.problems.count == 1)
     }
 
     @Test func theAppFontIsSavedOnlyWhenSet() {
@@ -382,7 +245,6 @@ import Testing
         appearance.diffFontFamily = "Menlo"
         appearance.diffFontSize = 14
         #expect(Appearance(json: appearance.encoded()) == appearance)
-        #expect(appearance.withDefaultAppearance.diffFontFamily == "Menlo")
         #expect(appearance.withDefaultGit.diffFontFamily == "Monaco")
         #expect(appearance.withDefaultGit.diffFontSize == 12)
 
@@ -395,14 +257,8 @@ import Testing
     /// Each settings page resets what it shows, and only that.
     @Test func eachPageRestoresOnlyItsOwnDefaults() {
         var changed = Appearance()
-        changed.themeID = "nord"
-        changed.matchesSystem = true
+        changed.use(Theme.builtIn("nord")!)
         changed.appFontFamily = "Helvetica Neue"
-        changed.fontFamily = "Menlo"
-        changed.foreground = "#ffffff"
-        changed.selection = "#334455"
-        changed.backgroundOpacity = 0.8
-        changed.cursorShape = .bar
         changed.copyOnSelect = true
         changed.scrollbackLines = 20_000
         changed.agentClearPercent = 60
@@ -411,22 +267,10 @@ import Testing
         changed.databaseIdleMinutes = 30
         changed.databaseHintsParameters = false
 
-        let appearance = changed.withDefaultAppearance
-        #expect(appearance.themeID == nil)
-        #expect(!appearance.matchesSystem)
-        #expect(appearance.appFontFamily == nil)
-        #expect(appearance.fontFamily == "Menlo")
-        #expect(appearance.foreground == "#ffffff")
-
         let terminal = changed.withDefaultTerminal
-        #expect(terminal.fontFamily == nil)
-        #expect(terminal.foreground == nil)
-        #expect(terminal.selection == nil)
-        #expect(terminal.backgroundOpacity == 1)
-        #expect(terminal.cursorShape == .block)
         #expect(!terminal.copyOnSelect)
         #expect(terminal.scrollbackLines == Appearance.defaultScrollbackLines)
-        #expect(terminal.themeID == "nord")
+        #expect(terminal.theme.id == "nord")
         #expect(terminal.appFontFamily == "Helvetica Neue")
         #expect(terminal.agentClearPercent == 60)
 
@@ -445,9 +289,11 @@ import Testing
         #expect(databases.copyOnSelect)
         #expect(databases.agentClearPercent == 60)
 
-        // Every change above is undone by one page or another.
-        let all = changed.withDefaultAppearance.withDefaultTerminal.withDefaultGit
+        // Every change above is undone by one page or another, but for the Appearance page's.
+        var all = changed.withDefaultTerminal.withDefaultGit
             .withDefaultAgents.withDefaultDatabases
+        all.use(.standard)
+        all.appFontFamily = nil
         #expect(all == Appearance())
     }
 
@@ -474,7 +320,6 @@ import Testing
         changed.agentUsageBar = false
         changed.agentUsageBorder = true
         changed.agentUsageBorderWidth = 1.25
-        changed.agentUsageColors.middle = RGB(red: 1, green: 2, blue: 3)
         changed.connectionsShowSystemSchemas = true
         changed.connectionsOpenCurrentDatabase = true
         #expect(Appearance(json: changed.encoded()) == changed)
@@ -584,9 +429,6 @@ import Testing
         #expect(colors.at(0.25) == RGB(red: 100, green: 200, blue: 0))
         #expect(colors.at(0.5) == colors.middle)
         #expect(colors.at(2) == colors.full)
-        let picked = Appearance(json: Data(##"{"agents": {"usageColors": ["#000000", "#ffffff", "#ff0000"]}}"##.utf8))
-        #expect(picked.agentUsageColors.full == RGB(red: 255, green: 0, blue: 0))
-        #expect(Appearance(json: Data(##"{"agents": {"usageColors": ["#000000"]}}"##.utf8)).problems.count == 1)
         #expect(Appearance(json: Data(#"{"agents": {"usageBorderWidth": 1.3}}"#.utf8)).agentUsageBorderWidth == 1.25)
         let thick = Appearance(json: Data(#"{"agents": {"usageBorderWidth": 9}}"#.utf8))
         #expect(thick.agentUsageBorderWidth == 0.75)

@@ -39,9 +39,9 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .accounts:
             "Sign in to the services TTYrant works with."
         case .appearance:
-            "Choose the theme, which colors the whole window, and the font of the app's own text: tab titles, panels and the status bar."
+            "Choose a theme, change it, or make your own from a copy."
         case .terminal:
-            "Set the font, colors, background, cursor and selection of every terminal. Changes apply to open terminals as you make them."
+            "Choose how many lines terminals keep, and what selecting text does."
         case .git:
             "Choose what the Git panel lists and asks, and how it shows a diff."
         case .agents:
@@ -198,7 +198,7 @@ struct SettingsView: View {
     /// What a grouped form leaves above its first section.
     static var formTopPadding: CGFloat { 20 }
     static var sidebarWidth: CGFloat { 220 }
-    static var detailWidth: CGFloat { 615 }
+    static var detailWidth: CGFloat { 665 }
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
