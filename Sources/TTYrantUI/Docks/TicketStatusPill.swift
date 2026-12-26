@@ -26,6 +26,9 @@ extension AgentTicket.Progress {
         }
     }
 
+    /// Its sign for a menu.
+    @MainActor func menuMark(size: CGFloat) -> NSImage { mark(size: size, color: menuColor) }
+
     /// Its sign: an open dashed circle, a half full one, or a checked one.
     @MainActor func mark(size: CGFloat, color: NSColor) -> NSImage {
         if self == .done { return Icon.checkmarkCircleFilled.image(size: size, color: color) }
@@ -56,57 +59,24 @@ extension AgentTicket.Progress {
 }
 
 /// A ticket's status under the platform's own name, with the sign and color
-/// of what it means. `trailing` is for what makes a button of it.
-struct TicketStatusPill<Trailing: View>: View {
+/// of what it means.
+struct TicketStatusPill: View {
     let name: String
     let progress: AgentTicket.Progress
     var markSize: CGFloat = 12
-    /// Room above and below the name.
-    var padding: CGFloat = 2
-    @ViewBuilder var trailing: Trailing
 
     var body: some View {
         let color = progress.color
         HStack(spacing: 4) {
             Image(nsImage: progress.mark(size: markSize, color: progress.nsColor))
-            Text(name).foregroundStyle(Color.ink(0.92)).layoutPriority(1)
-            trailing
+            Text(name).foregroundStyle(Color.ink(0.92))
         }
         .lineLimit(1)
         .padding(.leading, 5)
         .padding(.trailing, 7)
-        .padding(.vertical, padding)
+        .padding(.vertical, 2)
         .background(RoundedRectangle(cornerRadius: 5).fill(color.opacity(0.16)))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(color.opacity(0.55)))
         .contentShape(RoundedRectangle(cornerRadius: 5))
-    }
-}
-
-extension TicketStatusPill where Trailing == EmptyView {
-    init(name: String, progress: AgentTicket.Progress, markSize: CGFloat = 12) {
-        self.init(name: name, progress: progress, markSize: markSize, trailing: { EmptyView() })
-    }
-}
-
-extension AgentTicket.Progress {
-    /// The pill as a picture, for a menu item's title. It is drawn anew for the appearance it shows in.
-    @MainActor func pill(_ name: String, font: NSFont) -> NSImage {
-        let color = menuColor
-        let text = NSAttributedString(string: name, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
-        let words = text.size()
-        let markSize = (font.pointSize * 0.95).rounded()
-        let height = (words.height + 4).rounded(.up)
-        let width = (6 + markSize + 4 + words.width + 8).rounded(.up)
-        let mark = mark(size: markSize, color: color)
-        return NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
-            let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
-            color.withAlphaComponent(0.18).setFill()
-            shape.fill()
-            color.withAlphaComponent(0.6).setStroke()
-            shape.stroke()
-            mark.draw(in: NSRect(x: 6, y: (rect.height - markSize) / 2, width: markSize, height: markSize))
-            text.draw(at: NSPoint(x: 6 + markSize + 4, y: (rect.height - words.height) / 2))
-            return true
-        }
     }
 }

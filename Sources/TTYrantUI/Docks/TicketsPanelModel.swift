@@ -265,12 +265,13 @@ final class TicketsPanelModel {
         self.shown?.sending = .move
         Task {
             let problem = await Self.make(move, from: from, of: ticket, plugin, send)
-            update(id) {
-                $0.sending = nil
-                $0.moveProblem = problem
+            update(id) { $0.moveProblem = problem }
+            // Read again whatever came of it. Until then the status on show may be the old one, which no move is from.
+            if self.shown?.listed.id == id {
+                load()
+                await loading?.value
             }
-            // Read again whatever came of it.
-            if self.shown?.listed.id == id { load() }
+            update(id) { $0.sending = nil }
         }
     }
 

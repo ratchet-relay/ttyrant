@@ -287,6 +287,52 @@ import TTYrantKit
         #expect(model.shown?.listed.status == "Done" && model.shown?.moveProblem == nil)
     }
 
+    /// SwiftUI makes the picker anew when the status changes.
+    @Test func theMovesAreAskedForEachTimeTheMenuOpens() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = TicketsPanelView.hosted(model)
+        window.orderFront(nil)
+        defer { window.close() }
+        func menu(_ status: String, in view: NSView? = nil) -> NSMenu? {
+            guard let view = view ?? window.contentView else { return nil }
+            // The picker's, and not the one that only gives it its width.
+            if let menu = (view as? NSPopUpButton)?.menu { return menu.numberOfItems > 1 && menu.items[0].title == status ? menu : nil }
+            return view.subviews.lazy.compactMap { menu(status, in: $0) }.first
+        }
+        for (status, next) in [("Doing", "Done"), ("Done", "Review"), ("Review", "Doing")] {
+            try #require(await waitUntil { menu(status) != nil })
+            let open = try #require(menu(status))
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: open)
+            #expect(model.shown?.moves != nil, "not asked for from \(status)")
+            try #require(await waitUntil { model.shown?.moves?.list != nil })
+            model.move(Self.moves[0])
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: open)
+            await platform.answerTicket("A-1", status: status)
+            await answerReading(platform, model, status: next)
+        }
+        #expect(platform.moved.count == 3)
+    }
+
+    @Test func aMoveIsUnderWayUntilTheTicketWasReadAgain() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.list != nil }
+        model.move(Self.moves[0])
+        await platform.answerTicket("A-1")
+        await waitUntil { model.isLoading }
+        // Made, but the status on show is still the old one.
+        #expect(platform.moved.count == 1 && model.shown?.listed.status == "Doing")
+        #expect(model.shown?.sending == .move)
+        model.openMoves()
+        #expect(model.shown?.moves == nil)
+        await answerReading(platform, model, status: "Done")
+        #expect(model.shown?.listed.status == "Done" && model.shown?.sending == nil)
+    }
+
     @Test func aTicketSomebodyMovedMeanwhileIsNotMoved() async throws {
         let platform = Platform()
         let model = await shown(platform)
@@ -458,45 +504,35 @@ import TTYrantKit
         let from = Ticket.Status(name: "Doing", category: .inProgress)
         let same = TicketMove(id: "review", name: "in review", status: .init(name: "In review", category: .inProgress))
         let bare = TicketMove(id: "x", name: "Archive")
-        let font = NSFont.systemFont(ofSize: 11)
-        let menu = StatusMenu(.init(from: from, list: Self.moves + [same, bare]), font: font)
-        #expect(menu.font == font)
-        #expect(menu.items[0].attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == font)
+        let moves = Self.moves + [same, bare]
+        let lines = StatusLine.lines(.init(from: from, list: moves))
         // A move called what it leads to is the status alone. One that asks for more is made in the browser.
-        #expect(menu.items.map { $0.accessibilityTitle() } == ["Resolve → Done", "Close → Done, in the browser", "In review", "Archive"])
-        #expect(!menu.items.contains { $0.attributedTitle?.string.contains("…") ?? true })
-        // The status is drawn as its pill, where there is one.
-        #expect(menu.items.map { $0.attributedTitle?.containsAttachments ?? false } == [true, true, true, false])
-        #expect(menu.items[0].attributedTitle?.string.hasPrefix("Resolve  →  ") == true)
-        #expect(menu.items[1].toolTip != nil && menu.items[0].toolTip == nil)
-        #expect(menu.picked == nil)
-        menu.performActionForItem(at: 1)
-        #expect(menu.picked == Self.moves[1])
+        #expect(lines.map(\.title) == ["Resolve → Done", "Close → Done, in the browser", "In review", "Archive"])
+        #expect(lines.map(\.progress) == [.done, .done, .inProgress, nil])
+        #expect(lines.map(\.action) == moves.map { .move($0) })
     }
 
     @Test func aStatusHasTheSignAndColorOfWhatItMeans() throws {
-        let font = NSFont.menuFont(ofSize: 0)
         for progress in [AgentTicket.Progress.toDo, .inProgress, .done] {
             let mark = progress.mark(size: 12, color: progress.nsColor)
             #expect(mark.size == NSSize(width: 12, height: 12))
-            let pill = progress.pill("In review", font: font)
-            #expect(pill.size.width > NSAttributedString(string: "In review", attributes: [.font: font]).size().width + 12)
         }
         #expect(Set([AgentTicket.Progress.toDo, .inProgress, .done].map(\.nsColor)).count == 3)
     }
 
     @Test func theMenuSaysWhyThereIsNothingToPick() throws {
         let from = Ticket.Status(name: "Doing", category: .inProgress)
-        let none = StatusMenu(.init(from: from, list: []))
-        #expect(none.items.map(\.title) == ["This ticket cannot be moved from here."])
-        #expect(none.items.allSatisfy { !$0.isEnabled })
-        let problem = StatusMenu(.init(from: from, problem: .init(message: "Ask acme.", url: "https://example.com/ask")))
-        #expect(problem.items.map(\.title) == ["Ask acme.", "", "Open in Browser"])
-        #expect(!problem.items[0].isEnabled)
-        problem.performActionForItem(at: 2)
-        #expect(problem.pickedLink?.absoluteString == "https://example.com/ask" && problem.picked == nil)
+        func lines(_ list: [TicketMove]? = nil, _ problem: TicketsPanelModel.Problem? = nil) -> [StatusLine] {
+            StatusLine.lines(.init(from: from, list: list, problem: problem))
+        }
+        #expect(StatusLine.lines(nil) == lines() && lines().map(\.title) == ["Loading…"])
+        #expect(lines([]).map(\.title) == ["This ticket cannot be moved from here."])
+        #expect((lines() + lines([])).allSatisfy { $0.action == nil })
+        let page = try #require(URL(string: "https://example.com/ask"))
+        let problem = lines(nil, .init(message: "Ask acme.", url: page.absoluteString))
+        #expect(problem.map(\.title) == ["Ask acme.", "Open in Browser"])
+        #expect(problem.map(\.action) == [nil, .open(page)])
         // Only a page is opened.
-        let file = StatusMenu(.init(from: from, problem: .init(message: "No.", url: "file:///etc/passwd")))
-        #expect(file.items.map(\.title) == ["No."])
+        #expect(lines(nil, .init(message: "No.", url: "file:///etc/passwd")).map(\.title) == ["No."])
     }
 }

@@ -114,10 +114,10 @@ private struct TicketBody: View {
         }
     }
 
-    /// A drop-down of the moves it can make, where the plugin moves tickets.
+    /// A pop-up button with the moves it can make, where the plugin moves tickets.
     @ViewBuilder private var status: some View {
         if model.movesStatus || shown.sending == .move {
-            StatusDropDown(model: model, shown: shown)
+            StatusPicker(model: model, shown: shown)
         } else if let reason = model.statusUnavailable {
             TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress).help(reason)
         } else {
@@ -177,180 +177,200 @@ private struct TicketBody: View {
     }
 }
 
-/// The status as a drop-down button. Its menu is the system's, opened once
-/// the plugin has said which moves there are.
-private struct StatusDropDown: View {
+/// A line of the status's menu, under the status the ticket has.
+struct StatusLine: Identifiable, Equatable {
+    enum Action: Equatable {
+        case move(TicketMove)
+        case open(URL)
+    }
+
+    var id: Int
+    var title: String
+    /// Of the status it leads to.
+    var progress: AgentTicket.Progress?
+    /// Nil for one that only says something.
+    var action: Action?
+
+    /// The moves the ticket can make, or why there are none. They are asked for as the menu opens.
+    static func lines(_ moves: TicketsPanelModel.Moves?) -> [StatusLine] {
+        if let problem = moves?.problem {
+            let link = problem.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+            return [StatusLine(id: 0, title: problem.message)]
+                + (link.map { [StatusLine(id: 1, title: "Open in Browser", action: .open($0))] } ?? [])
+        }
+        guard let list = moves?.list else { return [StatusLine(id: 0, title: "Loading…")] }
+        if list.isEmpty { return [StatusLine(id: 0, title: "This ticket cannot be moved from here.")] }
+        return list.enumerated().map { index, move in
+            StatusLine(id: index, title: title(of: move), progress: move.status.map { .init($0.category) }, action: .move(move))
+        }
+    }
+
+    /// "Resolve → Done", or the status alone when the move has no name of its own.
+    private static func title(of move: TicketMove) -> String {
+        // Such a move is made there.
+        let place = move.asksForMore == true ? ", in the browser" : ""
+        guard let status = move.status else { return move.name + place }
+        let isNamed = status.name.caseInsensitiveCompare(move.name) != .orderedSame
+        return (isNamed ? "\(move.name) → \(status.name)" : status.name) + place
+    }
+}
+
+/// The status, and in its menu the moves the ticket can make.
+private struct StatusPicker: View {
     let model: TicketsPanelModel
     let shown: TicketsPanelModel.Known
-    @State private var anchor = MenuAnchor.Holder()
-    @State private var isOpen = false
 
-    /// The menu's font, which the button shares so that a status is one size in both.
-    static let font = NSFont.menuFont(ofSize: 0)
-    static let width: CGFloat = 300
-
-    /// Asked for the moves, or making one.
-    private var isBusy: Bool { shown.sending == .move || (shown.moves != nil && !isAnswered) }
-    private var isAnswered: Bool { shown.moves?.list != nil || shown.moves?.problem != nil }
+    private var lines: [StatusLine] {
+        // The keyboard still opens it then.
+        shown.sending == nil ? StatusLine.lines(shown.moves) : [StatusLine(id: 0, title: "Sending a change…")]
+    }
 
     var body: some View {
-        Button {
-            model.openMoves()
-        } label: {
-            // A combo box: wide, with its arrow at the far end, in the size its menu is in.
-            TicketStatusPill(name: shown.listed.status, progress: shown.listed.progress, markSize: 14, padding: 5) {
-                Spacer(minLength: 8)
-                if isBusy {
-                    ProgressView().controlSize(.small).frame(width: 14, height: 14)
-                } else {
-                    IconView(.chevronDown, size: 14).foregroundStyle(Color.ink(0.6))
-                }
-            }
-            .font(Font(Self.font as CTFont))
-            .frame(minWidth: 150, idealWidth: Self.width, maxWidth: Self.width)
+        HStack(spacing: 6) {
+            // As wide as the status it shows. A picker is as wide as its longest choice, and those come and go.
+            Picker("", selection: .constant(0)) { line(shown.listed.status, shown.listed.progress).tag(0) }
+                .labelsHidden()
+                // A picker keeps its width when only the words of its choice change.
+                .id(shown.listed.status)
+                .hidden()
+                .overlay { FormLook { picker } }
+                // Its picture is in line with the values below; its edge shows only under the pointer.
+                .padding(.leading, -12)
+            // Always there, so that nothing moves.
+            ProgressView().controlSize(.small).opacity(shown.sending == .move ? 1 : 0).accessibilityHidden(shown.sending != .move)
         }
-        .buttonStyle(.plain)
-        // Not dimmed while its menu is open.
-        .disabled(shown.sending != nil)
-        .allowsHitTesting(shown.moves == nil)
-        .textSelection(.disabled)
+    }
+
+    private var picker: some View {
+        // Nil is the status it has. It goes on showing that until it has moved.
+        Picker("Status", selection: Binding<Int?>(get: { nil }, set: { pick($0) })) {
+            line(shown.listed.status, shown.listed.progress).tag(Int?.none)
+            Divider()
+            ForEach(lines) { line in
+                self.line(line.title, line.progress).tag(Int?.some(line.id)).selectionDisabled(line.action == nil)
+            }
+        }
+        .labelsHidden()
+        // Not disabled, which would take its look away for as long as a change is made.
+        .allowsHitTesting(shown.sending == nil)
         .help("Change the status")
-        .background(MenuAnchor(holder: anchor))
-        // Also when the answer was there at once.
-        .onChange(of: shown.moves) { if isAnswered, !isOpen { open() } }
+        .background(MenuWatch(hasMoves: shown.moves != nil, onOpen: model.openMoves, onClose: model.closeMoves))
     }
 
-    /// Shows the menu under the button, and tells the model what came of it.
-    private func open() {
-        guard let moves = shown.moves, let view = anchor.view else { return }
-        let menu = StatusMenu(moves, font: Self.font)
-        menu.minimumWidth = view.bounds.width
-        isOpen = true
-        // A turn later: the menu holds the main thread until it closes, which no view update may.
-        DispatchQueue.main.async {
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4), in: view)
-            DispatchQueue.main.async {
-                isOpen = false
-                if let move = menu.picked {
-                    model.move(move)
-                } else if let url = menu.pickedLink {
-                    model.closeMoves()
-                    NSWorkspace.shared.open(url)
-                } else {
-                    model.closeMoves()
+    private func line(_ title: String, _ progress: AgentTicket.Progress?) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            if let progress { Image(nsImage: progress.menuMark(size: 14)) }
+        }
+    }
+
+    private func pick(_ id: Int?) {
+        switch lines.first(where: { $0.id == id })?.action {
+        case .move(let move): model.move(move)
+        case .open(let url): NSWorkspace.shared.open(url)
+        case nil: break
+        }
+    }
+}
+
+/// Gives a picker the look it has in System Settings, in the room it is given:
+/// its arrows in a small bubble, and the whole button only under the pointer.
+/// SwiftUI draws that in a grouped form alone. The header of a section has it
+/// without the card that rows come in. What the form keeps free around the
+/// header reaches past that room, and is cut off.
+private struct FormLook<Content: View>: View {
+    @ViewBuilder let content: Content
+    /// Where the form puts its header. Measured, as it differs between versions of macOS.
+    @State private var corner = CGPoint.zero
+    private let space = "form"
+    /// More than a form keeps free on either side.
+    private static var margin: CGFloat { 60 }
+
+    var body: some View {
+        GeometryReader { room in
+            Form {
+                Section {
+                } header: {
+                    content
+                        .frame(width: room.size.width, height: room.size.height, alignment: .leading)
+                        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named(space)).origin } action: { corner = $0 }
                 }
             }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .scrollContentBackground(.hidden)
+            .frame(width: room.size.width + 2 * Self.margin, height: room.size.height + 2 * Self.margin)
+            .coordinateSpace(.named(space))
+            .offset(x: -corner.x, y: -corner.y)
         }
+        .clipped()
+        .contentShape(Rectangle())
     }
 }
 
-/// Gives the menu a view to open from.
-private struct MenuAnchor: NSViewRepresentable {
-    @MainActor final class Holder {
-        weak var view: NSView?
+/// Says when the menu of the picker in front of it opens and closes, which
+/// SwiftUI does not. Each view watches for itself: SwiftUI makes the picker
+/// anew when its status changes, and may update the old one after that.
+private struct MenuWatch: NSViewRepresentable {
+    /// Whether the moves were asked for, or are there.
+    let hasMoves: Bool
+    let onOpen: () -> Void
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> MenuWatchView { MenuWatchView() }
+
+    func updateNSView(_ view: MenuWatchView, context: Context) {
+        view.onOpen = onOpen
+        view.onClose = onClose
+        view.hasMoves = hasMoves
     }
-
-    let holder: Holder
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        holder.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) { holder.view = view }
 }
 
-/// The moves a ticket can make, each with the status it leads to. Why there are none is said in their place.
 @MainActor
-final class StatusMenu: NSMenu {
-    private let moves: [TicketMove]
-    private(set) var picked: TicketMove?
-    /// Where to do something about what stands in the way.
-    private(set) var pickedLink: URL?
-    private let link: URL?
+private final class MenuWatchView: NSView {
+    var onOpen: () -> Void = {}
+    var onClose: () -> Void = {}
+    /// The ticket changed under the open menu when they go: they are no longer true.
+    var hasMoves = false { didSet { if oldValue, !hasMoves { open?.cancelTracking() } } }
+    private weak var open: NSMenu?
 
-    /// `font` is the one of the button it opens from, so that a status is one size in both.
-    init(_ moves: TicketsPanelModel.Moves, font: NSFont = .menuFont(ofSize: 0)) {
-        self.moves = moves.list ?? []
-        link = moves.problem?.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
-        super.init(title: "")
-        self.font = font
-        autoenablesItems = false
-        if let problem = moves.problem {
-            addNote(problem.message)
-            if link != nil {
-                addItem(.separator())
-                addItem(withTitle: "Open in Browser", action: #selector(openLink), keyEquivalent: "").target = self
-            }
-        } else if self.moves.isEmpty {
-            addNote("This ticket cannot be moved from here.")
-        }
-        for (index, move) in self.moves.enumerated() {
-            let asksForMore = move.asksForMore == true
-            let item = NSMenuItem(title: Self.title(of: move), action: #selector(pick), keyEquivalent: "")
-            item.target = self
-            item.tag = index
-            item.attributedTitle = Self.row(for: move, font: font)
-            // The picture of the status has no words of its own.
-            item.setAccessibilityTitle(Self.title(of: move))
-            if asksForMore { item.toolTip = "This move asks for more, so it is made in the browser." }
-            addItem(item)
-        }
+    init() {
+        super.init(frame: .zero)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(began), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(ended), name: NSMenu.didEndTrackingNotification, object: nil)
     }
 
     @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("Not used.") }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Whether the move is called something else than the status it leads to.
-    private static func isNamed(_ move: TicketMove) -> Bool {
-        move.status.map { $0.name.caseInsensitiveCompare(move.name) != .orderedSame } ?? true
+    // Its picker is gone, and the menu with it.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { open?.cancelTracking() }
     }
 
-    /// In words, for who hears the menu: "Resolve → Done", or the status alone when the move has no name of its own.
-    static func title(of move: TicketMove) -> String {
-        let place = move.asksForMore == true ? ", in the browser" : ""
-        guard let status = move.status else { return move.name + place }
-        return (isNamed(move) ? "\(move.name) → \(status.name)" : status.name) + place
+    @objc private func began(_ note: Notification) {
+        guard let menu = note.object as? NSMenu, let button = button(of: menu, in: window?.contentView),
+            button.convert(button.bounds, to: nil).intersects(convert(bounds, to: nil))
+        else { return }
+        open = menu
+        onOpen()
     }
 
-    /// As it is drawn: the move's name, an arrow, and the status it leads to as a pill. One that is made in
-    /// the browser has the globe that opens the browser everywhere else.
-    private static func row(for move: TicketMove, font: NSFont) -> NSAttributedString {
-        let words: [NSAttributedString.Key: Any] = [.font: font]
-        let row = NSMutableAttributedString()
-        func add(_ image: NSImage, lift: CGFloat) {
-            let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = NSRect(x: 0, y: lift, width: image.size.width, height: image.size.height)
-            row.append(NSAttributedString(attachment: attachment))
-        }
-        if let status = move.status {
-            if isNamed(move) { row.append(NSAttributedString(string: "\(move.name)  →  ", attributes: words)) }
-            // On the line as its words would be.
-            add(AgentTicket.Progress(status.category).pill(status.name, font: font), lift: font.descender - 2)
-        } else {
-            row.append(NSAttributedString(string: move.name, attributes: words))
-        }
-        if move.asksForMore == true {
-            row.append(NSAttributedString(string: "  ", attributes: words))
-            let size = (font.pointSize * 0.95).rounded()
-            add(Icon.globe.image(size: size, color: .secondaryLabelColor), lift: font.descender + 1)
-        }
-        return row
+    @objc private func ended(_ note: Notification) {
+        guard let menu = note.object as? NSMenu, menu === open else { return }
+        open = nil
+        // A turn later: what was picked is told only after this.
+        DispatchQueue.main.async { [self] in if open == nil { onClose() } }
     }
 
-    private func addNote(_ text: String) {
-        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        addItem(item)
+    private func button(of menu: NSMenu, in view: NSView?) -> NSPopUpButton? {
+        guard let view else { return nil }
+        if let button = view as? NSPopUpButton { return button.menu === menu ? button : nil }
+        return view.subviews.lazy.compactMap { self.button(of: menu, in: $0) }.first
     }
-
-    @objc private func pick(_ item: NSMenuItem) {
-        if moves.indices.contains(item.tag) { picked = moves[item.tag] }
-    }
-
-    @objc private func openLink() { pickedLink = link }
 }
 
 /// Where a comment is written, at the end or under the one it answers.
