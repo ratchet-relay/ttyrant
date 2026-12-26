@@ -128,6 +128,10 @@ secrets of plugins: enter those again in a development build.
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
 
+It gives the build the version `X.Y.999`, from the latest `vX.Y.0` tag (run
+`git fetch --tags` first). The app then updates itself to the next minor version,
+but not to a patch of the one before, which is behind `main`.
+
 ### Layout
 
 | Path | What it holds |
