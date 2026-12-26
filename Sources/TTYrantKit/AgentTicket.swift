@@ -41,6 +41,8 @@ public struct AgentTicket: Codable, Equatable, Identifiable, Sendable {
     /// The platform's own word for how it stands.
     public var status: String
     public var progress: Progress
+    /// Nil when its plugin does not say, or it was saved before they did.
+    public var commentCount: Int?
     public var reason: Reason
     /// The user has said that it is not the session's. It is kept, so that
     /// finding it again does not list it again.
@@ -48,7 +50,7 @@ public struct AgentTicket: Codable, Equatable, Identifiable, Sendable {
 
     public init(
         plugin: String, ticket: String, key: String, title: String, url: String, status: String, progress: Progress,
-        reason: Reason
+        commentCount: Int? = nil, reason: Reason
     ) {
         self.plugin = plugin
         self.ticket = ticket
@@ -57,16 +59,23 @@ public struct AgentTicket: Codable, Equatable, Identifiable, Sendable {
         self.url = url
         self.status = status
         self.progress = progress
+        self.commentCount = commentCount
         self.reason = reason
     }
 
     public var id: ID { ID(plugin: plugin, ticket: ticket) }
+    /// The key without the repository in front of a number, which a list has no room for.
+    public var shortKey: String {
+        guard let sign = key.lastIndex(of: "#"), key[sign...].dropFirst().wholeMatch(of: /[0-9]+/) != nil else { return key }
+        return String(key[sign...])
+    }
     /// Whether the session works on it, or only had it mentioned.
     public var isLinked: Bool { reason != .prompt }
 
     /// Takes how another copy says it stands, and nothing else of it.
     public mutating func update(from other: AgentTicket) {
-        (key, title, url, status, progress) = (other.key, other.title, other.url, other.status, other.progress)
+        (key, title, url) = (other.key, other.title, other.url)
+        (status, progress, commentCount) = (other.status, other.progress, other.commentCount)
     }
 }
 

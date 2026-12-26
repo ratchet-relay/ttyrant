@@ -114,7 +114,7 @@ struct TurnCard: View, Equatable {
         .overlay(alignment: .topTrailing) {
             HStack(spacing: Self.markSpacing) {
                 // A running turn stays: its hooks still write to it.
-                if !turn.isRunning { RemoveMark(action: remove) }
+                if !turn.isRunning { CornerButton(icon: .delete, help: "Remove Turn", action: remove) }
                 if showsReviewMark { ReviewMark(reviewed: turn.reviewed) { markReviewed(!turn.reviewed) } }
             }
             .padding(7)
@@ -324,18 +324,23 @@ private struct ReviewMark: View {
     }
 }
 
-/// The button that removes a turn: a circle the size of the review mark
-/// beside it, in gray where that one is in color.
-private struct RemoveMark: View {
+/// A round button in the corner of a card or over a row: the size of the
+/// review mark, in gray where that one is in color.
+struct CornerButton: View {
+    let icon: Icon
+    let help: String
+    /// Whether it covers what is behind it, for one that lies over text.
+    var isOpaque = false
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             ZStack {
+                if isOpaque { Circle().fill(Color(nsColor: ChromeColors.shared.bar)) }
                 Circle().fill(Color.ink(1, opacity: isHovered ? 0.16 : 0.06))
                 Circle().strokeBorder(Color.ink(1, opacity: isHovered ? 0.6 : 0.3), lineWidth: 1.25)
-                IconView(.delete, size: 14)
+                IconView(icon, size: 14)
                     .foregroundStyle(Color.ink(isHovered ? 0.95 : 0.65))
             }
             .frame(width: ReviewMark.size, height: ReviewMark.size)
@@ -343,8 +348,8 @@ private struct RemoveMark: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Remove Turn")
-        .accessibilityLabel("Remove Turn")
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 

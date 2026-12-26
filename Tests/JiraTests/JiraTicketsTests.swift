@@ -15,6 +15,7 @@ import Testing
         "status":{"name":"In Review","statusCategory":{"key":"indeterminate"}},"issuetype":{"name":"Bug"},
         "assignee":{"displayName":"Dana Smith"},"labels":["ui","login"],"priority":{"name":"High"},
         "parent":{"key":"PROJ-1","fields":{"summary":"Accounts"}},
+        "comment":{"comments":[],"maxResults":2,"total":2,"startAt":0},
         "description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"It fails."}]}]}}}
         """
 
@@ -42,7 +43,7 @@ import Testing
                     extra: [
                         .init(label: "Priority", value: "High"), .init(label: "Labels", value: "ui, login"),
                         .init(label: "Parent", value: "PROJ-1 Accounts"),
-                    ]))
+                    ], commentCount: 2))
         _ = try await tickets.find("PROJ-8")
         #expect(
             jira.requests.map { $0.host + $0.path } == [

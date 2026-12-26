@@ -207,8 +207,8 @@ private struct MentionedTickets: View {
     }
 }
 
-/// A ticket's key and how it stands, with its title below: a key can be long.
-private struct TicketRow: View {
+/// A ticket's title, with its key, how it stands and its comments below.
+struct TicketRow: View {
     let ticket: AgentTicket
     /// Its plugin's.
     let mark: NSImage?
@@ -217,74 +217,92 @@ private struct TicketRow: View {
     var link: (() -> Void)?
     let remove: () -> Void
     @State private var isHovered = false
-    @State private var isOverKey = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
-                Button(action: show) {
-                    HStack(spacing: 6) {
-                        TicketMark(mark: mark, size: 13).foregroundStyle(Color.ink(0.55))
-                        Text(ticket.key)
-                            .underline(isOverKey)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        TicketStatusPill(name: ticket.status, progress: ticket.progress, markSize: 11).fixedSize()
-                    }
-                    .contentShape(Rectangle())
+        Button(action: show) {
+            HStack(spacing: 8) {
+                TicketMark(mark: mark, size: 20).foregroundStyle(Color.ink(0.6))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ticket.title)
+                        .underline(isHovered)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    details
                 }
-                .buttonStyle(.plain)
-                .onHover { isOverKey = $0 }
-                Text(ticket.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(Color.ink(0.6))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .help(ticket.title)
-            Spacer(minLength: 0)
-            // Always there, so that nothing moves on hover.
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(ticket.key): \(ticket.title)")
+        .accessibilityLabel(Self.spoken(ticket))
+        // Over the text, so that nothing moves on hover and the title has the whole width.
+        .overlay(alignment: .trailing) {
             HStack(spacing: 6) {
                 if let link {
-                    RowButton(icon: .link, help: "Link: this session works on it", action: link)
+                    CornerButton(icon: .link, help: "Link: this session works on it", isOpaque: true, action: link)
                 }
-                RowButton(icon: .delete, help: "Remove from this session. Search will no longer find it here.", action: remove)
+                CornerButton(
+                    icon: .delete, help: "Remove from this session. Search will no longer find it here.", isOpaque: true,
+                    action: remove)
             }
             .opacity(isHovered ? 1 : 0)
             .allowsHitTesting(isHovered)
             .accessibilityHidden(true)
         }
+        .padding(.vertical, 3)
         // Selectable text would answer a right click with a menu of its own.
         .textSelection(.disabled)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu {
             Button("Open in Browser", action: ticket.openInBrowser)
+            Button("Copy Key", action: copyKey)
             if let link { Button("Link", action: link) }
             Button("Remove", action: remove)
         }
         .accessibilityActions {
             Button("Open in Browser", action: ticket.openInBrowser)
+            Button("Copy Key", action: copyKey)
             if let link { Button("Link", action: link) }
             Button("Remove", action: remove)
         }
     }
-}
 
-private struct RowButton: View {
-    let icon: Icon
-    let help: String
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            IconView(icon, size: 14)
-                .foregroundStyle(Color.ink(isHovered ? 0.95 : 0.55))
-                .contentShape(Rectangle())
+    private var details: some View {
+        HStack(spacing: 10) {
+            Text(ticket.shortKey).layoutPriority(1)
+            HStack(spacing: 4) {
+                Image(nsImage: ticket.progress.mark(size: 11, color: ticket.progress.nsColor))
+                Text(ticket.status).truncationMode(.tail)
+            }
+            if let count = Self.shownComments(ticket) {
+                HStack(spacing: 4) {
+                    IconView(.comment, size: 12)
+                    Text("\(count)")
+                }
+                .fixedSize()
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(help)
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(Color.ink(0.55))
+    }
+
+    private func copyKey() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ticket.key, forType: .string)
+    }
+
+    /// Nil when there are none, or it is not known.
+    static func shownComments(_ ticket: AgentTicket) -> Int? {
+        ticket.commentCount.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// What VoiceOver reads for the row.
+    static func spoken(_ ticket: AgentTicket) -> String {
+        let comments = shownComments(ticket).map { $0 == 1 ? "1 comment" : "\($0) comments" }
+        return [ticket.title, ticket.key, ticket.status, comments].compactMap(\.self).joined(separator: ", ")
     }
 }
