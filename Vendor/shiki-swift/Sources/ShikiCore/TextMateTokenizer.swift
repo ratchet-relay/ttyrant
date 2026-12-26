@@ -156,6 +156,9 @@ public extension Grammar {
         stoppedEarly: Bool
     ) {
         let initial = stateForTokenizingLine(previousState: previousState)
+        // TTYrant: see VENDORED.md.
+        capturesInside = 0
+        capturesUntil = timeLimit == 0 ? nil : DispatchTime.now().uptimeNanoseconds + UInt64(timeLimit) * 1_000_000
 
         // vscode-textmate always adds a sentinel newline. Grammar patterns can
         // consume it, and LineTokens removes the sentinel-only final token.
@@ -785,7 +788,21 @@ private func handleCaptures(
             lineTokens.produce(stack, endIndex: captureIndex.start)
         }
 
+        // TTYrant: see VENDORED.md. A capture whose patterns find it again
+        // would go on until the stack is used up, and two such in one
+        // pattern for longer than anyone waits: the line's time limit is not
+        // looked at in here. Past these, what it found keeps the scopes
+        // around it.
+        if captureRule.retokenizeCapturedWithRuleID != 0,
+           grammar.capturesInside >= Grammar.mostCapturesInside
+            || grammar.capturesUntil.map({ DispatchTime.now().uptimeNanoseconds > $0 }) == true
+        {
+            continue
+        }
+
         if captureRule.retokenizeCapturedWithRuleID != 0 {
+            grammar.capturesInside += 1
+            defer { grammar.capturesInside -= 1 }
             guard let contentScopes = stack.contentNameScopesList else {
                 preconditionFailure("A tokenizing state must carry content scopes.")
             }

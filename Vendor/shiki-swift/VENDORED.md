@@ -25,7 +25,14 @@ Only the `GrammarSyntax` target may import `ShikiCore`, so that it can be replac
 - `Package.swift` is our own: those two targets, for macOS. Upstream's other
   libraries (`Shiki` with its grammars and themes, `ShikiUI`, `ShikiDiffs`), its
   tests, scripts and demo app are not here.
-- The sources are unchanged.
+- One change to the sources, marked `TTYrant:` where it is, in
+  `TextMateTokenizer.swift` (`handleCaptures`, `tokenize`) and
+  `TextMateGrammar.swift`: what a capture found is read again with the
+  capture's patterns at most 32 deep, and not at all once the line's time
+  limit is up. Upstream does it without end. Past either, the text keeps the
+  scopes around it. `Tests/GrammarSyntaxTests` has the grammars this is for;
+  bring the change along when the library is updated, or those tests end the
+  test run.
 
 ## What to know before using more of it
 
@@ -41,6 +48,22 @@ and `GrammarSyntaxTests` has a case for each:
   stack. On 8 MB it gave out between 1,000 and 1,500 rules in a debug build and
   between 4,000 and 5,000 in a release build. The 260 grammars of Shiki go 41
   deep at most.
+- A capture with patterns that find the same text again
+  (`{"match":"(x)","captures":{"1":{"patterns":[{"include":"$self"}]}}}`) read
+  itself until the stack was used up, as it does in `vscode-textmate`. Real
+  grammars have such captures and end, because each finds less text, so they
+  cannot be refused: this is the one place the sources are changed. Two such
+  captures in one pattern double the work at each depth, and the time limit of
+  a line was not looked at in there.
+- What a line costs grows with how much is open in it: 20,000 opening
+  brackets in one line of C took twelve seconds, and 40 lines of 500 each
+  fourteen. `GrammarSyntax` gives a line 200 ms and does not read below more
+  than 256 things open.
+- It decodes a grammar's JSON by calling itself too, before any rule is
+  compiled: 250 rules written inside each other ended the process on a stack
+  of 512 KB. `GrammarSyntax` does all of it on a thread with 8 MB, after the
+  depth is checked with Foundation, which reads JSON 512 deep and so takes 255
+  such rules.
 - A bad pattern throws only when a line first needs it, not when the grammar
   is added.
 - A `Grammar` points weakly to its `TextMateRegistry`: once that is gone,

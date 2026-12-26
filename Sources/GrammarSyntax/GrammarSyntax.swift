@@ -51,6 +51,13 @@ public final class GrammarSyntax: LineSyntax {
     /// A longer line is not read, as one such line can take seconds: it has
     /// no tokens, and leaves open what the line before it did.
     public static let longestLine = 20_000
+    /// A line that takes longer is not read either, in milliseconds. What a
+    /// line costs grows with how much is open in it, so a line of nothing
+    /// but opening brackets takes seconds.
+    public static let longestRead = 200
+    /// Past this many things open, the lines below are not read: each would
+    /// be slow, and no real text is there.
+    public static let mostOpen = 256
 
     private static let log = Logger(subsystem: "com.ttyrant.TTYrant", category: "grammars")
 
@@ -63,52 +70,51 @@ public final class GrammarSyntax: LineSyntax {
     /// Throws a `GrammarError` for a grammar that cannot be used. One that
     /// would end the process is found here, before the library is given it.
     public init(json: Data) throws {
+        // The decoding, the checks and the library all go down the rules on
+        // the stack: on one of a known size, whatever thread this is.
+        (grammar, registry) = try Self.onDeepStack { try Self.load(json) }.get()
+    }
+
+    private static func load(_ json: Data) throws -> (Grammar, TextMateRegistry) {
+        // First, and not by the library: its decoding goes down on the stack too.
+        guard let depth = GrammarDepthLimit.depth(json) else { throw GrammarError.tooDeep }
+        guard depth >= 0 else { throw GrammarError.unreadable("it is not JSON, or its JSON is too deep") }
         let raw: RawGrammar
+        let registry: TextMateRegistry
         do {
             raw = try RawGrammar.decodePreservingKeyOrder(from: json)
-        } catch {
-            throw GrammarError.unreadable(String(describing: error))
-        }
-        guard !GrammarDepthLimit.isTooDeep(json) else { throw GrammarError.tooDeep }
-        try Self.tryPatterns(of: raw)
-        do {
             registry = TextMateRegistry(theme: try Theme.createFromParsedTheme([]))
         } catch {
             throw GrammarError.unreadable(String(describing: error))
         }
+        try tryPatterns(of: raw)
         registry.addGrammar(raw)
         guard let grammar = registry.grammarForScopeName(raw.scopeName) else {
             throw GrammarError.unreadable("no grammar for \(raw.scopeName)")
         }
-        self.grammar = grammar
-        // The library goes down the rules on the stack as it compiles them:
-        // on one of a known size, whatever thread this is.
-        let lists = Self.withDeepStack {
-            grammar.prepareForTokenization()
-            return Self.deepestList(in: grammar)
-        }
-        guard let lists else { throw GrammarError.includesItself }
+        grammar.prepareForTokenization()
+        guard let lists = deepestList(in: grammar) else { throw GrammarError.includesItself }
         guard lists <= GrammarDepthLimit.mostLists else { throw GrammarError.tooDeep }
+        return (grammar, registry)
+    }
+
+    private final class Made<Value>: @unchecked Sendable {
+        var result: Result<Value, Error>?
     }
 
     /// Runs `work` on a thread with the stack the limits were measured on,
     /// and waits for it.
-    private static func withDeepStack(_ work: @escaping () -> Int?) -> Int? {
-        final class Box: @unchecked Sendable {
-            var result: Int?
-            let work: () -> Int?
-            init(_ work: @escaping () -> Int?) { self.work = work }
-        }
-        let box = Box(work)
+    private static func onDeepStack<Value>(_ work: @escaping () throws -> Value) -> Result<Value, Error> {
+        let made = Made<Value>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
-            box.result = box.work()
+            made.result = Result { try work() }
             done.signal()
         }
         thread.stackSize = GrammarDepthLimit.stack
         thread.start()
         done.wait()
-        return box.result
+        return made.result!
     }
 
     // MARK: What cannot be used
@@ -187,9 +193,10 @@ public final class GrammarSyntax: LineSyntax {
         guard length <= Self.longestLine else { return ([], before) }
         var stack: StateStackImpl?
         if case .open(let open) = before.kind { stack = open }
+        if let stack, stack.depth > Self.mostOpen { return ([], before) }
         let result: TokenizeLineResult
         do {
-            result = try grammar.tokenizeLine(line, previousState: stack)
+            result = try grammar.tokenizeLine(line, previousState: stack, timeLimit: Self.longestRead)
         } catch {
             // The patterns were tried, so it is the search that gave up on
             // this line. It stays plain, as one too long does.
@@ -199,6 +206,8 @@ public final class GrammarSyntax: LineSyntax {
             }
             return ([], before)
         }
+        // It gave up in the middle: as a line too long.
+        guard !result.stoppedEarly else { return ([], before) }
         var tokens: [CodeToken] = []
         var last: (kind: CodeToken.Kind, range: NSRange)?
         for token in result.tokens where token.startIndex < length {
@@ -309,15 +318,11 @@ public enum GrammarDepthLimit {
 
     private typealias Rules = [String: NSDictionary]
 
-    static func isTooDeep(_ json: Data) -> Bool {
-        guard let depth = depth(json) else { return true }
-        return depth > most
-    }
-
     /// The most rules inside each other on the way the library takes, which
-    /// looks at a rule once. Nil if that is over `most`.
+    /// looks at a rule once. Nil if that is over `most`, and -1 for what is
+    /// not JSON, or JSON deeper than Foundation reads.
     public static func depth(_ json: Data) -> Int? {
-        guard let top = try? JSONSerialization.jsonObject(with: json) as? NSDictionary else { return 0 }
+        guard let top = try? JSONSerialization.jsonObject(with: json) as? NSDictionary else { return -1 }
         let scope = top["scopeName"] as? String
         let root: NSDictionary = ["patterns": top["patterns"] ?? [Any]()]
         var all = rules(top["repository"])

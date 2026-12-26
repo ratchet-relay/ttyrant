@@ -80,6 +80,101 @@ import TTYrantKit
         #expect(!c.read(String(long.prefix(GrammarSyntax.longestLine)), after: nil).tokens.isEmpty)
     }
 
+    /// What a line costs grows with how much is open in it: a line of
+    /// 20,000 opening brackets took twelve seconds.
+    @Test func aLineThatTakesTooLongIsNotRead() throws {
+        let c = try GrammarSyntax(json: TestGrammars.c)
+        let comment = c.read("/* open", after: nil).end
+        let clock = ContinuousClock()
+        let start = clock.now
+        let read = c.read(String(repeating: "(", count: GrammarSyntax.longestLine), after: nil)
+        #expect(read.tokens.isEmpty)
+        #expect(c.read("x */ int a;", after: read.end).tokens.count == 1)
+        #expect(c.read("*/ " + String(repeating: "(", count: GrammarSyntax.longestLine - 3), after: comment).end == comment)
+        #expect(clock.now - start < .seconds(5))
+    }
+
+    /// Lines that are each quick, but leave more and more open.
+    @Test func belowTooMuchThatIsOpenNothingIsRead() throws {
+        let c = try GrammarSyntax(json: TestGrammars.c)
+        let clock = ContinuousClock()
+        let start = clock.now
+        var state: GrammarSyntax.State?
+        var states: [GrammarSyntax.State] = []
+        for _ in 0..<40 {
+            state = c.read(String(repeating: "(", count: 500) + " int", after: state).end
+            states.append(state!)
+        }
+        // The first is read, and leaves 500 open: none after it is.
+        #expect(states.dropFirst().allSatisfy { $0 == states[0] })
+        #expect(c.read("int a;", after: state).tokens.isEmpty)
+        #expect(clock.now - start < .seconds(5))
+        // Up to there it is read as ever.
+        let some = c.read(String(repeating: "(", count: GrammarSyntax.mostOpen - 10), after: nil).end
+        #expect(c.read("int a;", after: some).tokens.count == 1)
+    }
+
+    /// What a pattern found is read again with patterns of its own, and
+    /// those may find the same again: the library went on until the stack
+    /// was used up. `Vendor/shiki-swift` stops it now.
+    @Test(arguments: [
+        ##"{"match":"(x)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]}}}"##,
+        ##"{"match":"\\w+","name":"keyword","captures":{"0":{"patterns":[{"include":"$self"}]}}}"##,
+        // Twice at each, which is 2 to the power of how deep, but for the time a line has.
+        ##"{"match":"(?=(x+))(x+)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]},"2":{"patterns":[{"include":"$self"}]}}}"##,
+        // A line long: a letter less each time.
+        ##"{"match":"x(.*)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]}}}"##,
+    ])
+    func aCaptureThatFindsItselfAgainEnds(_ rule: String) throws {
+        let json = ##"{"scopeName":"source.t","patterns":[\##(rule)],"repository":{}}"##
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var found: [[String]] = []
+        let clock = ContinuousClock()
+        let start = clock.now
+        // Where the stack is small, as on any thread but the main one.
+        let thread = Thread {
+            if let syntax = try? GrammarSyntax(json: Data(json.utf8)) {
+                var state: GrammarSyntax.State?
+                for line in ["x", String(repeating: "x", count: 5000), "a x"] {
+                    let read = syntax.read(line, after: state)
+                    state = read.end
+                    found.append(read.tokens.map { "\($0.kind)" })
+                }
+            }
+            done.signal()
+        }
+        thread.stackSize = 512 << 10
+        thread.start()
+        done.wait()
+        #expect(found.count == 3 && found[0] == ["keyword"] && found[2].last == "keyword")
+        #expect(clock.now - start < .seconds(5))
+    }
+
+    /// Rules written inside each other, and not by name, are as deep in the
+    /// JSON, which is read on the stack before any rule is.
+    @Test(arguments: [100, 200, 250, 300, 600, 5000])
+    func rulesWrittenInsideEachOtherAreTakenOrRefusedOnALittleStack(_ count: Int) {
+        var rule = ##"{"match":"x","name":"keyword"}"##
+        for _ in 0..<count { rule = ##"{"begin":"\\(","end":"\\)","patterns":[\##(rule)]}"## }
+        let json = ##"{"scopeName":"source.t","patterns":[\##(rule)],"repository":{}}"##
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var outcome = ""
+        let thread = Thread {
+            do {
+                let syntax = try GrammarSyntax(json: Data(json.utf8))
+                outcome = "\(syntax.read(String(repeating: "(", count: count) + "x", after: nil).tokens.count)"
+            } catch {
+                outcome = "refused"
+            }
+            done.signal()
+        }
+        thread.stackSize = 512 << 10
+        thread.start()
+        done.wait()
+        // Foundation reads JSON 512 deep, and a rule inside a rule is two.
+        #expect(outcome == (count <= 250 ? "1" : "refused"), "\(count): \(outcome)")
+    }
+
     // MARK: Grammars that cannot be used
 
     /// Each of these ends the process when the library reads with it.
@@ -136,11 +231,12 @@ import TTYrantKit
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var read: [Int] = []
         let thread = Thread {
-            for json in [Data(lists.utf8), Data(begins.utf8), c] {
+            // As many brackets as the deepest rule is in, and no more than are read below.
+            for (json, brackets) in [(Data(lists.utf8), 200), (Data(begins.utf8), GrammarDepthLimit.most), (c, 200)] {
                 guard let syntax = try? GrammarSyntax(json: json) else { continue }
                 var state: GrammarSyntax.State?
                 var count = 0
-                for line in ["x", String(repeating: "(", count: 500) + "x", "int main(void) { return 0; } /* x"] {
+                for line in ["x", String(repeating: "(", count: brackets) + "x", "int main(void) { return 0; } /* x"] {
                     let found = syntax.read(line, after: state)
                     state = found.end
                     count += found.tokens.count

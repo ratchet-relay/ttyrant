@@ -113,6 +113,12 @@ public final class Grammar:
     public let rootScopeName: ScopeName
     public let balancedBracketSelectors: BalancedBracketSelectors?
 
+    // TTYrant: see VENDORED.md. How many captures are being read inside each
+    // other, and when the line's time limit is up, if it has one.
+    static let mostCapturesInside = 32
+    var capturesInside = 0
+    var capturesUntil: UInt64?
+
     private var rootID: RuleID?
     private var lastRuleID = 0
     private var ruleIDToDescriptor: [Rule?] = [nil]
