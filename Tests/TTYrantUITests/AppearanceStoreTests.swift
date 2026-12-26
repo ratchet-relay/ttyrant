@@ -6,14 +6,14 @@ import TTYrantKit
 @MainActor
 @Suite struct AppearanceStoreTests {
     /// A store on files of its own, in a folder to remove after.
-    private func store(config: String? = nil, themes: [String: String] = [:]) throws -> (AppearanceStore, URL) {
+    private func store(config: String? = nil, themes: [String: String] = [:], isDark: Bool = true) throws -> (AppearanceStore, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let themesURL = folder.appendingPathComponent("themes")
         try FileManager.default.createDirectory(at: themesURL, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("config.json")
         if let config { try Data(config.utf8).write(to: file) }
         for (id, text) in themes { try Data(text.utf8).write(to: themesURL.appendingPathComponent("\(id).json")) }
-        let store = AppearanceStore(fileURL: file)
+        let store = AppearanceStore(fileURL: file, isDark: { isDark })
         store.start()
         return (store, folder)
     }
@@ -38,13 +38,22 @@ import TTYrantKit
         store.flush()
         #expect(object(nordFile)?["version"] as? Int == 1)
 
-        let again = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"))
+        let again = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
         again.start()
         #expect(again.appearance.theme == store.appearance.theme)
 
         store.removeTheme("nord")
         #expect(store.appearance.theme == Theme.builtIn("nord"))
         #expect(!FileManager.default.fileExists(atPath: nordFile.path))
+    }
+
+    @Test(arguments: [true, false])
+    func theHalfOnShowFollowsTheSystem(isDark: Bool) throws {
+        let (store, folder) = try store(
+            config: #"{"version": 2, "colors": {"theme": "nord"}}"#,
+            themes: ["nord": ##"{"dark": {"foreground": "#111111"}, "light": {"foreground": "#222222"}}"##], isDark: isDark)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.textHex == (isDark ? "#111111" : "#222222"))
     }
 
     @Test func aDuplicateIsUsedRenamedAndDeleted() throws {

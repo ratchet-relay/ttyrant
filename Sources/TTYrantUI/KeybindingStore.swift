@@ -58,8 +58,12 @@ final class AppearanceStore {
     @ObservationIgnored private var folder: ThemeFolder?
     @ObservationIgnored private var systemWatch: NSKeyValueObservation?
 
-    init(fileURL: URL = AppearanceStore.fileURL) {
+    /// Whether the system is dark. A test says, whatever its Mac is set to.
+    private let isDark: @MainActor () -> Bool
+
+    init(fileURL: URL = AppearanceStore.fileURL, isDark: @escaping @MainActor () -> Bool = { AppearanceStore.systemIsDark }) {
         self.fileURL = fileURL
+        self.isDark = isDark
     }
 
     /// Whether the system is in dark mode now. The windows' own appearance
@@ -200,7 +204,7 @@ final class AppearanceStore {
 
     private func set(_ updated: Appearance) {
         var updated = updated
-        updated.systemIsDark = Self.systemIsDark
+        updated.systemIsDark = isDark()
         updated.takeTheme(from: library)
         guard updated != appearance else { return }
         appearance = updated
