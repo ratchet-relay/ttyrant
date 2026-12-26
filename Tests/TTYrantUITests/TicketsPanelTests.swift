@@ -453,4 +453,32 @@ import TTYrantKit
         #expect(model.shown?.draft == "" && model.shown?.listed.key == "A-1")
         await platform.answer(.failure(Failure()), .failure(Failure()))
     }
+
+    @Test func theMenuListsTheMovesWithWhereTheyLead() throws {
+        let from = Ticket.Status(name: "Doing", category: .inProgress)
+        let same = TicketMove(id: "open", name: "Reopen", status: .init(name: "reopen", category: .toDo))
+        let menu = StatusMenu(.init(from: from, list: Self.moves + [same]))
+        #expect(menu.items.map(\.title) == ["Resolve", "Close…", "Reopen"])
+        // Not said twice where the move is called what it leads to.
+        #expect(menu.items.map { $0.badge != nil } == [true, true, false])
+        #expect(menu.items[1].toolTip != nil && menu.items[0].toolTip == nil)
+        #expect(menu.picked == nil)
+        menu.performActionForItem(at: 1)
+        #expect(menu.picked == Self.moves[1])
+    }
+
+    @Test func theMenuSaysWhyThereIsNothingToPick() throws {
+        let from = Ticket.Status(name: "Doing", category: .inProgress)
+        let none = StatusMenu(.init(from: from, list: []))
+        #expect(none.items.map(\.title) == ["This ticket cannot be moved from here."])
+        #expect(none.items.allSatisfy { !$0.isEnabled })
+        let problem = StatusMenu(.init(from: from, problem: .init(message: "Ask acme.", url: "https://example.com/ask")))
+        #expect(problem.items.map(\.title) == ["Ask acme.", "", "Open in Browser"])
+        #expect(!problem.items[0].isEnabled)
+        problem.performActionForItem(at: 2)
+        #expect(problem.pickedLink?.absoluteString == "https://example.com/ask" && problem.picked == nil)
+        // Only a page is opened.
+        let file = StatusMenu(.init(from: from, problem: .init(message: "No.", url: "file:///etc/passwd")))
+        #expect(file.items.map(\.title) == ["No."])
+    }
 }
