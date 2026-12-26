@@ -16,6 +16,13 @@ public actor PullRequestMonitor {
         public var asked: Date
         /// When it was asked and did say; nil when it never has.
         public var checked: Date?
+
+        public init(pull: PullRequest? = nil, error: GitHubError? = nil, asked: Date, checked: Date? = nil) {
+            self.pull = pull
+            self.error = error
+            self.asked = asked
+            self.checked = checked
+        }
     }
 
     /// How long to wait between two looks, in seconds.
@@ -203,6 +210,8 @@ public actor PullRequestMonitor {
         let places = batch(at: now)
         guard !places.isEmpty else { return schedule() }
         isAsking = true
+        // This runs in the alarm's task: canceled by what comes meanwhile, the question would be too.
+        alarm = nil
         alarmDate = nil
         lastAsked = now
         for place in places {

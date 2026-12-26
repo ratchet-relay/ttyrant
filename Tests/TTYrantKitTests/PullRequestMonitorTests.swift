@@ -81,6 +81,41 @@ import Testing
         #expect(asked.dropFirst(2) == [["7", "feature"]])
     }
 
+    /// GitHub takes no query with something in it that it does not use.
+    @Test func aBranchIsAskedAboutByItself() async throws {
+        let monitor = monitor()
+        let branch = PullRequestPlace.branch(.init(base: .init(owner: "o", name: "r"), head: .branch("feature", owner: nil)))
+        monitor.track([branch])
+        try await wait { answers[branch] != nil }
+        #expect(answers[branch]?.error == nil)
+        #expect(answers[branch]?.pull?.number == 7)
+        #expect(asked == [["feature"], ["7"]])
+    }
+
+    /// What comes while GitHub is answering waits for its turn, and does not
+    /// end the question that is under way.
+    @Test func whatComesMeanwhileCancelsNoQuestion() async throws {
+        let tell = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let gitHub = FakeGitHub { request in
+            tell.withLock { $0 }?()
+            // Time for it to be taken in. With too little, this finds no fault; it never finds one that is not there.
+            Thread.sleep(forTimeInterval: 0.2)
+            return FakeGitHub.batch(request) { "{\"pullRequest\":\(FakeGitHub.pull(Int($0["number"] ?? "") ?? 0))}" }
+        }
+        var pace = PullRequestMonitor.Pace()
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
+        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak self] in
+            if let first = $0[self?.place(1) ?? .url("")] { self?.history.append(first) }
+        }
+        let first = place(1)
+        tell.withLock { $0 = { [weak monitor] in monitor?.isInFront(true) } }
+        monitor.track([first])
+        try await wait { !history.isEmpty }
+        monitor.refresh([first])
+        try await wait { history.count >= 2 }
+        #expect(history.allSatisfy { $0.error == nil })
+    }
+
     @Test func eachIsAskedAboutAsOftenAsItsStateCallsFor() async throws {
         fields.withLock {
             $0["1"] = ["commits": #"{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"a"}]}}}}]}"#]

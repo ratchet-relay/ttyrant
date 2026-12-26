@@ -70,7 +70,7 @@ public struct GitHubClient: Sendable {
 
     /// Asks for all the parts in one query, and gives each one's answer in the
     /// same order: trouble with one is not the others'. `fragments` are what
-    /// the parts share. Throws as `query` does when there is no answer at all.
+    /// the parts share, left out when none of these uses them. Throws as `query` does when there is no answer at all.
     public func batch<Answer: Decodable>(
         _ parts: [Part], fragments: String = "", as type: Answer.Type = Answer.self
     ) async throws -> [Result<Answer, GitHubError>] {
@@ -107,7 +107,9 @@ public struct GitHubClient: Sendable {
                 variables.append("$\(name)\(index): Int!")
             }
         }
-        question.query = "query(\(variables.sorted().joined(separator: ", "))) {\n\(fields)}\n\(fragments)"
+        // GitHub refuses a query with a fragment that nothing in it uses. `... on` is none.
+        let isShared = parts.contains { $0.field.contains(/\.\.\.[A-Za-z]/) }
+        question.query = "query(\(variables.sorted().joined(separator: ", "))) {\n\(fields)}\n\(isShared ? fragments : "")"
         return try JSONEncoder().encode(question)
     }
 

@@ -471,6 +471,30 @@ import TTYrantKit
         #expect(try pulls().branch?.number == 7)
     }
 
+    /// A branch is seldom asked about again: when GitHub no longer shows its
+    /// pull request, it does not go on giving it.
+    @Test func aPullRequestThatIsGoneIsGoneFromItsBranchToo() async throws {
+        let repo = try await repository("gone")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(await git(["remote", "add", "origin", "https://github.com/o/r.git"], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
+        let open = OSAllocatedUnfairLock(initialState: Set(["feature"]))
+        var pace = PullRequestMonitor.Pace()
+        pace.settled = 0.05
+        pace.rare = 3600
+        let store = AgentStore(client: gitHub(open).client(), pace: pace)
+        let url = "https://github.com/o/feature/pull/7"
+        var opened = event("PostToolUse", cwd: repo.path)
+        opened.pullRequestURLs = [url]
+        store.apply(opened)
+        try await wait { store.git["pane-1"]?.pull?.url == url && store.pulls[url] != nil }
+
+        open.withLock { $0 = [] }
+        try await wait { store.git["pane-1"].map { $0.pull == nil } == true && store.pulls[url] == nil }
+        #expect(store.roster["pane-1"]?.pullRequests == [url])
+    }
+
     /// Trouble on the way to GitHub says nothing of the pull request. A note
     /// says what the user can do something about.
     @Test func aBranchKeepsItsPullRequestThroughTrouble() async throws {
