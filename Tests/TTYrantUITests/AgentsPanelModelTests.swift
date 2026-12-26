@@ -81,7 +81,7 @@ import TTYrantKit
         #expect(model.detailed?.paneID == "one")
     }
 
-    @Test func theBarSaysWhereTheClearMarkIs() throws {
+    @Test func theBarKnowsWhereTheClearMarkIs() throws {
         let model = model(agents: ["p"])
         var agent = try #require(model.store.roster["p"])
         model.clearMark = ClearMark(percent: 0)
@@ -90,18 +90,20 @@ import TTYrantKit
         for mark in [ClearMark(percent: 60, tokens: 180_000), ClearMark(percent: 60)] {
             model.clearMark = mark
             #expect(model.meter(agent)?.gauge.fill == 0)
-            #expect(model.meter(agent)?.label == "Clear at \(mark.shortThreshold)")
+            #expect(model.meter(agent)?.threshold == mark.threshold)
         }
         agent.contextPercent = 16
-        #expect(model.meter(agent)?.label == "Clear at 60%")
+        #expect(model.meter(agent)?.threshold == "60% full")
+        #expect(model.dueClear(agent) == nil)
         agent.contextPercent = 60
-        #expect(model.meter(agent)?.label == "Time to clear")
+        #expect(model.dueClear(agent) == "60% full")
 
         model.clearMark = ClearMark(percent: 60, tokens: 180_000)
         agent.contextTokens = 179_600
-        #expect(model.meter(agent)?.label == "Clear at 180k")
+        #expect(model.meter(agent)?.threshold == "180k tokens")
+        #expect(model.dueClear(agent) == nil)
         agent.contextTokens = 180_000
-        #expect(model.meter(agent)?.label == "Time to clear")
+        #expect(model.dueClear(agent) == "180k tokens")
 
         #expect(model.meter(agent)?.compactions == 0)
         agent.compactions = 2

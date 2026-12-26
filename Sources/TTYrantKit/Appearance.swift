@@ -799,9 +799,6 @@ public struct ClearMark: Equatable, Sendable {
         return Gauge(fill: 0, mark: mark <= 1 ? mark : nil)
     }
 
-    /// The threshold in a few characters, such as `180k` or `80%`.
-    public var shortThreshold: String { tokens.map { "\($0 / 1000)k" } ?? "\(Int(percent))%" }
-
     /// The threshold in words, such as `180k tokens` or `80% full`.
     public var threshold: String {
         tokens.map { "\($0 / 1000)k tokens" } ?? "\(Int(percent))% full"
