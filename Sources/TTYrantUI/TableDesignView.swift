@@ -593,6 +593,10 @@ struct CollationPicker: NSViewRepresentable {
     let names: [String]
     var label = "Collation"
     var placeholder = "Default"
+    /// A name was picked, or the field was left or Return pressed in it.
+    var onCommit: () -> Void = {}
+    /// Escape was pressed: puts back the name to show. Without it, Escape does what it does in any field.
+    var onCancel: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -647,9 +651,23 @@ struct CollationPicker: NSViewRepresentable {
             guard let box = notification.object as? NSComboBox, shown.indices.contains(box.indexOfSelectedItem) else { return }
             picker.name = shown[box.indexOfSelectedItem]
             isTyping = false
+            picker.onCommit()
         }
 
-        func controlTextDidEndEditing(_ notification: Notification) { isTyping = false }
+        func controlTextDidEndEditing(_ notification: Notification) {
+            isTyping = false
+            picker.onCommit()
+            // Committing may have tidied it.
+            if let box = notification.object as? NSComboBox, box.stringValue != picker.name { box.stringValue = picker.name }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard command == #selector(NSResponder.cancelOperation), let onCancel = picker.onCancel else { return false }
+            onCancel()
+            control.stringValue = picker.name
+            control.window?.makeFirstResponder(nil)
+            return true
+        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let box = notification.object as? NSComboBox else { return }
