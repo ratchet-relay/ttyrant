@@ -235,10 +235,12 @@ struct DetailBlock<Accessory: View, Content: View>: View {
     }
 }
 
-/// A small button beside a list's heading.
+/// A small button of macOS beside a list's heading.
 struct HeadingButton: View {
     let title: String
     var icon: Icon?
+    /// The color of its text, when not the usual one.
+    var color: Color?
     let help: String
     let action: () -> Void
 
@@ -247,15 +249,13 @@ struct HeadingButton: View {
             Group {
                 if let icon { Label(title, icon: icon, size: 12) } else { Text(title) }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Color.ink(1, opacity: 0.06)))
-            .overlay(Capsule().strokeBorder(Color.ink(1, opacity: 0.3)))
-            .contentShape(Capsule())
+            .foregroundStyle(color ?? .primary)
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 10, weight: .semibold))
-        .foregroundStyle(Color.ink(0.65))
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        // Not the font of the heading it is beside.
+        .font(nil)
         .textSelection(.disabled)
         .help(help)
     }
@@ -461,18 +461,10 @@ struct AgentDetailBody: View {
                         action: clearFinished)
                 }
                 if agent.toReview > 0 {
-                    Button(action: markAllReviewed) {
-                        Label("Mark All as Reviewed", icon: .checkmark, size: 12)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(TurnCard.reviewColor.opacity(0.14)))
-                            .overlay(Capsule().strokeBorder(TurnCard.reviewColor.opacity(0.6)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(TurnCard.reviewColor)
-                    .help(agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed")
+                    HeadingButton(
+                        title: "Mark All as Reviewed", icon: .checkmark, color: TurnCard.reviewColor,
+                        help: agent.toReview == 1 ? "Mark the turn left to review reviewed" : "Mark the \(agent.toReview) turns left to review reviewed",
+                        action: markAllReviewed)
                 }
             }) { EmptyView() }
                 .padding(.horizontal, 14)
