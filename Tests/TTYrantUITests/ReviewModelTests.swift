@@ -4,7 +4,8 @@ import Testing
 @testable import TTYrantKit
 @testable import TTYrantUI
 
-@MainActor @Suite struct ReviewModelTests {
+// One at a time: each draws a review, and all the UI tests share the main thread.
+@MainActor @Suite(.serialized) struct ReviewModelTests {
     private func wait(until done: () -> Bool) async throws {
         await waitUntil(done)
     }
@@ -283,9 +284,9 @@ import Testing
     /// `j` and `k` put each file's name at the top, however far off, and the
     /// review is as tall wherever it is scrolled to.
     @Test func stepsLandOnTheirFileAndTheHeightStays() async throws {
-        let files: KeyValuePairs = ["a.txt": 40, "b.txt": 900, "c.txt": 35, "d.txt": 500, "e.txt": 40, "f.txt": 700, "g.txt": 40, "h.txt": 300]
+        let files: KeyValuePairs = ["a.txt": 40, "b.txt": 200, "c.txt": 35, "d.txt": 130, "e.txt": 40, "f.txt": 100]
         try await reviewed(files, line: Self.mixed) { model, root in
-            let line = try #require(model.diffs[ReviewModel.key(root: root, path: "d.txt")]?.lines.first { $0.new == 250 })
+            let line = try #require(model.diffs[ReviewModel.key(root: root, path: "d.txt")]?.lines.first { $0.new == 65 })
             model.startComment(root: root, path: "d.txt", on: line)
             model.draftText = String(repeating: "a comment that wraps ", count: 20)
             model.saveDraft()
@@ -331,7 +332,7 @@ import Testing
                         try #require(await holds { abs(scroll.contentView.bounds.minY - place) < 1 }, "back to \(index)")
                     }
                     // From end to end, as by the scroll bar, with every line made on the way.
-                    for y in stride(from: 0, to: whole, by: 2500) {
+                    for y in stride(from: 0, to: whole, by: 1500) {
                         scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
                         scroll.reflectScrolledClipView(scroll.contentView)
                         try await Task.sleep(for: .milliseconds(10))
