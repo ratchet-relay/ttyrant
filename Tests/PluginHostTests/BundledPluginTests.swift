@@ -27,4 +27,36 @@ private final class Here {}
         let source = try String(contentsOf: plugin.folder.appendingPathComponent("main.swift"), encoding: .utf8)
         #expect(source.contains("id: \"\(id)\", version: \"\(plugin.manifest.version)\""))
     }
+
+    /// More at once than Swift has threads: asked on those, they never end.
+    @Test func manySignatureChecksAtOnceAllEnd() async throws {
+        // An app with files beside its program: a lone program is checked without other threads.
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("checked-\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        for folder in ["MacOS", "Resources"] {
+            try FileManager.default.createDirectory(
+                at: app.appendingPathComponent("Contents/\(folder)"), withIntermediateDirectories: true)
+        }
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "/usr/bin/true"), to: app.appendingPathComponent("Contents/MacOS/T"))
+        try Data("a".utf8).write(to: app.appendingPathComponent("Contents/Resources/a.txt"))
+        let info = ["CFBundleExecutable": "T", "CFBundleIdentifier": "com.example.t", "CFBundlePackageType": "APPL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        #expect(try Tool.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path], timeLimit: 15).status == 0)
+
+        let problems = await withTaskGroup(of: String?.self) { group in
+            for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 4 {
+                group.addTask {
+                    var problem: String?
+                    for _ in 0..<50 where problem == nil {
+                        problem = await BundledPlugins.ask { BundledPlugins.problem(in: app) }
+                    }
+                    return problem
+                }
+            }
+            return await group.reduce(into: [String]()) { if let problem = $1 { $0.append(problem) } }
+        }
+        #expect(problems.isEmpty)
+    }
 }
