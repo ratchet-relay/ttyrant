@@ -22,7 +22,7 @@ final class MacroEditorModel {
     var text = NSColor.textColor
     var background = NSColor.textBackgroundColor
     var codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    var colors: SQLColors?
+    var colors: EditorColors?
     @ObservationIgnored private let store: MacroStore?
     @ObservationIgnored let connections: ConnectionStore?
     var assistance = EditorAssistance()
@@ -349,7 +349,7 @@ final class MacroPane: NSObject, Pane {
         model.text = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
         model.codeFont = appearance.font
-        model.colors = SQLColors(appearance)
+        model.colors = EditorColors(appearance)
         model.assistance = EditorAssistance(appearance)
     }
 
@@ -447,12 +447,12 @@ private struct MacroText: View {
         if model.kind == .query {
             SQLEditor(
                 text: $model.query.text, label: "Query", isEditable: true, dialect: model.dialect,
-                colors: model.colors ?? SQLColors(Appearance()), font: model.codeFont, textColor: model.text,
+                colors: model.colors ?? EditorColors(Appearance()), font: model.codeFont, textColor: model.text,
                 background: model.background, assistance: model.assistance,
                 names: { [weak model] in model?.completionNames ?? .init() }, view: model.queryEditor)
         } else {
             BashEditor(
-                text: $model.draft.command.text, label: "Script", arguments: model.draft.arguments, colors: model.colors ?? SQLColors(Appearance()),
+                text: $model.draft.command.text, label: "Script", arguments: model.draft.arguments, colors: model.colors ?? EditorColors(Appearance()),
                 font: model.codeFont, textColor: model.text, background: model.background)
         }
     }

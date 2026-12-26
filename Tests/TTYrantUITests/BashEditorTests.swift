@@ -23,7 +23,7 @@ import Testing
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
         view.fill(scroll)
         view.home = home.path
-        view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: .white, colors: SQLColors(Appearance()))
+        view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: .white, colors: EditorColors(Appearance()))
         window.contentView = scroll
         window.makeFirstResponder(view)
     }
@@ -411,7 +411,7 @@ import Testing
         sql.fill(scroll)
         sql.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         sql.dialect = PostgresDriver().dialect
-        sql.colors = SQLColors(Appearance())
+        sql.colors = EditorColors(Appearance())
         window.contentView = scroll
         window.makeFirstResponder(sql)
         window.contentView?.layoutSubtreeIfNeeded()

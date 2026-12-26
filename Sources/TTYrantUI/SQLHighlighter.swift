@@ -2,46 +2,7 @@ import AppKit
 import DatabaseDriver
 import TTYrantKit
 
-/// The colors tokens are drawn in, from the theme's sixteen colors, so SQL
-/// follows the theme as the terminal does.
-struct SQLColors: Equatable {
-    var text: NSColor
-    var keyword: NSColor
-    var string: NSColor
-    var number: NSColor
-    var comment: NSColor
-    var quotedIdentifier: NSColor
-    var parameter: NSColor
-    var typeName: NSColor
-
-    init(_ appearance: Appearance) {
-        let text = NSColor(hex: appearance.textHex) ?? .textColor
-        let palette = appearance.ansiHexes
-        func color(_ index: Int, _ fallback: NSColor) -> NSColor {
-            palette.indices.contains(index) ? NSColor(hex: palette[index]) ?? fallback : fallback
-        }
-        self.text = text
-        keyword = color(12, .systemBlue)
-        string = color(2, .systemGreen)
-        number = color(3, .systemYellow)
-        comment = color(8, text.withAlphaComponent(0.5))
-        quotedIdentifier = color(6, .systemTeal)
-        parameter = color(13, .systemPurple)
-        typeName = color(14, .systemCyan)
-    }
-
-    func color(_ kind: CodeToken.Kind) -> NSColor {
-        switch kind {
-        case .keyword: keyword
-        case .string: string
-        case .number, .variable: number
-        case .comment: comment
-        case .quotedName, .option: quotedIdentifier
-        case .parameter: parameter
-        case .typeName, .command: typeName
-        }
-    }
-
+extension EditorColors {
     func color(_ kind: SQLToken.Kind) -> NSColor { color(CodeToken.Kind(kind)) }
 }
 

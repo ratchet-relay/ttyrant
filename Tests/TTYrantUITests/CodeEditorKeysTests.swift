@@ -49,14 +49,14 @@ import TTYrantKit
                         .init(catalog: [CatalogNode(name: "public", kind: "schema", children: tables)], schema: "public", database: "app")
                     }
                     view.dialect = PostgresDriver().dialect
-                    view.colors = SQLColors(Appearance())
+                    view.colors = EditorColors(Appearance())
                 }
                 self.view = view
             case .bash:
                 let view = BashTextView()
                 view.fill(scroll)
                 // Without the names of a shell: only what bash itself has.
-                if completes { view.look = .init(font: font, text: .white, colors: SQLColors(Appearance())) }
+                if completes { view.look = .init(font: font, text: .white, colors: EditorColors(Appearance())) }
                 self.view = view
             }
             if let other, let above = other.view.enclosingScrollView {

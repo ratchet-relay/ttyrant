@@ -70,7 +70,7 @@ final class RoutineModel {
     var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     var textColor = NSColor.textColor
     var background = NSColor.black
-    var sqlColors = SQLColors(Appearance())
+    var sqlColors = EditorColors(Appearance())
     /// How the editor helps, as in a query tab.
     var assistance = EditorAssistance(Appearance())
 
@@ -517,7 +517,7 @@ final class RoutinePane: NSObject, ReviewedPane {
         model.codeFont = appearance.font
         model.textColor = NSColor(hex: appearance.textHex) ?? .textColor
         model.background = appearance.backgroundColor
-        model.sqlColors = SQLColors(appearance)
+        model.sqlColors = EditorColors(appearance)
         model.assistance = EditorAssistance(appearance)
     }
 
@@ -640,7 +640,7 @@ struct RoutineChanges: View {
     let codeFont: NSFont
     let textColor: NSColor
     let background: NSColor
-    let sqlColors: SQLColors
+    let sqlColors: EditorColors
 
     var body: some View {
         let diff = GitDiff(from: original, to: text)

@@ -9,7 +9,7 @@ struct BashEditor: NSViewRepresentable {
     let label: String
     /// What `{$` can be followed by.
     var arguments: [MacroArgument] = []
-    let colors: SQLColors
+    let colors: EditorColors
     let font: NSFont
     let textColor: NSColor
     /// Of the pane it is in; its own stands out from it, to look like a place to write.
@@ -47,7 +47,7 @@ final class BashTextView: CodeTextView {
     struct Look: Equatable {
         var font: NSFont
         var text: NSColor
-        var colors: SQLColors
+        var colors: EditorColors
     }
 
     var onEdit: (() -> Void)?
@@ -244,9 +244,7 @@ final class BashTextView: CodeTextView {
     @discardableResult
     private func show(_ name: BashName, isAsked: Bool) -> Bool {
         let found = name.items(programs: shellNames?.programs ?? [], exported: shellNames?.exported ?? [], arguments: arguments)
-        let items = found.prefix(SQLCompletion.limit).map {
-            SQLCompletion.Item(kind: .init($0.kind), title: $0.name, detail: $0.detail, text: $0.written)
-        }
+        let items = found.prefix(CodeCompletions.limit).map(CodeCompletions.Item.init)
         guard let look, let window, let first = items.first, !(isAsked && items.count == 1 && first.text == name.typed) else {
             completions.close()
             return false
@@ -256,7 +254,7 @@ final class BashTextView: CodeTextView {
             return true
         }
         completions.show(
-            SQLCompletion(range: name.range, typed: name.typed, items: items),
+            CodeCompletions(range: name.range, typed: name.typed, items: items, matchesCase: true),
             at: firstRect(forCharacterRange: NSRange(location: name.range.location, length: 0), actualRange: nil),
             of: window, font: look.font, background: backgroundColor, colors: look.colors)
         return true
@@ -271,9 +269,12 @@ final class BashTextView: CodeTextView {
             (entry.isFolder || !path.takesOnlyFolders) && (!entry.name.hasPrefix(".") || path.typed.hasPrefix("."))
         }.compactMap { entry in
             path.written(entry.name, isFolder: entry.isFolder, before: next).map {
-                SQLCompletion.Item(kind: entry.isFolder ? .folder : .file, title: entry.name + (entry.isFolder ? "/" : ""), text: $0)
+                CodeCompletions.Item(
+                    title: entry.name + (entry.isFolder ? "/" : ""), text: $0,
+                    icon: entry.isFolder ? CodeIcon(icon: .folderSolid, tint: .token(.keyword)) : CodeIcon(icon: .document, tint: .faint),
+                    continues: true)
             }
-        }.prefix(SQLCompletion.limit)
+        }.prefix(CodeCompletions.limit)
         // One written out already has nothing to add.
         let written = (string as NSString).substring(with: path.range)
         guard let look, let first = items.first, !(items.count == 1 && first.text == written) else {
@@ -284,7 +285,7 @@ final class BashTextView: CodeTextView {
         }
         if isAsked, items.count == 1 { return fill(first, in: path.range) }
         completions.show(
-            SQLCompletion(range: path.range, typed: written, items: Array(items)),
+            CodeCompletions(range: path.range, typed: written, items: Array(items), matchesCase: true),
             at: firstRect(forCharacterRange: NSRange(location: path.range.location, length: 0), actualRange: nil),
             of: window, font: look.font, background: backgroundColor, colors: look.colors)
     }
@@ -292,17 +293,17 @@ final class BashTextView: CodeTextView {
     private func acceptCompletion() {
         guard let completion = completions.completion, let item = completions.selected else { return }
         // To the letter: `$home` is not `$HOME`.
-        if item.text == completion.typed { return completions.close() }
+        if completion.isWritten(item) { return completions.close() }
         fill(item, in: completion.range)
     }
 
     /// After a folder, the list goes on with what is in it.
-    private func fill(_ item: SQLCompletion.Item, in range: NSRange) {
+    private func fill(_ item: CodeCompletions.Item, in range: NSRange) {
         completions.close()
         guard NSMaxRange(range) <= (string as NSString).length else { return }
         // Undone by itself, leaving what was typed.
         breakUndoCoalescing()
-        keepsListClosed = item.kind != .folder && item.kind != .file
+        keepsListClosed = !item.continues
         insertText(item.text, replacementRange: range)
         keepsListClosed = false
         breakUndoCoalescing()
@@ -349,16 +350,16 @@ final class BashTextView: CodeTextView {
     @objc private func leave() { if !isEditing, !isInserting { completions.close() } }
 }
 
-extension SQLCompletion.Item.Kind {
-    init(_ kind: BashName.Item.Kind) {
-        self =
-            switch kind {
-            case .function: .function
-            case .builtin: .keyword
-            case .program: .program
-            case .variable: .variable
-            case .argument: .argument
-            }
+extension CodeCompletions.Item {
+    init(_ item: BashName.Item) {
+        self.init(title: item.name, detail: item.detail, text: item.written)
+        switch item.kind {
+        case .function: icon = CodeIcon(icon: .function, tint: .color(.systemMint))
+        case .builtin: color = .keyword
+        case .program: icon = CodeIcon(icon: .terminalFilled, tint: .faint)
+        case .variable: icon = CodeIcon(icon: .circle, tint: .token(.number))
+        case .argument: icon = CodeIcon(icon: .braces, tint: .token(.parameter))
+        }
     }
 }
 

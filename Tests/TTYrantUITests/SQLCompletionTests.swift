@@ -537,7 +537,7 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         editor.allowsUndo = true
         editor.names = { names() }
         editor.dialect = .postgres
-        editor.colors = SQLColors(Appearance())
+        editor.colors = EditorColors(Appearance())
         window.contentView = editor
         window.makeFirstResponder(editor)
     }

@@ -541,7 +541,7 @@ struct ToolButton: View {
 private struct SQLPreview: NSViewRepresentable {
     let sql: String
     let dialect: SQLDialect?
-    let colors: SQLColors
+    let colors: EditorColors
     let font: NSFont
     let background: NSColor
 
@@ -577,7 +577,7 @@ struct SQLEditor: NSViewRepresentable {
     let label: String
     let isEditable: Bool
     let dialect: SQLDialect?
-    let colors: SQLColors
+    let colors: EditorColors
     let font: NSFont
     let textColor: NSColor
     let background: NSColor
@@ -606,7 +606,7 @@ struct SQLEditor: NSViewRepresentable {
     final class Coordinator {
         var font: NSFont?
         var textColor: NSColor?
-        var colors: SQLColors?
+        var colors: EditorColors?
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {

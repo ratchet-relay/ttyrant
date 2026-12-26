@@ -1774,7 +1774,7 @@ final class QueryTextView: CodeTextView {
             readAgain()
         }
     }
-    var colors: SQLColors? {
+    var colors: EditorColors? {
         didSet {
             closeCompletions()
             if let colors { coloring.setBase([.foregroundColor: colors.text]) }
@@ -1941,7 +1941,7 @@ final class QueryTextView: CodeTextView {
         let text = NSColor(hex: appearance.textHex) ?? .textColor
         font = appearance.font
         textColor = text
-        colors = SQLColors(appearance)
+        colors = EditorColors(appearance)
         backgroundColor = appearance.backgroundColor
         insertionPointColor = NSColor(hex: appearance.cursorHex ?? appearance.textHex) ?? text
         enclosingScrollView?.backgroundColor = appearance.backgroundColor
@@ -2092,7 +2092,7 @@ final class QueryTextView: CodeTextView {
             place = .beside(.init(start: line.location, cursor: caret, end: endOfText(around: line), editor: editor))
         }
         parameterHint.show(
-            hint, at: place, avoiding: completions.frame, of: window,
+            CodeHint(hint), at: place, avoiding: completions.frame, of: window,
             font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), background: backgroundColor, colors: colors)
     }
 
@@ -2135,7 +2135,7 @@ final class QueryTextView: CodeTextView {
         dismissed = nil
         let start = firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil)
         completions.show(
-            found, at: start, of: window, font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular),
+            CodeCompletions(found), at: start, of: window, font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular),
             background: backgroundColor, colors: colors)
     }
 
