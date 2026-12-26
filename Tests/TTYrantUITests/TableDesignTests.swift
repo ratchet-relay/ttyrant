@@ -443,6 +443,124 @@ private struct ServerDriver: DatabaseDriver {
         #expect((window.firstResponder as? NSTextView)?.delegate === cell(table, 4, .length)?.textField)
     }
 
+    /// What the drop-down's menu holds once it opens, which no test does: it would be on screen.
+    private func opened(_ button: GridPopUpButton?) throws -> NSMenu {
+        let button = try #require(button)
+        NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+        return try #require(button.menu)
+    }
+
+    private func pick(_ title: String, in menu: NSMenu) throws {
+        let place = menu.indexOfItem(withTitle: title)
+        try #require(place >= 0)
+        menu.performActionForItem(at: place)
+    }
+
+    @Test func aTypeIsPickedFromItsMenu() async throws {
+        let (pane, table, window) = try await grid()
+        defer { window.close() }
+        let grid = try #require(table.delegate as? TableDesignGrid)
+        let picker = try #require(cell(table, 2, .type)?.typePicker)
+        #expect(picker.accessibilityLabel() == "Types" && cell(table, 2, .name)?.typePicker == nil)
+        grid.edit(2, .type)
+        let types = PostgresDriver().capabilities.columnTypes
+        // Its first item is its title, which the menu does not show.
+        #expect(try opened(picker).items.dropFirst().map(\.title) == types)
+        #expect(try opened(picker).items.dropFirst().map(\.title) == types)
+        try pick("uuid", in: opened(picker))
+        #expect(pane.model.design[2]?.type == "uuid" && window.firstResponder === table)
+        await waitFor { texts(table, 2)[1] == "uuid" }
+        #expect(texts(table, 2)[1] == "uuid")
+
+        pane.model.selection = [2]
+        pane.model.dropSelection()
+        await waitFor { !picker.isEnabled }
+        #expect(!picker.isEnabled && (picker.cell as? NSPopUpButtonCell)?.arrowPosition == .noArrow)
+    }
+
+    @Test func aListIsPickedFromInItsCells() async throws {
+        let (pane, _, window) = try await grid()
+        defer { window.close() }
+        let model = pane.model
+        model.page = .indexes
+        model.edit { $0.addIndex(.init(parts: [.init(.column(0))], method: "btree")) }
+        var found: NSTableView?
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            found = find(pane.view)
+            return found?.delegate is DesignListGrid<IndexList> && found?.numberOfRows == 1
+        }
+        let shown = try #require(found)
+        let id = model.design.indexes[0].id
+        func button(_ field: IndexField) -> GridPopUpButton? {
+            (shown.view(atColumn: IndexField.allCases.firstIndex(of: field)!, row: 0, makeIfNecessary: true) as? DesignListCell<IndexField>)?
+                .button
+        }
+        func checked(_ menu: NSMenu) -> [String] { menu.items.filter { $0.state == .on }.map(\.title) }
+
+        // One of several: the menu opens with the choice that is picked over the cell.
+        #expect(button(.method)?.pullsDown == false && button(.method)?.title == "btree")
+        var menu = try opened(button(.method))
+        #expect(menu.items.map(\.title) == model.capabilities.indexMethods && checked(menu) == ["btree"])
+        #expect(button(.method)?.selectedItem?.title == "btree" && model.pickedIndexes == [id])
+        try pick("gin", in: menu)
+        #expect(model.design[index: id]?.method == "gin")
+        await waitFor { button(.method)?.title == "gin" }
+        #expect(button(.method)?.title == "gin" && button(.method)?.accessibilityValue() as? String == "gin")
+        #expect(checked(try opened(button(.method))) == ["gin"])
+        #expect(button(.unique)?.isEnabled == false)
+
+        // As many as wanted: each stays checked.
+        #expect(button(.columns)?.pullsDown == true)
+        menu = try opened(button(.columns))
+        #expect(checked(menu) == ["id"])
+        try pick("note", in: menu)
+        #expect(model.text(in: .columns, of: model.design.indexes[0]) == "id, note")
+        await waitFor { button(.columns)?.title == "id, note" }
+        #expect(button(.columns)?.title == "id, note" && button(.columns)?.accessibilityValue() as? String == "id, note")
+        #expect(checked(try opened(button(.columns))) == ["id", "note"])
+
+        // Those of a menu inside it work as well.
+        model.edit { $0[index: id]?.method = "btree" }
+        menu = try opened(button(.columns))
+        try pick("note", in: #require(menu.item(withTitle: "Descending")?.submenu))
+        #expect(model.text(in: .columns, of: model.design.indexes[0]) == "id, note DESC")
+    }
+
+    /// Only an ordered index can be unique. Its drop-down came back as a filled
+    /// button, as if the pointer were over it.
+    @Test func aDropDownLooksAsBeforeOnceItCanBeUsedAgain() async throws {
+        let (pane, _, window) = try await grid()
+        defer { window.close() }
+        let model = pane.model
+        model.page = .indexes
+        model.edit { $0.addIndex(.init(parts: [.init(.column(0))], method: "btree")) }
+        let id = try #require(model.design.indexes.first?.id)
+        func unique() -> GridPopUpButton? {
+            guard let shown = find(pane.view), shown.delegate is DesignListGrid<IndexList>, shown.numberOfRows == 1 else { return nil }
+            let place = IndexField.allCases.firstIndex(of: .unique)!
+            return (shown.view(atColumn: place, row: 0, makeIfNecessary: true) as? DesignListCell<IndexField>)?.button
+        }
+        await waitFor {
+            pane.view.layoutSubtreeIfNeeded()
+            return unique()?.isEnabled == true
+        }
+        func picture() async throws -> Data {
+            try await Task.sleep(for: .milliseconds(300))
+            let image = try #require(pane.view.bitmapImageRepForCachingDisplay(in: pane.view.bounds))
+            pane.view.cacheDisplay(in: pane.view.bounds, to: image)
+            return try #require(image.tiffRepresentation)
+        }
+        let before = try await picture()
+        model.edit { $0[index: id]?.method = "gin" }
+        await waitFor { unique()?.isEnabled == false }
+        #expect(try await picture() != before)
+        model.edit { $0[index: id]?.method = "btree" }
+        await waitFor { unique()?.isEnabled == true }
+        let looksTheSame = try await picture() == before
+        #expect(looksTheSame)
+    }
+
     @Test func theToolbarActsOnTheRowsPicked() async throws {
         let (pane, table, window) = try await grid()
         defer { window.close() }
