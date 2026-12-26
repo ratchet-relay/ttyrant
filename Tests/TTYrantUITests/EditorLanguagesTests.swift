@@ -1,4 +1,5 @@
 import AppKit
+import DatabaseDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -246,5 +247,77 @@ import TTYrantKit
         #expect(hinter.asked == 3 && view.completions.isOpen)
         view.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
         #expect(hinter.asked == 4)
+    }
+
+    // MARK: To look at
+
+    /// Draws editors to files, with what floats over them: set `EDITOR_SHOTS` to a folder.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EDITOR_SHOTS"] != nil))
+    func drawTheEditors() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["EDITOR_SHOTS"]!)
+        var light = Appearance()
+        light.themeID = Theme.softLight.id
+        func shot(_ name: String, _ view: CodeTextView, _ appearance: Appearance = Appearance()) throws {
+            let scroll = try #require(view.enclosingScrollView)
+            scroll.layoutSubtreeIfNeeded()
+            let image = NSImage(size: scroll.bounds.size)
+            image.lockFocus()
+            let drawn = try #require(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
+            scroll.cacheDisplay(in: scroll.bounds, to: drawn)
+            drawn.draw(in: scroll.bounds)
+            for child in window.childWindows ?? [] {
+                guard let content = child.contentView, let over = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+                else { continue }
+                content.cacheDisplay(in: content.bounds, to: over)
+                over.draw(in: NSRect(
+                    x: child.frame.minX - window.frame.minX, y: child.frame.minY - window.frame.minY,
+                    width: child.frame.width, height: child.frame.height))
+            }
+            image.unlockFocus()
+            let data = try #require(image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:]))
+            try data.write(to: folder.appendingPathComponent("\(name).png"))
+        }
+        func place(_ view: CodeTextView, _ appearance: Appearance) {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+            view.fill(scroll)
+            window.contentView = scroll
+            view.apply(appearance)
+            window.makeFirstResponder(view)
+        }
+
+        for (name, appearance) in [("", Appearance()), ("-light", light)] {
+            let sql = SQLEditing()
+            let tables = ["orders", "order_totals", "customers"].map { CatalogNode(name: $0, kind: "table") }
+            sql.names = { .init(catalog: [CatalogNode(name: "public", kind: "schema", children: tables)], schema: "public", database: "app") }
+            sql.dialect = Drivers.registry.driver("postgres")?.dialect
+            place(sql.editor, appearance)
+            sql.editor.string = "-- What each customer owes\nselect c.name, sum(o.total) as owed, 'open' as state\nfrom customers c\njoin "
+            sql.editor.setSelectedRange(NSRange(location: sql.editor.string.utf16.count, length: 0))
+            type("ord", in: sql.editor)
+            #expect(sql.editor.completions.isOpen)
+            try shot("sql-list\(name)", sql.editor)
+
+            sql.editor.string = "select nme, ag\nfrom peple\nwhere 1 = 1\n  and total > 10"
+            func problem(_ word: String, _ message: String, _ severity: CodeProblem.Severity = .error) -> CodeProblem {
+                CodeProblem(
+                    range: (sql.editor.string as NSString).range(of: word), message: message, severity: severity,
+                    version: sql.editor.version)
+            }
+            sql.editor.setProblems([problem("nme", "No column nme"), problem("1 = 1", "Always true", .warning)], from: "check")
+            sql.editor.setProblems([problem("peple", "No table peple")], from: "run")
+            sql.editor.setSelectedRange(NSRange(location: sql.editor.string.utf16.count, length: 0))
+            try shot("problems\(name)", sql.editor)
+
+            let script = "#!/bin/bash\n# Ships it.\nset -euo pipefail\nfor region in us eu; do\n  ./deploy.sh --out=\"$HOME/out\" \"$region\"\ndone\n"
+            for (kind, languages) in [("script", EditorLanguages.standard), ("script-plain", EditorLanguages())] {
+                let bash = BashEditing(languages: languages)
+                place(bash.editor, appearance)
+                bash.editor.string = script
+                bash.editor.setSelectedRange(NSRange(location: script.utf16.count, length: 0))
+                type("dis", in: bash.editor)
+                try shot("\(kind)\(name)", bash.editor)
+                bash.editor.closeCompletions()
+            }
+        }
     }
 }
