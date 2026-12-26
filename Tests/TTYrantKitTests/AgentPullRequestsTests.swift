@@ -322,6 +322,24 @@ import Testing
         }
     }
 
+    /// A `/clear` often comes partway through a task. Only the place goes on
+    /// to the next session, not the work: a new Claude starts with neither.
+    @Test func aClearedAgentIsStillInItsWorktree() throws {
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        for tree in ["/one", "/two"] { roster.note(worktree: tree, session: "s1", paneID: "p") }
+        roster.apply(try event(#"{"hook_event_name":"SessionEnd","reason":"clear","session_id":"s1"}"#))
+        roster.apply(try start("clear", session: "s2"))
+        #expect(roster["p"]?.worktrees == ["/one", "/two"])
+        #expect(roster["p"]?.sessionRoots == [])
+
+        roster.note(worktree: "/three", session: "s2", paneID: "p")
+        #expect(roster["p"]?.sessionDetails["s1"]?.worktrees == ["/one", "/two"])
+
+        roster.apply(try start("startup", session: "s3"))
+        #expect(roster["p"]?.worktrees == [])
+    }
+
     @Test func theSessionsRootsAreThoseItWorkedInItself() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))

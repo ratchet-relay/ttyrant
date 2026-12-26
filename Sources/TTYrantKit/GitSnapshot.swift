@@ -39,6 +39,16 @@ public enum GitSnapshot {
             .filter { FileManager.default.fileExists(atPath: $0) }
     }
 
+    /// Whether the working tree at `root` is a linked one, not the main one:
+    /// its `.git` is a file that points into the repository's `worktrees`.
+    /// A submodule's points elsewhere.
+    public static func isLinked(_ root: String) -> Bool {
+        let file = (root as NSString).appendingPathComponent(".git")
+        guard let link = try? String(contentsOfFile: file, encoding: .utf8) else { return false }
+        let folder = link.trimmingCharacters(in: .whitespacesAndNewlines) as NSString
+        return link.hasPrefix("gitdir:") && (folder.deletingLastPathComponent as NSString).lastPathComponent == "worktrees"
+    }
+
     /// The tree of the commit a working tree was made at: the oldest its
     /// HEAD's reflog remembers, so commits made in it since still count as
     /// change. The commit checked out when there is no reflog.

@@ -437,6 +437,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
         /// session's list, so that finding one again adds nothing, and a
         /// repository's move is followed.
         public var removedPullRequests: Set<String> = []
+        /// The linked working trees it worked in, the latest last: where it
+        /// is at work when that is not the directory it runs in.
+        public var worktrees: [String] = []
+        /// How many of them are kept.
+        static let worktreeHistory = 8
+
+        /// Puts the trees found after those saved, each once, at its latest place.
+        static func worktrees(saved: [String], found: [String]) -> [String] {
+            Array((saved.filter { !found.contains($0) } + found).suffix(worktreeHistory))
+        }
 
         /// Adds what was found to what was saved. A session may have opened a
         /// pull request without its file saying so, and then come across it
@@ -449,6 +459,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
     /// Each session's details, by session id, kept as its pull requests are.
     public internal(set) var sessionDetails: [String: SessionDetails] = [:]
+    /// The linked working trees the current session worked in, the latest last.
+    public var worktrees: [String] { sessionDetails[sessionID ?? ""]?.worktrees ?? [] }
     /// The sessions its pane still shows: its own, and those before a
     /// `/clear` with turns left.
     public var heldSessions: Set<String> {
@@ -609,6 +621,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
         details.openedPullRequests = SessionDetails.opened(
             saved: archive.openedPullRequests ?? [:], of: archive.pullRequests ?? [], found: details.openedPullRequests)
         details.removedPullRequests.formUnion(archive.removedPullRequests ?? [])
+        details.worktrees = SessionDetails.worktrees(saved: archive.worktrees ?? [], found: details.worktrees)
         if details != SessionDetails() { sessionDetails[archive.sessionID] = details }
         let saved = SessionTickets(all: archive.tickets ?? [], questions: archive.ticketQuestions ?? [])
         if saved != SessionTickets() {
@@ -1169,6 +1182,16 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].rootsBySession[session, default: []].append(root)
     }
 
+    /// A session has worked in a linked working tree: its latest now, unless
+    /// `isLatest` is false and it is known already.
+    public mutating func note(worktree: String, isLatest: Bool = true, session: String?, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        let known = agents[agent].sessionDetails[session ?? ""]?.worktrees ?? []
+        guard isLatest ? known.last != worktree : !known.contains(worktree) else { return }
+        agents[agent].sessionDetails[session ?? "", default: .init()].worktrees =
+            Agent.SessionDetails.worktrees(saved: known, found: [worktree])
+    }
+
     /// A working tree as it stood when a turn began, or when the turn came
     /// to it. Nothing changes when the turn already has it.
     public mutating func note(root: String, before: String, turn: Int, paneID: String) {
@@ -1332,6 +1355,7 @@ public struct AgentRoster: Equatable, Sendable {
         var agent = agents[index]
         defer { agents[index] = agent }
 
+        let worktrees = agent.worktrees
         agent.sessionID = event.sessionID ?? agent.sessionID
         agent.directory = event.directory ?? agent.directory
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
@@ -1370,7 +1394,13 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.recentTools = []
                 agent.sessionName = nil
             }
-            if event.reason == "clear" { agent.pullRequests = [] }
+            if event.reason == "clear" {
+                agent.pullRequests = []
+                // Often cleared partway through a task: it is still at work there.
+                if !worktrees.isEmpty, agent.worktrees.isEmpty {
+                    agent.sessionDetails[agent.sessionID ?? "", default: .init()].worktrees = worktrees
+                }
+            }
             // The user is back at it: the next `/clear` lists its own again.
             if event.reason == "resume", let session = agent.sessionID {
                 agent.sessionDetails[session]?.hiddenPullRequests = []
