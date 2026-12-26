@@ -191,7 +191,7 @@ struct StatusLine: Identifiable, Equatable {
     /// Nil for one that only says something.
     var action: Action?
 
-    /// The moves the ticket can make, or why there are none. They are asked for as the menu opens.
+    /// The moves the ticket can make, or why there are none.
     static func lines(_ moves: TicketsPanelModel.Moves?) -> [StatusLine] {
         if let problem = moves?.problem {
             let link = problem.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
@@ -254,7 +254,6 @@ private struct StatusPicker: View {
         // Not disabled, which would take its look away for as long as a change is made.
         .allowsHitTesting(shown.sending == nil)
         .help("Change the status")
-        .background(MenuWatch(hasMoves: shown.moves != nil, onOpen: model.openMoves, onClose: model.closeMoves))
     }
 
     private func line(_ title: String, _ progress: AgentTicket.Progress?) -> some View {
@@ -283,7 +282,6 @@ private struct FormLook<Content: View>: View {
     @ViewBuilder let content: Content
     /// Where the form puts its header. Measured, as it differs between versions of macOS.
     @State private var corner = CGPoint.zero
-    private let space = "form"
     /// More than a form keeps free on either side.
     private static var margin: CGFloat { 60 }
 
@@ -294,82 +292,18 @@ private struct FormLook<Content: View>: View {
                 } header: {
                     content
                         .frame(width: room.size.width, height: room.size.height, alignment: .leading)
-                        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named(space)).origin } action: { corner = $0 }
+                        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("form")).origin } action: { corner = $0 }
                 }
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
             .scrollContentBackground(.hidden)
             .frame(width: room.size.width + 2 * Self.margin, height: room.size.height + 2 * Self.margin)
-            .coordinateSpace(.named(space))
+            .coordinateSpace(.named("form"))
             .offset(x: -corner.x, y: -corner.y)
         }
         .clipped()
         .contentShape(Rectangle())
-    }
-}
-
-/// Says when the menu of the picker in front of it opens and closes, which
-/// SwiftUI does not. Each view watches for itself: SwiftUI makes the picker
-/// anew when its status changes, and may update the old one after that.
-private struct MenuWatch: NSViewRepresentable {
-    /// Whether the moves were asked for, or are there.
-    let hasMoves: Bool
-    let onOpen: () -> Void
-    let onClose: () -> Void
-
-    func makeNSView(context: Context) -> MenuWatchView { MenuWatchView() }
-
-    func updateNSView(_ view: MenuWatchView, context: Context) {
-        view.onOpen = onOpen
-        view.onClose = onClose
-        view.hasMoves = hasMoves
-    }
-}
-
-@MainActor
-private final class MenuWatchView: NSView {
-    var onOpen: () -> Void = {}
-    var onClose: () -> Void = {}
-    /// The ticket changed under the open menu when they go: they are no longer true.
-    var hasMoves = false { didSet { if oldValue, !hasMoves { open?.cancelTracking() } } }
-    private weak var open: NSMenu?
-
-    init() {
-        super.init(frame: .zero)
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(began), name: NSMenu.didBeginTrackingNotification, object: nil)
-        center.addObserver(self, selector: #selector(ended), name: NSMenu.didEndTrackingNotification, object: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    // Its picker is gone, and the menu with it.
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { open?.cancelTracking() }
-    }
-
-    @objc private func began(_ note: Notification) {
-        guard let menu = note.object as? NSMenu, let button = button(of: menu, in: window?.contentView),
-            button.convert(button.bounds, to: nil).intersects(convert(bounds, to: nil))
-        else { return }
-        open = menu
-        onOpen()
-    }
-
-    @objc private func ended(_ note: Notification) {
-        guard let menu = note.object as? NSMenu, menu === open else { return }
-        open = nil
-        // A turn later: what was picked is told only after this.
-        DispatchQueue.main.async { [self] in if open == nil { onClose() } }
-    }
-
-    private func button(of menu: NSMenu, in view: NSView?) -> NSPopUpButton? {
-        guard let view else { return nil }
-        if let button = view as? NSPopUpButton { return button.menu === menu ? button : nil }
-        return view.subviews.lazy.compactMap { self.button(of: menu, in: $0) }.first
     }
 }
 

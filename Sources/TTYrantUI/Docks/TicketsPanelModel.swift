@@ -23,7 +23,7 @@ final class TicketsPanelModel {
         var created: Date?
     }
 
-    /// The moves a ticket can make, as its plugin gave them when the menu was opened.
+    /// The moves a ticket can make, as its plugin gave them when the ticket was read.
     struct Moves: Equatable {
         /// The status they are from.
         var from: Ticket.Status
@@ -56,7 +56,7 @@ final class TicketsPanelModel {
         /// Why this ticket's comments cannot be read, though the plugin reads comments.
         var commentsUnavailable: String? { ticket?.unavailable?["comments.read"] }
 
-        /// Set while the menu of moves is open.
+        /// Read with the ticket, to be there when their menu opens.
         var moves: Moves?
         var sending: Sending?
         /// Why the last move was not made, or that it is not known whether it was.
@@ -185,6 +185,7 @@ final class TicketsPanelModel {
             shown?.problem = nil
             // The agents' lists have it as it is now too.
             finder.change { $0.update(ticket: listed.id, from: now) }
+            await readMoves(of: ticket, listed.id, plugin)
         } catch {
             guard !Task.isCancelled else { return }
             shown?.problem = Problem(message: plugin.describe(error))
@@ -226,37 +227,32 @@ final class TicketsPanelModel {
         }
     }
 
-    /// The status was clicked: asks for the moves the ticket can make now.
-    func openMoves() {
-        guard movesStatus, let shown, let from = shown.ticket?.status, shown.sending == nil, let plugin,
-            let ask = plugin.moves
-        else { return }
-        let (id, ticket) = (shown.listed.id, shown.listed.ticket)
-        self.shown?.moves = Moves(from: from)
-        self.shown?.moveProblem = nil
-        Task {
-            var moves = Moves(from: from)
-            do {
-                let answer = try await ask(ticket)
-                if let standing = answer.standing, standing.state != .ready {
-                    moves.problem = Self.problem(standing, otherwise: "The moves could not be read.")
-                } else {
-                    moves.list = answer.moves
-                }
-            } catch {
-                moves.problem = Problem(message: plugin.describe(error))
+    /// Those read before stay until the answer is there.
+    private func readMoves(of ticket: Ticket, _ id: AgentTicket.ID, _ plugin: TicketPlugin) async {
+        guard movesStatus, let ask = plugin.moves, let listed = shown?.listed, listed.id == id else { return }
+        var moves = Moves(from: ticket.status)
+        do {
+            let answer = try await ask(listed.ticket)
+            if let standing = answer.standing, standing.state != .ready {
+                moves.problem = Self.problem(standing, otherwise: "The moves could not be read.")
+            } else {
+                moves.list = answer.moves
             }
-            // Closed meanwhile, or opened again from another status, it is not this menu's answer.
-            update(id) { if $0.moves == Moves(from: from) { $0.moves = moves } }
+        } catch {
+            moves.problem = Problem(message: plugin.describe(error))
         }
+        guard !Task.isCancelled else { return }
+        update(id) { if $0.ticket?.status == ticket.status { $0.moves = moves } }
     }
-
-    func closeMoves() { shown?.moves = nil }
 
     /// Makes a move of the menu. One that asks for more is made in the browser.
     func move(_ move: TicketMove) {
-        guard let shown, let from = shown.moves?.from, shown.sending == nil, let plugin, let send = plugin.move else { return }
-        self.shown?.moves = nil
+        // A menu that was open while the ticket changed has moves that are no longer true.
+        guard let shown, let moves = shown.moves, moves.list?.contains(move) == true, shown.sending == nil,
+            let plugin, let send = plugin.move
+        else { return }
+        let from = moves.from
+        self.shown?.moveProblem = nil
         if move.asksForMore == true {
             openInBrowser(shown.listed)
             return
