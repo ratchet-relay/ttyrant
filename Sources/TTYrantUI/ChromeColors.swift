@@ -3,8 +3,8 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
-/// The window's own colors, which follow the terminal background (see
-/// `ChromeShades`). SwiftUI panels that read them redraw on a change; the
+/// The window's own colors, which follow the theme's background (see
+/// `ChromeShades`), not one the user set for the terminals alone. SwiftUI panels that read them redraw on a change; the
 /// AppKit views are told by their window controller's `apply(_:)`.
 @MainActor
 @Observable
@@ -23,7 +23,7 @@ final class ChromeColors {
     }
 
     func follow(_ appearance: Appearance) {
-        let background = RGB(hex: appearance.backgroundHex) ?? RGB(red: 0, green: 0, blue: 0)
+        let background = RGB(hex: appearance.theme.background) ?? RGB(red: 0, green: 0, blue: 0)
         let shades = ChromeShades(background: background)
         let bar = Self.color(shades.bar)
         let tab = Self.color(shades.tab)

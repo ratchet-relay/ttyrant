@@ -1,5 +1,5 @@
-/// The colors of the window's own parts, made from the terminal background
-/// so they follow the theme: the tab bar a shade lighter than the
+/// The colors of the window's own parts, made from the theme's background
+/// so they follow it: the tab bar a shade lighter than the
 /// background, the selected tab, the frame and the status bar lighter
 /// again. With the standard theme's background they come out as the fixed
 /// colors the bars had before themes.
