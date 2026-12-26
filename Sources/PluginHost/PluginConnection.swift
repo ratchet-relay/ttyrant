@@ -66,7 +66,7 @@ public final class PluginConnection: @unchecked Sendable {
     private let interpreters: PluginInterpreters
     private let events: Events
     /// Asked before the plugin starts: why it must not, or nil.
-    private let objection: @Sendable () -> String?
+    private let objection: @Sendable () -> PluginObjection?
 
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
@@ -100,7 +100,7 @@ public final class PluginConnection: @unchecked Sendable {
 
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
-        interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> String? = { nil },
+        interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> PluginObjection? = { nil },
         settings: @escaping Settings = { [:] }, accounts: @escaping Accounts = { [:] }, events: Events = Events()
     ) {
         self.plugin = plugin
@@ -307,7 +307,11 @@ public final class PluginConnection: @unchecked Sendable {
         // It may have been stopped meanwhile.
         guard case .starting = state, process == nil else { return }
         // Last thing before it starts: reading the settings may have taken a while.
-        if let reason = objection() { return end(.unfit(reason)) }
+        switch objection() {
+        case .unfit(let reason): return end(.unfit(reason))
+        case .unknown(let reason): return end(.unchecked(reason))
+        case nil: break
+        }
         do {
             let greeting = PluginGreeting(
                 api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path,

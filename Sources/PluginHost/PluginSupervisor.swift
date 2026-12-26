@@ -33,6 +33,9 @@ public final class PluginSupervisor: @unchecked Sendable {
         case idle
         case starting
         case running
+        /// It could not be found out whether it may start. That is tried again
+        /// after a while, and by the next call.
+        case waiting(PluginEnding)
         /// It crashed too often, or cannot be used. It stays so until the user restarts it.
         case stopped(PluginEnding)
     }
@@ -41,6 +44,10 @@ public final class PluginSupervisor: @unchecked Sendable {
     public struct Patience: Sendable {
         public var crashes = 3
         public var window: TimeInterval = 5 * 60
+        /// How long after a check that could not be done it is tried again.
+        /// Twice as long each time, up to `longestRetry`.
+        public var retry: TimeInterval = 5
+        public var longestRetry: TimeInterval = 60
 
         public init() {}
     }
@@ -53,7 +60,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let limits: PluginConnection.Limits
     private let settings: PluginConnection.Settings
     private let accounts: PluginConnection.Accounts
-    private let objection: @Sendable () -> String?
+    private let objection: @Sendable () -> PluginObjection?
     private let onRefused: @Sendable (PluginAccount, JSON) -> Void
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
@@ -64,6 +71,8 @@ public final class PluginSupervisor: @unchecked Sendable {
         /// Tells what an earlier run still has to say from the present one's.
         var run = 0
         var crashes: [DispatchTime] = []
+        /// How long to wait after the next check that cannot be done; nil for the first.
+        var retry: TimeInterval?
     }
     private let state: OSAllocatedUnfairLock<State>
 
@@ -72,7 +81,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     /// what the plugin says an account was kept out of.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
-        limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> String? = { nil },
+        limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> PluginObjection? = { nil },
         settings: @escaping PluginConnection.Settings = { [:] },
         accounts: @escaping PluginConnection.Accounts = { [:] },
         onRefused: @escaping @Sendable (PluginAccount, JSON) -> Void = { _, _ in },
@@ -111,7 +120,7 @@ public final class PluginSupervisor: @unchecked Sendable {
             switch state.status {
             case .off: throw PluginError.off
             case .stopped(let ending): throw PluginError.ended(ending, .notSent)
-            case .idle, .starting, .running: return state.connection ?? connect(&state)
+            case .idle, .starting, .running, .waiting: return state.connection ?? connect(&state)
             }
         }
     }
@@ -130,7 +139,10 @@ public final class PluginSupervisor: @unchecked Sendable {
                     log.note("Started, process \(pid).")
                     self?.set(.starting, in: run)
                 },
-                ready: { [weak self] in self?.set(.running, in: run) },
+                ready: { [weak self] in
+                    self?.state.withLock { if $0.run == run { $0.retry = nil } }
+                    self?.set(.running, in: run)
+                },
                 ended: { [weak self, log] ending in
                     log.note(ending.sentence)
                     self?.ended(ending, run)
@@ -151,6 +163,13 @@ public final class PluginSupervisor: @unchecked Sendable {
             // One the user stopped or restarted has been seen to.
             guard state.run == run, state.connection != nil else { return nil }
             state.connection = nil
+            if case .unchecked = ending {
+                state.status = .waiting(ending)
+                let delay = state.retry ?? patience.retry
+                state.retry = min(delay * 2, patience.longestRetry)
+                retry(after: delay, run)
+                return nil
+            }
             let now = DispatchTime.now()
             state.crashes = state.crashes.filter { $0 + patience.window > now }
             if ending.isCrash { state.crashes.append(now) }
@@ -167,6 +186,18 @@ public final class PluginSupervisor: @unchecked Sendable {
             log.note("It stopped too often and stays off until it is restarted.")
         }
         onChange()
+    }
+
+    /// Starts it again after `delay`, unless something else happened to it meanwhile.
+    private func retry(after delay: TimeInterval, _ run: Int) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let next = state.withLock { state -> PluginConnection? in
+                guard state.run == run, case .waiting = state.status, state.connection == nil else { return nil }
+                return self.connect(&state)
+            }
+            next?.start()
+        }
     }
 
     /// Whether it runs or is about to, so that it has to hear of changed settings.
@@ -189,6 +220,7 @@ public final class PluginSupervisor: @unchecked Sendable {
             guard state.status != .off else { return (nil, nil) }
             let old = state.connection
             state.crashes = []
+            state.retry = nil
             state.status = .starting
             return (old, connect(&state))
         }
@@ -202,6 +234,7 @@ public final class PluginSupervisor: @unchecked Sendable {
             guard on != (state.status != .off) else { return nil }
             state.status = on ? .idle : .off
             state.crashes = []
+            state.retry = nil
             defer { state.connection = nil }
             return state.connection
         }
@@ -237,7 +270,7 @@ extension PluginEnding {
     public var sentence: String {
         switch self {
         case .stopped: "Stopped by TTYrant."
-        case .unfit(let reason): reason
+        case .unfit(let reason), .unchecked(let reason): reason
         case .exited(let code): "It ended by itself, with code \(code)."
         case .killed(let signal): "It crashed: \(String(cString: strsignal(signal)))."
         case .hung: "It stopped answering, and was ended."

@@ -52,6 +52,15 @@ import Testing
         #expect(text.contains("43 132"))
     }
 
+    /// Says something only where the tests begin with less than the app raises it to.
+    @Test func childGetsTheLimitOnOpenFilesTheAppBeganWith() async throws {
+        OpenFileLimit.raise()
+        #expect(OpenFileLimit.current >= min(4096, OpenFileLimit.original))
+        let (text, code) = try await run("ulimit -S -n; echo \"$0\"")
+        #expect(code == 0)
+        #expect(text.hasPrefix("\(OpenFileLimit.originalForShell)\r\n"), "output was: \(text)")
+    }
+
     @Test func childCanOpenItsControllingTerminal() async throws {
         // /dev/tty only opens for a process that has a controlling terminal;
         // job control and Ctrl-C depend on it.

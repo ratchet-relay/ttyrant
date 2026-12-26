@@ -251,7 +251,7 @@ import Testing
         let gate = Gate()
         let supervisor = PluginSupervisor(
             try Rig.makePlugin(in: root), isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0",
-            objection: { gate.isOpen.withLock { $0 } ? "Changed." : nil }, settings: { await gate.settings() })
+            objection: { gate.isOpen.withLock { $0 } ? .unfit("Changed.") : nil }, settings: { await gate.settings() })
         let call = Task { await failure { try await supervisor.call(method("pid")) } }
         #expect(await eventually { supervisor.isUp })
         try await Task.sleep(for: .milliseconds(100))
