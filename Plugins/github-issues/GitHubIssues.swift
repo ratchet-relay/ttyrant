@@ -63,6 +63,7 @@ struct GitHubIssues: Sendable {
           id number title url state stateReason viewerCanClose viewerCanReopen issueType { name }
           repository { nameWithOwner } \(statuses ? statusFields : "")
           assignees(first: 10) { nodes { login } } labels(first: 20) { nodes { name } } milestone { title }
+          comments { totalCount }
         """
     }
 
@@ -438,6 +439,7 @@ struct GitHubIssues: Sendable {
         struct User: Decodable { var login: String }
         struct Title: Decodable { var title: String }
         struct Repository: Decodable { var nameWithOwner: String }
+        struct Count: Decodable { var totalCount: Int }
         struct List<Element: Decodable>: Decodable { var nodes: [Element?]? }
 
         /// What GitHub changes it by.
@@ -458,6 +460,7 @@ struct GitHubIssues: Sendable {
         var assignees: List<User>?
         var labels: List<Name>?
         var milestone: Title?
+        var comments: Count?
         var body: String?
 
         var ticket: Ticket {
@@ -471,7 +474,7 @@ struct GitHubIssues: Sendable {
                 id: key, key: key, title: title, url: url, status: ticketStatus, type: issueType?.name,
                 assignee: people.isEmpty ? nil : .init(name: people),
                 description: body.flatMap { $0.isEmpty ? nil : $0 }, extra: extra.isEmpty ? nil : extra,
-                unavailable: unavailable)
+                unavailable: unavailable, commentCount: comments?.totalCount)
         }
 
         /// GitHub says whether the user may move it.

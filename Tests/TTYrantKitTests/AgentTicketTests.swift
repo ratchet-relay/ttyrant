@@ -30,6 +30,27 @@ struct AgentTicketTests {
         #expect(held.linked.map(\.reason) == [.branch])
     }
 
+    @Test func aListShowsTheKeyWithoutItsRepository() {
+        var ticket = ticket(1, .branch)
+        #expect(ticket.shortKey == "KEY-1")
+        ticket.key = "octo/app#12"
+        #expect(ticket.shortKey == "#" + "12")
+        ticket.key = "octo/app#"
+        #expect(ticket.shortKey == "octo/app#")
+    }
+
+    @Test func theCommentsAreCountedAnewAndMayBeUnknown() throws {
+        // As it was saved before there was a count.
+        let saved = try JSONEncoder().encode(ticket(1, .branch))
+        #expect(!String(decoding: saved, as: UTF8.self).contains("commentCount"))
+        var held = SessionTickets(all: [try JSONDecoder().decode(AgentTicket.self, from: saved)])
+        #expect(held.linked.map(\.commentCount) == [nil])
+        var now = ticket(1, .branch)
+        now.commentCount = 3
+        held.update(now.id, from: now)
+        #expect(held.linked.map(\.commentCount) == [3])
+    }
+
     @Test func aRemovedTicketComesBackOnlyByHand() {
         var held = SessionTickets(all: [ticket(1, .prompt)])
         held.remove(ticket(1, .prompt).id)

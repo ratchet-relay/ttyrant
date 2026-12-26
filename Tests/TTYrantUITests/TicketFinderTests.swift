@@ -3,6 +3,7 @@ import Foundation
 import os
 import PluginHost
 import PluginKit
+import SwiftUI
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -237,6 +238,52 @@ struct TicketFinderTests {
         #expect(await finder.takers(of: "TKT-7").map(\.labels) == [["Keys"], ["Keys too"]])
         #expect(await finder.takers(of: "hello").isEmpty)
         #expect(platform.asked.isEmpty)
+    }
+
+    @Test func aRowCountsOnlyCommentsThereAre() {
+        var ticket = AgentTicket(
+            plugin: "p", ticket: "1", key: "TKT-1", title: "Login fails", url: "https://example.com", status: "Open",
+            progress: .toDo, reason: .branch)
+        #expect(TicketRow.shownComments(ticket) == nil)
+        ticket.commentCount = 0
+        #expect(TicketRow.shownComments(ticket) == nil)
+        #expect(TicketRow.spoken(ticket) == "Login fails, TKT-1, Open")
+        ticket.commentCount = 1
+        #expect(TicketRow.spoken(ticket) == "Login fails, TKT-1, Open, 1 comment")
+        ticket.commentCount = 4
+        #expect(TicketRow.shownComments(ticket) == 4)
+    }
+
+    /// Drawn off screen. Set TICKET_ROWS to a folder to look at the pictures.
+    @Test func aLongTitleNeverWidensTheRow() throws {
+        func ticket(_ key: String, _ title: String, _ status: String, _ progress: AgentTicket.Progress, _ comments: Int?) -> AgentTicket {
+            AgentTicket(
+                plugin: "p", ticket: key, key: key, title: title, url: "https://example.com", status: status, progress: progress,
+                commentCount: comments, reason: .branch)
+        }
+        let long = "Keep a custom terminal background out of the app's bars, frame and panels"
+        let tickets = [
+            ticket("octo/app#" + "490", long, "In progress", .inProgress, 3),
+            ticket("PROJ-1234", "Login fails", "Waiting for somebody in another department", .toDo, 12),
+            ticket("octo/app#" + "7", "Done and quiet", "Closed", .done, 0),
+        ]
+        for width in [200.0, 340, 600] {
+            let rows = VStack(alignment: .leading, spacing: 4) {
+                ForEach(tickets) { TicketRow(ticket: $0, mark: Icon.gitHub.image(size: 20, color: .white), show: {}, remove: {}) }
+            }
+            let view = NSHostingView(rootView: rows.font(.system(size: 12)).foregroundStyle(Color.ink(0.92)))
+            // Wider than what it is offered, it would push out of the panel.
+            let taken = NSHostingController(rootView: rows).sizeThatFits(in: NSSize(width: width, height: 1000))
+            #expect(taken.width <= width + 0.5)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: view.fittingSize.height)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.fittingSize.height < 140)
+            guard let folder = ProcessInfo.processInfo.environment["TICKET_ROWS"] else { continue }
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            try #require(image.representation(using: .png, properties: [:]))
+                .write(to: URL(filePath: folder).appending(path: "rows-\(Int(width)).png"))
+        }
     }
 
     @Test func theBlockShowsOnlyWithAPluginOrTickets() throws {

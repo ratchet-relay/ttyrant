@@ -71,7 +71,7 @@ struct JiraTickets: Sendable {
     private func load(_ name: String) async throws -> TicketAnswer {
         do {
             let signIn = try signedIn()
-            let issue: Issue = try await client.get(["issue", name], ["fields": Self.fields + ",description"], as: signIn)
+            let issue: Issue = try await client.get(["issue", name], ["fields": Self.fields + ",description,comment"], as: signIn)
             return TicketAnswer(ticket: issue.ticket(at: signIn.site))
         } catch JiraError.notFound {
             return TicketAnswer()
@@ -248,6 +248,7 @@ struct Issue: Decodable, Sendable {
         var key: String
         var fields: Fields?
     }
+    struct Comments: Decodable { var total: Int? }
     struct Fields: Decodable {
         // Which fields there are is up to the project, but for these two.
         var summary: String
@@ -258,6 +259,7 @@ struct Issue: Decodable, Sendable {
         var priority: Name?
         var parent: Parent?
         var description: JSON?
+        var comment: Comments?
     }
 
     var id: String
@@ -279,7 +281,8 @@ struct Issue: Decodable, Sendable {
             id: "\(site)/\(id)", key: key, title: fields.summary, url: "https://\(site)/browse/\(key)",
             status: .init(name: fields.status.name, category: category), type: fields.issuetype?.name,
             assignee: fields.assignee.map { .init(name: $0.displayName) },
-            description: description.isEmpty ? nil : description, extra: extra.isEmpty ? nil : extra)
+            description: description.isEmpty ? nil : description, extra: extra.isEmpty ? nil : extra,
+            commentCount: fields.comment?.total)
     }
 
     private var category: Ticket.Status.Category {

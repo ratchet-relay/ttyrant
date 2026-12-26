@@ -38,7 +38,8 @@ import Testing
             {"__typename":"Issue","number":12,"title":"Login fails","url":"https://github.com/octo/app/issues/12",
             "state":"CLOSED","stateReason":"NOT_PLANNED","issueType":{"name":"Bug"},"body":"It **fails**.",
             "repository":{"nameWithOwner":"octo/app"},"assignees":{"nodes":[{"login":"dana"},{"login":"sam"}]},
-            "labels":{"nodes":[{"name":"bug"},{"name":"ui"}]},"milestone":{"title":"1.0"}}
+            "labels":{"nodes":[{"name":"bug"},{"name":"ui"}]},"milestone":{"title":"1.0"},
+            "comments":{"totalCount":3}}
             """
         let gitHub = FakeGitHub(Self.found(full))
         let answer = try await GitHubIssues(client: gitHub.client()).find("#12", in: app)
@@ -48,7 +49,8 @@ import Testing
                     id: "octo/app#12", key: "octo/app#12", title: "Login fails", url: "https://github.com/octo/app/issues/12",
                     status: .init(name: "Closed as not planned", category: .done), type: "Bug",
                     assignee: .init(name: "dana, sam"), description: "It **fails**.",
-                    extra: [.init(label: "Labels", value: "bug, ui"), .init(label: "Milestone", value: "1.0")]))
+                    extra: [.init(label: "Labels", value: "bug, ui"), .init(label: "Milestone", value: "1.0")],
+                    commentCount: 3))
         #expect(answer.standing == nil)
         let request = try #require(gitHub.requests.first)
         #expect(request.path == "/graphql")

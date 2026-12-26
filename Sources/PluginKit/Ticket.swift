@@ -53,10 +53,13 @@ public struct Ticket: Codable, Equatable, Sendable {
     /// The capabilities the plugin declares that cannot be used on this
     /// ticket, each with the reason to show.
     public var unavailable: [String: String]?
+    /// How many comments it has. Nil when the plugin does not say.
+    public var commentCount: Int?
 
     public init(
         id: String, key: String, title: String, url: String, status: Status, type: String? = nil,
-        assignee: Person? = nil, description: String? = nil, extra: [Detail]? = nil, unavailable: [String: String]? = nil
+        assignee: Person? = nil, description: String? = nil, extra: [Detail]? = nil, unavailable: [String: String]? = nil,
+        commentCount: Int? = nil
     ) {
         self.id = id
         self.key = key
@@ -68,6 +71,7 @@ public struct Ticket: Codable, Equatable, Sendable {
         self.description = description
         self.extra = extra
         self.unavailable = unavailable
+        self.commentCount = commentCount
     }
 }
 

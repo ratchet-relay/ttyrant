@@ -34,6 +34,7 @@ enum Icon: String, CaseIterable {
     case clock = "time/clock/line"
     case clockFilled = "time/clock/solid"
     case cloud = "files/cloud/solid"
+    case comment = "communication/message-square/line"
     case compose = "essential/square-pen/line"
     case copy = "files/copy/line"
     case cube = "development/box/solid"

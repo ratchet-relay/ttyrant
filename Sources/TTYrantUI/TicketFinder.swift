@@ -332,7 +332,8 @@ extension AgentTicket {
     init(_ ticket: Ticket, plugin: String, reason: Reason) {
         self.init(
             plugin: plugin, ticket: ticket.id, key: ticket.key, title: ticket.title, url: ticket.url,
-            status: ticket.status.name, progress: Progress(ticket.status.category), reason: reason)
+            status: ticket.status.name, progress: Progress(ticket.status.category),
+            commentCount: ticket.commentCount, reason: reason)
     }
 }
 
