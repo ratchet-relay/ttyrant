@@ -67,13 +67,21 @@ private struct OneTableDriver: DatabaseDriver {
         model.connect("s")
         model.expanded = ["s/app", "s/app/shop", "s/app/shop/Tables"]
         store.loadCatalog("s", database: "app")
-        for _ in 0..<400 {
-            if case .loaded? = store.catalog("s", database: "app"), case .connected = store.state("s") { break }
-            try? await Task.sleep(for: .milliseconds(5))
+        await waitUntil {
+            if case .loaded? = store.catalog("s", database: "app"), case .connected = store.state("s") { true } else { false }
         }
-        try? await Task.sleep(for: .milliseconds(200))
-        view.layoutSubtreeIfNeeded()
+        // A click on a row not drawn yet is lost.
+        await waitUntil(every: .milliseconds(50)) { ((try? coloredPixelsOfTheSchemaIcon()) ?? 0) > 20 }
         model.selected = nil
+        await pause(for: 0.2)
+    }
+
+    /// Waits, and then for the main thread to have caught up. SwiftUI gives up
+    /// on a second click by a timer there: a thread busy until after this wait
+    /// would get the next click first, and lose the double click it begins.
+    private func pause(for seconds: Double = NSEvent.doubleClickInterval + 0.1) async {
+        try? await Task.sleep(for: .seconds(seconds))
+        for _ in 0..<10 { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     private func click(_ point: NSPoint, count: Int = 1) {
@@ -90,9 +98,9 @@ private struct OneTableDriver: DatabaseDriver {
         click(point, count: 2)
     }
 
-    private func wait(for condition: () -> Bool) async {
+    private func wait(sourceLocation: SourceLocation = #_sourceLocation, for condition: () -> Bool) async {
         await waitUntil(condition)
-        #expect(condition())
+        #expect(condition(), sourceLocation: sourceLocation)
     }
 
     /// The shortest of a few clicks, so that a busy machine does not count.
@@ -105,7 +113,7 @@ private struct OneTableDriver: DatabaseDriver {
             await wait { model.expanded.contains(path) != wasOpen }
             shortest = min(shortest, .now - start)
             // Far enough apart not to be a double click.
-            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+            await pause()
         }
         return shortest
     }
@@ -147,7 +155,8 @@ private struct OneTableDriver: DatabaseDriver {
         #expect(open > 20)
         model.expanded = ["s/app"]
         // Past the end of any fade.
-        try await Task.sleep(for: .milliseconds(500))
+        await pause(for: 0.5)
+        try await waitUntil { try coloredPixelsOfTheSchemaIcon() == open }
         #expect(try coloredPixelsOfTheSchemaIcon() == open)
     }
 
@@ -156,31 +165,31 @@ private struct OneTableDriver: DatabaseDriver {
         model.onOpenTable = { opened.append([$0, $1 ?? "", $2 ?? "", $3].joined(separator: "/")) }
         click(NSPoint(x: 100, y: Row.table))
         await wait { model.selected == "s/app/shop/Tables/orders" }
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         #expect(opened.isEmpty)
         // On the name, and on the empty end of the row.
         doubleClick(NSPoint(x: 100, y: Row.table))
         await wait { opened == ["s/app/shop/orders"] }
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 270, y: Row.table))
         await wait { opened.count == 2 }
         #expect(!model.expanded.contains("s/app/shop/Tables/orders"))
 
         model.expanded = ["s/app"]
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 100, y: Row.schema))
         await wait { model.expanded.contains("s/app/shop") }
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 100, y: Row.folder))
         await wait { model.expanded.contains("s/app/shop/Tables") }
         model.expanded = []
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 100, y: Row.database))
         await wait { model.expanded.contains("s/app") }
 
         model.disconnect("s")
         model.selected = nil
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 100, y: Row.connection))
         await wait { model.store.state("s") != .disconnected }
     }
@@ -194,10 +203,10 @@ private struct OneTableDriver: DatabaseDriver {
         let query = SavedQuery(connection: "s", database: "app", name: "late orders")
         model.expanded = ["s/app"]
         try queries.save("select 1", as: query)
-        try? await Task.sleep(for: .milliseconds(200))
+        await pause(for: 0.2)
         doubleClick(NSPoint(x: 100, y: Row.folder))
         await wait { model.expanded.contains("s/app//Queries") }
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         doubleClick(NSPoint(x: 100, y: Row.table))
         await wait { opened == [query] }
         #expect(model.selected == "s/app//Queries/late orders")
@@ -273,7 +282,7 @@ private struct OneTableDriver: DatabaseDriver {
         model.onOpenTable = { _, _, _, _ in opened += 1 }
         doubleClick(Self.arrow(4, Row.table))
         await wait { model.selected == "s/app/shop/Tables/orders" }
-        try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        await pause()
         #expect(opened == 0)
         #expect(!model.expanded.contains("s/app/shop/Tables/orders"))
     }

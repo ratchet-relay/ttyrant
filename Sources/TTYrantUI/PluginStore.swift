@@ -178,7 +178,7 @@ final class PluginStore {
             let plugin = supervisor.plugin
             if source.isBundled {
                 Task { [weak entry] in
-                    let isIntact = await Task.detached(priority: .utility) { source.objection() == nil }.value
+                    let isIntact = await BundledPlugins.ask(source.objection) == nil
                     entry?.isOurs = isIntact
                 }
             }
