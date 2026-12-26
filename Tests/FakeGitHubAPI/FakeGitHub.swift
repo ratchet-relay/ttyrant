@@ -22,6 +22,11 @@ package final class FakeGitHub: Sendable {
             self.isOffline = isOffline
             self.hangs = hangs
         }
+
+        /// What GitHub says of a query with a fragment that nothing in it uses.
+        fileprivate init(unusedFragment name: String) {
+            self.init(body: #"{"errors":[{"message":"Fragment \#(name) was defined, but not used"}]}"#)
+        }
     }
 
     package struct Request: Sendable {
@@ -32,6 +37,12 @@ package final class FakeGitHub: Sendable {
         package var variables: [String: String] {
             let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
             return (fields?["variables"] as? [String: Any] ?? [:]).mapValues { "\($0)" }
+        }
+
+        fileprivate var unusedFragment: String? {
+            let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            guard let query = fields?["query"] as? String else { return nil }
+            return query.matches(of: /fragment ([A-Za-z]+) on/).map { String($0.1) }.first { !query.contains("...\($0)") }
         }
 
         /// The variables of each part of a batch, by their names in the part;
@@ -124,7 +135,7 @@ package final class FakeGitHub: Sendable {
                 token: request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: ""),
                 body: String(decoding: request.httpBodyStream.map(Self.all) ?? request.httpBody ?? Data(), as: UTF8.self))
             gitHub.seen.withLock { $0.append(asked) }
-            let reply = gitHub.answer(asked)
+            let reply = asked.unusedFragment.map(Reply.init(unusedFragment:)) ?? gitHub.answer(asked)
             if reply.hangs { return }
             guard !reply.isOffline else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))

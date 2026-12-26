@@ -5,7 +5,7 @@ import GitHubAPI
 import os
 import SwiftUI
 import Testing
-import TTYrantKit
+@testable import TTYrantKit
 @testable import TTYrantUI
 
 /// How fresh an agent's detail says its pull requests are. Serialized, as the
@@ -45,6 +45,12 @@ import TTYrantKit
         #expect(
             check([.url(url): answer(nil, .unreachable, asked: 9), old: answer(pull(), asked: 8, checked: 8)])
                 == .init(checked: then + 8, error: .unreachable))
+        // Its branch could not be asked, which says nothing of it: it was asked by its URL.
+        let branch = PullRequestPlace.branch(.init(base: .init(owner: "o", name: "r"), head: .branch("b", owner: nil)))
+        #expect(
+            check([.url(url): answer(pull(), asked: 5, checked: 5), branch: answer(pull(), .unreachable, asked: 9, checked: 1)])
+                == .init(checked: then + 5))
+        #expect(check([branch: answer(pull(), .unreachable, asked: 9, checked: 1)]) == .init(checked: then + 1, error: .unreachable))
         // There is none: that says nothing of how one stands.
         #expect(check([.url(url): answer(nil, asked: 9, checked: 9)]) == nil)
     }

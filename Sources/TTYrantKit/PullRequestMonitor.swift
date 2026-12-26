@@ -210,6 +210,8 @@ public actor PullRequestMonitor {
         let places = batch(at: now)
         guard !places.isEmpty else { return schedule() }
         isAsking = true
+        // This runs in the alarm's task: canceled by what comes meanwhile, the question would be too.
+        alarm = nil
         alarmDate = nil
         lastAsked = now
         for place in places {

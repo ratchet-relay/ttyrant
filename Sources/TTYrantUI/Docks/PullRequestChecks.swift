@@ -39,17 +39,18 @@ final class PullRequestChecks {
     /// A pull request can be asked about in more than one place, such as by its
     /// URL and by its branch: the last time any of them told counts.
     static func checks(from answers: [PullRequestPlace: PullRequestMonitor.Answer]) -> [String: Check] {
-        var found: [String: [PullRequestMonitor.Answer]] = [:]
+        var found: [String: [(answer: PullRequestMonitor.Answer, isByURL: Bool)]] = [:]
         for (place, answer) in answers {
-            if let pull = answer.pull {
-                found[pull.url, default: []].append(answer)
-            } else if case .url(let url) = place, answer.error != nil {
-                found[url, default: []].append(answer)
-            }
+            let own: String? = if case .url(let url) = place { url } else { nil }
+            guard let url = answer.pull?.url ?? (answer.error == nil ? nil : own) else { continue }
+            found[url, default: []].append((answer, own != nil))
         }
-        return found.mapValues { answers in
-            let checked = answers.compactMap(\.checked).max()
-            let failed = answers.filter { $0.error != nil && $0.asked > checked ?? .distantPast }
+        return found.mapValues { found in
+            let checked = found.compactMap(\.answer.checked).max()
+            // That its branch could not be asked is no trouble of one asked about by its URL.
+            let isByURL = found.contains(where: \.isByURL)
+            let failed = found.filter { $0.isByURL == isByURL }.map(\.answer)
+                .filter { $0.error != nil && $0.asked > checked ?? .distantPast }
             return Check(checked: checked, error: failed.max { $0.asked < $1.asked }?.error)
         }
     }
