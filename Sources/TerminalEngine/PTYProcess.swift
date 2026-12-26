@@ -251,6 +251,17 @@ public final class PTYProcess: @unchecked Sendable {
         }
     }
 
+    /// Whether a line editor, such as a shell's at its prompt, reads each key
+    /// as it is typed. A question asked with `read`, or for a passphrase, is
+    /// answered with a whole line instead.
+    public var isEditingLine: Bool {
+        lock.withLock {
+            var attributes = termios()
+            return !exited && !closed && tcgetattr(master, &attributes) == 0
+                && attributes.c_lflag & tcflag_t(ECHO | ICANON) == 0
+        }
+    }
+
     /// True while something other than the program itself holds the terminal,
     /// for example a command the shell started.
     public var hasForegroundJob: Bool { foregroundGroup != nil }

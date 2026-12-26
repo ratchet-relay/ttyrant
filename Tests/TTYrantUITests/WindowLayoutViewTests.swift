@@ -237,7 +237,8 @@ import TTYrantKit
         let window = try #require(controller.window)
         defer { close(controller) }
         await waitUntil { pane.busyWith == "sleep" }
-        try #require(pane.busyWith == "sleep")
+        // This has failed on CI, for a reason not known yet: shows what the shell was at.
+        try #require(pane.busyWith == "sleep", "On screen: \((pane as? TerminalPane)?.engine.transcript(maxLines: 40) ?? "nothing")")
 
         var asked: [String] = []
         var details: [String] = []

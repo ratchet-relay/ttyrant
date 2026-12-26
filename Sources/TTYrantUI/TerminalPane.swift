@@ -106,10 +106,26 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         }
         start(id: id, directory: directory, extraEnvironment: extraEnvironment)
         if startupCommand != nil {
-            // A shell without our integration announces no prompt. Give it
-            // time to start and type anyway.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.runStartupCommand() }
+            Task { [weak self] in await Self.runStartupCommandUnannounced(in: { self }) }
         }
+    }
+
+    /// The shells that read their prompt with a line editor.
+    private static let editingShells: Set<String> = ["bash", "fish", "zsh"]
+
+    /// A shell without our integration announces no prompt. After time to
+    /// start, its line editor says when it is there: until then what is typed
+    /// goes to whatever its startup files run, such as a question they ask.
+    /// Any other shell may have no line editor, and is typed to anyway.
+    private static func runStartupCommandUnannounced(in pane: () -> TerminalPane?) async {
+        try? await Task.sleep(for: .seconds(3))
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        if editingShells.contains((shell as NSString).lastPathComponent) {
+            while let process = pane()?.process, pane()?.startupCommand != nil, process.isRunning, !process.isEditingLine {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        pane()?.runStartupCommand()
     }
 
     /// The prompt is announced just before the shell's line editor starts. What
