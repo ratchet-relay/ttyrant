@@ -4,7 +4,8 @@ import Testing
 @testable import TTYrantKit
 @testable import TTYrantUI
 
-@MainActor @Suite struct ReviewModelTests {
+// One at a time: each draws a review, and all the UI tests share the main thread.
+@MainActor @Suite(.serialized) struct ReviewModelTests {
     private func wait(until done: () -> Bool) async throws {
         await waitUntil(done)
     }
@@ -97,14 +98,19 @@ import Testing
 
     /// A review of a turn that added files, two long ones if not told, in a
     /// repository of its own. Each has its text 30 lines before its end.
-    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+    private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], line: ((Int) -> String)? = nil, before old: ((Int) -> String)? = nil, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["init", "--quiet"], in: repo.path) != nil)
+        if let old {
+            for (name, count) in files {
+                try (1...count).map(old).joined(separator: "\n").write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+        }
         let before = try #require(GitSnapshot.take(in: repo.path))
-        func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : "line \($0)" }.joined(separator: "\n") }
+        func lines(_ name: String, _ count: Int) -> String { (1...count).map { $0 == count - 30 ? "the Needle of \(name)" : line?($0) ?? "line \($0)" }.joined(separator: "\n") }
         for (name, count) in files {
             try lines(name, count).write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
@@ -194,6 +200,464 @@ import Testing
             }
             model.toggleAllFolded()
             try await finds(["drop that", "needle of a", "why is this", "c.txt$", "drop that", "add files", "both files"], in: model)
+        }
+    }
+
+    /// Shows a review in a window, for as long as `body` runs.
+    private func shown(_ model: ReviewModel, _ body: @MainActor (NSWindow, NSScrollView) async throws -> Void) async throws {
+        let pane = ReviewPane(model: model, appearance: Appearance())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        window.orderFront(nil)
+        defer { window.close() }
+        func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
+        try await wait { find(pane.view).map { ($0.documentView?.frame.height ?? 0) > 1000 } == true }
+        try await body(window, try #require(find(pane.view)))
+    }
+
+    /// Waits until the view has neither scrolled nor changed its height for a while.
+    private func settled(_ scroll: NSScrollView) async throws {
+        var still = 0
+        var last = (CGFloat.nan, CGFloat.nan)
+        for _ in 0..<400 where still < 5 {
+            try await Task.sleep(for: .milliseconds(30))
+            let now = (scroll.contentView.bounds.minY, scroll.documentView?.frame.height ?? 0)
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+    }
+
+    /// Waits until something is true and stays so for a few looks. The view is
+    /// late when others hold the main thread, so that it stands still says nothing.
+    private func holds(_ isTrue: () -> Bool) async -> Bool {
+        var looks = 0
+        await waitUntil(every: .milliseconds(30)) {
+            looks = isTrue() ? looks + 1 : 0
+            return looks == 5
+        }
+        return isTrue()
+    }
+
+    /// How wide the review is in a pane: a wide one lists the keys beside it.
+    private static func room(in width: CGFloat) -> CGFloat { width >= 760 ? width - 184 : width }
+
+    /// Whether the review has the start of a file at the top, or as near to it as it can.
+    private func isAt(_ key: String, _ model: ReviewModel, _ scroll: NSScrollView) -> Bool {
+        guard let top = model.view.tops[key] else { return false }
+        let y = scroll.contentView.bounds.minY
+        return abs(y - max(min(top, model.view.whole - model.view.height), 0)) < 1 && abs(y - model.view.offset) < 1
+    }
+
+    /// Where the line the keys are at is from the top. Nil when it is not made.
+    private func cursorTop(_ model: ReviewModel) -> CGFloat? {
+        model.cursorFrame.flatMap { $0.place == model.cursor ? $0.rect.minY : nil }
+    }
+
+    private func showsCursor(_ model: ReviewModel) -> Bool { cursorTop(model).map { (36...440).contains($0) } == true }
+
+    /// Scrolls as the wheel does: SwiftUI can undo a scroll it is not told of.
+    /// A wheel turns on until it is there, as one event can be lost on a busy machine.
+    private func wheel(_ scroll: NSScrollView, of model: ReviewModel, to y: CGFloat) async throws {
+        func isThere() -> Bool { abs(scroll.contentView.bounds.minY - y) < 2 }
+        for _ in 0..<20 where !isThere() {
+            let way = Int32((scroll.contentView.bounds.minY - y).rounded())
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: way, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+            for _ in 0..<20 where !isThere() { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try #require(await holds { abs(scroll.contentView.bounds.minY - y) < 2 && abs(model.view.offset - y) < 2 })
+    }
+
+    /// Lines that wrap, with tabs, other alphabets and a note among them.
+    private static func mixed(_ number: Int) -> String {
+        let word = ["alpha", "beta(gamma:", "a_much_longer_identifier", "/usr/local/share/x.swift", "->", "\"text\"", "x-y-z"]
+        let words = (0..<(number * 7 % 45)).map { word[($0 * 3 + number) % word.count] }.joined(separator: " ")
+        return switch number % 9 {
+        case 0: "\t\t" + words + "\tend"
+        case 1: "caf\u{E9} \u{2192} " + words
+        case 2: "\u{65E5}\u{672C}\u{8A9E} \u{1F600} " + words
+        default: "    " + words
+        }
+    }
+
+    /// `j` and `k` put each file's name at the top, however far off, and the
+    /// review is as tall wherever it is scrolled to.
+    @Test func stepsLandOnTheirFileAndTheHeightStays() async throws {
+        let files: KeyValuePairs = ["a.txt": 40, "b.txt": 200, "c.txt": 35, "d.txt": 130, "e.txt": 40, "f.txt": 100]
+        try await reviewed(files, line: Self.mixed) { model, root in
+            let line = try #require(model.diffs[ReviewModel.key(root: root, path: "d.txt")]?.lines.first { $0.new == 65 })
+            model.startComment(root: root, path: "d.txt", on: line)
+            model.draftText = String(repeating: "a comment that wraps ", count: 20)
+            model.saveDraft()
+            try await shown(model) { window, scroll in
+                @MainActor func height() -> CGFloat { scroll.documentView?.frame.height ?? 0 }
+                @MainActor func settle() async throws { try await settled(scroll) }
+                try await settle()
+                for width in [800.0, 560] {
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    try await settle()
+                    // The files are where the new width has them.
+                    try #require(await holds { abs(height() - model.view.whole) < 1 && abs(scroll.frame.width - Self.room(in: width)) < 1 })
+                    let whole = height()
+                    // Where each file starts, from the heights alone. A scroll bar that always shows takes some of the width.
+                    let heights = DiffHeights()
+                    var tops: [CGFloat] = []
+                    var top: CGFloat = 0
+                    for (path, _) in files {
+                        tops.append(top)
+                        let key = ReviewModel.key(root: root, path: path)
+                        top += heights.lines(of: try #require(model.diffs[key]), key: key, width: scroll.contentView.bounds.width - 40, font: model.codeFont).height
+                    }
+                    let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
+                    model.show(keys[0])
+                    try #require(await holds { isAt(keys[0], model, scroll) })
+                    let first = scroll.contentView.bounds.minY
+                    var places = [first]
+                    for index in 1..<files.count {
+                        model.step(1)
+                        try #require(await holds { isAt(keys[index], model, scroll) }, "\(width) \(index)")
+                        places.append(scroll.contentView.bounds.minY)
+                        #expect(abs(height() - whole) < 1)
+                    }
+                    // Between two names: the first one, its lines' border and the gaps, the same for each file.
+                    let chrome = places[1] - places[0] - tops[1]
+                    #expect((40...80).contains(chrome))
+                    for index in 1..<files.count {
+                        let comment = index > 3 ? places[4] - places[3] - (tops[4] - tops[3]) - chrome : 0
+                        #expect(abs(places[index] - first - tops[index] - chrome * CGFloat(index) - comment) < 1, "\(width) \(index)")
+                    }
+                    for (index, place) in places.enumerated().reversed() {
+                        model.show(keys[index])
+                        try #require(await holds { abs(scroll.contentView.bounds.minY - place) < 1 }, "back to \(index)")
+                    }
+                    // From end to end, as by the scroll bar, with every line made on the way.
+                    for y in stride(from: 0, to: whole, by: 1500) {
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                        try await Task.sleep(for: .milliseconds(10))
+                        #expect(abs(height() - whole) < 1, "at \(y)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lines made and with no comments above them in their file, by file and
+    /// index, with how far each is from the top. Some are off the screen. Worked
+    /// out from where the files are: how SwiftUI draws text differs by system.
+    private func lines(of model: ReviewModel, in scroll: NSScrollView, _ heights: DiffHeights) -> [ReviewModel.Place: CGFloat] {
+        var found: [ReviewModel.Place: CGFloat] = [:]
+        for case .line(let key, let start) in model.madeChunks {
+            guard let top = model.view.tops[key], let diff = model.diffs[key] else { continue }
+            let measured = heights.lines(of: diff, key: key, width: scroll.contentView.bounds.width - 40, font: model.codeFont)
+            // Its name, a gap and the border come first.
+            for index in start..<min(start + ReviewModel.chunkSize, diff.lines.count) {
+                found[.line(key, index)] = top - model.view.offset + 46 + measured.height(0..<index)
+            }
+        }
+        return found
+    }
+
+    /// They go by the file on screen, not by the one last gone to.
+    @Test func stepsGoFromTheFileOnScreen() async throws {
+        let files: KeyValuePairs = ["a.txt": 200, "b.txt": 200, "c.txt": 200, "d.txt": 3, "e.txt": 3]
+        try await reviewed(files) { model, root in
+            let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
+            try await shown(model) { _, scroll in
+                @MainActor func scrolled(to y: CGFloat) async throws { try await wheel(scroll, of: model, to: y) }
+                @MainActor func stepped(_ offset: Int, to file: Int?) async throws -> CGFloat {
+                    model.step(offset)
+                    if let file { try #require(await holds { isAt(keys[file], model, scroll) }, "file \(file)") } else { try await settled(scroll) }
+                    // Long enough that it no longer counts as on its way.
+                    try await Task.sleep(for: .milliseconds(450))
+                    return scroll.contentView.bounds.minY
+                }
+                try await settled(scroll)
+                let tops = try keys.map { try #require(model.view.tops[$0]) }
+                let end = (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height
+
+                // At the very top there is none before.
+                var y = try await stepped(-1, to: nil)
+                #expect(y == 0 && model.current == nil && model.marked == nil)
+                #expect(!model.toggleMarkedSelected())
+                y = try await stepped(1, to: 0)
+                #expect(abs(y - tops[0]) < 1)
+                // Within the third file: back to its start, then to the second.
+                try await scrolled(to: tops[2] + 900)
+                #expect(model.marked == keys[2])
+                // The mark is what is picked to revert.
+                try await wait { model.revertStates[keys[2]] == .ready }
+                #expect(model.toggleMarkedSelected() && model.selected == [keys[2]])
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(scroll.window?.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                #expect(model.toggleMarkedSelected() && model.selected.isEmpty)
+                y = try await stepped(-1, to: 2)
+                #expect(abs(y - tops[2]) < 1)
+                y = try await stepped(-1, to: 1)
+                #expect(abs(y - tops[1]) < 1)
+                try await scrolled(to: tops[0] + 900)
+                y = try await stepped(1, to: 1)
+                #expect(abs(y - tops[1]) < 1)
+                // The last ones cannot come to the top, and are gone through all the same.
+                try await scrolled(to: tops[2] + 10)
+                for index in [3, 4, 4] {
+                    y = try await stepped(1, to: index)
+                    #expect(abs(y - end) < 1 && model.current == index && model.marked == keys[index])
+                }
+                _ = try await stepped(-1, to: 3)
+                #expect(model.current == 3)
+                // Faster than the scroll, each press still counts.
+                model.show(keys[0])
+                model.step(1)
+                model.step(1)
+                try #require(await holds { abs(scroll.contentView.bounds.minY - tops[2]) < 1 })
+            }
+        }
+    }
+
+    /// By the keys themselves: into a file's lines, along them with the screen
+    /// following, a comment on one, and back out.
+    @Test func keysMoveAlongLinesAndCommentOnOne() async throws {
+        try await reviewed(["a.txt": 200, "b.txt": 200], line: { "row \($0)" }) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            try await shown(model) { window, scroll in
+                @MainActor func press(_ key: String, _ code: UInt16 = 0) async throws {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        let event = NSEvent.keyEvent(
+                            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)
+                        window.sendEvent(try #require(event))
+                    }
+                    try await settled(scroll)
+                }
+                @MainActor func number() -> Int? {
+                    guard case .line(let key, let id)? = model.cursor else { return nil }
+                    return model.diffs[key]?.lines[id].new
+                }
+                window.makeKey()
+                try await settled(scroll)
+                try await press("j")
+                #expect(model.marked == a)
+                try await press("\r", 36)
+                #expect(number() == 1)
+                for _ in 0..<40 { model.step(1) }
+                try await press("j")
+                #expect(number() == 42 && model.marked == a)
+                try #require(await holds { showsCursor(model) })
+                for _ in 0..<30 { model.step(-1) }
+                try await press("k")
+                #expect(number() == 11)
+                try #require(await holds { showsCursor(model) })
+
+                try await press("c", 8)
+                #expect(model.draft?.line.new == 11 && model.draft?.path == "a.txt")
+                model.draftText = "why"
+                model.saveDraft()
+                try await settled(scroll)
+                #expect(model.comments.map(\.line) == [11])
+                // The keys are the review's again, from the same line.
+                try await press("j")
+                #expect(number() == 12)
+                // Once it is there: until then the review goes on bringing it into view.
+                try #require(await holds { showsCursor(model) })
+                // Scrolled far away, a step comes back to it.
+                try await wheel(scroll, of: model, to: 5000)
+                try await press("j")
+                #expect(number() == 13)
+                try #require(await holds { showsCursor(model) })
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(window.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                try await press("x", 7)
+                #expect(model.selected == [a])
+
+                try await press("\u{1B}", 53)
+                #expect(model.cursor == nil)
+                try await press("j")
+                #expect(model.current == 1 && model.marked == b)
+                // Folded away, a file takes the cursor with it.
+                try await press("\r", 36)
+                #expect(number() == 1 && model.cursor?.file == b)
+                model.toggleFolded(b)
+                #expect(model.cursor == nil)
+            }
+        }
+    }
+
+    /// Command-Backslash shows the marked file whole and back, with the line
+    /// being read in its place, and a line far from any change takes a comment.
+    @Test func aFileIsShownWholeToCommentOutsideTheDiff() async throws {
+        let files: KeyValuePairs = ["a.txt": 6000, "b.txt": 90]
+        let changed: Set = [100, 300, 5900]
+        try await reviewed(files, line: { "row \($0)" + (changed.contains($0) ? " new" : "") }, before: { "row \($0)" }) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            let brief = try #require(model.diffs[a])
+            #expect(brief.lines.count < 60)
+            try await shown(model) { window, scroll in
+                @MainActor func press(_ key: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) async throws {
+                    let event = try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                    if modifiers.contains(.command) { #expect(window.performKeyEquivalent(with: event)) } else { window.sendEvent(event) }
+                    try await settled(scroll)
+                }
+                @MainActor func whole(_ isWhole: Bool) async throws {
+                    try await press("\\", 42, .command)
+                    try await wait { (model.diffs[a]?.lines.count ?? 0 > 5000) == isWhole }
+                    try await settled(scroll)
+                }
+                window.makeKey()
+                try await settled(scroll)
+                try await press("j", 38)
+                try await press("\r", 36)
+                // The keys are listed as capitals, and work as those too.
+                let first = model.cursor
+                try await press("J", 38, .shift)
+                #expect(first != nil && model.cursor != first)
+                try await press("K", 40, .shift)
+                #expect(model.cursor == first)
+                while case .line(a, let id)? = model.cursor, model.diffs[a]?.lines[id].new != 300 { model.step(1) }
+                try await settled(scroll)
+                try #require(await holds { showsCursor(model) })
+                let y = try #require(cursorTop(model))
+
+                try await whole(true)
+                #expect(model.whole == [a] && model.diffs[b]?.lines.count ?? 0 < 60)
+                // All of its lines, past where a diff is cut.
+                #expect(model.diffs[a]?.lines.filter { $0.new != nil }.count == 6000 && model.diffs[a]?.added == brief.added)
+                try #require(await holds { cursorTop(model).map { abs($0 - y) < 2 } == true })
+                guard case .line(a, let at)? = model.cursor else { return #expect(Bool(false), "no cursor") }
+                #expect(model.diffs[a]?.lines[at].new == 300)
+                if let path = ProcessInfo.processInfo.environment["FIND_PNG"] {
+                    let view = try #require(window.contentView)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+
+                for _ in 0..<200 { model.step(1) }
+                try await press("c", 8)
+                model.draftText = "this needs it too"
+                model.saveDraft()
+                try await settled(scroll)
+                #expect(model.comments.map(\.line) == [500] && model.comments.map(\.code) == ["row 500"])
+                #expect(ReviewComment.prompt(model.unsent).contains("a.txt:500 (not in your diff)\n> row 500\nthis needs it too"))
+                // One the diff has, though the file is whole, is not said to be outside it.
+                let all = try #require(model.diffs[a]?.lines)
+                for (number, isOutside) in [(303, false), (304, true)] {
+                    model.startComment(root: root, path: "a.txt", on: try #require(all.first { $0.new == number }))
+                    model.draftText = "x"
+                    model.saveDraft()
+                    let comment = try #require(model.comments.last)
+                    #expect(comment.isOutsideDiff == isOutside, "\(number)")
+                    model.remove(comment)
+                }
+                // A new read keeps it whole.
+                model.load(force: true)
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(model.diffs[a]?.lines.count ?? 0 > 5000)
+
+                // Back at the changes, the keys are at the nearest line, and the comment stays.
+                try await whole(false)
+                #expect(model.diffs[a] == brief && model.whole.isEmpty && model.comments.count == 1)
+                guard case .line(a, let near)? = model.cursor else { return #expect(Bool(false), "no cursor") }
+                #expect(brief.lines[near].new == 303)
+                try #require(await holds { showsCursor(model) })
+            }
+        }
+    }
+
+    /// Command-Shift-Return sends what is written and what waits, and keeps it all while Claude is busy.
+    @Test func aKeySendsTheCommentsWithTheOneBeingWritten() async throws {
+        try await reviewed { old, root in
+            let store = AgentStore()
+            store.apply(AgentEvent(paneID: "p", name: "UserPromptSubmit"))
+            let model = try #require(ReviewModel(saved: old.saved, store: store))
+            var sent: [String] = []
+            model.send = { text, _ in
+                sent.append(text)
+                return true
+            }
+            try await wait { model.diffs.count == 2 }
+            let lines = try #require(model.diffs[ReviewModel.key(root: root, path: "a.txt")]?.lines.filter { $0.kind == .added })
+            try await shown(model) { window, scroll in
+                @MainActor func press() async throws {
+                    let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+                    #expect(window.performKeyEquivalent(with: try #require(event)))
+                    try await settled(scroll)
+                }
+                window.makeKey()
+                try await settled(scroll)
+                // Busy: the comment is kept, and nothing goes.
+                model.startComment(root: root, path: "a.txt", on: lines[0])
+                model.draftText = "first"
+                try await settled(scroll)
+                try await press()
+                #expect(sent.isEmpty && model.draft == nil && model.unsent.map(\.text) == ["first"])
+
+                store.apply(AgentEvent(paneID: "p", name: "Stop"))
+                #expect(model.sendState == .ready)
+                model.startComment(root: root, path: "a.txt", on: lines[1])
+                model.draftText = "second"
+                try await settled(scroll)
+                try await press()
+                #expect(sent.count == 1 && sent.first?.contains("first") == true && sent.first?.contains("second") == true)
+                #expect(model.draft == nil && model.unsent.isEmpty && !model.turn.reviewed)
+                // Nothing is left to send.
+                try await press()
+                #expect(sent.count == 1)
+            }
+            // The model does not keep it.
+            withExtendedLifetime(store) {}
+        }
+    }
+
+    /// A new width wraps the lines above anew, and the one being read stays.
+    @Test func aResizedReviewStaysAtItsLine() async throws {
+        try await reviewed(["a.txt": 400, "b.txt": 400], line: { "row \($0) " + String(repeating: "word ", count: $0 % 4 == 0 ? 30 : 5) }) { model, _ in
+            try await shown(model) { window, scroll in
+                try await settled(scroll)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: 11_000))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try await settled(scroll)
+                let heights = DiffHeights()
+                try #require(await holds { abs(model.view.offset - scroll.contentView.bounds.minY) < 1 && !lines(of: model, in: scroll, heights).isEmpty })
+                for width in [560.0, 900, 640] {
+                    let before = lines(of: model, in: scroll, heights)
+                    let (line, y) = try #require(before.filter { $0.value >= 40 }.min { $0.value < $1.value })
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    let isThere = await holds {
+                        abs(scroll.frame.width - Self.room(in: width)) < 1 && lines(of: model, in: scroll, heights)[line].map { abs($0 - y) < 20 } == true
+                    }
+                    #expect(isThere, "\(width): \(line) went from \(y) to \(lines(of: model, in: scroll, heights)[line] ?? .nan)")
+                }
+                // A taller one has lines to its end.
+                window.setContentSize(NSSize(width: 640, height: 1400))
+                try #require(await holds { scroll.bounds.height > 600 && lines(of: model, in: scroll, heights).values.contains { $0 > scroll.bounds.height - 40 } })
+            }
+        }
+    }
+
+    /// A file asked for as the tab opens is gone to once every file has its place.
+    @Test func aReviewOpensAtTheFileAskedFor() async throws {
+        try await reviewed(["a.txt": 400, "b.txt": 400], line: { "row \($0)" }) { model, root in
+            let again = try #require(ReviewModel(saved: model.saved, store: nil))
+            again.show(ReviewModel.key(root: root, path: "b.txt"))
+            #expect(!again.hasLoaded)
+            try await shown(again) { _, scroll in
+                let b = ReviewModel.key(root: root, path: "b.txt")
+                try #require(await holds { isAt(b, again, scroll) && scroll.contentView.bounds.minY > 1000 && again.madeChunks.contains(.line(b, 0)) })
+            }
         }
     }
 

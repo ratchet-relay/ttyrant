@@ -217,6 +217,14 @@ struct DiffLineRow: View {
     var found: SearchQuery?
     var isCurrent = false
 
+    // What is beside the text of a line of code, but for its numbers, and on
+    // each side of a note. `DiffHeights` counts on them.
+    static let besideCode = leading + signWidth + trailing
+    static let notePadding: CGFloat = 10
+    private static let leading: CGFloat = 6
+    private static let signWidth: CGFloat = 16
+    private static let trailing: CGFloat = 8
+
     private var sign: String {
         switch line.kind {
         case .added: "+"
@@ -275,7 +283,7 @@ struct DiffLineRow: View {
             Text(line.text)
                 .italic()
                 .foregroundStyle(Color.ink(0.5))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, Self.notePadding)
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .context, .added, .deleted:
@@ -286,7 +294,7 @@ struct DiffLineRow: View {
                     .frame(width: numberWidth, alignment: .trailing)
                 Text(sign)
                     .foregroundStyle(tint)
-                    .frame(width: 16)
+                    .frame(width: Self.signWidth)
                 // By default a long line wraps: the dock is narrow, and
                 // scrolling sideways to read one line hides the rest.
                 Text(FoundWords.mark(code, found, current: isCurrent))
@@ -297,8 +305,8 @@ struct DiffLineRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(Color.ink(0.4))
-            .padding(.leading, 6)
-            .padding(.trailing, 8)
+            .padding(.leading, Self.leading)
+            .padding(.trailing, Self.trailing)
             .padding(.vertical, 1)
             .background(tint.opacity(line.kind == .context ? 0 : 0.14))
         }

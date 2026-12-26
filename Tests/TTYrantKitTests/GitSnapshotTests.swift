@@ -60,6 +60,35 @@ import Testing
         #expect(Git.run(["status", "--porcelain"], in: repo.path).map { String(decoding: $0, as: UTF8.self) } == "?? dir/\n")
     }
 
+    /// Read together, each file's change is what it is read alone, whatever its name and the user's settings.
+    @Test func changesReadTogetherAreThoseReadAlone() throws {
+        let repo = try repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        for setting in [["diff.noprefix", "true"], ["diff.renames", "true"]] {
+            try #require(Git.run(["config"] + setting, in: repo.path) != nil)
+        }
+        let names = ["a.txt", "a b/c d.txt", "caf\u{E9}.txt", "a \"quote\".txt", "line\nbreak.txt", "gone.txt", "same.txt", "link", "bytes"]
+        for name in names where name != "bytes" { try write("one\ntwo\n", name, in: repo) }
+        let before = try #require(GitSnapshot.take(in: repo.path))
+        for name in names.prefix(5) { try write("one\ndiff --git a/a.txt b/a.txt\n@@ \(name.count)", name, in: repo) }
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("gone.txt"))
+        // Of another type now, which git tells as two changes.
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("link"))
+        try FileManager.default.createSymbolicLink(atPath: repo.appendingPathComponent("link").path, withDestinationPath: "a.txt")
+        try Data([0, 1, 2, 0]).write(to: repo.appendingPathComponent("bytes"))
+        let after = try #require(GitSnapshot.take(in: repo.path))
+
+        let together = GitSnapshot.diffs(of: names, from: before, to: after, in: repo.path)
+        #expect(together.count == names.count)
+        // Alone the prefixes are the user's, and git names a binary file with them.
+        try #require(Git.run(["config", "--unset", "diff.noprefix"], in: repo.path) != nil)
+        for name in names {
+            let alone = try #require(GitSnapshot.diff(of: name, from: before, to: after, in: repo.path))
+            #expect(together[name] == alone, "\(name)")
+            #expect(alone.lines.isEmpty == (name == "same.txt"), "\(name)")
+        }
+    }
+
     @Test func anUntrackedFileTooLargeIsLeftOutAndNamed() throws {
         let repo = try repository()
         defer { try? FileManager.default.removeItem(at: repo) }

@@ -13,7 +13,10 @@ public struct ReviewComment: Codable, Equatable, Identifiable, Sendable {
     /// The line as it read in the diff, quoted back to Claude.
     public var code: String
     /// Whether the line was added or deleted, or is context: "+", "-" or " ".
+    /// Empty for a line outside the diff, from a file shown whole.
     public var sign: String
+    /// Whether the line is far from any change, so the agent's diff does not have it.
+    public var isOutsideDiff: Bool { sign.isEmpty && action == nil }
     public var text: String
     public var created: Date
     /// When it went to Claude; nil while it waits to be sent.
@@ -117,7 +120,7 @@ public struct ReviewComment: Codable, Equatable, Identifiable, Sendable {
                 : "I reviewed your changes and left comments on these lines:"
             let items = lines.map { comment in
                 let code = comment.code.isEmpty ? "" : "\n> \(comment.sign == " " ? "" : comment.sign)\(comment.code)"
-                return "\(comment.location(showingRoot: showingRoot))\(code)\n\(comment.text.trimmingCharacters(in: .whitespacesAndNewlines))"
+                return "\(comment.location(showingRoot: showingRoot))\(comment.isOutsideDiff ? " (not in your diff)" : "")\(code)\n\(comment.text.trimmingCharacters(in: .whitespacesAndNewlines))"
             }
             sections.append(([heading] + items).joined(separator: "\n\n"))
         }

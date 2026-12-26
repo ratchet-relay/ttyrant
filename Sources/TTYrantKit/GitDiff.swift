@@ -20,6 +20,14 @@ public struct GitDiff: Equatable, Sendable {
         /// The line's number in the old file and in the new one.
         public var old: Int?
         public var new: Int?
+
+        public init(id: Int, kind: Kind, text: String, old: Int? = nil, new: Int? = nil) {
+            self.id = id
+            self.kind = kind
+            self.text = text
+            self.old = old
+            self.new = new
+        }
     }
 
     public var lines: [Line] = []
@@ -34,7 +42,9 @@ public struct GitDiff: Equatable, Sendable {
     /// Reads `git diff` output for one file. The lines before the first hunk
     /// name the file and its modes; of those only what says more than the
     /// file's name is kept.
-    public init(_ output: Data) {
+    public init(_ output: Data) { self.init(output, limit: Self.limit) }
+
+    public init(_ output: Data, limit: Int) {
         var old = 0
         var new = 0
         var inHunk = false
@@ -43,8 +53,8 @@ public struct GitDiff: Equatable, Sendable {
         }
         let text = String(decoding: output, as: UTF8.self)
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if lines.count >= Self.limit {
-                append(.note, "The rest is not shown: the diff is longer than \(Self.limit) lines.")
+            if lines.count >= limit {
+                append(.note, "The rest is not shown: the diff is longer than \(limit) lines.")
                 break
             }
             let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
