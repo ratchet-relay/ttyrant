@@ -91,6 +91,7 @@ private struct TicketBody: View {
                 }
             }
             fields
+            if let problem = shown.moveProblem { ProblemNote(problem: problem) }
             if !shown.description.isEmpty {
                 DetailBlock("Description") {
                 } content: {
@@ -104,12 +105,46 @@ private struct TicketBody: View {
 
     private var fields: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
-            row("Status") { Text(shown.listed.status).foregroundStyle(shown.listed.progress.color) }
+            row("Status") { status }
             if let type = shown.ticket?.type { row("Type") { Text(type) } }
             if let assignee = shown.ticket?.assignee { row("Assignee") { Text(assignee.name) } }
             ForEach(Array((shown.ticket?.extra ?? []).enumerated()), id: \.offset) { _, detail in
                 row(detail.label) { Text(detail.value) }
             }
+        }
+    }
+
+    /// A menu of the moves it can make, where the plugin moves tickets.
+    @ViewBuilder private var status: some View {
+        let name = Text(shown.listed.status).foregroundStyle(shown.listed.progress.color)
+        if shown.sending == .move {
+            HStack(spacing: 6) {
+                name
+                ProgressView().controlSize(.small)
+            }
+        } else if model.movesStatus {
+            Button {
+                model.openMoves()
+            } label: {
+                HStack(spacing: 3) {
+                    name
+                    IconView(.chevronDown, size: 12).foregroundStyle(Color.ink(0.5))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(shown.sending != nil)
+            .textSelection(.disabled)
+            .help("Change the status")
+            .popover(
+                isPresented: Binding(get: { shown.moves != nil }, set: { if !$0 { model.closeMoves() } }), arrowEdge: .bottom
+            ) {
+                MovesList(moves: shown.moves, font: model.font) { model.move($0) }
+            }
+        } else if let reason = model.statusUnavailable {
+            name.help(reason)
+        } else {
+            name
         }
     }
 
@@ -144,8 +179,126 @@ private struct TicketBody: View {
             }
         }
         if shown.commentsUnavailable == nil {
-            ForEach(shown.comments ?? []) { CommentView(comment: $0, font: model.font, codeFont: model.codeFont) }
+            ForEach(shown.comments ?? []) { comment in
+                CommentView(
+                    comment: comment, font: model.font, codeFont: model.codeFont,
+                    reply: model.replies && shown.replyingTo != comment.id ? { model.reply(to: comment.id) } : nil)
+                if shown.replyingTo == comment.id {
+                    CommentField(model: model, shown: shown)
+                        .padding(.leading, CGFloat(min(comment.depth + 1, CommentView.deepest)) * 16)
+                }
+            }
         }
+        if model.addsComments {
+            // A reply to a comment that is gone is still the user's text.
+            if !(shown.comments ?? []).contains(where: { $0.id == shown.replyingTo }) {
+                CommentField(model: model, shown: shown)
+            }
+        } else if let reason = model.addingUnavailable {
+            Text(reason).foregroundStyle(Color.ink(0.35)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The moves of the status menu, each with the status it leads to.
+private struct MovesList: View {
+    let moves: TicketsPanelModel.Moves?
+    let font: NSFont
+    let move: (TicketMove) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let problem = moves?.problem {
+                ProblemNote(problem: problem).padding(6)
+            } else if let list = moves?.list {
+                if list.isEmpty {
+                    Text("This ticket cannot be moved from here.").foregroundStyle(Color.ink(0.6)).padding(6)
+                }
+                ForEach(list, id: \.id) { MoveRow(move: $0, action: move) }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading…").foregroundStyle(Color.ink(0.6))
+                }
+                .padding(6)
+            }
+        }
+        .font(Font(font as CTFont))
+        .padding(6)
+        .frame(minWidth: 200, maxWidth: 360, alignment: .leading)
+    }
+}
+
+private struct MoveRow: View {
+    let move: TicketMove
+    let action: (TicketMove) -> Void
+    @State private var isHovered = false
+
+    /// Where it leads, when its name does not say so already.
+    private var leadsTo: Ticket.Status? {
+        move.status.flatMap { $0.name.caseInsensitiveCompare(move.name) == .orderedSame ? nil : $0 }
+    }
+
+    var body: some View {
+        Button {
+            action(move)
+        } label: {
+            HStack(spacing: 10) {
+                Text(move.name).foregroundStyle(Color.ink(0.9))
+                Spacer(minLength: 0)
+                if let leadsTo { Text(leadsTo.name).foregroundStyle(AgentTicket.Progress(leadsTo.category).color) }
+                if move.asksForMore == true { IconView(.globe, size: 12).foregroundStyle(Color.ink(0.5)) }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.ink(1, opacity: isHovered ? 0.1 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(move.asksForMore == true ? "This move asks for more: make it in the browser" : "")
+    }
+}
+
+/// Where a comment is written, at the end or under the one it answers.
+private struct CommentField: View {
+    let model: TicketsPanelModel
+    let shown: TicketsPanelModel.Known
+
+    private var isReply: Bool { shown.replyingTo != nil }
+    private var isSending: Bool { shown.sending == .comment }
+    private var font: Font { Font(model.font as CTFont) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextEditor(text: Binding(get: { model.draft }, set: { model.draft = $0 }))
+                .font(font)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 3)
+                .padding(.vertical, 5)
+                .frame(height: 72)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.ink(0.11)))
+                .overlay(alignment: .topLeading) {
+                    if shown.draft.isEmpty {
+                        Text(isReply ? "Reply" : "Add a comment")
+                            .foregroundStyle(Color.ink(0.4))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .disabled(isSending)
+            if let problem = shown.commentProblem { ProblemNote(problem: problem) }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if isSending { ProgressView().controlSize(.small) }
+                if isReply { Button("Cancel") { model.reply(to: nil) }.disabled(isSending) }
+                Button(isReply ? "Reply" : "Comment") { model.addComment() }
+                    .disabled(shown.sending != nil || shown.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .textSelection(.disabled)
     }
 }
 
@@ -153,9 +306,11 @@ private struct CommentView: View {
     let comment: TicketsPanelModel.Comment
     let font: NSFont
     let codeFont: NSFont
+    /// Nil where a comment cannot be answered.
+    var reply: (() -> Void)?
 
     /// Deeper replies stay at this depth: the panel is narrow.
-    private static let deepest = 3
+    static let deepest = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -167,6 +322,7 @@ private struct CommentView: View {
                         .help(created.formatted(date: .long, time: .shortened))
                 }
                 Spacer(minLength: 0)
+                if let reply { Button("Reply", action: reply).buttonStyle(.link).textSelection(.disabled) }
             }
             .lineLimit(1)
             ParsedMarkdownView(blocks: comment.blocks, font: font, codeFont: codeFont)

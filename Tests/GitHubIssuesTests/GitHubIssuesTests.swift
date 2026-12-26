@@ -151,6 +151,129 @@ import Testing
 
     // MARK: Searching
 
+    // MARK: Changing
+
+    private static func now(_ state: String = "OPEN", mayClose: Bool = true, mayReopen: Bool = true) -> String {
+        """
+        {"data":{"repository":{"issue":{"id":"I_12","state":"\(state)","viewerCanClose":\(mayClose),"viewerCanReopen":\(mayReopen)}}}}
+        """
+    }
+
+    /// Answers what an issue is now, and a change with `change`.
+    private static func changing(_ change: FakeGitHub.Reply, from state: String = "OPEN") -> FakeGitHub {
+        FakeGitHub { $0.body.contains("mutation") ? change : .init(body: now(state)) }
+    }
+
+    private static func done(_ mutation: String) -> FakeGitHub.Reply {
+        .init(body: "{\"data\":{\"\(mutation)\":{\"clientMutationId\":null}}}")
+    }
+
+    @Test func anOpenIssueCanBeClosedAndAClosedOneReopened() async throws {
+        let open = try await GitHubIssues(client: FakeGitHub(Self.now()).client()).moves(of: "octo/app#12")
+        #expect(open.moves.map(\.id) == ["close.completed", "close.not_planned", "close.duplicate"])
+        #expect(open.moves.map(\.status?.name) == ["Closed", "Closed as not planned", "Closed as duplicate"])
+        // GitHub asks which issue it is a duplicate of.
+        #expect(open.moves.map(\.asksForMore) == [nil, nil, true])
+        let closed = try await GitHubIssues(client: FakeGitHub(Self.now("CLOSED")).client()).moves(of: "octo/app#12")
+        #expect(closed.moves == [TicketMove(id: "reopen", name: "Reopen", status: .init(name: "Open", category: .toDo))])
+    }
+
+    @Test(arguments: [now(mayClose: false), now("CLOSED", mayReopen: false), "{\"data\":{\"repository\":{\"issue\":null}}}"])
+    func whoMayNotMoveItHasNoMoves(_ body: String) async throws {
+        #expect(try await GitHubIssues(client: FakeGitHub(body).client()).moves(of: "octo/app#12") == TicketMoves())
+    }
+
+    @Test func whatStandsInTheWayOfTheMovesIsSaid() async throws {
+        let gitHub = FakeGitHub(Self.failure("FORBIDDEN", Self.restricted))
+        let answer = try await GitHubIssues(client: gitHub.client()).moves(of: "octo/app#12")
+        #expect(answer.moves.isEmpty && answer.standing?.state == .notAuthorized)
+    }
+
+    @Test func theTicketSaysWhenTheUserMayNotMoveIt() async throws {
+        func ticket(_ state: String, _ fields: String) async throws -> Ticket? {
+            let issue = Self.issue.replacingOccurrences(of: "\"state\":\"OPEN\"", with: "\"state\":\"\(state)\",\(fields)")
+            return try await GitHubIssues(client: FakeGitHub(Self.found(issue)).client()).find("#12", in: app).ticket
+        }
+        #expect(
+            try await ticket("OPEN", "\"viewerCanClose\":false,\"viewerCanReopen\":false")?.unavailable
+                == ["status.change": "You may not close issues in octo/app."])
+        #expect(
+            try await ticket("CLOSED", "\"viewerCanClose\":true,\"viewerCanReopen\":false")?.unavailable
+                == ["status.change": "You may not reopen issues in octo/app."])
+        #expect(try await ticket("OPEN", "\"viewerCanClose\":true,\"viewerCanReopen\":false")?.unavailable == nil)
+    }
+
+    @Test(arguments: [("close.completed", "COMPLETED"), ("close.not_planned", "NOT_PLANNED")])
+    func anIssueIsClosedWithItsReason(_ move: String, _ reason: String) async throws {
+        let gitHub = Self.changing(Self.done("closeIssue"))
+        #expect(try await GitHubIssues(client: gitHub.client()).move("octo/app#12", by: move) == TicketChange(.done))
+        #expect(gitHub.requests.count == 2)
+        let change = try #require(gitHub.requests.last)
+        #expect(change.body.contains("closeIssue"))
+        #expect(change.variables == ["id": "I_12", "reason": reason])
+    }
+
+    @Test func anIssueIsReopened() async throws {
+        let gitHub = Self.changing(Self.done("reopenIssue"), from: "CLOSED")
+        #expect(try await GitHubIssues(client: gitHub.client()).move("octo/app#12", by: "reopen") == TicketChange(.done))
+        #expect(gitHub.requests.last?.body.contains("reopenIssue") == true)
+        #expect(gitHub.requests.last?.variables == ["id": "I_12"])
+    }
+
+    @Test(arguments: [
+        ("OPEN", "reopen", "This issue is open already."), ("CLOSED", "close.completed", "This issue is closed already."),
+        ("OPEN", "close.duplicate", "GitHub has no such move for this issue."),
+        ("OPEN", "delete", "GitHub has no such move for this issue."),
+    ])
+    func aMoveItCannotMakeChangesNothing(_ state: String, _ move: String, _ message: String) async throws {
+        let gitHub = Self.changing(Self.done("closeIssue"), from: state)
+        let change = try await GitHubIssues(client: gitHub.client()).move("octo/app#12", by: move)
+        #expect(change == TicketChange(.refused, message: message))
+        #expect(!gitHub.requests.contains { $0.body.contains("mutation") })
+    }
+
+    @Test(arguments: [FakeGitHub.Reply(status: 502, body: "<html>"), .init(isOffline: true)])
+    func aChangeGitHubDidNotAnswerMayHaveGoneThroughAndIsNotSentAgain(_ reply: FakeGitHub.Reply) async throws {
+        let gitHub = Self.changing(reply)
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.move("octo/app#12", by: "close.completed") == TicketChange(.unknown, message: "GitHub did not answer."))
+        #expect(try await issues.addComment("Hello", to: "octo/app#12", under: nil).outcome == .unknown)
+        #expect(gitHub.requests.filter { $0.body.contains("mutation") }.count == 2)
+    }
+
+    @Test func whenTheIssueCannotBeReadNothingIsChanged() async throws {
+        let gitHub = FakeGitHub { _ in .init(isOffline: true) }
+        let change = try await GitHubIssues(client: gitHub.client()).move("octo/app#12", by: "close.completed")
+        #expect(change.outcome == .refused && change.standing?.state == .unreachable)
+        #expect(gitHub.requests.count == 1)
+    }
+
+    @Test func aRefusalIsInGitHubsWords() async throws {
+        let words = "octocat does not have the correct permissions to execute `CloseIssue`"
+        let gitHub = Self.changing(.init(body: Self.failure("FORBIDDEN", words, data: "{\"closeIssue\":null}")))
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(
+            try await issues.move("octo/app#12", by: "close.completed")
+                == TicketChange(.refused, message: "GitHub answered: \(words)"))
+        let restricted = Self.changing(.init(body: Self.failure("FORBIDDEN", Self.restricted, data: "{\"addComment\":null}")))
+        let change = try await GitHubIssues(client: restricted.client()).addComment("Hello", to: "octo/app#12", under: nil)
+        #expect(change.outcome == .refused && change.standing?.state == .notAuthorized)
+        let gone = FakeGitHub(Self.failure("NOT_FOUND", "Could not resolve to an Issue with the number of 12."))
+        #expect(
+            try await GitHubIssues(client: gone.client()).addComment("Hello", to: "octo/app#12", under: nil)
+                == TicketChange(.refused, message: "This issue is not there anymore, or you may not change it."))
+    }
+
+    @Test func aCommentIsAddedAndNeverInPlaceOfAReply() async throws {
+        let gitHub = Self.changing(Self.done("addComment"))
+        let issues = GitHubIssues(client: gitHub.client())
+        #expect(try await issues.addComment("It **works**.", to: "octo/app#12", under: nil) == TicketChange(.done))
+        #expect(gitHub.requests.last?.body.contains("addComment") == true)
+        #expect(gitHub.requests.last?.variables == ["id": "I_12", "body": "It **works**."])
+        #expect(try await issues.addComment("Yes", to: "octo/app#12", under: "c1").outcome == .refused)
+        #expect(gitHub.requests.count == 2)
+    }
+
     @Test func aSearchLeavesOutWhatIsNoIssue() async throws {
         let gitHub = FakeGitHub("{\"data\":{\"search\":{\"nodes\":[\(Self.issue),null,{\"__typename\":\"PullRequest\"}]}}}")
         let issues = GitHubIssues(client: gitHub.client())
@@ -197,7 +320,8 @@ import Testing
     private func gitHub(ghUser: String = "octocat", gh: String) -> FakeGitHub {
         FakeGitHub { request in
             let isGh = request.token == "gh"
-            if request.body.contains("viewer") {
+            // Whose token it is, and not an issue's `viewerCanClose`.
+            if request.body.contains("viewer {") {
                 return .init(body: "{\"data\":{\"viewer\":{\"id\":\"\(isGh ? ghUser : "octocat")\"}}}")
             }
             return .init(
@@ -224,7 +348,7 @@ import Testing
         let answer = try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app)
         #expect(answer.ticket == nil)
         #expect(answer.standing?.state == .notAuthorized)
-        #expect(!gitHub.requests.contains { $0.token == "gh" && !$0.body.contains("viewer") })
+        #expect(!gitHub.requests.contains { $0.token == "gh" && !$0.body.contains("viewer {") })
     }
 
     /// The user is told what to do for TTYrant, not for `gh`.
@@ -239,7 +363,7 @@ import Testing
         let whole = "{\"data\":{\"search\":{\"nodes\":[\(Self.issue),\(Self.issue)]}}}"
         for (gh, count) in [(whole, 2), (part, 1)] {
             let gitHub = FakeGitHub { request in
-                if request.body.contains("viewer") { return .init(body: "{\"data\":{\"viewer\":{\"id\":\"octocat\"}}}") }
+                if request.body.contains("viewer {") { return .init(body: "{\"data\":{\"viewer\":{\"id\":\"octocat\"}}}") }
                 return .init(body: request.token == "gh" ? gh : part)
             }
             let results = try await GitHubIssues(client: gitHub.client(fallback: "gh")).search("login", in: nil)

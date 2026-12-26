@@ -17,6 +17,14 @@ import TTYrantKit
         var comments: [(id: String, answer: CheckedContinuation<TicketComments, any Error>)] = []
         var isOn = true
         var readsComments = true
+        /// Nil for a plugin that moves no tickets.
+        var moves: Result<TicketMoves, any Error>? = .success(TicketMoves(moves: TicketsPanelTests.moves))
+        var moveAnswer: Result<TicketChange, any Error> = .success(TicketChange(.done))
+        var moved: [String] = []
+        var addsComments = true
+        var replies = false
+        var addAnswer: Result<TicketChange, any Error> = .success(TicketChange(.done))
+        var added: [(ticket: String, body: String, parent: String?)] = []
 
         var plugin: TicketPlugin {
             var plugin = TicketPlugin(
@@ -24,7 +32,34 @@ import TTYrantKit
                 ticket: { [weak self] in try await self?.ticket($0) ?? TicketAnswer() })
             if readsComments { plugin.comments = { [weak self] in try await self?.comments(on: $0) ?? TicketComments() } }
             plugin.describe = { _ in "It broke." }
+            if let moves {
+                plugin.moves = { _ in try moves.get() }
+                plugin.move = { [weak self] in try await self?.move($0, by: $1) ?? TicketChange(.refused) }
+            }
+            if addsComments {
+                plugin.addComment = { [weak self] in try await self?.add($1, to: $0, under: $2) ?? TicketChange(.refused) }
+            }
+            plugin.replies = replies
             return plugin
+        }
+
+        private func move(_ ticket: String, by move: String) throws -> TicketChange {
+            moved.append("\(ticket) \(move)")
+            return try moveAnswer.get()
+        }
+
+        private func add(_ body: String, to ticket: String, under parent: String?) throws -> TicketChange {
+            added.append((ticket, body, parent))
+            return try addAnswer.get()
+        }
+
+        /// Answers the next time the ticket is asked for, with a status.
+        func answerTicket(_ key: String, status: String = "Doing") async {
+            guard await waitUntil({ !self.tickets.isEmpty }) else {
+                Issue.record("The plugin was not asked for the ticket.")
+                return
+            }
+            tickets.removeFirst().answer.resume(returning: TicketAnswer(ticket: TicketsPanelTests.ticket(key, status: status)))
         }
 
         private func ticket(_ id: String) async throws -> TicketAnswer {
@@ -45,7 +80,12 @@ import TTYrantKit
         }
     }
 
-    private static func ticket(_ key: String, status: String = "Doing", unavailable: [String: String]? = nil) -> Ticket {
+    private static let moves = [
+        TicketMove(id: "done", name: "Resolve", status: .init(name: "Done", category: .done)),
+        TicketMove(id: "fix", name: "Close", status: .init(name: "Done", category: .done), asksForMore: true),
+    ]
+
+    fileprivate static func ticket(_ key: String, status: String = "Doing", unavailable: [String: String]? = nil) -> Ticket {
         Ticket(
             id: key, key: key, title: "Title of \(key)", url: "https://example.com/\(key)",
             status: .init(name: status, category: .inProgress), type: "Bug", assignee: .init(name: "Dana"),
@@ -204,5 +244,213 @@ import TTYrantKit
         controller.agentsModel.onShowTicket(Self.listed("A-1"))
         #expect(controller.layout.isShowing(TerminalWindowController.ticketsPanel))
         #expect(controller.ticketsModel.shown?.listed.key == "A-1")
+    }
+
+    // MARK: Changes
+
+    /// A model with A-1 read and on show.
+    private func shown(_ platform: Platform, unavailable: [String: String]? = nil) async -> TicketsPanelModel {
+        let model = open(platform)
+        model.show(Self.listed("A-1"))
+        await platform.answer(
+            .success(TicketAnswer(ticket: Self.ticket("A-1", unavailable: unavailable))),
+            .success(TicketComments(comments: [TicketComment(id: "1", body: "One")])))
+        await waitUntil { !model.isLoading }
+        return model
+    }
+
+    /// Answers the reading that follows a change.
+    private func answerReading(_ platform: Platform, _ model: TicketsPanelModel, status: String = "Doing") async {
+        await platform.answer(
+            .success(TicketAnswer(ticket: Self.ticket("A-1", status: status))), .success(TicketComments()))
+        await waitUntil { !model.isLoading && model.shown?.sending == nil }
+    }
+
+    @Test func theStatusOpensItsMovesAndAMoveIsMadeOnce() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        #expect(model.movesStatus)
+        model.openMoves()
+        #expect(model.shown?.moves == .init(from: .init(name: "Doing", category: .inProgress)))
+        await waitUntil { model.shown?.moves?.list != nil }
+        #expect(model.shown?.moves?.list == Self.moves)
+
+        model.move(Self.moves[0])
+        #expect(model.shown?.sending == .move && model.shown?.moves == nil)
+        // It is read first, and moved from where the user saw it.
+        #expect(platform.moved.isEmpty)
+        await platform.answerTicket("A-1")
+        await waitUntil { !platform.moved.isEmpty }
+        // Then it is read again.
+        await answerReading(platform, model, status: "Done")
+        #expect(platform.moved == ["A-1 done"])
+        #expect(model.shown?.listed.status == "Done" && model.shown?.moveProblem == nil)
+    }
+
+    @Test func aTicketSomebodyMovedMeanwhileIsNotMoved() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.list != nil }
+        model.move(Self.moves[0])
+        await platform.answerTicket("A-1", status: "Review")
+        await answerReading(platform, model, status: "Review")
+        #expect(platform.moved.isEmpty)
+        #expect(model.shown?.moveProblem?.message == "Somebody moved this ticket to Review in the meantime. Nothing was changed.")
+        #expect(model.shown?.listed.status == "Review")
+    }
+
+    @Test func theMenuClosesWhenTheTicketHasMoved() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.list != nil }
+        model.load()
+        await answerReading(platform, model, status: "Review")
+        #expect(model.shown?.moves == nil)
+        // Nothing is moved by a menu that is gone.
+        model.move(Self.moves[0])
+        #expect(model.shown?.sending == nil && platform.tickets.isEmpty)
+    }
+
+    @Test func aMoveThatAsksForMoreIsMadeInTheBrowser() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        var opened: [String] = []
+        model.openInBrowser = { opened.append($0.key) }
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.list != nil }
+        model.move(Self.moves[1])
+        #expect(opened == ["A-1"])
+        #expect(model.shown?.sending == nil && model.shown?.moves == nil)
+        #expect(platform.moved.isEmpty && platform.tickets.isEmpty)
+    }
+
+    @Test(arguments: [
+        (TicketChange(.refused, message: "You may not."), "You may not."),
+        (TicketChange(.refused, standing: .init(.signedOut, message: "Sign in.", url: "https://example.com/in")), "Sign in."),
+        (TicketChange(.unknown, message: "No answer."), "No answer. It is not known whether it was moved."),
+        (nil, "It broke."),
+    ] as [(TicketChange?, String)])
+    func whatCameOfAMoveIsSaidAndItIsNotSentAgain(_ change: TicketChange?, _ message: String) async throws {
+        let platform = Platform()
+        platform.moveAnswer = change.map { .success($0) } ?? .failure(Failure())
+        let model = await shown(platform)
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.list != nil }
+        model.move(Self.moves[0])
+        await platform.answerTicket("A-1")
+        await answerReading(platform, model)
+        #expect(platform.moved.count == 1)
+        #expect(model.shown?.moveProblem?.message == message)
+        #expect(model.shown?.moveProblem?.url == change?.standing?.url)
+        // Opening the menu again takes the note away.
+        model.openMoves()
+        #expect(model.shown?.moveProblem == nil)
+    }
+
+    @Test func whyTheMovesCouldNotBeReadIsSaid() async throws {
+        let platform = Platform()
+        platform.moves = .failure(Failure())
+        let model = await shown(platform)
+        model.openMoves()
+        await waitUntil { model.shown?.moves?.problem != nil }
+        #expect(model.shown?.moves?.problem?.message == "It broke." && model.shown?.moves?.list == nil)
+        model.closeMoves()
+        #expect(model.shown?.moves == nil)
+    }
+
+    @Test func whatAPluginOrATicketCannotDoIsNotOffered() async throws {
+        let none = Platform()
+        none.moves = nil
+        none.addsComments = false
+        var model = await shown(none)
+        #expect(!model.movesStatus && model.statusUnavailable == nil)
+        #expect(!model.addsComments && model.addingUnavailable == nil && !model.replies)
+        model.openMoves()
+        model.draft = "Hello"
+        model.addComment()
+        #expect(model.shown?.moves == nil && model.shown?.sending == nil)
+
+        let narrowed = Platform()
+        narrowed.replies = true
+        model = await shown(narrowed, unavailable: ["status.change": "Not yours.", "comments.add": "Only to read."])
+        #expect(!model.movesStatus && model.statusUnavailable == "Not yours.")
+        #expect(!model.addsComments && model.addingUnavailable == "Only to read." && !model.replies)
+    }
+
+    @Test func aCommentThatFailedToSendKeepsItsText() async throws {
+        let platform = Platform()
+        platform.addAnswer = .success(TicketChange(.unknown, message: "No answer."))
+        let model = await shown(platform)
+        model.draft = "  Hello\n"
+        model.addComment()
+        #expect(model.shown?.sending == .comment)
+        // Not changed while it is on its way.
+        model.draft = "Other"
+        await answerReading(platform, model)
+        #expect(model.shown?.draft == "  Hello\n")
+        #expect(model.shown?.commentProblem?.message == "No answer. It is not known whether it was added.")
+        #expect(platform.added.count == 1)
+
+        platform.addAnswer = .failure(Failure())
+        model.addComment()
+        await answerReading(platform, model)
+        #expect(model.shown?.draft == "  Hello\n" && model.shown?.commentProblem?.message == "It broke.")
+
+        platform.addAnswer = .success(TicketChange(.done))
+        model.addComment()
+        await answerReading(platform, model)
+        #expect(model.shown?.draft == "" && model.shown?.commentProblem == nil)
+        #expect(platform.added.map(\.body) == ["Hello", "Hello", "Hello"])
+        #expect(platform.added.allSatisfy { $0.ticket == "A-1" && $0.parent == nil })
+        // Nothing but blanks is no comment.
+        model.draft = " \n"
+        model.addComment()
+        #expect(model.shown?.sending == nil && platform.added.count == 3)
+    }
+
+    @Test func aReplyLandsUnderItsCommentAndNeverAtTheTopInstead() async throws {
+        let flat = Platform()
+        var model = await shown(flat)
+        model.reply(to: "1")
+        #expect(model.shown?.replyingTo == nil)
+
+        let threaded = Platform()
+        threaded.replies = true
+        model = await shown(threaded)
+        #expect(model.replies)
+        model.draft = "Yes"
+        model.reply(to: "1")
+        #expect(model.shown?.replyingTo == "1" && model.shown?.draft == "Yes")
+        model.addComment()
+        await answerReading(threaded, model)
+        #expect(threaded.added.map(\.parent) == ["1"])
+        #expect(model.shown?.replyingTo == nil && model.shown?.draft == "")
+
+        // The plugin stops replying while one is written: the text stays, and is not sent.
+        model.draft = "Again"
+        model.reply(to: "1")
+        threaded.replies = false
+        model.addComment()
+        #expect(model.shown?.sending == nil && threaded.added.count == 1 && model.shown?.draft == "Again")
+    }
+
+    @Test func aChangeLandsOnItsOwnTicketWhenAnotherIsShownMeanwhile() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        model.draft = "Hello"
+        model.addComment()
+        model.show(Self.listed("B-2"))
+        #expect(model.shown?.draft == "")
+        model.draft = "For B"
+        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("B-2"))), .success(TicketComments()))
+        await waitUntil { !model.isLoading && platform.added.count == 1 }
+        #expect(platform.added.first?.ticket == "A-1")
+        #expect(model.shown?.draft == "For B" && model.shown?.sending == nil)
+        model.show(Self.listed("A-1"))
+        await waitUntil { model.shown?.sending == nil }
+        #expect(model.shown?.draft == "" && model.shown?.listed.key == "A-1")
+        await platform.answer(.failure(Failure()), .failure(Failure()))
     }
 }

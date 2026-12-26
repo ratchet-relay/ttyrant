@@ -11,7 +11,7 @@
   "accounts": ["github"],
   "provides": {
     "tickets": {
-      "capabilities": ["search", "comments.read"],
+      "capabilities": ["search", "comments.read", "comments.add", "status.change"],
       "patterns": [
         {
           "label": "Links to issues on github.com",

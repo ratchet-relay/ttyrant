@@ -17,6 +17,15 @@ struct TicketPlugin: Sendable {
     var note: @Sendable (String) -> Void = { _ in }
     /// The comments on a ticket, by the plugin's own id for it. Nil for a plugin that reads none.
     var comments: (@Sendable (String) async throws -> TicketComments)?
+    /// The moves a ticket can make now, by the plugin's own id for it. Nil for a plugin that moves none.
+    var moves: (@Sendable (String) async throws -> TicketMoves)?
+    /// Makes a move: the ticket's id, then the move's. A failure is never tried again.
+    var move: (@Sendable (String, String) async throws -> TicketChange)?
+    /// Adds a comment: the ticket's id, the text, and the id of the comment it
+    /// answers, if any. Nil for a plugin that adds none.
+    var addComment: (@Sendable (String, String, String?) async throws -> TicketChange)?
+    /// Whether a comment can be added under another.
+    var replies = false
     /// What went wrong when it was asked, for the user.
     var describe: @MainActor @Sendable (any Error) -> String = { $0.localizedDescription }
 }
@@ -321,14 +330,19 @@ extension AgentTicket.Reason {
 
 extension AgentTicket {
     init(_ ticket: Ticket, plugin: String, reason: Reason) {
-        let progress: Progress =
-            switch ticket.status.category {
+        self.init(
+            plugin: plugin, ticket: ticket.id, key: ticket.key, title: ticket.title, url: ticket.url,
+            status: ticket.status.name, progress: Progress(ticket.status.category), reason: reason)
+    }
+}
+
+extension AgentTicket.Progress {
+    init(_ category: Ticket.Status.Category) {
+        self =
+            switch category {
             case .toDo: .toDo
             case .inProgress: .inProgress
             case .done: .done
             }
-        self.init(
-            plugin: plugin, ticket: ticket.id, key: ticket.key, title: ticket.title, url: ticket.url,
-            status: ticket.status.name, progress: progress, reason: reason)
     }
 }

@@ -5,7 +5,10 @@ import PluginKit
 /// was and the repository's remote, never what was around it.
 public struct TicketSource: Sendable {
     /// The plugin's answer is not what was asked for.
-    public struct BadAnswer: Error, Equatable {}
+    public struct BadAnswer: Error, Equatable {
+        /// It answers a change, which may have gone through all the same.
+        public var mayHaveChanged = false
+    }
 
     static let role = PluginRole.tickets.rawValue
     static let resolve = PluginMethod(role: role, name: "resolve")
@@ -15,6 +18,11 @@ public struct TicketSource: Sendable {
     static let blanks = PluginMethod(role: role, name: "blanks")
     static let comments = PluginMethod(role: role, name: "comments", capability: "comments.read")
     static let standing = PluginMethod(role: role, name: "standing")
+    static let moves = PluginMethod(role: role, name: "moves", capability: "status.change")
+    static let move = PluginMethod(role: role, name: "move", capability: "status.change", changes: true)
+    static let addComment = PluginMethod(role: role, name: "addComment", capability: "comments.add", changes: true)
+    /// A comment can be added under another.
+    static let reply = "comments.reply"
 
     private let supervisor: PluginSupervisor
 
@@ -47,7 +55,7 @@ public struct TicketSource: Sendable {
     public func blanks() async throws -> [String: [String]] { try await ask(Self.blanks, [:], nil) }
 
     /// Whether the plugin says that it can read comments.
-    public var readsComments: Bool { supervisor.plugin.manifest.declares(Self.comments.capability, for: Self.role) }
+    public var readsComments: Bool { declares(Self.comments.capability) }
 
     /// The comments on a ticket, by the id the plugin gave the ticket.
     public func comments(on id: String) async throws -> TicketComments {
@@ -55,6 +63,53 @@ public struct TicketSource: Sendable {
         let ids = answer.comments.map(\.id)
         guard !ids.contains(""), Set(ids).count == ids.count else { throw BadAnswer() }
         return answer
+    }
+
+    /// Whether the plugin says that it can move a ticket to another status.
+    public var changesStatus: Bool { declares(Self.move.capability) }
+    /// Whether the plugin says that it can add comments.
+    public var addsComments: Bool { declares(Self.addComment.capability) }
+    /// Whether the plugin says that it can add a comment under another.
+    public var replies: Bool { addsComments && declares(Self.reply) }
+
+    private func declares(_ capability: String?) -> Bool { supervisor.plugin.manifest.declares(capability, for: Self.role) }
+
+    /// The moves a ticket can make now, by the id the plugin gave the ticket.
+    public func moves(of id: String) async throws -> TicketMoves {
+        let answer: TicketMoves = try await ask(Self.moves, ["id": .string(id)], nil)
+        let ids = answer.moves.map(\.id)
+        guard !ids.contains(""), Set(ids).count == ids.count, !answer.moves.contains(where: \.name.isEmpty) else {
+            throw BadAnswer()
+        }
+        return answer
+    }
+
+    /// Makes one of the moves the plugin listed. Asked once: a failure is never tried again.
+    public func move(_ id: String, by move: String) async throws -> TicketChange {
+        supervisor.log.note("Asked to move the ticket \"\(id)\" (\(move)).")
+        return try await change(Self.move, ["id": .string(id), "move": .string(move)])
+    }
+
+    /// Adds a comment, under the one `parent` names when there is one. Asked
+    /// once: a failure is never tried again.
+    public func addComment(_ body: String, to id: String, under parent: String? = nil) async throws -> TicketChange {
+        var params: [String: JSON] = ["id": .string(id), "body": .string(body)]
+        if let parent {
+            // Never at the top level in place of a reply.
+            guard replies else { throw PluginError.notDeclared }
+            params["parent"] = .string(parent)
+        }
+        supervisor.log.note("Asked to add a comment to the ticket \"\(id)\".")
+        return try await change(Self.addComment, params)
+    }
+
+    private func change(_ method: PluginMethod, _ params: [String: JSON]) async throws -> TicketChange {
+        let result = try await supervisor.call(method, .object(params))
+        do {
+            return try result.decoded()
+        } catch {
+            throw BadAnswer(mayHaveChanged: true)
+        }
     }
 
     /// Whether it can get at the tickets, those of the remote's repository when there is one.

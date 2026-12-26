@@ -28,6 +28,17 @@ struct GitHubIssues: Sendable {
             "tickets/comments": { params, call in
                 try JSON(encoding: await issues(call).comments(on: params["id"]?.text ?? ""))
             },
+            "tickets/moves": { params, call in
+                try JSON(encoding: await issues(call).moves(of: params["id"]?.text ?? ""))
+            },
+            "tickets/move": { params, call in
+                try JSON(encoding: await issues(call).move(params["id"]?.text ?? "", by: params["move"]?.text ?? ""))
+            },
+            "tickets/addComment": { params, call in
+                try JSON(
+                    encoding: await issues(call).addComment(
+                        params["body"]?.text ?? "", to: params["id"]?.text ?? "", under: params["parent"]?.text))
+            },
             "tickets/standing": { params, call in
                 try JSON(encoding: await issues(call).standing(in: repository(params)))
             },
@@ -38,7 +49,8 @@ struct GitHubIssues: Sendable {
 
     private static let fields = """
         __typename ... on Issue {
-          number title url state stateReason issueType { name } repository { nameWithOwner }
+          number title url state stateReason viewerCanClose viewerCanReopen issueType { name }
+          repository { nameWithOwner }
           assignees(first: 10) { nodes { login } } labels(first: 20) { nodes { name } } milestone { title }
         """
 
@@ -137,6 +149,156 @@ struct GitHubIssues: Sendable {
         }
     }
 
+    // MARK: Changing
+
+    /// The moves GitHub has for an issue. Its id is the one in `move`'s question.
+    private enum Move: String {
+        case completed = "close.completed"
+        case notPlanned = "close.not_planned"
+        case duplicate = "close.duplicate"
+        case reopen
+
+        /// What GitHub calls the reason, for those that close with one alone.
+        var reason: String? {
+            switch self {
+            case .completed: "COMPLETED"
+            case .notPlanned: "NOT_PLANNED"
+            case .duplicate, .reopen: nil
+            }
+        }
+    }
+
+    /// An issue as it is now, with what GitHub changes it by.
+    private struct Now: Decodable {
+        var id: String
+        var state: String
+        var viewerCanClose: Bool
+        var viewerCanReopen: Bool
+
+        var isClosed: Bool { state == "CLOSED" }
+    }
+
+    /// Nil when it is not there. Throws a `GitHubError`.
+    private func now(_ reference: IssueReference) async throws -> Now? {
+        struct Answer: Decodable {
+            struct Repository: Decodable { var issue: Now? }
+            var repository: Repository?
+        }
+        let answer: Answer = try await client.query(
+            """
+            query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) { issue(number: $number) { id state viewerCanClose viewerCanReopen } }
+            }
+            """,
+            ["owner": reference.repository.owner, "name": reference.repository.name],
+            numbers: ["number": reference.number])
+        return answer.repository?.issue
+    }
+
+    /// Closing in three ways from open, and reopening from closed. None for
+    /// who may not make them.
+    func moves(of id: String) async throws -> TicketMoves {
+        guard let reference = IssueReference(id, in: nil) else { return TicketMoves() }
+        do {
+            guard let issue = try await now(reference) else { return TicketMoves() }
+            if issue.isClosed {
+                guard issue.viewerCanReopen else { return TicketMoves() }
+                return TicketMoves(moves: [
+                    .init(id: Move.reopen.rawValue, name: "Reopen", status: .init(name: "Open", category: .toDo))
+                ])
+            }
+            guard issue.viewerCanClose else { return TicketMoves() }
+            return TicketMoves(moves: [
+                .init(id: Move.completed.rawValue, name: "Close as completed", status: .init(name: "Closed", category: .done)),
+                .init(
+                    id: Move.notPlanned.rawValue, name: "Close as not planned",
+                    status: .init(name: "Closed as not planned", category: .done)),
+                // GitHub asks which issue it is a duplicate of.
+                .init(
+                    id: Move.duplicate.rawValue, name: "Close as duplicate",
+                    status: .init(name: "Closed as duplicate", category: .done), asksForMore: true),
+            ])
+        } catch GitHubError.notFound {
+            return TicketMoves()
+        } catch let error as GitHubError {
+            return TicketMoves(standing: try Self.standing(error, owner: reference.repository.owner))
+        }
+    }
+
+    func move(_ id: String, by move: String) async throws -> TicketChange {
+        guard let reference = IssueReference(id, in: nil), let move = Move(rawValue: move), move != .duplicate else {
+            return TicketChange(.refused, message: "GitHub has no such move for this issue.")
+        }
+        let owner = reference.repository.owner
+        let issue: Now
+        do {
+            guard let found = try await now(reference) else { return try Self.refusal(.notFound, owner: owner) }
+            issue = found
+        } catch let error as GitHubError {
+            return try Self.refusal(error, owner: owner)
+        }
+        guard issue.isClosed == (move == .reopen) else {
+            return TicketChange(.refused, message: issue.isClosed ? "This issue is closed already." : "This issue is open already.")
+        }
+        guard let reason = move.reason else {
+            return try await change(
+                "mutation($id: ID!) { reopenIssue(input: {issueId: $id}) { clientMutationId } }", ["id": issue.id],
+                owner: owner)
+        }
+        return try await change(
+            """
+            mutation($id: ID!, $reason: IssueClosedStateReason!) {
+              closeIssue(input: {issueId: $id, stateReason: $reason}) { clientMutationId }
+            }
+            """,
+            ["id": issue.id, "reason": reason], owner: owner)
+    }
+
+    /// GitHub's issue comments have no replies, so none is added in place of one.
+    func addComment(_ body: String, to id: String, under parent: String?) async throws -> TicketChange {
+        guard parent == nil else { return TicketChange(.refused, message: "A comment on a GitHub issue cannot be replied to.") }
+        guard let reference = IssueReference(id, in: nil) else {
+            return TicketChange(.refused, message: "GitHub has no such issue.")
+        }
+        let owner = reference.repository.owner
+        let issue: Now
+        do {
+            guard let found = try await now(reference) else { return try Self.refusal(.notFound, owner: owner) }
+            issue = found
+        } catch let error as GitHubError {
+            return try Self.refusal(error, owner: owner)
+        }
+        return try await change(
+            "mutation($id: ID!, $body: String!) { addComment(input: {subjectId: $id, body: $body}) { clientMutationId } }",
+            ["id": issue.id, "body": body], owner: owner)
+    }
+
+    /// Asks GitHub for a change, once. When no answer came, it may have gone through.
+    private func change(_ mutation: String, _ variables: [String: String], owner: String) async throws -> TicketChange {
+        struct Answer: Decodable {}
+        do {
+            let _: Answer = try await client.query(mutation, variables)
+            return TicketChange(.done)
+        } catch GitHubError.unreachable {
+            return TicketChange(.unknown, message: "GitHub did not answer.")
+        } catch let error as GitHubError {
+            return try Self.refusal(error, owner: owner)
+        }
+    }
+
+    /// Why nothing was changed. Throws what the user can do nothing about.
+    private static func refusal(_ error: GitHubError, owner: String) throws -> TicketChange {
+        switch error {
+        case .notFound:
+            return TicketChange(.refused, message: "This issue is not there anymore, or you may not change it.")
+        case .other(let words):
+            return TicketChange(.refused, message: "GitHub answered: \(words)")
+        case .signedOut, .limited, .unreachable, .refused:
+            let standing = try standing(error, owner: owner)
+            return TicketChange(.refused, message: standing.message, standing: standing)
+        }
+    }
+
     func standing(in repository: GitHubRepository?) async throws -> TicketStanding {
         struct Answer: Decodable {}
         do {
@@ -182,6 +344,8 @@ struct GitHubIssues: Sendable {
         var url: String
         var state: String
         var stateReason: String?
+        var viewerCanClose: Bool?
+        var viewerCanReopen: Bool?
         var issueType: Name?
         var repository: Repository
         var assignees: List<User>?
@@ -199,7 +363,15 @@ struct GitHubIssues: Sendable {
             return Ticket(
                 id: key, key: key, title: title, url: url, status: status, type: issueType?.name,
                 assignee: people.isEmpty ? nil : .init(name: people),
-                description: body.flatMap { $0.isEmpty ? nil : $0 }, extra: extra.isEmpty ? nil : extra)
+                description: body.flatMap { $0.isEmpty ? nil : $0 }, extra: extra.isEmpty ? nil : extra,
+                unavailable: unavailable)
+        }
+
+        /// GitHub says whether the user may close it, or reopen it.
+        private var unavailable: [String: String]? {
+            let isClosed = state == "CLOSED"
+            guard (isClosed ? viewerCanReopen : viewerCanClose) == false else { return nil }
+            return ["status.change": "You may not \(isClosed ? "reopen" : "close") issues in \(repository.nameWithOwner)."]
         }
 
         private var status: Ticket.Status {

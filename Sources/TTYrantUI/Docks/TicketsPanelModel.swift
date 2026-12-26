@@ -23,6 +23,21 @@ final class TicketsPanelModel {
         var created: Date?
     }
 
+    /// The moves a ticket can make, as its plugin gave them when the menu was opened.
+    struct Moves: Equatable {
+        /// The status they are from.
+        var from: Ticket.Status
+        /// Nil until they arrived.
+        var list: [TicketMove]?
+        var problem: Problem?
+    }
+
+    /// A change on its way to the platform.
+    enum Sending: Equatable {
+        case move
+        case comment
+    }
+
     /// What is known of a ticket. What was read stays when reading it again fails.
     struct Known: Equatable {
         /// As the agent lists it, until its plugin has said more.
@@ -40,6 +55,18 @@ final class TicketsPanelModel {
         var commentsProblem: Problem?
         /// Why this ticket's comments cannot be read, though the plugin reads comments.
         var commentsUnavailable: String? { ticket?.unavailable?["comments.read"] }
+
+        /// Set while the menu of moves is open.
+        var moves: Moves?
+        var sending: Sending?
+        /// Why the last move was not made, or that it is not known whether it was.
+        var moveProblem: Problem?
+        /// The comment being written. It stays until it was added.
+        var draft = ""
+        /// The comment the draft answers, if any.
+        var replyingTo: String?
+        /// Why the draft was not added, or that it is not known whether it was.
+        var commentProblem: Problem?
     }
 
     let finder: TicketFinder
@@ -65,6 +92,34 @@ final class TicketsPanelModel {
     var readsComments: Bool { plugin?.comments != nil || shown?.comments != nil }
 
     private var plugin: TicketPlugin? { finder.plugins().first { $0.id == shown?.listed.plugin } }
+
+    /// Opens a ticket's page, which is where a move that asks for more is made.
+    @ObservationIgnored var openInBrowser: (AgentTicket) -> Void = { $0.openInBrowser() }
+
+    /// What a declared capability cannot be used for on the ticket on show; nil when it can.
+    private func unavailable(_ capability: String) -> String? { shown?.ticket?.unavailable?[capability] }
+
+    /// Whether the status on show opens a menu of moves. Not before the ticket was read.
+    var movesStatus: Bool {
+        plugin?.moves != nil && plugin?.move != nil && shown?.ticket != nil && statusUnavailable == nil
+    }
+
+    /// Why this ticket cannot be moved, though the plugin moves tickets.
+    var statusUnavailable: String? { plugin?.move == nil ? nil : unavailable("status.change") }
+
+    /// Whether a comment can be added to the ticket on show.
+    var addsComments: Bool { plugin?.addComment != nil && shown?.ticket != nil && addingUnavailable == nil }
+
+    /// Why no comment can be added to this ticket, though the plugin adds comments.
+    var addingUnavailable: String? { plugin?.addComment == nil ? nil : unavailable("comments.add") }
+
+    /// Whether a comment of the ticket on show can be answered.
+    var replies: Bool { addsComments && plugin?.replies == true && unavailable("comments.reply") == nil }
+
+    var draft: String {
+        get { shown?.draft ?? "" }
+        set { if shown != nil, shown?.sending != .comment { shown?.draft = newValue } }
+    }
 
     /// Shows a ticket: what is known of it at once, and the rest as it arrives.
     func show(_ ticket: AgentTicket) {
@@ -120,6 +175,8 @@ final class TicketsPanelModel {
             }
             let now = AgentTicket(ticket, plugin: plugin.id, reason: listed.reason)
             if shown?.ticket != ticket {
+                // The moves on the menu were from where it was.
+                if let moves = shown?.moves, moves.from != ticket.status { shown?.moves = nil }
                 shown?.ticket = ticket
                 shown?.description = blocks
                 shown?.listed.update(from: now)
@@ -154,6 +211,135 @@ final class TicketsPanelModel {
         } catch {
             guard !Task.isCancelled else { return }
             shown?.commentsProblem = Problem(message: plugin.describe(error))
+        }
+    }
+
+    // MARK: Changes, each only on the user's click
+
+    /// Changes what is known of a ticket, on show or not: an answer may come after another one was shown.
+    private func update(_ id: AgentTicket.ID, _ change: (inout Known) -> Void) {
+        if shown?.listed.id == id, var known = shown {
+            change(&known)
+            shown = known
+        } else if let index = earlier.firstIndex(where: { $0.listed.id == id }) {
+            change(&earlier[index])
+        }
+    }
+
+    /// The status was clicked: asks for the moves the ticket can make now.
+    func openMoves() {
+        guard movesStatus, let shown, let from = shown.ticket?.status, shown.sending == nil, let plugin,
+            let ask = plugin.moves
+        else { return }
+        let (id, ticket) = (shown.listed.id, shown.listed.ticket)
+        self.shown?.moves = Moves(from: from)
+        self.shown?.moveProblem = nil
+        Task {
+            var moves = Moves(from: from)
+            do {
+                let answer = try await ask(ticket)
+                if let standing = answer.standing, standing.state != .ready {
+                    moves.problem = Self.problem(standing, otherwise: "The moves could not be read.")
+                } else {
+                    moves.list = answer.moves
+                }
+            } catch {
+                moves.problem = Problem(message: plugin.describe(error))
+            }
+            // Closed meanwhile, or opened again from another status, it is not this menu's answer.
+            update(id) { if $0.moves == Moves(from: from) { $0.moves = moves } }
+        }
+    }
+
+    func closeMoves() { shown?.moves = nil }
+
+    /// Makes a move of the menu. One that asks for more is made in the browser.
+    func move(_ move: TicketMove) {
+        guard let shown, let from = shown.moves?.from, shown.sending == nil, let plugin, let send = plugin.move else { return }
+        self.shown?.moves = nil
+        if move.asksForMore == true {
+            openInBrowser(shown.listed)
+            return
+        }
+        let (id, ticket) = (shown.listed.id, shown.listed.ticket)
+        self.shown?.sending = .move
+        Task {
+            let problem = await Self.make(move, from: from, of: ticket, plugin, send)
+            update(id) {
+                $0.sending = nil
+                $0.moveProblem = problem
+            }
+            // Read again whatever came of it.
+            if self.shown?.listed.id == id { load() }
+        }
+    }
+
+    /// Nil when the move was made.
+    private static func make(
+        _ move: TicketMove, from: Ticket.Status, of ticket: String, _ plugin: TicketPlugin,
+        _ send: @Sendable (String, String) async throws -> TicketChange
+    ) async -> Problem? {
+        // Somebody else may have moved it since the menu was opened.
+        do {
+            let answer = try await plugin.ticket(ticket)
+            guard let now = answer.ticket else {
+                return problem(answer.standing, otherwise: "This ticket is not there anymore, or you can no longer see it.")
+            }
+            guard now.status == from else {
+                return Problem(message: "Somebody moved this ticket to \(now.status.name) in the meantime. Nothing was changed.")
+            }
+        } catch {
+            return Problem(message: plugin.describe(error))
+        }
+        do {
+            return problem(try await send(ticket, move.id), "moved", plugin)
+        } catch {
+            return Problem(message: plugin.describe(error))
+        }
+    }
+
+    /// Answers a comment with the draft, or stops answering one with nil. The draft stays.
+    func reply(to comment: String?) {
+        guard shown?.sending != .comment, comment == nil || replies else { return }
+        shown?.replyingTo = comment
+    }
+
+    /// Adds the draft as a comment, under the one it answers. It is kept until it was added.
+    func addComment() {
+        guard addsComments, let shown, shown.sending == nil, let plugin, let send = plugin.addComment else { return }
+        let text = shown.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // Never at the top level in place of a reply.
+        if shown.replyingTo != nil, !replies { return }
+        let (id, ticket, parent) = (shown.listed.id, shown.listed.ticket, shown.replyingTo)
+        self.shown?.sending = .comment
+        self.shown?.commentProblem = nil
+        Task {
+            let problem: Problem?
+            do {
+                problem = Self.problem(try await send(ticket, text, parent), "added", plugin)
+            } catch {
+                problem = Problem(message: plugin.describe(error))
+            }
+            update(id) {
+                $0.sending = nil
+                $0.commentProblem = problem
+                if problem == nil { ($0.draft, $0.replyingTo) = ("", nil) }
+            }
+            if self.shown?.listed.id == id { load() }
+        }
+    }
+
+    /// What to tell the user of a change; nil when it was made.
+    private static func problem(_ change: TicketChange, _ done: String, _ plugin: TicketPlugin) -> Problem? {
+        switch change.outcome {
+        case .done: nil
+        case .refused:
+            Problem(
+                message: change.message ?? change.standing?.message ?? "\(plugin.name) refused. Nothing was changed.",
+                url: change.standing?.url)
+        case .unknown:
+            Problem(message: [change.message, "It is not known whether it was \(done)."].compactMap(\.self).joined(separator: " "))
         }
     }
 
