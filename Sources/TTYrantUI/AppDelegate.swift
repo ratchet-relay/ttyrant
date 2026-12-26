@@ -895,7 +895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .nextPrompt:
             editAction({ if !$0.engine.scrollToPrompt(forward: true) { NSSound.beep() } },
                        otherwise: #selector(NSResponder.moveToEndOfDocument(_:)))
-        case .about: AboutPanel.show()
+        case .about: AboutPanel.show(on: (activeController ?? openWindow()).window)
         case .checkForUpdates: Updater.shared.checkNow()
         case .newShortcut: newShortcut()
         case .openSettings: settings.show()
