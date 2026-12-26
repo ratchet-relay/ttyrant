@@ -11,6 +11,8 @@ public struct TicketSource: Sendable {
     static let resolve = PluginMethod(role: role, name: "resolve")
     static let ticket = PluginMethod(role: role, name: "ticket")
     static let search = PluginMethod(role: role, name: "search", capability: "search")
+    /// Only asked of a plugin whose patterns have blanks.
+    static let blanks = PluginMethod(role: role, name: "blanks")
     static let comments = PluginMethod(role: role, name: "comments", capability: "comments.read")
     static let standing = PluginMethod(role: role, name: "standing")
 
@@ -40,6 +42,9 @@ public struct TicketSource: Sendable {
         guard results.tickets.allSatisfy(\.isUsable) else { throw BadAnswer() }
         return results
     }
+
+    /// What goes in the blanks of its patterns, by their names.
+    public func blanks() async throws -> [String: [String]] { try await ask(Self.blanks, [:], nil) }
 
     /// Whether the plugin says that it can read comments.
     public var readsComments: Bool { supervisor.plugin.manifest.declares(Self.comments.capability, for: Self.role) }

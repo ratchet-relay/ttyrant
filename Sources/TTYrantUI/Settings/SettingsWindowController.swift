@@ -224,7 +224,7 @@ struct SettingsView: View {
             Group {
                 switch section {
                 case .general: GeneralPane(store: appearance)
-                case .accounts: AccountsPane(store: accounts, agents: agents, appearance: appearance)
+                case .accounts: AccountsPane(store: accounts, agents: agents, appearance: appearance, plugins: plugins)
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal: TerminalSettingsPane(store: appearance, openFile: openFile)
                 case .git: GitPane(store: appearance, openFile: openFile)

@@ -16,15 +16,17 @@ final class Welcome {
     private let defaults: UserDefaults
     private let accounts: AccountStore
     private let agents: AgentStore
+    private let plugins: PluginStore
     private let host: () -> NSWindow?
     private var timer: Timer?
     private(set) var window: NSWindow?
 
     /// `host` gives the window to show it on; nil while another dialog is open.
-    init(defaults: UserDefaults, accounts: AccountStore, agents: AgentStore, host: @escaping () -> NSWindow?) {
+    init(defaults: UserDefaults, accounts: AccountStore, agents: AgentStore, plugins: PluginStore, host: @escaping () -> NSWindow?) {
         self.defaults = defaults
         self.accounts = accounts
         self.agents = agents
+        self.plugins = plugins
         self.host = host
     }
 
@@ -54,7 +56,7 @@ final class Welcome {
         defaults.set(true, forKey: Self.seenKey)
         defaults.synchronize()
         let content = NSHostingController(
-            rootView: WelcomeView(accounts: accounts, agents: agents) { [weak self] in self?.close() })
+            rootView: WelcomeView(accounts: accounts, agents: agents, plugins: plugins) { [weak self] in self?.close() })
         // Else it leaves room for the title bar, which is hidden.
         content.safeAreaRegions = []
         let window = NSWindow(contentViewController: content)
@@ -94,6 +96,7 @@ struct WelcomeView: View {
 
     let accounts: AccountStore
     let agents: AgentStore
+    let plugins: PluginStore
     let close: () -> Void
 
     /// Whether the user tried to connect here. Trouble with an earlier
@@ -113,6 +116,13 @@ struct WelcomeView: View {
     static func explanation(of failure: AccountError) -> String {
         if case .gitHub = failure { return "GitHub could not finish the sign-in. Try again in a moment." }
         return failure.localizedDescription
+    }
+
+    /// Where the accounts are, and those plugins add, which are signed in to there.
+    static func more(_ names: [String]) -> String {
+        guard !names.isEmpty else { return "Your accounts are in Settings, under Accounts." }
+        let list = names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        return "Use \(list) too? Sign in in Settings, under Accounts."
     }
 
     var body: some View {
@@ -188,7 +198,7 @@ struct WelcomeView: View {
         VStack(spacing: 12) {
             if login != nil {
                 Button("Get Started", action: close).buttonStyle(BigButton()).keyboardShortcut(.cancelAction)
-                quiet("Your accounts are in Settings, under Accounts.")
+                quiet(Self.more(plugins.entries.compactMap { $0.ownAccount?.name }))
             } else if isWaiting {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)

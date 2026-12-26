@@ -143,3 +143,66 @@ import Testing
         #expect(matcher.find(in: "49", at: .pasted).labels == ["Issue number in this folder's repository"])
     }
 }
+
+/// What Jira looks for, by the manifest it ships with.
+@Suite(.endsWhenStuck) struct JiraPatternTests {
+    private let patterns: [TicketPattern]
+    private let matcher: TicketMatcher
+
+    init() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        patterns = try Plugin(folder: root.appendingPathComponent("Plugins/jira")).manifest.ticketPatterns
+        matcher = TicketMatcher(patterns, blanks: ["site": ["example.atlassian.net"], "project": ["APP", "A1_B"]])
+        #expect(patterns.count == 5)
+        #expect(matcher.refusals == [:])
+    }
+
+    @Test(arguments: [
+        ("see https://example.atlassian.net/browse/APP-49?focusedCommentId=1.", ["APP-49"]),
+        // Of a project that is not in the list yet.
+        ("https://example.atlassian.net/browse/NEW-49", ["NEW-49"]),
+        ("https://example.atlassian.net/jira/software/c/projects/APP/issues/APP-49", ["APP-49"]),
+        ("https://example.atlassian.net/jira/software/projects/APP/boards/1/backlog?a=b&selectedIssue=APP-49&c=d", ["APP-49"]),
+        ("https://example.atlassian.net/jira/software/projects/APP/boards/1", []),
+        ("https://other.atlassian.net/browse/APP-49", []),
+        ("https://other.atlassian.net/x?selectedIssue=APP-49", []),
+        ("do APP-49, then [A1_B-50] (APP-51).", ["APP-49", "A1_B-50", "APP-51"]),
+        ("UTF-8, SHA-256 and WEB-1", []),
+        ("app-49 XAPP-49 APP-0 APP-49-login docs/APP-49.md", []),
+    ])
+    func inAPrompt(_ text: String, _ expected: [String]) {
+        #expect(matcher.find(in: text, at: .prompt).matches == expected)
+    }
+
+    @Test(arguments: [
+        ("feature/APP-49-login", ["APP-49"]), ("app-49", ["app-49"]), ("dana_app-49_login", ["app-49"]),
+        ("fix/webapp-49", []), ("release/app-1.2", []), ("main", []), ("fix/utf-8", []),
+    ])
+    func inABranch(_ name: String, _ expected: [String]) {
+        #expect(matcher.find(in: name, at: .branch).matches == expected)
+    }
+
+    @Test func itBringsAMark() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        #expect(try Plugin(folder: root.appendingPathComponent("Plugins/jira")).mark() != nil)
+    }
+
+    /// Nobody who does not use Jira hears of it.
+    @Test func beforeTheSignInOnlyAKeyPastedAloneIsFound() {
+        let matcher = TicketMatcher(patterns)
+        #expect(matcher.find(in: "APP-49 https://example.atlassian.net/browse/APP-49", at: .prompt).matches == [])
+        #expect(matcher.find(in: "APP-49", at: .branch).matches == [])
+        #expect(matcher.find(in: "app-49", at: .pasted).matches == ["app-49"])
+    }
+
+    @Test func aSiteWithThousandsOfProjectsIsNotTooSlow() {
+        let matcher = TicketMatcher(
+            patterns, blanks: ["site": ["example.atlassian.net"], "project": (0..<5000).map { "PRJ\($0)" }])
+        #expect(matcher.refusals == [:])
+        let text = TicketMatcher.sample + " PRJ4999-12"
+        let found = matcher.find(in: text, at: .prompt)
+        #expect(found.matches == ["PRJ4999-12"] && found.tooSlow == [])
+    }
+}

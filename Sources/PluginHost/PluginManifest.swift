@@ -129,9 +129,14 @@ public struct PluginManifest: Equatable, Sendable {
     /// Why it cannot be used, for one that did not come with the app and asks
     /// for an account. The token can write to all of the user's code, and
     /// nothing limits what a plugin does with it.
+    ///
+    /// Nor may it add one: the Accounts page does not say yet whose it is.
     public var accountProblem: Problem? {
-        accounts.first.map {
-            Problem("It asks for your \($0.name) account, which only the plugins that come with TTYrant can use.")
+        if let account = accounts.first {
+            return Problem("It asks for your \(account.name) account, which only the plugins that come with TTYrant can use.")
+        }
+        return settings?.account.map { _ in
+            Problem("It adds an account, which only the plugins that come with TTYrant can do.")
         }
     }
 

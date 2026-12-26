@@ -7,11 +7,17 @@ struct AccountsPane: View {
     let store: AccountStore
     let agents: AgentStore
     let appearance: AppearanceStore
+    let plugins: PluginStore
 
     var body: some View {
         SettingsPage(section: .accounts) {
             gitHub
             gitHubCLI
+            ForEach(plugins.entries) { entry in
+                if let account = entry.ownAccount {
+                    PluginAccountSection(store: plugins, entry: entry, account: account)
+                }
+            }
         }
         .task { await store.check() }
     }

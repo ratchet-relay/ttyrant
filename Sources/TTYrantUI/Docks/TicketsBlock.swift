@@ -23,11 +23,13 @@ struct TicketsBlock: View {
     var body: some View {
         DetailBlock("Tickets") {
             if finder.isAvailable, agent.sessionID != nil {
-                HeadingButton(title: "Add", icon: .add, help: "Add a ticket by its link or number") { isAdding.toggle() }
+                HeadingButton(title: "Add", icon: .add, help: "Add a ticket by its link, key or number") { isAdding.toggle() }
             }
         } content: {
             if isAdding {
                 TicketField(finder: finder) { await finder.add(pasted: $0, pane: agent.paneID) } close: { isAdding = false }
+                    // Room under the heading's button.
+                    .padding(.top, 4)
             }
             ForEach(agent.tickets) { ticket in
                 TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, remove: { remove(ticket, earlier: false) })
@@ -112,7 +114,8 @@ private struct TicketField: View {
                 TicketTakers(takers: takers, mark: finder.mark)
             }
         }
-        .onAppear { isFocused = true }
+        // A turn later: asked at once, the terminal kept the keyboard in the app, though not in a test's window.
+        .onAppear { Task { isFocused = true } }
         .task(id: text) {
             let found = await finder.takers(of: text)
             if !Task.isCancelled { takers = found }

@@ -58,6 +58,13 @@ private final class Here {}
         #expect(await failure { try await source.search("x", remote: nil) } == .notDeclared)
     }
 
+    @Test func aPluginFillsTheBlanksOfItsPatterns() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try #require(try makeSource(answering: #"{"project":["APP","WEB"]}"#))
+        #expect(try await source.blanks() == ["project": ["APP", "WEB"]])
+        #expect(asked.contains("tickets/blanks"))
+    }
+
     private static let readsComments: JSON = ["tickets": ["capabilities": ["comments.read"]]]
 
     @Test func commentsAreReadWithWhatTheyAnswer() async throws {

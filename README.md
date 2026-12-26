@@ -27,10 +27,11 @@ It is written in Swift with AppKit, and it runs only on macOS.
   branches it works on, with their state, checks, review and place in the merge
   queue. Sign in with GitHub in Settings, under Accounts. If you would rather not,
   TTYrant uses the sign-in of the GitHub CLI (`gh`), when it is there.
-- **Tickets.** An agent lists the GitHub issues it works on, found by its branch
-  and the titles of its pull requests, or pasted by you. Those you only mention
-  in a prompt are kept apart. Click one to read its description and comments in the
-  Tickets panel. A plugin does this, so other platforms can follow.
+- **Tickets.** An agent lists the GitHub issues and Jira Cloud tickets it works on,
+  found by its branch and the titles of its pull requests, or pasted by you. Those
+  you only mention in a prompt are kept apart. Click one to read its description and
+  comments in the Tickets panel. A plugin does this for each platform, so others can
+  follow. Jira takes an API token, on the Accounts page in Settings.
 - **Search.** Cmd-P finds an agent, a past Claude session or a tab in any window:
   by pull request number, URL or title, by ticket, by name or branch, or by what was
   asked, said and changed. Return goes to it, or resumes a session that has

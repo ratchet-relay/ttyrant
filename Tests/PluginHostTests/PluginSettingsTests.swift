@@ -272,4 +272,34 @@ import Testing
         let runs = try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("running").path)
         #expect((runs ?? []).isEmpty)
     }
+
+    // MARK: An account
+
+    private static func account(_ fields: JSON, link: JSON? = nil) -> JSON {
+        var account: [String: JSON] = ["name": "Jira", "fields": fields]
+        account["link"] = link
+        return ["account": .object(account)]
+    }
+    private static let site: JSON = ["id": "site", "type": "text", "label": "Site", "required": true]
+    private static let token: JSON = ["id": "token", "type": "secret", "label": "Token", "required": true]
+
+    @Test func anAccountIsApartFromTheOtherSettings() throws {
+        let form = try PluginSettings(Self.account([Self.site, Self.token], link: ["label": "Get one", "url": "https://example.com"]))
+        #expect(form.groups.isEmpty)
+        #expect(form.account?.link?.url.absoluteString == "https://example.com")
+        #expect(form.items.map(\.id) == ["site", "token", PluginSettings.accountStatus])
+        #expect(form.hasStatus)
+        #expect(form.handed(["site": "a", "token": "b"]) == ["site": "a", "token": "b"])
+        #expect(!form.isSignedIn(["site": "a"]))
+        #expect(form.isSignedIn(["site": "a", "token": "b"]))
+    }
+
+    @Test(arguments: [
+        account([]), account([site]), account([token, token]), account([token], link: ["label": "x", "url": "file:///etc"]),
+        account([token, ["id": "on", "type": "switch", "label": "On"]]),
+        account([["id": "account", "type": "secret", "label": "Token", "required": true]]),
+    ])
+    func anAccountThatCannotBeSignedInTo(_ json: JSON) {
+        #expect(throws: PluginManifest.Problem.self) { try PluginSettings(json) }
+    }
 }

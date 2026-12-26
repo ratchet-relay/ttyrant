@@ -23,6 +23,7 @@ let package = Package(
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
         // Copied into the app by the Xcode project, with its plugin.json.
         .executable(name: "github-issues", targets: ["github-issues"]),
+        .executable(name: "jira", targets: ["jira"]),
     ],
     dependencies: [
         // Parses Claude's Markdown for the review tab; see THIRD_PARTY_NOTICES.md.
@@ -45,6 +46,8 @@ let package = Package(
         .target(name: "GitHubAPI"),
         .executableTarget(
             name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png", "mark.svg"]),
+        .executableTarget(
+            name: "jira", dependencies: ["PluginKit"], path: "Plugins/jira", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
         .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.
@@ -75,7 +78,7 @@ let package = Package(
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.
         .executableTarget(
-            name: "TTYrantDev", dependencies: ["TTYrantUI", "github-issues"], path: "App",
+            name: "TTYrantDev", dependencies: ["TTYrantUI", "github-issues", "jira"], path: "App",
             // The app icon, which only the Xcode app target can use.
             exclude: ["Assets.xcassets"],
             // SwiftPM stamps the binary as built with the deployment target's
@@ -91,8 +94,9 @@ let package = Package(
         .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "FakeGitHubAPI"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
-        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues"]),
+        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues", "jira"]),
         .testTarget(name: "GitHubIssuesTests", dependencies: ["github-issues", "GitHubAPI", "PluginKit", "FakeGitHubAPI"]),
+        .testTarget(name: "JiraTests", dependencies: ["jira", "PluginKit"]),
         .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),

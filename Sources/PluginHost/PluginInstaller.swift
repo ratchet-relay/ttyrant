@@ -196,7 +196,7 @@ public struct PluginInstaller: Sendable {
         let files = FileManager.default
         try files.removeItem(at: folders.installed.appendingPathComponent(id))
         let log = PluginLog(url: folders.log(id))
-        for left in [folders.data(id), log.url, log.previousURL] { try? files.removeItem(at: left) }
+        for left in [folders.data(id), folders.blanks(id), log.url, log.previousURL] { try? files.removeItem(at: left) }
     }
 
     /// What a crash of the app left half done.
