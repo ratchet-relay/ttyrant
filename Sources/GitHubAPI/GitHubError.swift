@@ -46,6 +46,26 @@ public struct GitHubRefusal: Equatable, Sendable {
         return URL(string: "https://github.com/settings/connections/applications/\(app)")
     }
 
+    /// What the user is told: who keeps which app out, and what to do on `page`.
+    public var message: String { words(asking: " You can ask for it there.") }
+    /// The same beside a button that leads to `page`, which says that it can be asked for.
+    public var need: String { words(asking: "") }
+
+    private func words(asking: String) -> String {
+        let app = isGitHubCLI ? "the GitHub CLI" : "TTYrant"
+        let reason = isGitHubCLI ? " TTYrant uses its sign-in." : ""
+        return switch self.reason {
+        case .approval:
+            "An owner of \(organization ?? "the organization") has to approve \(app) on GitHub." + asking + reason
+        case .singleSignOn: "\(organization ?? "The organization") uses single sign-on. Give \(app) access to it on GitHub." + reason
+        }
+    }
+
+    /// Named after the owner of what was asked for, where GitHub did not say.
+    public func from(_ owner: String?) -> GitHubRefusal {
+        GitHubRefusal(reason, organization: organization ?? owner, app: app)
+    }
+
     /// Goes by GitHub's words, as it has no code for either. Nil when it is about something else.
     init?(message: String, app: String?) {
         if message.range(of: "access restrictions", options: .caseInsensitive) != nil {

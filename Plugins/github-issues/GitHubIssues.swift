@@ -224,15 +224,7 @@ struct GitHubIssues: Sendable {
         case .unreachable:
             return TicketStanding(.unreachable, message: "GitHub could not be reached.")
         case .refused(let refusal):
-            let organization = refusal.organization ?? owner ?? "the organization"
-            let app = refusal.isGitHubCLI ? "the GitHub CLI" : "TTYrant"
-            let reason = refusal.isGitHubCLI ? " TTYrant uses its sign-in." : ""
-            let message =
-                switch refusal.reason {
-                case .approval: "An owner of \(organization) has to approve \(app) on GitHub. You can ask for it there."
-                case .singleSignOn: "\(organization) uses single sign-on. Give \(app) access to it on GitHub."
-                }
-            return TicketStanding(.notAuthorized, message: message + reason, url: refusal.page?.absoluteString)
+            return TicketStanding(.notAuthorized, message: refusal.from(owner).message, url: refusal.page?.absoluteString)
         case .notFound:
             return TicketStanding(.ready)
         case .other(let words):

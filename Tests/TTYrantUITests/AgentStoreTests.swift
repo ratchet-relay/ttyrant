@@ -1,5 +1,6 @@
 import FakeGitHubAPI
 import Foundation
+import GitHubAPI
 import os
 import Testing
 import TTYrantKit
@@ -470,9 +471,9 @@ import TTYrantKit
         #expect(try pulls().branch?.number == 7)
     }
 
-    /// Trouble on the way to GitHub says nothing of the pull request. Without
-    /// a sign-in it goes, and the note about signing in takes its place.
-    @Test func aBranchKeepsItsPullRequestUnlessSignedOut() async throws {
+    /// Trouble on the way to GitHub says nothing of the pull request. A note
+    /// says what the user can do something about.
+    @Test func aBranchKeepsItsPullRequestThroughTrouble() async throws {
         let repo = try await repository("kept")
         defer { try? FileManager.default.removeItem(at: repo) }
         try #require(await git(["remote", "add", "origin", "https://github.com/o/r.git"], in: repo.path) != nil)
@@ -496,7 +497,19 @@ import TTYrantKit
         }
         #expect(try await look(1, with: .init(isOffline: true)) == 7)
         #expect(try await look(2, with: .init(status: 429)) == 7)
-        #expect(try await look(3, with: .init(status: 401)) == nil)
+        func agent() throws -> Agent { try #require(store.roster["pane-1"]) }
+        #expect(try store.gitHubRefusals(for: agent()).isEmpty)
+        let refused = "{\"message\":\"Resource protected by organization SAML enforcement.\"}"
+        #expect(try await look(3, with: .init(status: 403, body: refused)) == 7)
+        #expect(try store.gitHubRefusals(for: agent()) == [
+            PullRequestRefusal(refusal: .init(.singleSignOn, organization: "o"), urls: ["https://github.com/o/r/pull/7"])])
+        store.showSignIn = {}
+        store.checkGitHub()
+        try await wait { store.gitHub != nil }
+        #expect(try store.gitHubNote(for: agent()) == nil)
+        #expect(try await look(4, with: .init(status: 401)) == 7)
+        #expect(try store.gitHubRefusals(for: agent()).isEmpty)
+        #expect(try store.gitHubNote(for: agent()) != nil)
     }
 
     /// Issue 212: GitHub answers a moved repository's old URL with the new

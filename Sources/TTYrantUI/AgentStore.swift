@@ -17,6 +17,9 @@ struct AgentGit: Equatable, Sendable {
     /// What the branch has committed beyond the remote's default branch.
     var progress: BranchProgress?
     var pull: PullRequest?
+    /// What keeps `pull` from being kept current, where the user can do
+    /// something about it: no sign-in, or an organization's refusal.
+    var pullTrouble: GitHubError?
 
     init(_ status: GitStatus) {
         branch = status.headName
@@ -29,6 +32,35 @@ struct AgentGit: Equatable, Sendable {
         let lines = status.files.flatMap { [$0.stagedLines, $0.unstagedLines] }.compactMap { $0 }
         added = lines.reduce(0) { $0 + ($1.added ?? 0) }
         deleted = lines.reduce(0) { $0 + ($1.deleted ?? 0) }
+    }
+}
+
+/// An organization that keeps an agent's pull requests from being looked up, and which.
+struct PullRequestRefusal: Equatable, Sendable {
+    var refusal: GitHubRefusal
+    /// Their URLs. None when it is not known whether there are any: only that a branch was pushed.
+    var urls: [String] = []
+
+    var message: String { "Can’t check \(missed). \(refusal.need)" }
+
+    private var missed: String {
+        let found = urls.compactMap { $0.wholeMatch(of: /https:\/\/github\.com\/([^\/]+)\/([^\/]+)\/pull\/([0-9]+)/) }
+        guard let first = found.first else {
+            return "\(refusal.organization ?? "GitHub") for this session’s pull requests"
+        }
+        let isOneRepository = found.allSatisfy { $0.1 == first.1 && $0.2 == first.2 }
+        let numbers = found.compactMap { Int($0.3) }.sorted().map(String.init)
+        return (numbers.count == 1 ? "PR " : "PRs ") + numbers.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            + " in \(first.1)" + (isOneRepository ? "/\(first.2)" : "")
+    }
+
+    /// Adds one, to those of the same refusal if there are any.
+    static func note(_ refusal: GitHubRefusal, of urls: [String], in all: inout [PullRequestRefusal]) {
+        guard let index = all.firstIndex(where: { $0.refusal == refusal }) else {
+            all.append(PullRequestRefusal(refusal: refusal, urls: urls))
+            return
+        }
+        for url in urls where !all[index].urls.contains(url) { all[index].urls.append(url) }
     }
 }
 
@@ -82,6 +114,11 @@ final class AgentStore {
         didSet { defaults?.set(dismissedNote?.rawValue, forKey: Self.dismissedNoteKey) }
     }
     private static let dismissedNoteKey = "dismissedGitHubNote"
+    /// The messages of the refusals whose note the user has dismissed.
+    private var dismissedRefusals: Set<String> {
+        didSet { defaults?.set(dismissedRefusals.sorted(), forKey: Self.dismissedRefusalsKey) }
+    }
+    private static let dismissedRefusalsKey = "dismissedGitHubRefusals"
     /// Every window's workspaces, as the Agents panel groups by them.
     private(set) var groups: [PaneGroup] = []
     /// Whether the Agents panels list the agents under their workspaces: they
@@ -103,6 +140,9 @@ final class AgentStore {
     /// The sessions whose pull requests could not be looked up for want of a
     /// sign-in to GitHub.
     private var signedOutSessions: Set<String> = []
+    /// The organizations that kept a session's pull requests from being looked
+    /// up, by session.
+    private var refusals: [String: [PullRequestRefusal]] = [:]
 
     /// `defaults` remembers each model's context window and the note
     /// dismissed, and `archive` is where turns are saved; neither in tests
@@ -118,6 +158,7 @@ final class AgentStore {
         self.cli = cli
         pullWatch = PullRequestWatch(client: client, defaults: defaults)
         tickets = TicketFinder(defaults: defaults)
+        dismissedRefusals = Set(defaults?.stringArray(forKey: Self.dismissedRefusalsKey) ?? [])
         dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         foldedGroups = Set(defaults?.stringArray(forKey: Self.foldedGroupsKey) ?? [])
@@ -634,15 +675,18 @@ final class AgentStore {
                 loaded?.progress = BranchProgress.load(in: facts.root)
                 let isSame = known?.branchName == facts.branchName && known?.root == facts.root
                 loaded?.pull = isSame ? known?.pull : nil
+                loaded?.pullTrouble = isSame ? known?.pullTrouble : nil
                 // The default branch has no pull request of its own.
                 if let branch = facts.branchName, askPull, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
                     do {
                         loaded?.pull = try await PullRequest.find(branch: branch, in: facts.root, with: client)
-                    } catch GitHubError.signedOut {
-                        // Makes way for the note about signing in.
-                        loaded?.pull = nil
+                        loaded?.pullTrouble = nil
                     } catch {
-                        // What GitHub did not say is no change.
+                        // What GitHub did not say is no change, but a note may say why.
+                        switch error as? GitHubError {
+                        case .signedOut, .refused: loaded?.pullTrouble = error as? GitHubError
+                        default: break
+                        }
                     }
                 }
             }
@@ -665,6 +709,7 @@ final class AgentStore {
         pullsLoading.insert(pane)
         let roots = agent.sessionRoots
         let known = agent.pullRequests
+        let listed = agent.listedPullRequests
         let earlier = agent.earlierPullRequests
         let session = agent.sessionID
         if let session { tickets.look(inBranchesOf: roots, session: session, pane: pane) }
@@ -674,11 +719,22 @@ final class AgentStore {
             var branches: [String] = []
             var isPushed = false
             var isSignedOut = false
-            func answer(_ find: () async throws -> PullRequest?) async -> PullRequest? {
+            var refusals: [PullRequestRefusal] = []
+            // Whether GitHub left something unsaid for a reason that passes.
+            var isUnsure = false
+            // A refusal is noted when the user would miss the pull request: that of `url`, or a branch's.
+            func answer(
+                url: String? = nil, isMissed: @autoclosure () -> Bool, _ find: () async throws -> PullRequest?
+            ) async -> PullRequest? {
                 do {
                     return try await find()
                 } catch {
-                    if error as? GitHubError == .signedOut { isSignedOut = true }
+                    switch error as? GitHubError {
+                    case .signedOut: isSignedOut = true
+                    case .refused(let refusal):
+                        if isMissed() { PullRequestRefusal.note(refusal, of: url.map { [$0] } ?? [], in: &refusals) }
+                    default: isUnsure = true
+                    }
                     return nil
                 }
             }
@@ -688,7 +744,10 @@ final class AgentStore {
                 // The default branch has no pull request of its own.
                 guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)" else { continue }
                 if !branches.contains(branch) { branches.append(branch) }
-                if let pull = await answer({ try await PullRequest.find(branch: branch, in: root, with: client) }) {
+                let pull = await answer(isMissed: PullRequest.isLikely(branch: branch, in: root)) {
+                    try await PullRequest.find(branch: branch, in: root, with: client)
+                }
+                if let pull {
                     found.append(pull)
                 } else if PullRequest.isLikely(branch: branch, in: root) {
                     isPushed = true
@@ -697,20 +756,22 @@ final class AgentStore {
             // GitHub answers with another URL once the repository has moved.
             var moved: [String: String] = [:]
             for url in known where !found.contains(where: { $0.url == url }) {
-                guard let pull = await answer({ try await PullRequest.find(url: url, with: client) }) else { continue }
+                let answered = await answer(url: url, isMissed: listed.contains(url)) { try await PullRequest.find(url: url, with: client) }
+                guard let pull = answered else { continue }
                 if pull.url != url { moved[url] = pull.url }
                 if !found.contains(where: { $0.url == pull.url }) { found.append(pull) }
             }
             // Apart from the rest: these are not the current session's.
             var before: [PullRequest] = []
             for url in earlier where !(found + before).contains(where: { $0.url == url }) {
-                guard let pull = await answer({ try await PullRequest.find(url: url, with: client) }) else { continue }
+                let answered = await answer(url: url, isMissed: true) { try await PullRequest.find(url: url, with: client) }
+                guard let pull = answered else { continue }
                 if pull.url != url { moved[url] = pull.url }
                 if !(found + before).contains(where: { $0.url == pull.url }) { before.append(pull) }
             }
             await self?.loadedPulls(
                 pane, session: session, found, earlier: before, moved: moved, branches: branches, isPushed: isPushed,
-                isSignedOut: isSignedOut)
+                isSignedOut: isSignedOut, refusals: refusals, isUnsure: isUnsure)
         }
     }
 
@@ -733,23 +794,30 @@ final class AgentStore {
         if standing == .ready, let before, before != .ready { signInChanged() }
     }
 
-    /// There may be a sign-in to GitHub where there was none: looks up the
-    /// pull requests missed for want of one.
+    /// There may be a sign-in to GitHub where there was none, none where there
+    /// was one, or another: looks up the pull requests missed until now again,
+    /// and those listed, whose note may come or go.
     func signInChanged() {
-        for agent in roster.agents where agent.sessionID.map(signedOutSessions.contains) == true {
+        for agent in roster.agents {
+            let isMissed = agent.sessionID.map { signedOutSessions.contains($0) || refusals[$0] != nil } == true
+            let facts = git[agent.paneID]
+            guard isMissed || facts?.pull != nil || facts?.pullTrouble != nil
+                || !(agent.listedPullRequests + agent.earlierPullRequests).isEmpty
+            else { continue }
             loadPulls(pane: agent.paneID, now: true)
             loadGit(pane: agent.paneID, now: true, at: Date())
         }
     }
 
-    /// How `gh` stands, when the want of a sign-in to GitHub is what keeps an
-    /// agent's pull requests from showing, and the user has not dismissed that.
+    /// How `gh` stands, when the want of a sign-in to GitHub keeps an agent's
+    /// pull requests from showing or from being kept current, and the user has
+    /// not dismissed that.
     func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
-        let listed = agent.listedPullRequests + agent.earlierPullRequests
+        let hasListed = !(agent.listedPullRequests + agent.earlierPullRequests).isEmpty
+        let facts = git[agent.paneID]
+        let isMissed = agent.sessionID.map { signedOutSessions.contains($0) && (hasListed || pushedSessions.contains($0)) } == true
         guard let gitHub, gitHub != dismissedNote, gitHub.remedy != nil || showSignIn != nil,
-            agent.sessionID.map(signedOutSessions.contains) == true,
-            git[agent.paneID]?.pull == nil, !(agent.pullRequests + listed).contains(where: { pulls[$0] != nil }),
-            !listed.isEmpty || agent.sessionID.map(pushedSessions.contains) == true
+            isMissed || (facts?.pull != nil && facts?.pullTrouble == .signedOut)
         else { return nil }
         return gitHub
     }
@@ -758,9 +826,28 @@ final class AgentStore {
         dismissedNote = gitHub
     }
 
+    /// The organizations that keep an agent's pull requests from showing or
+    /// from being kept current, but for those the user has dismissed.
+    func gitHubRefusals(for agent: Agent) -> [PullRequestRefusal] {
+        let listed = agent.listedPullRequests + agent.earlierPullRequests
+        var all = (agent.sessionID.flatMap { refusals[$0] } ?? []).compactMap { known -> PullRequestRefusal? in
+            // One may have been removed from the list since.
+            let urls = known.urls.filter(listed.contains)
+            return urls.isEmpty && !known.urls.isEmpty ? nil : PullRequestRefusal(refusal: known.refusal, urls: urls)
+        }
+        if let facts = git[agent.paneID], let pull = facts.pull, case .refused(let refusal) = facts.pullTrouble {
+            PullRequestRefusal.note(refusal, of: [pull.url], in: &all)
+        }
+        return all.filter { !dismissedRefusals.contains($0.refusal.message) }
+    }
+
+    func dismiss(_ refusal: GitHubRefusal) {
+        dismissedRefusals.insert(refusal.message)
+    }
+
     private func loadedPulls(
         _ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], moved: [String: String],
-        branches: [String], isPushed: Bool, isSignedOut: Bool
+        branches: [String], isPushed: Bool, isSignedOut: Bool, refusals refused: [PullRequestRefusal], isUnsure: Bool
     ) {
         pullsLoading.remove(pane)
         defer { if pullsAgain.remove(pane) != nil { loadPulls(pane: pane, now: true) } }
@@ -773,6 +860,22 @@ final class AgentStore {
             if isSignedOut { signedOutSessions.insert(session) } else { signedOutSessions.remove(session) }
             // `gh` may have been signed out since it was looked at.
             if isSignedOut, gitHub == .ready { checkGitHub() }
+        }
+        if let session {
+            let before = refusals[session] ?? []
+            // What GitHub did not say does not end a refusal.
+            var now = isUnsure ? before : refused
+            if isUnsure { for one in refused { PullRequestRefusal.note(one.refusal, of: one.urls, in: &now) } }
+            if now != before { refusals[session] = now.isEmpty ? nil : now }
+            // One that has ended is news if it comes back. Only by what the
+            // organization now gives: it lets anyone see what is public.
+            for refusal in before.map(\.refusal) where !now.contains(where: { $0.refusal == refusal }) {
+                guard let organization = refusal.organization?.lowercased() else { continue }
+                let isLetIn = (found + earlier).contains {
+                    $0.url.lowercased().hasPrefix("https://github.com/\(organization)/")
+                }
+                if isLetIn, dismissedRefusals.contains(refusal.message) { dismissedRefusals.remove(refusal.message) }
+            }
         }
         // Trouble that comes back is news again.
         if !(found.isEmpty && earlier.isEmpty), dismissedNote != nil { dismissedNote = nil }
@@ -800,6 +903,8 @@ final class AgentStore {
     private func loadedGit(_ pane: String, _ loaded: AgentGit?) {
         gitLoading.remove(pane)
         guard roster[pane] != nil else { return }
+        // `gh` may have been signed out since it was looked at.
+        if loaded?.pullTrouble == .signedOut, git[pane]?.pullTrouble != .signedOut, gitHub == .ready { checkGitHub() }
         if git[pane] != loaded { git[pane] = loaded }
     }
 
