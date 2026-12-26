@@ -89,6 +89,8 @@ final class PluginStore {
 
     /// The tokens of an account of the app's; nil when the user is not signed in.
     @ObservationIgnored var tokens: (PluginAccount) async -> AccountStore.Tokens? = { _ in nil }
+    /// A plugin says that an account was kept out of something.
+    @ObservationIgnored var onRefused: (PluginAccount, JSON) -> Void = { _, _ in }
     /// Called when there may be tickets to find that could not be before: a
     /// plugin is ready or was turned on, or an account has changed.
     @ObservationIgnored var onTicketsReady: () -> Void = {}
@@ -367,6 +369,7 @@ final class PluginStore {
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
                 objection: source.objection, settings: { await owner.settings() },
                 accounts: { await owner.accounts() },
+                onRefused: { account, refusal in Task { @MainActor in owner.store?.onRefused(account, refusal) } },
                 onChange: { Task { @MainActor in owner.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry

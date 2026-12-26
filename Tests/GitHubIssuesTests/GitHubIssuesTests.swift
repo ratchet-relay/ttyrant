@@ -427,6 +427,15 @@ import Testing
         #expect(gitHub.requests.first?.token == "token")
     }
 
+    /// Settings tells of it, whether or not the other sign-in got the answer.
+    @Test(arguments: [nil, "gh"]) func aRefusalIsTold(_ fallback: String?) async throws {
+        let told = OSAllocatedUnfairLock(initialState: [GitHubRefusal]())
+        let client = gitHub(gh: Self.found(Self.issue)).client(fallback: fallback, onRefused: { one in told.withLock { $0.append(one) } })
+        let answer = try await GitHubIssues(client: client).find("#12", in: app)
+        #expect((answer.ticket != nil) == (fallback != nil))
+        #expect(told.withLock { $0 } == [.init(.approval, organization: "octo", app: "ours")])
+    }
+
     @Test func thatItIsNotThereIsAnAnswerToo() async throws {
         let gitHub = gitHub(gh: Self.failure("NOT_FOUND", "Could not resolve to an issue."))
         #expect(try await GitHubIssues(client: gitHub.client(fallback: "gh")).find("#12", in: app) == TicketAnswer())

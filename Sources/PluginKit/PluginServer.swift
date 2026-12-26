@@ -33,6 +33,11 @@ public final class PluginServer: @unchecked Sendable {
         /// The token of another sign-in, for when the first is refused. It may be another user's.
         public func fallbackToken(for account: String) -> String? { server.accounts[account]?["fallbackToken"]?.text }
 
+        /// Tells the app that the account's first token was refused, for Settings to say so.
+        public func refused(_ account: String, _ refusal: JSON) {
+            server.write(.notification(PluginMessage.refused, ["account": .string(account), "refusal": refusal]))
+        }
+
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
             server.write(.notification(PluginMessage.stream, ["id": .integer(id), "items": .array(items)]))

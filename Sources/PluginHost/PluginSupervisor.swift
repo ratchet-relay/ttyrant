@@ -54,6 +54,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let settings: PluginConnection.Settings
     private let accounts: PluginConnection.Accounts
     private let objection: @Sendable () -> String?
+    private let onRefused: @Sendable (PluginAccount, JSON) -> Void
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
 
@@ -67,12 +68,14 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let state: OSAllocatedUnfairLock<State>
 
     /// `objection` is asked before each start, off the main thread: why the
-    /// plugin must not be started, or nil.
+    /// plugin must not be started, or nil. `onRefused` hears, on any thread, of
+    /// what the plugin says an account was kept out of.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> String? = { nil },
         settings: @escaping PluginConnection.Settings = { [:] },
         accounts: @escaping PluginConnection.Accounts = { [:] },
+        onRefused: @escaping @Sendable (PluginAccount, JSON) -> Void = { _, _ in },
         onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
@@ -83,6 +86,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.settings = settings
         self.accounts = accounts
         self.objection = objection
+        self.onRefused = onRefused
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
         state = OSAllocatedUnfairLock(uncheckedState: State(status: isOn ? .idle : .off))
@@ -131,6 +135,7 @@ public final class PluginSupervisor: @unchecked Sendable {
                     log.note(ending.sentence)
                     self?.ended(ending, run)
                 },
+                refused: onRefused,
                 exited: { [folders] pid in folders.runs.remove(pid) }))
         state.connection = connection
         return connection

@@ -25,6 +25,9 @@ final class AccountStore {
     /// What went wrong last, for the user.
     var problem: String? { failure?.localizedDescription }
     private(set) var failure: AccountError?
+    /// The organizations that kept TTYrant out since it was opened, the last
+    /// refusal of each, by name.
+    private(set) var refusals: [GitHubRefusal] = []
     /// The user approved TTYrant in the browser.
     @ObservationIgnored var onSignedIn: (Place) -> Void = { _ in }
 
@@ -91,7 +94,15 @@ final class AccountStore {
     func client(fallsBack: @escaping @MainActor @Sendable () -> Bool) -> GitHubClient {
         GitHubClient(
             token: { await self.token() },
-            fallback: { await fallsBack() ? await self.cliToken() : nil }, budget: GitHubBudget())
+            fallback: { await fallsBack() ? await self.cliToken() : nil }, budget: GitHubBudget(),
+            onRefused: { refusal in Task { @MainActor in self.note(refusal) } })
+    }
+
+    /// An organization kept a sign-in out. The GitHub CLI's is not for here to tell of.
+    func note(_ refusal: GitHubRefusal) {
+        guard !refusal.isGitHubCLI, !refusals.contains(refusal) else { return }
+        func name(_ refusal: GitHubRefusal) -> String { refusal.organization?.lowercased() ?? "" }
+        refusals = (refusals.filter { name($0) != name(refusal) } + [refusal]).sorted { name($0) < name($1) }
     }
 
     /// Whose sign-in `token()` gives, in words, for where it is used.
@@ -117,6 +128,15 @@ final class AccountStore {
         guard work == nil else { return }
         await listen()
         await run(.checking) { _ = try await $0.check() }
+    }
+
+    /// At the user's word: an organization may have let TTYrant in since, so
+    /// each has to refuse again to be told of.
+    func checkAgain() async {
+        guard work == nil else { return }
+        refusals = []
+        await check()
+        onTokenChanged()
     }
 
     func signIn(from place: Place = .settings) async {
@@ -153,7 +173,10 @@ final class AccountStore {
         reads += 1
         let mine = reads
         let standing = try? await account.known()
-        if mine == reads { gitHub = standing }
+        guard mine == reads else { return }
+        // What one user is kept out of says nothing of another.
+        if let gitHub, gitHub != standing { refusals = [] }
+        gitHub = standing
     }
 
     private func listen() async {

@@ -8,6 +8,8 @@ struct AccountsPane: View {
     let agents: AgentStore
     let appearance: AppearanceStore
     let plugins: PluginStore
+    /// The fallback was turned on here, so its switch stays for a change of mind.
+    @State private var hasTurnedOnFallback = false
 
     var body: some View {
         SettingsPage(section: .accounts) {
@@ -20,6 +22,7 @@ struct AccountsPane: View {
             }
         }
         .task { await store.check() }
+        .onChange(of: appearance.appearance.gitHubFallsBackToCLI) { if $1 { hasTurnedOnFallback = true } }
     }
 
     // MARK: GitHub
@@ -46,22 +49,41 @@ struct AccountsPane: View {
                     .textSelection(.enabled)
             }
             if case .signedIn = store.gitHub {
-                LabeledContent {
-                    Link("Open GitHub…", destination: store.reviewPage)
-                } label: {
-                    Text("Organizations")
-                    Text("Some need an owner to approve TTYrant before it can reach their private repositories.")
+                ForEach(store.refusals, id: \.organization) { refusal in
+                    LabeledContent {
+                        Link("Open GitHub…", destination: refusal.page ?? store.reviewPage)
+                    } label: {
+                        let name = refusal.organization ?? "An organization"
+                        switch refusal.reason {
+                        case .approval:
+                            Text("\(name) has not approved TTYrant")
+                            Text("An owner has to approve it before it can reach private repositories there.")
+                        case .singleSignOn:
+                            Text("\(name) uses single sign-on")
+                            Text("Give TTYrant access to it on GitHub.")
+                        }
+                    }
                 }
-                if agents.gitHub == .ready || !appearance.appearance.gitHubFallsBackToCLI {
+                if showsFallback {
                     Toggle(isOn: appearance.setting(\.gitHubFallsBackToCLI)) {
                         Text("Use the GitHub CLI where TTYrant is not approved")
                         Text("Issues and pull requests an organization keeps from TTYrant are read with the GitHub CLI's sign-in, if it is the same user's. This goes around the organization's decision, so turn it off if its rules do not allow it.")
                     }
                 }
             }
-        } footer: {
-            Text("GitHub has no read-only access to private repositories, so signing in also allows writing to them. The sign-in is kept in your Keychain and is never given to terminals or agents.")
         }
+    }
+
+    private var showsFallback: Bool {
+        hasTurnedOnFallback
+            || Self.showsFallback(
+                isOn: appearance.appearance.gitHubFallsBackToCLI, isRefused: !store.refusals.isEmpty, cli: agents.gitHub)
+    }
+
+    /// Only where it matters: an organization keeps TTYrant out and the GitHub
+    /// CLI may get in. Turned off, it can always be turned on again.
+    static func showsFallback(isOn: Bool, isRefused: Bool, cli: GitHubCLI.Standing?) -> Bool {
+        !isOn || (isRefused && cli == .ready)
     }
 
     @ViewBuilder private var standing: some View {
@@ -86,7 +108,7 @@ struct AccountsPane: View {
         } else {
             switch store.gitHub {
             case .signedIn:
-                Button("Check Again") { Task { await store.check() } }.disabled(store.work != nil)
+                Button("Check Again") { Task { await store.checkAgain() } }.disabled(store.work != nil)
                 Button("Sign Out") { Task { await store.signOut() } }.disabled(store.work == .signingOut)
             case .expired:
                 Button("Sign Out") { Task { await store.signOut() } }.disabled(store.work == .signingOut)
@@ -131,7 +153,7 @@ struct AccountsPane: View {
                 }
             }
         } footer: {
-            Text("You do not need the GitHub CLI once you are signed in to GitHub above. Until then, TTYrant uses its sign-in to github.com to show pull requests and issues.")
+            Text("Until you sign in to GitHub above, TTYrant uses the GitHub CLI's sign-in to github.com to show pull requests and issues. After that, it is only of use for organizations that keep TTYrant out.")
         }
     }
 }

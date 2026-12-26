@@ -10,9 +10,10 @@ public enum PluginAPI {
 
 /// One JSON-RPC 2.0 message. Each is a line of its own.
 ///
-/// The app asks and the plugin answers, in any order. Four messages
-/// have no answer: `stream` from the plugin, with part of a result, and
-/// from the app `cancel`, `settings` with all of the plugin's settings
+/// The app asks and the plugin answers, in any order. Five messages
+/// have no answer: from the plugin `stream`, with part of a result, and
+/// `refused`, when an `account` was kept out of something, with the
+/// `refusal`; and from the app `cancel`, `settings` with all of the plugin's settings
 /// when one was changed, and `accounts` with all of its accounts when a
 /// token was renewed or the user signed in or out. A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a
@@ -33,6 +34,7 @@ public struct PluginMessage: Codable, Equatable, Sendable {
     public static let stream = "stream"
     public static let settings = "settings"
     public static let accounts = "accounts"
+    public static let refused = "refused"
 
     public static let methodNotFoundCode = -32601
     public static let internalErrorCode = -32603

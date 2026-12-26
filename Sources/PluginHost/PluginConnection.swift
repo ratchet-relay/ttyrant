@@ -39,6 +39,8 @@ public final class PluginConnection: @unchecked Sendable {
         /// It takes no more calls. Once, and before the calls under way fail,
         /// so that one made in answer to that already goes to the next run.
         var ended: @Sendable (PluginEnding) -> Void = { _ in }
+        /// An account it asks for was kept out of something: which, and how.
+        var refused: @Sendable (PluginAccount, JSON) -> Void = { _, _ in }
         /// Its process is gone.
         var exited: @Sendable (pid_t) -> Void = { _ in }
     }
@@ -370,6 +372,11 @@ public final class PluginConnection: @unchecked Sendable {
             guard call.unreadBytes + line.count <= limits.unread else { return abandon(call) { .tooFarBehind($0) } }
             restartTimer(of: call)
             call.add(items, bytes: line.count)
+        } else if message.method == PluginMessage.refused {
+            guard let account = message.params?["account"]?.text.flatMap(PluginAccount.init(rawValue:)),
+                plugin.manifest.accounts.contains(account), let refusal = message.params?["refusal"]
+            else { return junk(line) }
+            events.refused(account, refusal)
         } else if message.method == nil, let id = message.id {
             if id == Self.greetingID, case .starting = state {
                 greeted(message)
