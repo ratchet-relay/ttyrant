@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PluginHost
 import Testing
 @testable import TTYrantUI
@@ -168,9 +169,23 @@ struct PluginStoreTests {
 
         try FileManager.default.removeItem(at: bundled.appendingPathComponent("evil"))
         #expect(BundledPlugins.problem(in: app) == nil)
-        let intact = makeStore(PluginStore.bundled(in: app) + PluginStore.plugins(in: source))
+        // This has timed out on CI, for a reason not known yet: says whether the
+        // check never answered, or took the app for a changed one.
+        let checks = OSAllocatedUnfairLock(initialState: [String]())
+        let watched = PluginStore.bundled(in: app).map { bundled in
+            var watched = bundled
+            watched.objection = {
+                checks.withLock { $0.append("asked") }
+                let problem = bundled.objection()
+                checks.withLock { $0.append(problem ?? "intact") }
+                return problem
+            }
+            return watched
+        }
+        let intact = makeStore(watched + PluginStore.plugins(in: source))
         intact.start()
-        #expect(await eventually { intact.entries.first?.isOurs == true })
+        let isOurs = await eventually { intact.entries.first?.isOurs == true }
+        #expect(isOurs, "The checks: \(checks.withLock { $0 })")
         entry.supervisor?.restart()
         #expect(await eventually { entry.statusText.contains("with code 4") })
     }
