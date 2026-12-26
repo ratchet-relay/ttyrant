@@ -273,11 +273,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Asked every time, running commands or not.
-        let running = Running.sentence(controllers.flatMap(\.busyPanes)).map { $0 + " " } ?? ""
-        let designs = controllers.flatMap(\.unappliedDesigns)
-        let lost = designs.isEmpty ? "" : "Changes not applied to \(designs.formatted()) will be lost. "
-        let detail = running + lost + "Your windows, tabs and Claude sessions come back the next time you open TTYrant."
+        // Windows, tabs and Claude sessions come back at the next launch, so
+        // only what would be lost is asked about.
+        let detail = ActiveWork.warning(
+            controllers.flatMap(\.activeWork), unappliedDesigns: controllers.flatMap(\.unappliedDesigns))
+        guard let detail else { return .terminateNow }
         return Confirm.ask("Quit TTYrant?", detail: detail, button: "Quit") ? .terminateNow : .terminateCancel
     }
 

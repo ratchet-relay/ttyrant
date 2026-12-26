@@ -365,15 +365,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         for pane in panes.values { pane.apply(appearance) }
     }
 
-    /// What runs in the busy panes, each with its tab: `vim in “notes”`.
-    var busyPanes: [String] { busyDescriptions(in: layout.panes) }
+    /// What closing the window would cut short.
+    var activeWork: [ActiveWork] { activeWork(in: layout.panes) }
 
-    private func busyDescriptions(in ids: [PaneID]) -> [String] {
+    private func activeWork(in ids: [PaneID]) -> [ActiveWork] {
         ids.compactMap { id in
             guard let pane = panes[id], pane.isBusy else { return nil }
-            let what = pane.busyWith ?? "a command"
-            guard let tab = layout.tab(containing: id), let title = panes[tab.activePane]?.title else { return what }
-            return "\(what) in “\(title)”"
+            guard let terminal = pane as? TerminalPane else { return .query }
+            return .terminal(
+                program: terminal.busyWith, isClaude: terminal.runsClaude,
+                agent: app?.agents.roster[id.rawValue.uuidString],
+                tab: layout.tab(containing: id).flatMap { panes[$0.activePane]?.title })
         }
     }
 
@@ -1143,10 +1145,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func closeActivePane() {
         guard let tab = layout.selected, let pane = panes[tab.activePane] else { return }
-        if pane.isBusy,
-            !confirm("Close this pane?", "Still running: \(pane.busyWith ?? "a command").", "Close")
-        {
-            return
+        if let detail = ActiveWork.warning(activeWork(in: [tab.activePane])) {
+            guard confirm("Close this pane?", detail, "Close") else { return }
         }
         guard offerToSave([tab.activePane]) else { return }
         remove(tab.activePane, remember: true)
@@ -1226,7 +1226,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func closeTab(_ id: TabID) {
         guard let tab = layout.tab(id) else { return }
-        if let detail = Running.sentence(busyDescriptions(in: tab.panes)) {
+        if let detail = ActiveWork.warning(activeWork(in: tab.panes)) {
             guard confirm("Close this tab?", detail, "Close") else { return }
         }
         guard offerToSave(tab.panes) else { return }
@@ -1535,7 +1535,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             window?.performClose(nil)
             return
         }
-        if let detail = Running.sentence(busyDescriptions(in: workspace.panes)) {
+        if let detail = ActiveWork.warning(activeWork(in: workspace.panes)) {
             guard confirm("Close \(workspace.title)?", detail, "Close") else { return }
         }
         // Asking may show a tab of a workspace out of view; the user goes back to theirs.
@@ -2826,7 +2826,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func windowDidExitFullScreen(_ notification: Notification) { centerWindowButtons() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if let detail = Running.sentence(busyPanes) {
+        if let detail = ActiveWork.warning(activeWork) {
             guard confirm("Close this window?", detail, "Close") else { return false }
         }
         return offerToSave(layout.panes)
@@ -2896,19 +2896,6 @@ extension NSAlert {
         let alert = NSAlert()
         if let icon = NSApp.applicationIconImage { alert.icon = icon }
         return alert
-    }
-}
-
-/// What is still running, said in a sentence: `vim in “notes” is still
-/// running.`
-enum Running {
-    static func sentence(_ busy: [String]) -> String? {
-        guard !busy.isEmpty else { return nil }
-        let list =
-            busy.count <= 2
-            ? busy.joined(separator: " and ")
-            : busy.dropLast().joined(separator: ", ") + " and " + busy.last!
-        return "Still running: \(list)."
     }
 }
 
