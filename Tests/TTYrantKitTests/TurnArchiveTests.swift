@@ -53,7 +53,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 9)
+        #expect(raw?["version"] as? Int == 10)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -117,7 +117,7 @@ import Testing
     @Test func aVersion1FileIsUpgraded() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(TurnArchive.format.currentVersion == 9)
+        #expect(TurnArchive.format.currentVersion == 10)
         let url = dir.appendingPathComponent("s1.json")
         try Data(Self.version1.utf8).write(to: url)
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
@@ -128,7 +128,7 @@ import Testing
         #expect(saved.turns[0].parts.first?.reverted == nil)
         #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["version"] as? Int == 9)
+        #expect(object["version"] as? Int == 10)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
@@ -210,6 +210,31 @@ import Testing
         #expect(saved.removedPullRequests == ["https://github.com/o/r/pull/1"])
         #expect(saved.tickets == nil && saved.ticketQuestions == nil)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 8)) == Data(Self.version8.utf8))
+    }
+
+    /// Version 9, in the shape builds before worktrees were kept wrote it:
+    /// frozen, never to be edited.
+    static let version9 = #"{"branches":["b"],"name":"n","sessionID":"s1","turns":[],"version":9}"#
+
+    @Test func aVersion9FileIsUpgradedWithNoWorktrees() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version9.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.branches == ["b"])
+        #expect(saved.worktrees == nil)
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 9)) == Data(Self.version9.utf8))
+    }
+
+    @Test func theLatestWorktreeStaysLastWhenMerged() {
+        var saved = TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], worktrees: ["/a", "/b"])
+        var details = Agent.SessionDetails()
+        saved.merge(details: details, pullRequests: [], transcriptPath: nil)
+        #expect(saved.worktrees == ["/a", "/b"])
+        details.worktrees = ["/c", "/a"]
+        saved.merge(details: details, pullRequests: [], transcriptPath: nil)
+        #expect(saved.worktrees == ["/b", "/c", "/a"])
     }
 
     @Test func aRemovedPullRequestStaysRemovedAtItsNewURL() {

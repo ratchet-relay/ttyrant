@@ -751,6 +751,130 @@ import TTYrantKit
         #expect(changed.files == [GitSnapshot.File(path: "a.txt", added: 1, deleted: 0)])
     }
 
+    /// A repository on `trunk` with a worktree beside it for each of `names`,
+    /// on a branch of that name.
+    private func repository(withWorktrees names: [String]) async throws -> (repo: URL, tree: (String) -> URL) {
+        let repo = try await repository("main")
+        try #require(await git(["checkout", "--quiet", "-b", "trunk"], in: repo.path) != nil)
+        try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try #require(await git(["add", "."], in: repo.path) != nil)
+        try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
+        let tree = { (name: String) in URL(fileURLWithPath: repo.path + "-" + name) }
+        for name in names {
+            try #require(await git(["worktree", "add", "--quiet", "-b", name, tree(name).path], in: repo.path) != nil)
+        }
+        return (repo, tree)
+    }
+
+    private func bash(_ command: String, cwd: String) -> AgentEvent {
+        var event = event("PreToolUse", cwd: cwd, tool: "Bash", detail: command)
+        event.toolInput = command
+        return event
+    }
+
+    /// Issue 468: the session never leaves the main checkout, and works in
+    /// worktrees by their paths.
+    @Test func gitIsAskedAboutTheWorktreeAnAgentWorksInLast() async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["one", "two", "read"])
+        defer { for url in [repo] + ["one", "two", "read"].map(tree) { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        func branch() -> String? { store.git["pane-1"]?.branch }
+        func name(_ of: String) -> String { tree(of).lastPathComponent }
+        // By name: git spells the temporary folder's path its own way.
+        func worked() -> [String] {
+            (store.roster["pane-1"]?.worktrees ?? []).map { ($0 as NSString).lastPathComponent }
+        }
+        func edit(_ name: String) {
+            store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: tree(name).path + "/a.txt"))
+        }
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true && branch() != nil }
+        #expect(branch() == "trunk")
+
+        edit("one")
+        try await wait { branch() == "one" }
+        #expect(branch() == "one")
+        #expect(store.git["pane-1"]?.worktree == tree("one").lastPathComponent)
+        store.apply(bash("git -C ../\(tree("two").lastPathComponent) commit -am x", cwd: repo.path))
+        try await wait { branch() == "two" }
+        #expect(branch() == "two")
+        // Back to a folder it has written in this turn.
+        edit("two")
+        edit("one")
+        try await wait { worked().last == name("one") && branch() == "one" }
+        #expect(branch() == "one")
+
+        // Reading another, writing in the main checkout and a new turn there change nothing.
+        store.apply(bash("git -C ../\(tree("read").lastPathComponent) log", cwd: repo.path))
+        store.apply(event("PreToolUse", cwd: repo.path, tool: "Edit", detail: repo.path + "/a.txt"))
+        store.apply(event("Stop", cwd: repo.path))
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        #expect(worked() == [name("two"), name("one")])
+
+        // Gone once merged: the one before it, then the directory.
+        for (gone, left) in [("one", "two"), ("two", "trunk")] {
+            try #require(await git(["worktree", "remove", "--force", tree(gone).path], in: repo.path) != nil)
+            store.apply(event("Stop", cwd: repo.path))
+            try await wait { branch() == left }
+            #expect(branch() == left)
+            store.apply(event("UserPromptSubmit", cwd: repo.path))
+        }
+    }
+
+    /// Changed by shell commands alone, with nothing committed yet.
+    @Test func gitIsAskedAboutAWorktreeTheAgentMakes() async throws {
+        let (repo, tree) = try await repository(withWorktrees: [])
+        defer { for url in [repo, tree("made")] { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+        store.apply(bash("git worktree add -b made ../\(tree("made").lastPathComponent)", cwd: repo.path))
+        try #require(await git(["worktree", "add", "--quiet", "-b", "made", tree("made").path], in: repo.path) != nil)
+        store.apply(event("Stop", cwd: repo.path))
+        try await wait { store.git["pane-1"]?.branch == "made" }
+        #expect(store.git["pane-1"]?.branch == "made")
+    }
+
+    /// A subagent in a worktree of its own does not take the session there;
+    /// one that writes in the session's does.
+    @Test func aSubagentsOwnWorktreeIsNotWhereTheSessionWorks() async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["own", "shared"])
+        defer { for url in [repo, tree("own"), tree("shared")] { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        for (cwd, name) in [(tree("own").path, "own"), (repo.path, "shared")] {
+            var edit = event("PreToolUse", cwd: cwd, tool: "Edit", detail: tree(name).path + "/a.txt")
+            edit.subagentID = "sub"
+            store.apply(edit)
+        }
+        try await wait { store.roster["pane-1"]?.worktrees.isEmpty == false }
+        #expect(store.roster["pane-1"]?.worktrees.map { ($0 as NSString).lastPathComponent } == [tree("shared").lastPathComponent])
+    }
+
+    @Test func theWorktreeAnAgentWorksInComesBackWhenItsSessionResumes() async throws {
+        let (repo, tree) = try await repository(withWorktrees: ["one"])
+        let archive = URL(fileURLWithPath: repo.path + "-turns")
+        defer { for url in [repo, tree("one"), archive] { try? FileManager.default.removeItem(at: url) } }
+        func apply(_ name: String, _ reason: String? = nil, edits path: String? = nil, to store: AgentStore) {
+            var event = event(name, cwd: repo.path, tool: path.map { _ in "Edit" }, detail: path)
+            event.sessionID = "s1"
+            event.reason = reason
+            store.apply(event)
+        }
+        let first = AgentStore(archive: archive)
+        apply("SessionStart", "startup", to: first)
+        apply("UserPromptSubmit", to: first)
+        apply("PreToolUse", edits: tree("one").path + "/a.txt", to: first)
+        try await wait { first.git["pane-1"]?.branch == "one" }
+        first.saveNow(synchronously: true)
+
+        let second = AgentStore(archive: archive)
+        apply("SessionStart", "resume", to: second)
+        try await wait { second.git["pane-1"]?.branch == "one" }
+        #expect(second.git["pane-1"]?.branch == "one")
+    }
+
     @Test func turnsAreSavedBySessionAndComeBackWhenItResumes() async throws {
         let repo = try await repository("saved")
         let archive = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-turns")

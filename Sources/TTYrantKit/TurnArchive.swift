@@ -29,12 +29,15 @@ public struct TurnArchive: Codable, Equatable, Sendable {
     /// and in files saved before they were kept.
     public var tickets: [AgentTicket]?
     public var ticketQuestions: [TicketQuestion]?
+    /// The linked working trees the session worked in, the latest last. Nil
+    /// when there are none, and in files saved before they were kept.
+    public var worktrees: [String]?
 
     public init(
         sessionID: String, transcriptPath: String?, turns: [Agent.Turn], pullRequests: [String]? = nil,
         name: String? = nil, branches: [String]? = nil, pullRequestTitles: [String: String]? = nil,
         openedPullRequests: [String: Bool]? = nil, removedPullRequests: [String]? = nil,
-        tickets: SessionTickets? = nil
+        tickets: SessionTickets? = nil, worktrees: [String]? = nil
     ) {
         self.sessionID = sessionID
         self.transcriptPath = transcriptPath
@@ -45,6 +48,7 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         self.pullRequestTitles = pullRequestTitles
         self.openedPullRequests = openedPullRequests
         self.removedPullRequests = removedPullRequests
+        self.worktrees = worktrees
         set(tickets ?? SessionTickets())
     }
 
@@ -77,6 +81,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             // 7 to 8: the file may hold `removedPullRequests`. Nothing else changes.
             { _ in },
             // 8 to 9: the file may hold `tickets` and `ticketQuestions`. Nothing else changes.
+            { _ in },
+            // 9 to 10: the file may hold `worktrees`. Nothing else changes.
             { _ in },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
@@ -157,6 +163,8 @@ public struct TurnArchive: Codable, Equatable, Sendable {
         openedPullRequests = opened.isEmpty ? nil : opened
         let removed = details.removedPullRequests.union(removedPullRequests ?? [])
         removedPullRequests = removed.isEmpty ? nil : removed.sorted()
+        let trees = Agent.SessionDetails.worktrees(saved: worktrees ?? [], found: details.worktrees)
+        worktrees = trees.isEmpty ? nil : trees
     }
 
     /// Puts pull requests' new URLs, by their old ones, in place of the old.
