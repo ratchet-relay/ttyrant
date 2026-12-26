@@ -11,8 +11,8 @@ struct SQLContext {
     /// Whether each `{$name}` is colored, in a macro's query.
     var marksMacroValues = false
     var assistance: () -> EditorAssistance = { .init() }
-    /// The names to complete from.
-    var names: () -> SQLCompletion.Names = { .init() }
+    /// The names to complete from. Without any, a call gets no hint.
+    var names: () -> SQLCompletion.Names? = { nil }
 }
 
 extension EditorLanguage {
@@ -20,7 +20,21 @@ extension EditorLanguage {
     static func sql(_ context: SQLContext) -> EditorLanguage {
         EditorLanguage(
             id: "sql", syntax: .byText(SQLSyntax(dialect: context.dialect, marksMacroValues: context.marksMacroValues)),
-            completer: SQLCompleter(context), returnAccepts: true)
+            completer: SQLCompleter(context), hinter: SQLHinter(context),
+            closesWhatIsAround: { text in context.dialect.map { SQLCompletion.closesWhatIsAround(text, dialect: $0) } ?? false },
+            returnAccepts: true)
+    }
+}
+
+@MainActor
+final class SQLHinter: CodeHinter {
+    private let context: SQLContext
+
+    init(_ context: SQLContext) { self.context = context }
+
+    func hint(at cursor: Int, in text: String) -> CodeHint? {
+        guard context.assistance().hintsParameters, let dialect = context.dialect, let names = context.names() else { return nil }
+        return SQLParameterHint.at(cursor, in: text, dialect: dialect, names: names).map(CodeHint.init)
     }
 }
 
@@ -38,7 +52,7 @@ final class SQLCompleter: CodeCompleter {
             if !opens { return .notHere }
         }
         let assistance = context.assistance()
-        var names = context.names()
+        var names = context.names() ?? .init()
         if !assistance.completesObjects {
             names.catalog = []
             names.triggerColumns = []

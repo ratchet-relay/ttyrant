@@ -12,6 +12,13 @@ struct EditorLanguage {
     var syntax: CodeSyntax?
     /// Without one there is no list of completions.
     var completer: (any CodeCompleter)?
+    /// Without one there is no hint of what a call takes.
+    var hinter: (any CodeHinter)?
+    /// Whether a `)` typed after this text closes what is before the text,
+    /// which it does not inside a string or a comment. With it, the editor
+    /// steps over a closing parenthesis that a completion wrote, and deletes
+    /// an opening one together with it. Nil where completions write none.
+    var closesWhatIsAround: ((String) -> Bool)?
     /// Whether Return writes the completion that is selected, as Tab always does.
     var returnAccepts = false
     /// Whether Tab asks for completions where none are listed.
@@ -64,4 +71,11 @@ protocol CodeCompleter: AnyObject {
 
 extension CodeCompleter {
     func prepare() {}
+}
+
+@MainActor
+protocol CodeHinter: AnyObject {
+    /// What the call around the cursor takes, or nil outside of one. It is
+    /// asked for with every key, so it answers at once.
+    func hint(at cursor: Int, in text: String) -> CodeHint?
 }

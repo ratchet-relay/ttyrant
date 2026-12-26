@@ -122,6 +122,7 @@ class CodeTextView: NSTextView {
 
     override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
         isEditing = super.shouldChangeText(in: range, replacementString: replacementString)
+        if isEditing, let replacementString { moveFilledIn(range, by: replacementString.utf16.count - range.length) }
         return isEditing
     }
 
@@ -138,6 +139,7 @@ class CodeTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let text = (string as? NSAttributedString)?.string ?? string as? String
+        if text == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
         typed = text?.count == 1 ? text?.first : nil
         isInserting = true
         super.insertText(string, replacementRange: replacementRange)
@@ -153,6 +155,26 @@ class CodeTextView: NSTextView {
         coloring.update()
         lineNumbers?.textChanged()
         placeholderMayHaveChanged()
+    }
+
+    /// Makes the text another, as one edit to undo, of no more than differs.
+    func rewrite(as new: String) {
+        let (old, new) = (Array(string.unicodeScalars), Array(new.unicodeScalars))
+        guard old != new else { return }
+        let most = min(old.count, new.count)
+        var (start, end) = (0, 0)
+        while start < most, old[start] == new[start] { start += 1 }
+        while end < most - start, old[old.count - 1 - end] == new[new.count - 1 - end] { end += 1 }
+        func text(_ scalars: ArraySlice<UnicodeScalar>) -> String {
+            var text = String.UnicodeScalarView()
+            text.append(contentsOf: scalars)
+            return String(text)
+        }
+        let range = NSRange(location: text(old[..<start]).utf16.count, length: text(old[start..<(old.count - end)]).utf16.count)
+        let replacement = text(new[start..<(new.count - end)])
+        guard shouldChangeText(in: range, replacementString: replacement) else { return }
+        textStorage?.replaceCharacters(in: range, with: replacement)
+        didChangeText()
     }
 
     // MARK: Undo
@@ -328,15 +350,22 @@ class CodeTextView: NSTextView {
         keepsListClosed = !item.continues
         insertText(item.text, replacementRange: range)
         keepsListClosed = false
-        didWrite(item)
+        if item.caretFromEnd > 0 {
+            // The cursor goes inside the parentheses that were written.
+            let close = selectedRange().location - item.caretFromEnd
+            filledIn.append((close - 1, close, false))
+            setSelectedRange(NSRange(location: close, length: 0))
+        }
         breakUndoCoalescing()
     }
 
-    /// For an editor that has more to do with a completion it wrote.
-    func didWrite(_ item: CodeCompletions.Item) {}
-
     override func doCommand(by selector: Selector) {
         switch selector {
+        // Command-Period is not for what is showing.
+        case #selector(cancelOperation(_:))
+        where !completions.isOpen && parameterHint.isOpen && NSApp?.currentEvent?.modifierFlags.contains(.command) != true:
+            dismissedHint = parameterHint.hint?.open
+            parameterHint.close()
         case #selector(moveUp(_:)) where completions.isOpen: completions.move(by: -1)
         case #selector(moveDown(_:)) where completions.isOpen: completions.move(by: 1)
         case #selector(cancelOperation(_:)) where completions.isOpen: dismissCompletions()
@@ -399,10 +428,102 @@ class CodeTextView: NSTextView {
 
     // MARK: The hint of what a call takes
 
-    /// For an editor that shows one.
-    func updateHint() {}
-    func closeHint() {}
-    var isHintOpen: Bool { false }
+    let parameterHint = ParameterHintPopup()
+    /// Where the call opens whose hint was sent away: it stays away until the
+    /// cursor has left the call.
+    private var dismissedHint: Int?
+
+    /// Shows what the call at the cursor takes, or nothing outside of one.
+    func updateHint() {
+        let cursor = selectedRange()
+        guard let hinter = language?.hinter, let look, let window, window.firstResponder === self, !hasMarkedText(),
+            cursor.length == 0, let hint = hinter.hint(at: cursor.location, in: string)
+        else {
+            dismissedHint = nil
+            return parameterHint.close()
+        }
+        guard hint.open != dismissedHint else { return parameterHint.close() }
+        dismissedHint = nil
+        let editor = window.convertToScreen(convert(visibleRect, to: nil))
+        func isInView(_ rect: NSRect) -> Bool {
+            rect.midY > editor.minY && rect.midY < editor.maxY && rect.minX >= editor.minX - 1 && rect.minX <= editor.maxX + 1
+        }
+        let caret = caretRect(cursor.location)
+        let place: ParameterHintPopup.Place
+        let line = lineOfText(at: cursor.location)
+        if hint.open >= line.location {
+            // By the parenthesis, or the cursor when that has scrolled away.
+            guard let anchor = [caretRect(hint.open), caret].first(where: isInView) else { return parameterHint.close() }
+            place = .above(anchor)
+        } else {
+            guard isInView(caret) else { return parameterHint.close() }
+            place = .beside(.init(start: line.location, cursor: caret, end: endOfText(around: line), editor: editor))
+        }
+        parameterHint.show(
+            hint, at: place, avoiding: completions.frame, of: window, font: look.font, background: backgroundColor,
+            colors: look.colors)
+    }
+
+    /// Where the cursor would be, on the screen.
+    private func caretRect(_ location: Int) -> NSRect {
+        firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+    }
+
+    /// How far right the text goes in a line and the ones directly above and
+    /// below, on the screen. A line that wraps fills the editor in all of its
+    /// rows but the last, and only the line above has its last one here.
+    private func endOfText(around line: NSRange) -> CGFloat {
+        func end(_ line: NSRange) -> CGFloat {
+            let end = caretRect(NSMaxRange(line))
+            return abs(end.midY - caretRect(line.location).midY) < end.height / 2 ? end.maxX : .infinity
+        }
+        var farthest = end(line)
+        if line.location > 0 {
+            farthest = max(farthest, caretRect(NSMaxRange(lineOfText(at: line.location - 1))).maxX)
+        }
+        var next = 0
+        (string as NSString).getLineStart(nil, end: &next, contentsEnd: nil, for: line)
+        if next > NSMaxRange(line) { farthest = max(farthest, end(lineOfText(at: next))) }
+        return farthest
+    }
+
+    func closeHint() { parameterHint.close() }
+    private var isHintOpen: Bool { parameterHint.isOpen }
+
+    // MARK: Parentheses that a completion wrote
+
+    /// Typing the closing one steps over it, once, as the user was not the
+    /// one to write it, and deleting the opening one takes it along.
+    private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
+
+    /// Keeps them where they are in the text through a change to it, and
+    /// forgets those the change takes away.
+    private func moveFilledIn(_ range: NSRange, by change: Int) {
+        filledIn = filledIn.compactMap { pair in
+            func moved(_ at: Int) -> Int? {
+                NSMaxRange(range) <= at ? at + change : range.location > at ? at : nil
+            }
+            guard let open = moved(pair.open), let close = moved(pair.close) else { return nil }
+            return (open, close, pair.isPassed)
+        }
+    }
+
+    /// Moves past a closing parenthesis that was filled in, when that is the
+    /// one being typed.
+    private func stepOverFilledIn() -> Bool {
+        let cursor = selectedRange()
+        let text = string as NSString
+        guard let closes = language?.closesWhatIsAround, cursor.length == 0, !hasMarkedText(), cursor.location < text.length,
+            text.character(at: cursor.location) == 41,
+            let index = filledIn.firstIndex(where: { $0.close == cursor.location && !$0.isPassed })
+        else { return false }
+        let start = filledIn[index].open + 1
+        let inside = text.substring(with: NSRange(location: start, length: cursor.location - start))
+        guard closes(inside) else { return false }
+        filledIn[index].isPassed = true
+        setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
+        return true
+    }
 
     // MARK: Indentation
 
@@ -541,13 +662,55 @@ class CodeTextView: NSTextView {
     /// Takes out `ranges`, in order, as one change that is still to be told of
     /// with `didChangeText`. False when the text may not change.
     func remove(_ ranges: [NSRange]) -> Bool {
+        // The parentheses move here for every range, and not while asking whether the text may change.
+        let pairs = filledIn
         guard shouldChangeText(inRanges: ranges.map { NSValue(range: $0) }, replacementStrings: ranges.map { _ in "" })
         else { return false }
         textStorage?.beginEditing()
         for range in ranges.reversed() { textStorage?.replaceCharacters(in: range, with: "") }
         textStorage?.endEditing()
+        filledIn = pairs
+        for range in ranges.reversed() { moveFilledIn(range, by: -range.length) }
         return true
     }
+
+    override func deleteBackward(_ sender: Any?) {
+        let selected = selectedRange()
+        let range = selected.length > 0 ? selected : NSRange(location: selected.location - 1, length: 1)
+        if !deleteWithClosing(range) { super.deleteBackward(sender) }
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        let selected = selectedRange()
+        let range = selected.length > 0 ? selected : NSRange(location: selected.location, length: 1)
+        if !deleteWithClosing(range) { super.deleteForward(sender) }
+    }
+
+    /// Deletes an opening parenthesis with its closing one, when that was
+    /// filled in or nothing is between them. False when `range` is no such
+    /// parenthesis, with nothing done.
+    private func deleteWithClosing(_ range: NSRange) -> Bool {
+        let text = string as NSString
+        guard language?.closesWhatIsAround != nil, range.length == 1, range.location >= 0, NSMaxRange(range) <= text.length,
+            !hasMarkedText(), text.character(at: range.location) == 40
+        else { return false }
+        let open = range.location
+        let isEmpty = open + 1 < text.length && text.character(at: open + 1) == 41
+        guard let close = filledIn.first(where: { $0.open == open })?.close ?? (isEmpty ? open + 1 : nil) else { return false }
+        // One change, so that one undo brings both back.
+        let whole = NSRange(location: open, length: close - open + 1)
+        let inside = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
+        let nested = filledIn.filter { $0.open > open && $0.close < close }
+        breakUndoCoalescing()
+        guard shouldChangeText(in: whole, replacementString: inside) else { return true }
+        textStorage?.replaceCharacters(in: whole, with: inside)
+        filledIn += nested.map { ($0.open - 1, $0.close - 1, $0.isPassed) }
+        setSelectedRange(NSRange(location: open, length: 0))
+        didChangeText()
+        breakUndoCoalescing()
+        return true
+    }
+
 
     override func deleteToBeginningOfLine(_ sender: Any?) {
         if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }
@@ -582,9 +745,6 @@ class CodeTextView: NSTextView {
         return at
     }
 
-    /// For an editor that writes closing marks: deletes one with its other
-    /// half. False when `range` is no such mark, with nothing done.
-    func deleteWithClosing(_ range: NSRange) -> Bool { false }
 }
 
 /// Lets clicks through to the editor it is on.
