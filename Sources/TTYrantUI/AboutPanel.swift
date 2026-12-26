@@ -31,6 +31,8 @@ enum AboutPanel {
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
         Notice(name: "Iconaut", license: "MIT", resource: "License-Iconaut"),
+        Notice(name: "shiki-swift", license: "MIT", resource: "License-ShikiSwift"),
+        Notice(name: "Oniguruma", license: "BSD 2-Clause", resource: "License-Oniguruma"),
     ]
 
     static let copyright = "Copyright © 2026 Will Fitch"

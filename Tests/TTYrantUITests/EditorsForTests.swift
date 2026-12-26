@@ -1,4 +1,5 @@
 import AppKit
+import TestGrammars
 import TTYrantKit
 @testable import TTYrantUI
 
@@ -10,6 +11,15 @@ extension CodeTextView {
             guard let newValue else { return }
             look = Look(font: font ?? .monospacedSystemFont(ofSize: 12, weight: .regular), text: newValue.text, colors: newValue)
         }
+    }
+
+    /// Lets it read what is left to read. A grammar reads for a few
+    /// milliseconds at a key and the rest after the keys there are, so on a
+    /// slow machine a text is not all colored when the key returns.
+    func finishReading() {
+        // Not by turning the run loop: inside a test that does not let what
+        // the editor put off run.
+        while !coloring.document.isUpToDate { coloring.update() }
     }
 
     /// The names its SQL completes from, as its language is given them.
@@ -68,6 +78,16 @@ struct NumbersSyntax: LineSyntax {
         }
         return (tokens, 0)
     }
+}
+
+extension EditorLanguages {
+    /// With C, read by its grammar, as a plugin's language would be: no
+    /// grammar comes with the app.
+    static let withC: EditorLanguages = {
+        let languages = EditorLanguages()
+        languages.register(grammar: TestGrammars.c, as: "c")
+        return languages
+    }()
 }
 
 extension LanguageKey where Context == WordsCompleter {

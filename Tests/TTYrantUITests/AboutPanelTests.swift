@@ -17,6 +17,7 @@ import Testing
         "License-OpenSSL": "Vendor/openssl/LICENSE-OpenSSL.txt",
         "License-MariaDB-Connector-C": "Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt",
         "License-Iconaut": "Vendor/iconaut/LICENSE",
+        "License-Oniguruma": "Vendor/shiki-swift/Sources/COniguruma/LICENSE.txt",
     ]
 
     @Test func everyNoticeShipsItsLicenseText() throws {
@@ -73,6 +74,16 @@ import Testing
         AboutPanel.close()
         #expect(parent.attachedSheet == nil)
         parent.close()
+    }
+
+    /// One text for the library and for what it ports to Swift, each with its notice.
+    @Test func shikiSwiftsTextHasThoseOfWhatItPorts() throws {
+        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-ShikiSwift" })
+        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
+        for path in ["LICENSE", "LICENSES/vscode-textmate.txt", "LICENSES/Shiki.txt", "LICENSES/vscode-oniguruma.txt"] {
+            let source = try String(contentsOf: Self.root.appendingPathComponent("Vendor/shiki-swift/" + path), encoding: .utf8)
+            #expect(text.contains(source.trimmingCharacters(in: .newlines)), "\(path) is not in License-ShikiSwift: put it together again")
+        }
     }
 
     @Test func theLicensesLinkShowsEveryText() {
