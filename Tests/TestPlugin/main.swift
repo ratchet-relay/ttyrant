@@ -36,6 +36,10 @@ PluginServer(
         "test/echo": { params, _ in params },
         "test/settings": { _, call in call.settings },
         "test/token": { _, call in call.token(for: "github").map(JSON.string) ?? .null },
+        "test/refused": { params, call in
+            call.refused(params["account"]?.text ?? "", params["refusal"] ?? .null)
+            return .null
+        },
         // Its token, and again each time it is another one.
         "test/tokens": { _, call in
             var last: JSON?

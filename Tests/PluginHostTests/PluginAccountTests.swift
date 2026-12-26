@@ -90,6 +90,22 @@ import Testing
         #expect(asks.withLock { $0 } == 0)
     }
 
+    /// Only of an account it asks for.
+    @Test func aRefusalReachesTheApp() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (names, count) in [(["github"], 1), ([], 0)] as [(JSON, Int)] {
+            let told = OSAllocatedUnfairLock(initialState: [JSON]())
+            let supervisor = PluginSupervisor(
+                try Rig.makePlugin(in: root, manifest: ["accounts": names]), isOn: true, folders: PluginFolders(root: root),
+                appVersion: "0.0.0", onRefused: { _, refusal in told.withLock { $0.append(refusal) } })
+            defer { supervisor.turn(on: false) }
+            // Sent before the answer, so it was heard by then.
+            _ = try await supervisor.call(method("refused"), ["account": "other", "refusal": "no"])
+            _ = try await supervisor.call(method("refused"), ["account": "github", "refusal": "acme"])
+            #expect(told.withLock { $0 } == Array(repeating: "acme", count: count))
+        }
+    }
+
     @Test func theManifestNamesAccountsThereAre() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         #expect(try Rig.makePlugin(in: root, script: "", manifest: ["accounts": ["github"]]).manifest.accounts == [.gitHub])

@@ -15,7 +15,9 @@ struct GitHubIssues: Sendable {
     static var handlers: [String: PluginServer.Handler] {
         @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues {
             GitHubIssues(
-                client: GitHubClient(token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") }),
+                client: GitHubClient(
+                    token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") },
+                    onRefused: { if let refusal = try? JSON(encoding: $0) { call.refused("github", refusal) } }),
                 memory: memory)
         }
         @Sendable func repository(_ params: JSON) -> GitHubRepository? {

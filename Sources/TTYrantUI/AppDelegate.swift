@@ -1,5 +1,6 @@
 import AppKit
 import DatabaseDriver
+import GitHubAPI
 import TTYrantKit
 import UniformTypeIdentifiers
 
@@ -117,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         plugins.tokens = { [accounts, appearanceStore] in
             switch $0 {
             case .gitHub: await accounts.tokens(withFallback: appearanceStore.appearance.gitHubFallsBackToCLI)
+            }
+        }
+        plugins.onRefused = { [accounts] account, refusal in
+            switch account {
+            case .gitHub: if let refusal = try? refusal.decoded(as: GitHubRefusal.self) { accounts.note(refusal) }
             }
         }
         accounts.onTokenChanged = { [plugins, agents] in

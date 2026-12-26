@@ -210,9 +210,29 @@ import Testing
             return FakeGitHub.batch(request) { _ in "{\"pullRequest\":\(FakeGitHub.pull(1))}" }
         }
         let theirs = PullRequestPlace.url("https://github.com/acme/r/pull/1")
-        let found = try await PullRequestLookup(client: gitHub.client()).look(at: [place(1), theirs])
+        let told = OSAllocatedUnfairLock(initialState: [GitHubRefusal]())
+        let client = gitHub.client(onRefused: { one in told.withLock { $0.append(one) } })
+        let found = try await PullRequestLookup(client: client).look(at: [place(1), theirs])
+        #expect(told.withLock { $0 } == [.init(.singleSignOn, organization: "acme")])
         #expect(try found[place(1)]?.get()?.number == 1)
         #expect(throws: GitHubError.refused(.init(.singleSignOn, organization: "acme"))) { try found[theirs]?.get() }
+    }
+
+    @Test func aRefusalOfOnePartIsToldAlsoWhenTheOtherSignInGetsIt() async throws {
+        let gitHub = FakeGitHub { request in
+            if request.body.contains("viewer {") { return .init(body: "{\"data\":{\"viewer\":{\"id\":\"octocat\"}}}") }
+            if request.token == "gh" { return FakeGitHub.batch(request) { _ in "{\"pullRequest\":\(FakeGitHub.pull(1))}" } }
+            let problem = "{\"type\":\"FORBIDDEN\",\"path\":[\"p1\"],\"message\":\"Resource protected by organization SAML enforcement.\"}"
+            return FakeGitHub.batch(request, errors: ",\"errors\":[\(problem)]") {
+                $0["owner"] == "acme" ? "null" : "{\"pullRequest\":\(FakeGitHub.pull(1))}"
+            }
+        }
+        let told = OSAllocatedUnfairLock(initialState: [GitHubRefusal]())
+        let client = gitHub.client(fallback: "gh", onRefused: { one in told.withLock { $0.append(one) } })
+        let theirs = PullRequestPlace.url("https://github.com/acme/r/pull/1")
+        let found = try await PullRequestLookup(client: client).look(at: [place(1), theirs])
+        #expect(try found[theirs]?.get()?.number == 1)
+        #expect(told.withLock { $0 } == [.init(.singleSignOn, organization: "acme")])
     }
 
     // MARK: The budget

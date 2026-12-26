@@ -18,8 +18,8 @@ public enum GitHubError: Error, Equatable, Sendable {
 }
 
 /// An organization that keeps the app out, though the user may go in.
-public struct GitHubRefusal: Equatable, Sendable {
-    public enum Reason: Equatable, Sendable {
+public struct GitHubRefusal: Codable, Equatable, Sendable {
+    public enum Reason: String, Codable, Sendable {
         /// An owner of the organization has to approve the app.
         case approval
         /// The user has to go through the organization's single sign-on.

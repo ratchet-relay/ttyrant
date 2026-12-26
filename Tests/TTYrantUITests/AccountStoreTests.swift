@@ -1,5 +1,6 @@
 import Accounts
 import Foundation
+import GitHubAPI
 import os
 import Testing
 import TTYrantKit
@@ -120,6 +121,38 @@ struct AccountStoreTests {
         #expect(await store(MemoryVault(#"{"version":1,"login":"octocat","scopes":["repo"]}"#), cli: cli).tokens(withFallback: true) == nil)
         #expect(await store(MemoryVault("not a sign-in"), cli: cli).token() == nil)
         #expect(await store().token() == nil)
+    }
+
+    @Test func tellsOfTheOrganizationsThatKeepTTYrantOut() async {
+        let store = store(MemoryVault(Self.signedIn))
+        // One can come before the account was read.
+        store.note(.init(.approval, organization: "octo", app: "id"))
+        await store.check()
+        store.note(.init(.approval, organization: "Acme", app: "id"))
+        store.note(.init(.singleSignOn, organization: "acme", app: "id"))
+        store.note(.init(.approval, organization: "other", app: "178c6fc778ccc68e1d6a"))
+        #expect(store.refusals.map(\.organization) == ["acme", "octo"])
+        #expect(store.refusals.first?.reason == .singleSignOn)
+
+        // Opening the page checks too, and must not hide them.
+        await store.check()
+        #expect(store.refusals.count == 2)
+        var isAskedAgain = false
+        store.onTokenChanged = { isAskedAgain = true }
+        await store.checkAgain()
+        #expect(store.refusals.isEmpty)
+        #expect(isAskedAgain)
+
+        store.note(.init(.approval, organization: "octo", app: "id"))
+        await store.signOut()
+        #expect(store.refusals.isEmpty)
+    }
+
+    @Test func theFallbackIsOfferedOnlyWhereItMatters() {
+        #expect(!AccountsPane.showsFallback(isOn: true, isRefused: false, cli: .ready))
+        #expect(AccountsPane.showsFallback(isOn: true, isRefused: true, cli: .ready))
+        #expect(!AccountsPane.showsFallback(isOn: true, isRefused: true, cli: .missing))
+        #expect(AccountsPane.showsFallback(isOn: false, isRefused: false, cli: .missing))
     }
 
     @Test func saysWhoseSignInIsUsed() async {

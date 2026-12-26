@@ -7,6 +7,7 @@ public struct GitHubClient: Sendable {
     private let session: URLSession
     private let token: @Sendable () async -> String?
     private let fallback: @Sendable () async -> String?
+    private let onRefused: @Sendable (GitHubRefusal) -> Void
     /// What GitHub lets be asked; nil when nobody keeps count.
     public let budget: GitHubBudget?
     private let pairs = TokenPairs()
@@ -15,16 +16,18 @@ public struct GitHubClient: Sendable {
     /// `fallback` gives that of another sign-in, tried when an organization
     /// refuses the first, and only if both are the same user's. While `budget`
     /// is used up nothing is sent, and `GitHubError.limited` is thrown.
+    /// `onRefused` hears of each refusal of the first, also when the other got the answer.
     public init(
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
         token: @escaping @Sendable () async -> String?, fallback: @escaping @Sendable () async -> String? = { nil },
-        budget: GitHubBudget? = nil
+        budget: GitHubBudget? = nil, onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in }
     ) {
         self.api = api
         self.session = session
         self.token = token
         self.fallback = fallback
         self.budget = budget
+        self.onRefused = onRefused
     }
 
     public static let session = URLSession(configuration: configuration)
@@ -47,8 +50,9 @@ public struct GitHubClient: Sendable {
         let body = try JSONEncoder().encode(Question(query: query, texts: variables, numbers: numbers))
         let (reply, used): (Reply<Answer>, String) = try await ask(body)
         guard let error = reply.error else { return try reply.whole() }
-        if case .refused = error, let other = try await second(body, insteadOf: used, as: type) {
-            return try other.whole()
+        if case .refused(let refusal) = error {
+            onRefused(refusal.from(variables["owner"]))
+            if let other = try await second(body, insteadOf: used, as: type) { return try other.whole() }
         }
         if takesPart, let answer = reply.answer { return answer }
         throw error
@@ -76,8 +80,17 @@ public struct GitHubClient: Sendable {
     ) async throws -> [Result<Answer, GitHubError>] {
         guard !parts.isEmpty else { return [] }
         let (reply, used): (Reply<Parts<Answer>>, String) = try await ask(try Self.body(parts, fragments))
+        if reply.answer == nil, case .refused(let refusal) = reply.error {
+            // Of several owners, it is not known here whose refusal it is.
+            let owners = Set(parts.map { $0.texts["owner"]?.lowercased() })
+            if refusal.organization != nil || owners.count == 1 { onRefused(refusal.from(parts[0].texts["owner"])) }
+        }
         var found: [Result<Answer, GitHubError>] = try Self.results(of: reply, count: parts.count)
-        let refused = found.indices.filter { if case .failure(.refused) = found[$0] { true } else { false } }
+        let refused = found.indices.filter { index in
+            guard case .failure(.refused(let refusal)) = found[index] else { return false }
+            onRefused(refusal.from(parts[index].texts["owner"]))
+            return true
+        }
         guard !refused.isEmpty, let other = try await other(than: used) else { return found }
         do {
             let again: Reply<Parts<Answer>> = try await send(try Self.body(refused.map { parts[$0] }, fragments), other)
