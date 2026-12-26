@@ -1670,52 +1670,42 @@ struct ReviewView: View {
     }
 
     private func footer(_ turn: Agent.Turn) -> some View {
-        let totals = turn.totals
-        return HStack(spacing: 10) {
-            Text(totals.files == 1 ? "1 file" : "\(totals.files) files").monospacedDigit()
-            if totals.added > 0 { Text("+\(totals.added)").foregroundStyle(DiffColors.added).monospacedDigit() }
-            if totals.deleted > 0 { Text("−\(totals.deleted)").foregroundStyle(DiffColors.deleted).monospacedDigit() }
-            if totals.files > 1 {
-                Button(model.isAllFolded ? "Expand All" : "Collapse All") { model.toggleAllFolded() }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.ink(0.75))
-                    .help(model.isAllFolded ? "Show every file's changes" : "Fold every file down to its name")
+        HStack(spacing: 10) {
+            // What there is no room for beside the buttons goes, the keys first.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    counts(turn)
+                    foldAndSelect
+                    if !showsKeys { Text(keys).lineLimit(1).foregroundStyle(Color.ink(0.4)) }
+                }
+                HStack(spacing: 10) {
+                    counts(turn)
+                    foldAndSelect
+                }
+                HStack(spacing: 10) { counts(turn) }
+                Color.clear.frame(width: 0, height: 0)
             }
-            if !model.revertable.isEmpty {
-                Button(model.isAllSelected ? "Deselect All" : "Select All") { model.toggleSelectAll() }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.ink(0.75))
-                    .disabled(model.isReverting)
-                    .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
-            }
-            if !showsKeys { Text(keys).lineLimit(1).foregroundStyle(Color.ink(0.4)) }
-            Spacer()
-        }
-        .foregroundStyle(Color.ink(0.6))
-        .overlay(alignment: .trailing) {
+            .foregroundStyle(Color.ink(0.6))
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
                 if !model.selected.isEmpty {
                     let count = model.selected.count
                     Button(role: .destructive) { model.confirmRevert(model.selected) } label: {
                         Label(count == 1 ? "Revert 1 File…" : "Revert \(count) Files…", icon: .undo)
+                            .foregroundStyle(DiffColors.deleted)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DiffColors.deleted)
+                    .buttonStyle(.bordered)
                     .disabled(model.isReverting)
                     .help("Put the picked files back as they were before the turn")
                 }
                 sendButtons
                 if model.canResume {
                     Button { model.resumeSession() } label: { Label(model.isResuming ? "Resuming…" : "Resume", icon: .play) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                        .buttonStyle(.bordered)
                         .disabled(model.isResuming)
                         .help("Resume this turn's Claude session in a new tab")
                 }
-                Button { model.toggleReviewed() } label: {
-                    Label(turn.reviewed ? "Reviewed" : "Mark Reviewed", icon: turn.reviewed ? .checkmarkCircleFilled : .checkmark)
-                }
-                .buttonStyle(ReviewButtonStyle(reviewed: turn.reviewed))
+                ReviewButton(reviewed: turn.reviewed) { model.toggleReviewed() }
                 // While a comment is written, Command-Return keeps it instead.
                 .keyboardShortcut(model.draft == nil ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .disabled(turn.isRunning)
@@ -1724,11 +1714,35 @@ struct ReviewView: View {
                     ? "The turn is still running"
                     : turn.reviewed ? "Click to mark it not reviewed (Command-Return)" : "Command-Return")
             }
+            .layoutPriority(1)
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
         .background(Color.ink(1, opacity: 0.04))
         .overlay(alignment: .top) { Rectangle().fill(Color.ink(1, opacity: 0.08)).frame(height: 1) }
+    }
+
+    @ViewBuilder private func counts(_ turn: Agent.Turn) -> some View {
+        let totals = turn.totals
+        Text(totals.files == 1 ? "1 file" : "\(totals.files) files").monospacedDigit()
+        if totals.added > 0 { Text("+\(totals.added)").foregroundStyle(DiffColors.added).monospacedDigit() }
+        if totals.deleted > 0 { Text("−\(totals.deleted)").foregroundStyle(DiffColors.deleted).monospacedDigit() }
+    }
+
+    @ViewBuilder private var foldAndSelect: some View {
+        if model.turn.totals.files > 1 {
+            Button(model.isAllFolded ? "Expand All" : "Collapse All") { model.toggleAllFolded() }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.ink(0.75))
+                .help(model.isAllFolded ? "Show every file's changes" : "Fold every file down to its name")
+        }
+        if !model.revertable.isEmpty {
+            Button(model.isAllSelected ? "Deselect All" : "Select All") { model.toggleSelectAll() }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.ink(0.75))
+                .disabled(model.isReverting)
+                .help(model.isAllSelected ? "Pick no files to revert" : "Pick every file that can be reverted")
+        }
     }
 }
 
@@ -2022,8 +2036,7 @@ extension ReviewView {
             Button { model.sendComments() } label: {
                 Label(sendLabel(count), icon: .send)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(state == .ready ? Color.accentColor : Color.ink(0.4))
+            .buttonStyle(.bordered)
             .disabled(state != .ready)
             .help(sendHelp(state))
         }
@@ -2189,24 +2202,17 @@ private struct CommentComposer: View {
     }
 }
 
-/// The footer's review button: filled in the accent color until the turn is
-/// reviewed, then a green mark that takes it back on a click.
-private struct ReviewButtonStyle: ButtonStyle {
+/// The footer's review button, one of macOS: the prominent one until the turn
+/// is reviewed, then a plain one with a mark, which takes it back on a click.
+struct ReviewButton: View {
     let reviewed: Bool
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
+    let action: () -> Void
 
-    func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = reviewed ? DiffColors.added.opacity(isHovered ? 0.22 : 0.14) : Color.accentColor
-        configuration.label
-            .fontWeight(.medium)
-            .foregroundStyle(reviewed ? DiffColors.added : Color.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(fill))
-            .brightness(configuration.isPressed ? -0.08 : !reviewed && isHovered ? 0.06 : 0)
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
+    var body: some View {
+        if reviewed {
+            Button(action: action) { Label("Reviewed", icon: .checkmark) }.buttonStyle(.bordered)
+        } else {
+            Button("Mark Reviewed", action: action).buttonStyle(.borderedProminent)
+        }
     }
 }

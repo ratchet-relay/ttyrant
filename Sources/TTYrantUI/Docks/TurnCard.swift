@@ -293,63 +293,47 @@ struct TurnCard: View, Equatable {
     }
 }
 
-/// The button in a card's corner that marks the turn reviewed: a ringed
-/// check in the review color until then, a filled green check after, which
-/// takes the mark back. A button, so its click is not the card's.
+/// The button in a card's corner that marks the turn reviewed: a check in the
+/// review color until then, a green one after, which takes the mark back.
 private struct ReviewMark: View {
-    static let size: CGFloat = 22
+    static var size: CGFloat { CornerButton.size }
     let reviewed: Bool
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                if reviewed {
-                    Circle().fill(DiffColors.added.opacity(isHovered ? 0.3 : 0.18))
-                } else {
-                    Circle().fill(TurnCard.reviewColor.opacity(isHovered ? 0.3 : 0.12))
-                    Circle().strokeBorder(TurnCard.reviewColor.opacity(isHovered ? 1 : 0.8), lineWidth: 1.25)
-                }
-                IconView(.checkmarkBold, size: 12)
-                    .foregroundStyle(reviewed ? DiffColors.added : TurnCard.reviewColor)
-            }
-            .frame(width: Self.size, height: Self.size)
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(reviewed ? "Reviewed: click to mark it not reviewed" : "Mark Reviewed")
-        .accessibilityLabel(reviewed ? "Mark Not Reviewed" : "Mark Reviewed")
+        CornerButton(
+            icon: .checkmarkBold, iconSize: 12, color: reviewed ? DiffColors.added : TurnCard.reviewColor,
+            help: reviewed ? "Reviewed: click to mark it not reviewed" : "Mark Reviewed",
+            label: reviewed ? "Mark Not Reviewed" : "Mark Reviewed", action: action)
     }
 }
 
-/// A round button in the corner of a card or over a row: the size of the
-/// review mark, in gray where that one is in color.
+/// A round button of macOS in the corner of a card or over a row. A button,
+/// so its click is not the card's.
 struct CornerButton: View {
+    static let size: CGFloat = 22
     let icon: Icon
+    var iconSize: CGFloat = 14
+    /// The color of its icon, when not the usual one.
+    var color: Color?
     let help: String
+    /// What VoiceOver calls it, when not its help.
+    var label: String?
     /// Whether it covers what is behind it, for one that lies over text.
     var isOpaque = false
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            ZStack {
-                if isOpaque { Circle().fill(Color(nsColor: ChromeColors.shared.bar)) }
-                Circle().fill(Color.ink(1, opacity: isHovered ? 0.16 : 0.06))
-                Circle().strokeBorder(Color.ink(1, opacity: isHovered ? 0.6 : 0.3), lineWidth: 1.25)
-                IconView(icon, size: 14)
-                    .foregroundStyle(Color.ink(isHovered ? 0.95 : 0.65))
-            }
-            .frame(width: ReviewMark.size, height: ReviewMark.size)
-            .contentShape(Circle())
+            IconView(icon, size: iconSize).foregroundStyle(color ?? .primary)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .controlSize(.small)
+        .frame(width: Self.size, height: Self.size)
+        .background { if isOpaque { Circle().fill(Color(nsColor: ChromeColors.shared.bar)) } }
         .help(help)
-        .accessibilityLabel(help)
+        .accessibilityLabel(label ?? help)
     }
 }
 
