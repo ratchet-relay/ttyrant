@@ -74,6 +74,7 @@ public enum ActionID: String, CaseIterable, Sendable {
     case useSelectionForFind = "terminal.useSelectionForFind"
     case previousPrompt = "terminal.previousPrompt"
     case nextPrompt = "terminal.nextPrompt"
+    case showContextMenu = "terminal.contextMenu"
     case about = "app.about"
     case checkForUpdates = "app.checkForUpdates"
     case openSettings = "app.openSettings"
@@ -143,6 +144,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .useSelectionForFind: "Use Selection for Find"
         case .previousPrompt: "Scroll to Previous Prompt"
         case .nextPrompt: "Scroll to Next Prompt"
+        case .showContextMenu: "Show Context Menu"
         case .about: "About TTYrant"
         case .checkForUpdates: "Check for Updates…"
         case .openSettings: "Settings…"
@@ -215,6 +217,7 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .useSelectionForFind: "cmd+e"
         case .previousPrompt: "cmd+up"
         case .nextPrompt: "cmd+down"
+        case .showContextMenu: nil
         case .about: nil
         case .checkForUpdates: nil
         case .openSettings: "cmd+,"
@@ -247,7 +250,7 @@ extension ActionID {
     public static let groups: [(title: String, actions: [ActionID])] = [
         ("App", [.about, .checkForUpdates, .openSettings, .newShortcut, .openKeybindings, .quit]),
         ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
-        ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
+        ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt, .showContextMenu]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
         ("View", [.search, .goBack, .goForward, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab] + showTab + [.showLastTab, .nextWaitingAgent]),

@@ -35,7 +35,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         // relative path is one in the shell's directory, not the app's.
         terminalView.linkHighlightMode = .hoverWithModifier
         terminalView.resolvesLinksAgainstShellDirectory = true
-        terminalView.menuProvider = { [weak self] event in self?.menu(for: event) }
+        terminalView.menuProvider = { [weak self] point in self?.menu(at: point) }
         // Find (cmd+F) uses SwiftTerm's own find bar; every match on screen is marked, not only the current one.
         terminalView.highlightsAllSearchMatches = true
         // SwiftTerm keeps OSC 133 marks for itself; this is a copy for the app.
@@ -124,6 +124,8 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
     }
 
     public func scrollToPrompt(forward: Bool) -> Bool { terminalView.ttyrantScrollToPrompt(forward: forward) }
+
+    public func showMenu() { terminalView.showMenuFromKeyboard() }
 
     /// The buffer row at the top of the view, for the tests.
     var topRow: Int { terminalView.ttyrantTopRow }
@@ -242,12 +244,14 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
 
     public func text(of output: CommandOutput) -> String? { terminalView.ttyrantOutput(ofPrompt: output.promptRow) }
 
-    /// The menu for a right-click. An address or the path of a file under
-    /// the pointer is selected first, whole, unless the click is on a selection.
-    func menu(for event: NSEvent) -> NSMenu? {
+    /// The menu for a point of the view: where a right-click was, or for the
+    /// keyboard the selection or the cursor. An address or the path of a file
+    /// there is selected first, whole, unless the point is on a selection.
+    /// With no point, the menu is for the selection alone.
+    func menu(at point: NSPoint?) -> NSMenu? {
         guard let delegate else { return nil }
         var context = TerminalMenuContext()
-        if let line = terminalView.ttyrantLine(at: event) {
+        if let point, let line = terminalView.ttyrantLine(at: point) {
             let found: (range: Range<Int>, address: DetectedAddress)?
             if let link = line.hyperlink {
                 found = DetectedLink.address(ofHyperlink: link.target).map { (link.range, $0) }
@@ -263,7 +267,7 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
             if let found, terminalView.ttyrantSelect(found.range, of: line) { context.address = found.address }
         }
         if terminalView.selectionActive { context.selection = terminalView.getSelection() }
-        context.output = terminalView.ttyrantPromptWithOutput(at: event).map(CommandOutput.init)
+        context.output = point.flatMap(terminalView.ttyrantPromptWithOutput(at:)).map(CommandOutput.init)
         context.canCopy = terminalView.selectionActive || terminalView.kittyKeyboardActive
         return delegate.terminalEngine(self, menuFor: context)
     }
@@ -472,8 +476,10 @@ final class SelectingTerminalView: TerminalView, OptionTyping {
         if !showsMenu(for: event) { super.rightMouseDown(with: event) }
     }
 
-    /// The menu for a right-click, and how it is put up; a test replaces the latter.
-    var menuProvider: ((NSEvent) -> NSMenu?)?
+    /// The menu for a point of the view, or with none for the selection
+    /// alone, and how it is put up; a test replaces the latter. The event
+    /// says where: a right-click, or one made up for the keyboard.
+    var menuProvider: ((NSPoint?) -> NSMenu?)?
     lazy var presentMenu: (NSMenu, NSEvent) -> Void = { [unowned self] menu, event in
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
@@ -482,10 +488,67 @@ final class SelectingTerminalView: TerminalView, OptionTyping {
     /// does). With Option held such a program gets the click instead.
     private func showsMenu(for event: NSEvent) -> Bool {
         if event.modifierFlags.contains(.option), ttyrantReportsClicks { return false }
-        guard let menu = menuProvider?(event) else { return false }
+        guard let menu = menuProvider?(convert(event.locationInWindow, from: nil)) else { return false }
         presentMenu(menu, event)
         return true
     }
+
+    /// Shows the menu without the mouse. With text selected it is the menu a
+    /// right-click on the selection gives, and hangs under the selection's
+    /// first character; with none, the same for the cursor. Scrolled out of
+    /// view, either gives the menu at the edge it is beyond. False when there
+    /// is no menu.
+    @discardableResult
+    func showMenuFromKeyboard() -> Bool {
+        marksSelectionAsFound = false
+        let subject: NSPoint?
+        let corner: NSPoint
+        switch ttyrantKeyboardMenuPlace {
+        case .cell(let cell):
+            subject = NSPoint(x: cell.midX, y: cell.midY)
+            corner = NSPoint(x: cell.minX, y: cell.minY - Self.menuGap)
+        case .above:
+            subject = nil
+            corner = NSPoint(x: bounds.minX, y: bounds.maxY)
+        case .below:
+            subject = nil
+            corner = NSPoint(x: bounds.minX, y: bounds.minY)
+        }
+        guard let menu = menuProvider?(subject),
+            let event = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: convert(corner, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)
+        else { return false }
+        presentMenu(menu, event)
+        return true
+    }
+
+    /// Between the text and a menu the keyboard opened under it.
+    static let menuGap: CGFloat = 4
+
+    /// The key macOS has for the context menu, Control-Return unless the user
+    /// changed it in System Settings. macOS takes it before `keyDown` sees it.
+    /// A program that has asked for the kitty keyboard protocol can tell the
+    /// key from Return and may use it, so it gets the key and the menu does
+    /// not open. Any other program would see only a Return, and gets the
+    /// menu's key no more than it gets Command-C.
+    override func contextMenuKeyDown(_ event: NSEvent) {
+        if kittyKeyboardActive {
+            keyDown(with: event)
+        } else if !showMenuFromKeyboard() {
+            super.contextMenuKeyDown(event)
+        }
+    }
+
+    /// What macOS calls for the context menu's key when nothing took it
+    /// before, and what the app's own Show Context Menu does in other views.
+    override func showContextMenuForSelection(_ sender: Any?) {
+        if !showMenuFromKeyboard() { super.showContextMenuForSelection(sender) }
+    }
+
+    /// VoiceOver's "show menu".
+    override func accessibilityPerformShowMenu() -> Bool { showMenuFromKeyboard() }
 
     override func otherMouseDown(with event: NSEvent) {
         marksSelectionAsFound = false
