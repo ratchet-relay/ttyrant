@@ -1016,6 +1016,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let review = controller.activePane as? ReviewPane, review.performFind(action) { return }
         }
+        if action == .showFindInterface, let settings = NSApp.keyWindow?.windowController as? SettingsWindowController {
+            settings.find()
+            return
+        }
         let item = NSMenuItem()
         item.tag = action.rawValue
         NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
