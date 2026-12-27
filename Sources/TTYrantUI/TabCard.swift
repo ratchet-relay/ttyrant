@@ -4,6 +4,14 @@ import TTYrantKit
 /// What the card under a tab says while the pointer is over the tab: what
 /// the tab is, where it works, and below a line what it is doing now.
 struct TabCard: Equatable {
+    /// How a query tab's last run ended.
+    enum Run: Equatable {
+        case finished
+        case failed
+        /// The user stopped it, which is no failure.
+        case canceled
+    }
+
     /// What color the state is written in.
     enum Tone: Equatable {
         /// Nothing that calls for the eye: at work, or with nothing to do.
@@ -126,15 +134,23 @@ extension TabCard {
     /// grid, such as `Running…`.
     static func query(
         title: String, kind: String, place: String?, waiting: (label: String, elapsed: Duration)?,
-        lastRun: (text: String, failed: Bool)?
+        lastRun: (text: String, outcome: Run)?
     ) -> TabCard {
         var card = TabCard(title: title, detail: place.flatMap { $0.isEmpty || $0 == title ? nil : $0 } ?? kind)
         if let waiting {
             card.state = waiting.label.trimmingCharacters(in: CharacterSet(charactersIn: "….")).trimmingCharacters(in: .whitespaces)
             if waiting.elapsed >= .seconds(1) { card.lines = [QueryText.waited(waiting.elapsed)] }
         } else if let lastRun {
-            card.state = lastRun.failed ? "Failed" : "Finished"
-            card.tone = lastRun.failed ? .failure : .success
+            switch lastRun.outcome {
+            case .finished:
+                card.state = "Finished"
+                card.tone = .success
+            case .failed:
+                card.state = "Failed"
+                card.tone = .failure
+            case .canceled:
+                card.state = "Canceled"
+            }
             card.lines = [line(lastRun.text)].compactMap { $0 }
         }
         return card

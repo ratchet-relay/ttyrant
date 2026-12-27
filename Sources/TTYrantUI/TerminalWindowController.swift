@@ -50,6 +50,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         didSet { tabBar.show(canGoBack: history.canGoBack, canGoForward: history.canGoForward) }
     }
     private let git = GitMonitor()
+    /// The branch each directory was last read to be on, for the cards under
+    /// the tabs: the monitor above knows only the directory of the tab in view.
+    private var cardBranches: [String: (name: String?, read: Date)] = [:]
+    /// The directories whose branch is being read now.
+    private var cardBranchesAsked: Set<String> = []
+    /// How long a branch read counts as the branch: a card on show reads it again after that.
+    private static let cardBranchLife: TimeInterval = 5
     /// How the Diff panel asks git for a change, from the settings.
     private var diffOptions = GitDiff.Options()
     /// Whether discarding changes from the Git panel asks first.
@@ -2883,8 +2890,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let name = tab.activePane.rawValue.uuidString
         let pane = panes[tab.activePane]
         let title = pane?.title ?? "Shell"
-        let directory = workingDirectory(of: tab.activePane)
-        let place = TabCard.place(directory: directory, branch: directory.flatMap(GitHead.branch(holding:)), home: NSHomeDirectory())
+        // Asked each second a card is on show, so nothing here reads the disk:
+        // a mount that stopped answering would hold the whole app.
+        let directory = roster?[name]?.directory ?? pane?.currentDirectory
+        let place = TabCard.place(directory: directory, branch: directory.flatMap(cardBranch), home: NSHomeDirectory())
         var card: TabCard
         if let agent = roster?[name] {
             card = .agent(agent, title: title, place: place)
@@ -2906,6 +2915,29 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             }
         }
         return card
+    }
+
+    /// The branch a directory is on, as last read, for the card under a tab.
+    /// It is read again in the background when that is not known or not
+    /// fresh, one read of a directory at a time, and the card on show is
+    /// told when the answer differs.
+    private func cardBranch(of directory: String) -> String? {
+        let known = cardBranches[directory]
+        let isFresh = known.map { Date().timeIntervalSince($0.read) < Self.cardBranchLife } ?? false
+        if !isFresh, cardBranchesAsked.insert(directory).inserted {
+            Task.detached(priority: .utility) { [weak self] in
+                let name = GitHead.branch(holding: directory)
+                await self?.cardBranchRead(name, in: directory)
+            }
+        }
+        return known?.name
+    }
+
+    private func cardBranchRead(_ name: String?, in directory: String) {
+        cardBranchesAsked.remove(directory)
+        let changed = cardBranches[directory]?.name != name
+        cardBranches[directory] = (name, Date())
+        if changed { tabBar.refreshCard() }
     }
 
     func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? {

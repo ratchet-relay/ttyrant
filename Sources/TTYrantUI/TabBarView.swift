@@ -846,10 +846,26 @@ private final class TabItemView: NSView {
     private func describe() {
         setAccessibilityLabel([title, dotMeaning].compactMap { $0 }.joined(separator: ", "))
         // The card under the tab says the rest to the eye.
+        showTip()
         setAccessibilityHelp([kind?.title, title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": "))
     }
 
-    var isSelected = false { didSet { refresh() } }
+    var isSelected = false {
+        didSet {
+            refresh()
+            showTip()
+        }
+    }
+
+    /// The selected tab has no card, so its tooltip is the one place its
+    /// whole title can be read when the tab cuts it short.
+    private var isLaidOut = false
+
+    private func showTip() {
+        // Before the tab is laid out its label has no room of its own, and nothing is cut.
+        let isCut = isLaidOut && (label.cell?.cellSize.width ?? 0) > label.frame.width + 0.5
+        toolTip = isSelected && isCut ? title : nil
+    }
     /// Drawn along the top of the tab while it is the selected one.
     var accent: NSColor? { didSet { if accent != oldValue { needsDisplay = true } } }
     /// Shows a dot before the title, in this color.
@@ -939,6 +955,8 @@ private final class TabItemView: NSView {
         let lead = 11 + size + 6 + (dotColor != nil ? 12 : 0)
         label.frame = NSRect(
             x: body.minX + lead, y: middle - height / 2, width: max(body.width - lead - 32, 0), height: height)
+        isLaidOut = true
+        showTip()
     }
 
     override func draw(_ dirtyRect: NSRect) {

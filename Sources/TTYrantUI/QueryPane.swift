@@ -72,9 +72,11 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
-    /// What the last run came to, as the line under the grid said it, for
-    /// the card under the tab.
-    private var lastRun: (text: String, failed: Bool)?
+    /// How the last run ended, and what the line under the grid said of it
+    /// then, for the card under the tab. Set only where a run ends: the line
+    /// changes again when another of its results is picked. Nil once the
+    /// tab runs somewhere else, where nothing has run yet.
+    private var lastRun: (text: String, outcome: TabCard.Run)?
     /// The SQL whose results are shown, for an export to run again.
     private var shownSQL: String?
     /// The schema unqualified names landed in when it ran, if known.
@@ -760,6 +762,7 @@ final class QueryPane: NSObject, Pane {
         let index = results.lastIndex { !$0.columns.isEmpty } ?? results.count - 1
         if index >= 0 { resultPicker.selectItem(at: index) }
         showPickedResult()
+        lastRun = (footer.stringValue, .finished)
     }
 
     @objc private func showPickedResult() {
@@ -767,17 +770,17 @@ final class QueryPane: NSObject, Pane {
         guard results.indices.contains(index) else {
             grid.show(nil)
             say("Nothing came back · \(QueryText.time(elapsed))")
-            lastRun = (footer.stringValue, false)
             return
         }
         let result = results[index]
         grid.show(result.columns.isEmpty ? nil : result)
         say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
-        lastRun = (footer.stringValue, false)
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
-        defer { lastRun = (footer.stringValue, true) }
+        // Stopping a query is the user's doing, not a failure.
+        let outcome: TabCard.Run = (error as? DatabaseError)?.kind == .canceled ? .canceled : .failed
+        defer { lastRun = (footer.stringValue, outcome) }
         guard let error = error as? DatabaseError else {
             say(String(describing: error))
             return
@@ -1119,6 +1122,7 @@ final class QueryPane: NSObject, Pane {
         schema = nil
         sessionDatabase = nil
         sessionSchema = nil
+        lastRun = nil
         forgetNames()
     }
 

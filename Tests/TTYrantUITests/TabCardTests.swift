@@ -82,7 +82,7 @@ import Testing
     @Test func aQueryTabsCardTellsWhereItRunsAndWhatCameBack() {
         func card(
             title: String = "orders.sql", place: String? = "Localhost · shop", waiting: (label: String, elapsed: Duration)? = nil,
-            lastRun: (text: String, failed: Bool)? = nil
+            lastRun: (text: String, outcome: TabCard.Run)? = nil
         ) -> TabCard {
             .query(title: title, kind: "Query", place: place, waiting: waiting, lastRun: lastRun)
         }
@@ -91,15 +91,18 @@ import Testing
         // A title that says where already is not said twice.
         #expect(card(title: "Localhost · shop").detail == "Query" && card(place: "").detail == "Query")
 
-        var running = card(waiting: ("Running…", .milliseconds(200)), lastRun: ("3 rows · 12 ms", false))
+        var running = card(waiting: ("Running…", .milliseconds(200)), lastRun: ("3 rows · 12 ms", .finished))
         #expect(running.state == "Running" && running.tone == .quiet && running.lines.isEmpty)
         running = card(waiting: ("Connecting…", .seconds(65)))
         #expect(running.state == "Connecting" && running.lines == ["1 min 5 s"])
 
-        let done = card(lastRun: ("3 rows · 12 ms", false))
+        let done = card(lastRun: ("3 rows · 12 ms", .finished))
         #expect(done.state == "Finished" && done.tone == .success && done.lines == ["3 rows · 12 ms"])
-        let failed = card(lastRun: ("ERROR: relation \"order\" does not exist\nLINE 1", true))
+        let failed = card(lastRun: ("ERROR: relation \"order\" does not exist\nLINE 1", .failed))
         #expect(failed.state == "Failed" && failed.tone == .failure)
+        // The user stopping it is no failure, as with Control-C in a terminal.
+        let canceled = card(lastRun: ("Canceled.", .canceled))
+        #expect(canceled.state == "Canceled" && canceled.tone == .quiet && canceled.lines == ["Canceled."])
         #expect(failed.lines == ["ERROR: relation \"order\" does not exist LINE 1"])
 
         let pane = QueryPane(settings: ["driver": "mysql", "url": "", "text": ""], appearance: Appearance())
@@ -160,7 +163,22 @@ import Testing
         // The second tab is to the right of the first.
         #expect(frame.minX >= under.minX + TabBarView.leadingInset + TabBarView.minimumTabWidth)
 
-        // The tab in view has none, and neither has a tab with nothing to say.
+        // The tab in view has none: its tooltip is its title when the tab cuts that short.
+        let tabs = bar.subviews.flatMap(\.subviews).filter { $0.accessibilityRole() == .radioButton }
+        #expect(tabs.count == 3 && tabs.allSatisfy { $0.toolTip == nil })
+        var long = items
+        long[0].title = String(repeating: "a long title ", count: 10)
+        long[1].title = long[0].title
+        bar.update(items: long, selected: items[0].id)
+        bar.layoutSubtreeIfNeeded()
+        #expect(tabs.map(\.toolTip) == [long[0].title, nil, nil])
+        bar.update(items: long, selected: items[1].id)
+        #expect(tabs.map(\.toolTip) == [nil, long[0].title, nil])
+        bar.update(items: items, selected: items[0].id)
+        bar.layoutSubtreeIfNeeded()
+        #expect(tabs.allSatisfy { $0.toolTip == nil })
+
+        // Neither has a tab with nothing to say.
         bar.showCard(for: items[0].id)
         #expect(bar.cardTab == nil && bar.card == nil && bar.cardFrame == nil)
         cards.cards[items[2].id] = nil
@@ -192,7 +210,7 @@ import Testing
         #expect(cards.asked == before)
     }
 
-    @Test func aWindowsTabsSayWhereTheyWorkAndOnWhichBranch() throws {
+    @Test func aWindowsTabsSayWhereTheyWorkAndOnWhichBranch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let git = root.appendingPathComponent(".git")
@@ -205,7 +223,11 @@ import Testing
         controller.newTab(directory: root.path)
         controller.newTab(directory: "/tmp")
         let first = try #require(controller.layout.tabs.first)
-        let card = try #require(controller.tabBar(controller.tabBar, cardFor: first.id))
+        func asked() -> TabCard? { controller.tabBar(controller.tabBar, cardFor: first.id) }
+        // The branch is read off the main thread: the card says it once that is done.
+        #expect(asked()?.detail?.contains("feature/card") == false)
+        await waitUntil { asked()?.detail?.contains("feature/card") == true }
+        let card = try #require(asked())
         // The kernel names the directory through `/private`, so only its end is sure.
         #expect(card.detail?.hasSuffix("\(root.lastPathComponent) · feature/card") == true && !card.title.isEmpty)
         #expect(controller.tabBar(controller.tabBar, cardFor: TabID()) == nil)
