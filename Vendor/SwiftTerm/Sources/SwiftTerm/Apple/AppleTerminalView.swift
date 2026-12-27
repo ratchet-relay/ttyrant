@@ -1669,6 +1669,7 @@ extension TerminalView {
     @MainActor
     func configureInputSender() {
         let owner = renderOwner
+        let signal = frameSignal
         let notifyUI: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.ensureCaretIsVisible()
@@ -1685,7 +1686,11 @@ extension TerminalView {
         }
         let mainDelivery = TerminalInputMainActorDelivery(sink: deliverOnMain)
         inputSender.configure(
-            registerInput: { bytes in owner.registerUserInput(bytes) },
+            registerInput: { bytes in
+                owner.registerUserInput(bytes)
+                // TTYrant: what comes back is drawn at once.
+                signal.noteInput()
+            },
             notifyUI: notifyUI,
             deliver: { bytes in mainDelivery.enqueue(bytes) },
             deliverOnMain: { bytes in mainDelivery.enqueue(bytes) })

@@ -49,6 +49,8 @@ final class FrameDriverSignal: Sendable {
         var sinkConfigured = false
         /// TTYrant: when output last arrived, for `markOutput`.
         var lastOutputNs: UInt64 = 0
+        /// TTYrant: something was typed, and no output has come since.
+        var awaitsEcho = false
         var sink: Sink?
     }
 
@@ -82,19 +84,32 @@ final class FrameDriverSignal: Sendable {
     /// two typed keys.
     static let quietNs: UInt64 = 20_000_000
 
+    /// TTYrant: says that something was typed. Safe on any thread.
+    func noteInput() {
+        state.withLock { $0.awaitsEcho = true }
+    }
+
+    /// TTYrant: for the tests.
+    var awaitsEcho: Bool { state.withLock { $0.awaitsEcho } }
+
     /// TTYrant: marks the next frame as dirty once output is parsed. Safe on
     /// any thread.
     ///
-    /// The first output after a quiet moment, such as the echo of a key, is
-    /// drawn at once. Upstream does that only while the tick source is
-    /// stopped, and it runs on for some ticks after each frame, so in fast
-    /// typing every key waited for the next tick.
+    /// The first output after something is typed is drawn at once, unless
+    /// other output came just before it. Upstream does that only while the
+    /// tick source is stopped, and it runs on for some ticks after each frame,
+    /// so in fast typing every key waited for the next tick.
+    ///
+    /// Not after every quiet moment: a program that repaints on a timer would
+    /// have the first piece of each repaint drawn without the rest.
     func markOutput(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         let atOnce = state.withLock { state in
             let wasQuiet = now &- state.lastOutputNs >= Self.quietNs
             state.lastOutputNs = now
+            let isEcho = state.awaitsEcho
+            state.awaitsEcho = false
             // A stopped source draws the first mark at once by itself.
-            return wasQuiet && state.linkRunning
+            return isEcho && wasQuiet && state.linkRunning
         }
         publish(atOnce ? [.dirty, .immediate] : [.dirty])
     }
