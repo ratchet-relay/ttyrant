@@ -2,6 +2,22 @@ import Foundation
 import PluginKit
 import TTYrantKit
 
+/// What git last said of each working tree. They are read at different times
+/// and from different places, and one that was begun earlier may end later.
+struct FolderReadings {
+    private var latest: [String: (folder: PluginContext.Folder, date: Date)] = [:]
+
+    subscript(path: String) -> PluginContext.Folder? { latest[path]?.folder }
+
+    /// `date` is when git was asked.
+    mutating func note(_ folder: PluginContext.Folder, at date: Date) {
+        if let known = latest[folder.path], known.date > date { return }
+        latest[folder.path] = (folder, date)
+    }
+
+    mutating func keep(only paths: Set<String>) { latest = latest.filter { paths.contains($0.key) } }
+}
+
 /// Tells the plugins what happens in the app, in words that are of no
 /// platform. Which of them hears of what is for `PluginStore` to know.
 @MainActor
@@ -54,6 +70,8 @@ final class PluginFeed {
             told.text = text
             return told
         case "Stop", "StopFailure", "Interrupt":
+            // A subagent stopping is not the turn ending.
+            guard event.subagentID == nil else { return nil }
             var told = told(.turnEnded)
             told.outcome = event.name == "Stop" ? .finished : event.name == "Interrupt" ? .interrupted : .failed
             return told

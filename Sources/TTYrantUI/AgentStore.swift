@@ -118,6 +118,9 @@ final class AgentStore {
     @ObservationIgnored let pullWatch: PullRequestWatch
     /// Tells the plugins what the agents do.
     @ObservationIgnored let feed = PluginFeed()
+    @ObservationIgnored private var folders = FolderReadings()
+    /// For the tests, which have to know when git has said all it was asked.
+    var isAskingGit: Bool { !gitLoading.isEmpty || !pullsLoading.isEmpty }
     /// Finds the sessions' tickets.
     @ObservationIgnored let tickets: TicketFinder
     /// How `gh` stood when last checked; nil until it has been.
@@ -739,7 +742,7 @@ final class AgentStore {
     /// one its session worked in that is still there, else its directory.
     private func loadGit(pane: String, now: Bool, at date: Date) {
         guard let agent = roster[pane], let directory = agent.directory else {
-            git[pane] = nil
+            show(nil, pane: pane)
             return
         }
         let worktrees = agent.worktrees
@@ -769,7 +772,7 @@ final class AgentStore {
                     loaded?.pullTrouble = nil
                 }
             }
-            await self?.loadedGit(pane, loaded, asked: now ? asked : nil)
+            await self?.loadedGit(pane, loaded, at: asked, now: now)
         }
     }
 
@@ -787,6 +790,8 @@ final class AgentStore {
         var branches: [Branch] = []
         /// The working trees that are still there, with whatever branch.
         var folders: [PluginContext.Folder] = []
+        /// When git was asked about them.
+        var asked = Date()
     }
 
     /// Finds the branches the session's turns worked in, and keeps up with
@@ -807,7 +812,7 @@ final class AgentStore {
         if let session { tickets.look(inBranchesOf: roots, session: session, pane: pane) }
         let asked = Date()
         Task.detached(priority: .utility) { [weak self] in
-            var found = SessionBranches(session: session)
+            var found = SessionBranches(session: session, asked: asked)
             for root in roots where FileManager.default.fileExists(atPath: root) {
                 let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root)
                 let branch = head.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -832,6 +837,7 @@ final class AgentStore {
         // A `/clear` since starts the list over without these.
         guard let agent = roster[pane], agent.sessionID == found.session else { return checks.end(pane: pane) }
         sessionBranches[pane] = found
+        for folder in found.folders { folders.note(folder, at: found.asked) }
         tellPlugins()
         track()
         if let asked { monitor.refresh(places(of: agent), since: asked, pushed: pushed) }
@@ -1124,7 +1130,7 @@ final class AgentStore {
         for url in pulls.keys where !listed.contains(url) || (isGone(url) && !shown.contains(url)) { pulls[url] = nil }
     }
 
-    private func loadedGit(_ pane: String, _ loaded: AgentGit?, asked: Date?) {
+    private func loadedGit(_ pane: String, _ loaded: AgentGit?, at asked: Date, now: Bool) {
         gitLoading.remove(pane)
         let again = gitAgain.remove(pane) != nil
         guard roster[pane] != nil else { return }
@@ -1132,10 +1138,15 @@ final class AgentStore {
         if var facts = loaded {
             takePull(&facts)
             loaded = facts
+            folders.note(
+                .init(
+                    path: facts.root, branch: facts.branchName, isDefaultBranch: facts.isDefaultBranch,
+                    isWorktree: facts.worktree != nil), at: asked)
         }
         show(loaded, pane: pane)
+        tellPlugins()
         track()
-        if let asked, let place = loaded?.pullPlace { monitor.refresh([place], since: asked) }
+        if now, let place = loaded?.pullPlace { monitor.refresh([place], since: asked) }
         if again { loadGit(pane: pane, now: true, at: Date()) }
     }
 
@@ -1150,16 +1161,11 @@ final class AgentStore {
 
     /// Tells the plugins which agents there are and where they work.
     private func tellPlugins() {
-        feed.update(agents: roster.agents.map { agent in
-            var folders: [PluginContext.Folder] = []
-            // Asked more often than the session's others, so it goes first.
-            if let facts = git[agent.paneID] {
-                folders.append(.init(
-                    path: facts.root, branch: facts.branchName, isDefaultBranch: facts.isDefaultBranch,
-                    isWorktree: facts.worktree != nil))
-            }
+        let agents = roster.agents.map { agent in
+            // The present one first.
+            var paths = [git[agent.paneID]?.root].compactMap(\.self)
             if let known = sessionBranches[agent.paneID], known.session == agent.sessionID {
-                folders += known.folders.filter { folder in folder.path != folders.first?.path }
+                paths += known.folders.map(\.path).filter { !paths.contains($0) }
             }
             let state: PluginContext.Agent.State =
                 switch agent.state {
@@ -1168,8 +1174,11 @@ final class AgentStore {
                 case .blocked: .blocked
                 case .done: .done
                 }
-            return .init(id: agent.paneID, session: agent.sessionID, state: state, folders: folders)
-        })
+            return PluginContext.Agent(
+                id: agent.paneID, session: agent.sessionID, state: state, folders: paths.compactMap { folders[$0] })
+        }
+        folders.keep(only: Set(agents.flatMap(\.folders).map(\.path)))
+        feed.update(agents: agents)
     }
 
     /// Answers a permission request from outside its pane.

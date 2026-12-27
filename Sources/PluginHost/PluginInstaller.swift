@@ -13,6 +13,8 @@ public struct PluginPackage: Identifiable, Sendable {
     public let installed: Installed?
     /// What that one says of itself; nil when it cannot be read.
     public let formerManifest: PluginManifest?
+    /// Why a pattern of that one's is not used, by its index.
+    public let formerRefusals: [Int: TicketMatcher.Refusal]
     /// Holds the unpacked archive, and nothing else.
     let staging: URL
 
@@ -71,10 +73,12 @@ public struct PluginInstaller: Sendable {
             let program =
                 plugin.manifest.program == nil
                 ? nil : try plugin.command(interpreters: interpreters).last.map(URL.init(fileURLWithPath:))
+            let former = manifest(id)
             return PluginPackage(
                 plugin: plugin, developer: try check(folder, program: program, isScript: plugin.manifest.interpreter != nil),
                 refusals: TicketMatcher(plugin.manifest.ticketPatterns).refusals, installed: installed(id),
-                formerManifest: manifest(id), staging: staging)
+                formerManifest: former, formerRefusals: former.map { TicketMatcher($0.ticketPatterns).refusals } ?? [:],
+                staging: staging)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error

@@ -70,6 +70,26 @@ import Testing
         #expect(try Tool.run("/usr/bin/codesign", arguments + [file.path]).status == 0)
     }
 
+    /// So that an update that only repairs a pattern is known to find more.
+    @Test func whatTheInstalledOneCouldNotUseIsKnown() throws {
+        func tickets(_ match: String) -> [String: JSON] {
+            ["provides": ["tickets": ["patterns": [["label": "Keys", "match": .string(match), "in": ["prompt"]]]]]]
+        }
+        let bench = try Bench(manifest: tickets("[a-z]+"))
+        let first = try bench.installer.examine(try bench.archive())
+        #expect(first.formerManifest == nil)
+        #expect(first.formerRefusals.isEmpty)
+        #expect(first.refusals.keys.sorted() == [0])
+        try bench.installer.install(first)
+
+        try bench.make(manifest: tickets("KEY-[0-9]+"))
+        let update = try bench.installer.examine(try bench.archive())
+        #expect(update.refusals.isEmpty)
+        #expect(update.formerRefusals.keys.sorted() == [0])
+        #expect(update.formerManifest?.ticketPatterns.count == 1)
+        bench.installer.discard(update)
+    }
+
     // MARK: Archives
 
     @Test(arguments: [false, true]) func installsFromAFolderInTheArchiveOrItsTop(flat: Bool) throws {

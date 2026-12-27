@@ -155,7 +155,7 @@ struct PluginInstallSheet: View {
     }
 
     /// What the installed version can do; nil when there is none, or its manifest cannot be read.
-    private var former: [String]? { package.formerManifest?.abilities() }
+    private var former: [String]? { package.formerManifest?.abilities(refusals: package.formerRefusals) }
 
     private func warning(_ text: String) -> some View {
         Label {
