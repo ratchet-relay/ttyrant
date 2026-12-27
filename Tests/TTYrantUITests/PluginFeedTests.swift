@@ -44,7 +44,8 @@ struct PluginFeedTests {
         #expect(heard.events[0].folder == "/nowhere")
         #expect(heard.events[1].text == "Go")
         #expect(heard.events[2].command == "git push\necho done")
-        #expect(heard.events[2].output == "done\nwarned")
+        #expect(heard.events[2].output == "done")
+        #expect(heard.events[2].errors == "warned")
         #expect(heard.events[2].outcome == .finished)
         #expect(heard.events[2].turn == "t")
         #expect(heard.events.first { $0.name == .turnEnded }?.outcome == .finished)
@@ -142,7 +143,7 @@ struct PluginFeedTests {
             """#)
         let event = try #require(PluginFeed.event(failed, at: Date()))
         #expect(event.outcome == .failed)
-        #expect(event.output == "Exit code 1")
+        #expect(event.output == nil && event.errors == "Exit code 1")
     }
 
     @Test func aBranchIsToldWhenItIsAnotherOrInANewFolder() {

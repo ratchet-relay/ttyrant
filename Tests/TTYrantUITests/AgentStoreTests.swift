@@ -1,6 +1,7 @@
 import FakeGitHubAPI
 import Foundation
 import os
+import PluginKit
 import Testing
 import TTYrantKit
 @testable import github
@@ -502,6 +503,31 @@ import TTYrantKit
         open.withLock { $0 = [] }
         try await wait { store.git["pane-1"].map { $0.pull == nil } == true && store.pulls[url] == nil }
         #expect(store.roster["pane-1"]?.pullRequests == [url])
+    }
+
+    /// Such as when its remote was removed: the plugin knows the branch, and no
+    /// place on its platform to look for a pull request.
+    @Test func aBranchThatCanNoLongerBePlacedHasNoPullRequest() async throws {
+        let repo = try await repository("unplaced")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
+        let store = AgentStore()
+        store.apply(event("SessionStart", cwd: repo.path))
+        try await wait { store.git["pane-1"]?.branchName == "feature" }
+        let folder = try #require(store.git["pane-1"]?.root)
+        func tell(_ branches: [PullRequestReport.Branch]) throws {
+            let content = try PullRequestUpdate(report: .init(branches: branches)).content()
+            try store.take(PluginUpdate(role: "pulls", content: content), from: "github", name: "GitHub")
+        }
+        let pull = PullRequest(number: 7, title: "T", url: "https://github.com/o/r/pull/7", state: .open)
+        try tell([.init(folder: folder, name: "feature", isPushed: true, answer: .init(pull: pull, asked: Date()))])
+        #expect(store.git["pane-1"]?.pull == pull)
+        // Not asked about yet, which says nothing.
+        try tell([])
+        #expect(store.git["pane-1"]?.pull == pull)
+        try tell([.init(folder: folder, name: "feature", isPushed: false)])
+        #expect(store.git["pane-1"]?.pull == nil)
     }
 
     /// Trouble on the way to GitHub says nothing of the pull request. A note

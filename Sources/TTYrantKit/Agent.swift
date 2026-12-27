@@ -47,8 +47,10 @@ public struct AgentEvent: Equatable, Sendable {
     public var startedTask: Agent.BackgroundTask?
     /// The shell command that is over, whole, on `PostToolUse` and `PostToolUseFailure`.
     public var command: String?
-    /// What it printed, its errors after the rest; why it failed when it did.
+    /// What it printed. Claude Code has a command's errors in here too.
     public var output: String?
+    /// What is known to be its errors, and why the call failed.
+    public var errors: String?
 
     /// The name given to a call that is no report: a hook that stays on the
     /// line after a turn's end, for news to wake Claude with.
@@ -116,8 +118,9 @@ public struct AgentEvent: Equatable, Sendable {
         if toolName == "Bash", name == "PostToolUse" || name == "PostToolUseFailure" {
             command = (json["tool_input"] as? [String: Any])?["command"] as? String
             let response = json["tool_response"] as? [String: Any]
-            let printed = [response?["stdout"], response?["stderr"], json["error"]].compactMap { $0 as? String }
-            output = printed.filter { !$0.isEmpty }.joined(separator: "\n")
+            output = response?["stdout"] as? String
+            let failed = [response?["stderr"], json["error"]].compactMap { $0 as? String }.filter { !$0.isEmpty }
+            errors = failed.isEmpty ? nil : failed.joined(separator: "\n")
         }
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String

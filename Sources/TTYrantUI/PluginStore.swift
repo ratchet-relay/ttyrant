@@ -236,6 +236,8 @@ final class PluginStore {
             entry.onTurned = { [weak self] in self?.onPullPluginsChanged() }
             entry.file = file
             file.start()
+            // Only now is it known whether it is on: the context can start it.
+            supervisor.update(context)
             keepFilled(entry)
         }
     }
@@ -412,7 +414,6 @@ final class PluginStore {
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
             owner.store = self
-            supervisor.update(context)
             return entry
         } catch {
             let id = source.folder.lastPathComponent

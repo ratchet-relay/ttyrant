@@ -15,6 +15,13 @@ struct PullRequestURL {
         self.number = number
     }
 
+    /// Those that a command which opens pull requests has opened, from what it
+    /// printed. Not one that `gh` says is there already: Claude Code has a
+    /// command's errors among the rest.
+    static func opened(in output: String) -> [String] {
+        all(in: output.replacing(/a pull request for branch .* already exists:\s*\S+/, with: ""))
+    }
+
     /// The pull requests' URLs in a piece of text, such as what
     /// `gh pr create` printed, in order and each once.
     static func all(in text: String) -> [String] {

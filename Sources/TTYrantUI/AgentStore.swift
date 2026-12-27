@@ -932,7 +932,12 @@ final class AgentStore {
 
     /// Puts what is known of the branch's pull request with the rest.
     private func takePull(_ facts: inout AgentGit) {
-        guard let name = facts.branchName, let answer = answer(ofBranch: name, in: facts.root)?.answer else { return }
+        guard let name = facts.branchName, let told = answer(ofBranch: name, in: facts.root) else { return }
+        guard let answer = told.answer else {
+            // It cannot be told any more which branch there is meant, such as without a remote.
+            (facts.pull, facts.pullTrouble) = (nil, nil)
+            return
+        }
         switch answer.trouble?.kind {
         case nil: (facts.pull, facts.pullTrouble) = (answer.pull, nil)
         // What was not said is no change, but a note may say why.

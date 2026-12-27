@@ -1,6 +1,7 @@
 import Foundation
 import os
 import PluginHost
+import PluginKit
 import Testing
 @testable import TTYrantUI
 
@@ -81,6 +82,30 @@ struct PluginStoreTests {
         #expect(await eventually { heard.last == [] })
         // A link still names one.
         #expect(store.pullURLs.find(in: "https://one/7") == ["https://one/7"])
+    }
+
+    /// Such as when it is updated while an agent has a pull request listed.
+    @Test(arguments: [true, false]) func aPluginThatIsAddedStartsForPullRequestsOnlyWhenItIsOn(isOn: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ran = root.appendingPathComponent("ran")
+        try addPlugin("one", name: "One", script: "touch '\(ran.path)'; sleep 30", provides: #"{"pulls": {}}"#)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"enabled": \#(isOn)}"#.utf8).write(to: settings)
+        let store = makeStore()
+        store.update(PluginContext(agents: [.init(id: "a", state: .idle, pulls: ["u"])]))
+        store.start()
+        let entry = try #require(store.entries.first)
+        #expect(entry.isOn == isOn)
+        if isOn {
+            #expect(await eventually { FileManager.default.fileExists(atPath: ran.path) })
+            store.turn(entry, on: false)
+        } else {
+            #expect(entry.supervisor?.isUp == false)
+            try await Task.sleep(for: .milliseconds(500))
+            // Nor was it started and stopped at once.
+            let log = try #require(entry.supervisor?.log.url)
+            #expect((try? String(contentsOf: log, encoding: .utf8))?.contains("Started") != true)
+        }
     }
 
     @Test func saysWhatAPluginCanDoWithoutWhatIsRefused() async throws {

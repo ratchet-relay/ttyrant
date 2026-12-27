@@ -99,6 +99,24 @@ import Testing
         #expect(opened.map(\.update.opened) == [[url]])
     }
 
+    /// `gh` names the one there is, and Claude Code has a command's errors among what it printed.
+    @Test func oneThatWasThereAlreadyIsNotToldAsOpened() async throws {
+        let desk = desk()
+        await desk.take(context())
+        var event = PluginEvent(.commandFinished, agent: "p", session: "s")
+        event.command = "gh pr create --fill || true"
+        event.outcome = .finished
+        let there = "a pull request for branch \"b\" into branch \"main\" already exists:\n"
+        event.output = there + url
+        await desk.take(event)
+        #expect(told.withLock { $0.allSatisfy { $0.update.opened == nil } })
+        // Another that the same command did open is told.
+        let new = "https://github.com/o/r/pull/8"
+        event.output = there + url + "\n" + new + "\n"
+        await desk.take(event)
+        #expect(told.withLock { $0.compactMap(\.update.opened) } == [[new]])
+    }
+
     @Test func aBranchIsLookedUpWhereItsGitSays() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: folder.path) != nil) }

@@ -13,7 +13,7 @@ public struct PluginEvent: Codable, Equatable, Sendable {
         case sessionEnded = "session.ended"
         /// The user asked something: `text`.
         case promptSent = "prompt.sent"
-        /// A shell command an agent ran is over: `command`, `output` and `outcome`.
+        /// A shell command an agent ran is over: `command`, `output`, `errors` and `outcome`.
         case commandFinished = "command.finished"
         /// `outcome` says how.
         case turnEnded = "turn.ended"
@@ -49,8 +49,10 @@ public struct PluginEvent: Codable, Equatable, Sendable {
     public var reason: String?
     public var text: String?
     public var command: String?
-    /// What the command printed, its errors after the rest.
+    /// What the command printed. The agent may have its errors in here too.
     public var output: String?
+    /// What is known to be its errors.
+    public var errors: String?
     public var outcome: Outcome?
     public var branch: String?
 

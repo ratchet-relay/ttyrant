@@ -65,7 +65,7 @@ actor PullRequestDesk {
             // Only what it opened: other commands print pull requests it
             // merely looked at, or name the command without running it.
             if ShellText.opensPullRequest(command) {
-                let opened = PullRequestURL.all(in: event.output ?? "")
+                let opened = PullRequestURL.opened(in: event.output ?? "")
                 if !opened.isEmpty { tell(.init(opened: opened), cause: event.id) }
                 for url in opened { self.opened[url] = date }
             }
