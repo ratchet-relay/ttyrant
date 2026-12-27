@@ -172,6 +172,8 @@ struct EarlierBlock: View {
     /// How many the user has just cleared.
     let clearedPulls: Int
     let clearedTickets: Int
+    /// Whether something keeps up with the pull requests.
+    var areKept = true
     /// What says of a pull request, by its URL, that its last check failed.
     let pullMark: (String) -> PullRequestMark
     /// The mark of a plugin, by its id.
@@ -207,7 +209,7 @@ struct EarlierBlock: View {
             if isOpen, work.hasEarlier {
                 Group {
                     ForEach(work.earlierPulls) { item in
-                        PullRequestRow(pull: item.pull, mark: pullMark(item.id)) { removePull(item.id) }
+                        PullRequestRow(pull: item.pull, mark: pullMark(item.id), isKept: areKept) { removePull(item.id) }
                     }
                     ForEach(work.earlierTickets) { item in
                         TicketRow(

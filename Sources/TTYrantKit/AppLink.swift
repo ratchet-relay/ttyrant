@@ -28,8 +28,10 @@ public enum AppLink: Equatable, Sendable {
     public static let schemes: Set<String> = ["ttyrant", "ttyrant-dev"]
     static let maxLength = 8192
 
-    /// Reads a link without touching the disk.
-    public init(_ url: URL, home: String = NSHomeDirectory()) throws(Refusal) {
+    /// Reads a link without touching the disk. `pullURLs` finds the URLs of pull requests in a text.
+    public init(
+        _ url: URL, home: String = NSHomeDirectory(), pullURLs: (String) -> [String] = { _ in [] }
+    ) throws(Refusal) {
         let text = url.absoluteString
         guard text.utf8.count <= Self.maxLength else { throw Refusal("It is too long.") }
         guard let parts = URLComponents(string: text), let scheme = parts.scheme, Self.schemes.contains(scheme.lowercased()),
@@ -51,9 +53,9 @@ public enum AppLink: Equatable, Sendable {
         switch parts.host?.lowercased() {
         case "pr":
             let (value, _) = try values("url")
-            guard let found = PullRequest.urls(in: value).first, value.hasPrefix(found),
+            guard let found = pullURLs(value).first, value.hasPrefix(found),
                 value.dropFirst(found.count).first.map({ "/?#".contains($0) }) ?? true
-            else { throw Refusal("It does not name a pull request on GitHub.") }
+            else { throw Refusal("It does not name a pull request TTYrant knows.") }
             self = .pullRequest(found)
         case "ticket":
             let key = try values("key").0.trimmingCharacters(in: .whitespaces)

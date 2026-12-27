@@ -1,111 +1,11 @@
 import Foundation
+import PluginKit
 
-/// A pull request, as GitHub reports it.
-public struct PullRequest: Equatable, Sendable {
-    public enum State: String, Equatable, Sendable {
-        case open = "OPEN"
-        case merged = "MERGED"
-        case closed = "CLOSED"
-    }
+/// The same on both sides: what a plugin tells of is what the app shows.
+public typealias PullRequest = PluginKit.PullRequest
 
-    /// How the checks on its last commit stand, taken together.
-    public enum Checks: Equatable, Sendable {
-        case passing, failing, running
-    }
-
-    /// Its place in the merge queue, which runs checks of its own.
-    public struct QueueEntry: Equatable, Sendable {
-        /// Counted from 1.
-        public var position: Int?
-        /// The queue found that it cannot be merged.
-        public var isUnmergeable: Bool
-        /// The queue's checks, on the commit it makes; nil when it has none yet.
-        public var checks: Checks?
-    }
-
-    public var number: Int
-    public var title: String
-    public var url: String
-    public var state: State
-    public var isDraft = false
-    /// Nil when it has no checks.
-    public var checks: Checks?
-    /// Nil when it is not in a merge queue.
-    public var queue: QueueEntry?
-    /// Names the last time it was taken out of the merge queue without being
-    /// merged; nil when it never was.
-    public var queueRemoval: String?
-    /// Its last commit.
-    public var commit: String?
-    /// GitHub's word on the reviews: `APPROVED`, `CHANGES_REQUESTED`,
-    /// `REVIEW_REQUIRED`, or nil when no review is asked for.
-    public var review: String?
-    /// When it was merged or closed; nil while it is open.
-    public var ended: Date?
-
-    public init(number: Int, title: String, url: String, state: State) {
-        self.number = number
-        self.title = title
-        self.url = url
-        self.state = state
-    }
-
-    /// One run of a check on its last commit.
-    struct CheckRun: Equatable {
-        /// What runs of the same check share: the workflow and the name.
-        var workflow: String
-        var name: String
-        /// In ISO 8601 and UTC, as GitHub gives it; nil when it has not started.
-        var started: String?
-        /// GitHub's word for how it ended, such as `SUCCESS`; nil until it has.
-        var outcome: String?
-
-        /// Whether it came after another run of the same check. One still
-        /// waiting to start is the newest.
-        func isNewer(than other: CheckRun) -> Bool {
-            func order(_ run: CheckRun) -> (Int, String) {
-                if let started = run.started { return (1, started) }
-                return (run.outcome == nil ? 2 : 0, "")
-            }
-            return order(self) >= order(other)
-        }
-    }
-
-    /// One answer for all the checks: failing when any has failed, else
-    /// running while any has not finished, else passing. GitHub lists the
-    /// runs of a check that a newer one replaced too, often canceled for it:
-    /// only the newest run of each counts.
-    static func checks(_ runs: [CheckRun]) -> Checks? {
-        guard !runs.isEmpty else { return nil }
-        var newest: [[String]: CheckRun] = [:]
-        for run in runs {
-            let check = [run.workflow, run.name]
-            if let known = newest[check], !run.isNewer(than: known) { continue }
-            newest[check] = run
-        }
-        var running = false
-        for run in newest.values {
-            switch run.outcome {
-            case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE": return .failing
-            case "SUCCESS", "NEUTRAL", "SKIPPED": break
-            default: running = true
-            }
-        }
-        return running ? .running : .passing
-    }
-
-    /// The pull requests' URLs in a piece of text, such as what
-    /// `gh pr create` printed, in order and each once.
-    public static func urls(in text: String) -> [String] {
-        let pattern = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+/
-        var found: [String] = []
-        for match in text.matches(of: pattern) where !found.contains(String(match.output)) {
-            found.append(String(match.output))
-        }
-        return found
-    }
-
-    /// Its number, from its URL.
+extension PullRequest {
+    /// Its number, from its URL: the last part of it, whatever the platform.
     public static func number(of url: String) -> Int? { url.split(separator: "/").last.flatMap { Int($0) } }
 
     /// Puts pull requests' new URLs, by their old ones, in place of the old
@@ -128,18 +28,6 @@ public struct PullRequest: Equatable, Sendable {
             for url in urls.map({ $0 == old ? new : $0 }) where !followed.contains(url) { followed.append(url) }
             urls = followed
         }
-    }
-
-    /// Whether a branch is one a pull request would show for: pushed to
-    /// GitHub, and not the default branch. Told from what is known here,
-    /// without asking GitHub.
-    public static func isLikely(branch: String, in directory: String) -> Bool {
-        let base = NewWorktree.base(in: directory)
-        guard !branch.isEmpty, base != "HEAD", base != "origin/\(branch)",
-            let remote = Git.run(["remote", "get-url", "origin"], in: directory),
-            String(decoding: remote, as: UTF8.self).contains(/(^|[@\/.])github\.com[:\/]/)
-        else { return false }
-        return Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)"], in: directory) != nil
     }
 }
 

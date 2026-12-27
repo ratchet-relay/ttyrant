@@ -63,8 +63,15 @@ final class SearchModel {
 
     static let limit = 200
 
-    /// `highlighting` is the row to start on, when it is listed.
-    init(prompt: String, query: String = "", sources: [any SearchSource], highlighting: String? = nil) {
+    @ObservationIgnored private let pullURLs: (String) -> [String]
+
+    /// `highlighting` is the row to start on, when it is listed. `pullURLs`
+    /// finds the URLs of pull requests in a text.
+    init(
+        prompt: String, query: String = "", sources: [any SearchSource], highlighting: String? = nil,
+        pullURLs: @escaping (String) -> [String] = { _ in [] }
+    ) {
+        self.pullURLs = pullURLs
         self.prompt = prompt
         self.query = query
         self.sources = sources
@@ -74,7 +81,7 @@ final class SearchModel {
 
     private func search() {
         cancel()
-        let asked = SearchQuery(query)
+        let asked = SearchQuery(query, pullURLs: pullURLs)
         results = Self.ranked(sources.flatMap { $0.results(for: asked) })
         highlighted = results.first?.id
         pending = asked.isEmpty ? 0 : sources.count

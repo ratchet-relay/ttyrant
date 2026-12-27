@@ -704,15 +704,7 @@ struct RoutineChanges: View {
     }
 
     /// The editor's own, so that a line looks the same in both halves.
-    private var colors: CodeColors {
-        var colors = CodeColors(Appearance())
-        colors.keyword = Color(nsColor: sqlColors.keyword)
-        colors.typeName = Color(nsColor: sqlColors.typeName)
-        colors.string = Color(nsColor: sqlColors.string)
-        colors.number = Color(nsColor: sqlColors.number)
-        colors.comment = Color(nsColor: sqlColors.comment)
-        return colors
-    }
+    private var colors: CodeColors { CodeColors(sqlColors) }
 
     /// By line, counted from 1. The whole text is read at once: a line alone
     /// does not say whether it is in a string or a comment.

@@ -35,6 +35,24 @@ import TTYrantKit
         }
     }
 
+    /// A color and a style the theme gives code are those of the editors and the diffs alike.
+    @Test func aThemesCodeColorsAndStylesAreUsedByTheEditorAndTheDiffs() {
+        var theme = Theme.standard.copy(id: "sea", name: "Sea")
+        theme.dark.code = [.keyword: "#ca9ee6", .command: "#8caaee"]
+        theme.dark.codeStyles = [.comment: .italic]
+        let appearance = appearance(theme, isDark: true)
+        let (editor, diffs) = (EditorColors(appearance), CodeColors(appearance))
+        #expect(editor.keyword.hex == "#ca9ee6" && editor.command.hex == "#8caaee")
+        #expect(NSColor(diffs.keyword).hex == "#ca9ee6" && NSColor(diffs.color(.command)).hex == "#8caaee")
+        #expect(editor.styles == [.comment: .italic] && diffs.styles == editor.styles)
+        // The rest follow the sixteen, the same one in both.
+        for kind in CodeToken.Kind.allCases {
+            #expect(editor.color(kind).hex == NSColor(diffs.color(kind)).hex, "\(kind)")
+            #expect(NSColor(CodeColors(editor).color(kind)).hex == editor.color(kind).hex)
+        }
+        #expect(editor.string.hex == appearance.ansiHexes[2] && editor.typeName.hex == appearance.ansiHexes[14])
+    }
+
     /// A theme's own colors stay as they are where they belong.
     @Test(arguments: [true, false]) func codeKeepsTheThemesColorsOnPanelsLikeTheTerminal(isDark: Bool) {
         for theme in Theme.builtIns {

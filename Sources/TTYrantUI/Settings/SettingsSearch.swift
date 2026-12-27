@@ -117,6 +117,7 @@ enum SettingsIndex {
                 ThemePart.allCases.filter { $0.group == group }.map(\.title)
                     + (group == "agents" ? UsageStop.all.map(\.title) : []))
         }
+        + named(.appearance, "App colors, Code", CodeToken.Kind.allCases.map(\.title), keywords: "Colors Style")
 
     private static func settings(of plugin: PluginStore.Entry) -> [SettingsResult] {
         let target = SettingsResult.Target.plugin(plugin.id)

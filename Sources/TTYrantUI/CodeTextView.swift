@@ -14,6 +14,7 @@ final class CodeTextView: NSTextView {
             added.forgetAll()
             indented = nil
         }
+        coloring.onColored = { [weak self] in self?.problems.markAgain(in: $0) }
         return coloring
     }()
     /// What was selected before the move to the start of a line being made.

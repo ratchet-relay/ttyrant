@@ -135,15 +135,6 @@ final class AccountStore {
         await Task.detached { [cli] in cli.token() }.value
     }
 
-    /// Asks GitHub with what `token()` gives and, while `fallsBack` says so,
-    /// with the GitHub CLI's where an organization refuses that.
-    func client(fallsBack: @escaping @MainActor @Sendable () -> Bool) -> GitHubClient {
-        GitHubClient(
-            token: { await self.token() },
-            fallback: { await fallsBack() ? await self.cliToken() : nil }, budget: GitHubBudget(),
-            onRefused: { refusal in Task { @MainActor in self.note(refusal) } })
-    }
-
     /// An organization kept a sign-in out. The GitHub CLI's is not for here to tell of.
     func note(_ refusal: GitHubRefusal) {
         guard !refusal.isGitHubCLI, !refusals.contains(refusal) else { return }

@@ -13,7 +13,7 @@ public struct PluginEvent: Codable, Equatable, Sendable {
         case sessionEnded = "session.ended"
         /// The user asked something: `text`.
         case promptSent = "prompt.sent"
-        /// A shell command an agent ran is over: `command`, `output` and `outcome`.
+        /// A shell command an agent ran is over: `command`, `output`, `errors` and `outcome`.
         case commandFinished = "command.finished"
         /// `outcome` says how.
         case turnEnded = "turn.ended"
@@ -49,8 +49,10 @@ public struct PluginEvent: Codable, Equatable, Sendable {
     public var reason: String?
     public var text: String?
     public var command: String?
-    /// What the command printed, its errors after the rest.
+    /// What the command printed. The agent may have its errors in here too.
     public var output: String?
+    /// What is known to be its errors.
+    public var errors: String?
     public var outcome: Outcome?
     public var branch: String?
 
@@ -100,12 +102,22 @@ public struct PluginContext: Codable, Equatable, Sendable {
         public var state: State
         /// The working trees its session works in, the present one first.
         public var folders: [Folder]
+        /// The URLs of the pull requests of its sessions, and which of them it
+        /// waits for news of. Only for a plugin that provides `pulls`, and of
+        /// every platform's: another's are not its to look up.
+        public var pulls: [String]?
+        public var awaitedPulls: [String]?
 
-        public init(id: String, session: String? = nil, state: State, folders: [Folder] = []) {
+        public init(
+            id: String, session: String? = nil, state: State, folders: [Folder] = [], pulls: [String]? = nil,
+            awaitedPulls: [String]? = nil
+        ) {
             self.id = id
             self.session = session
             self.state = state
             self.folders = folders
+            self.pulls = pulls
+            self.awaitedPulls = awaitedPulls
         }
     }
 
@@ -116,6 +128,13 @@ public struct PluginContext: Codable, Equatable, Sendable {
     public init(isInFront: Bool = false, agents: [Agent] = []) {
         self.isInFront = isInFront
         self.agents = agents
+    }
+
+    /// Without what only a plugin that provides `pulls` is told.
+    public var withoutPulls: PluginContext {
+        var context = self
+        for index in agents.indices { (context.agents[index].pulls, context.agents[index].awaitedPulls) = (nil, nil) }
+        return context
     }
 }
 

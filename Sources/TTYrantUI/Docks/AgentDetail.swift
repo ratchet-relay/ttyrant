@@ -63,17 +63,18 @@ struct AgentDetailView: View {
                         agent: agent, store: model.store, git: model.store.git[agent.paneID],
                         pulls: AgentPulls(
                             session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
-                            branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls),
+                            branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls,
+                            titles: model.store.keepsPulls ? nil : agent.pullRequestTitles),
                         gitHubNote: model.store.gitHubNote(for: agent),
-                        gitHubRefusals: model.store.gitHubRefusals(for: agent),
+                        pullRefusals: model.store.pullRefusals(for: agent),
                         isCheckingGitHub: model.store.isCheckingGitHub,
                         checkGitHub: { model.store.checkGitHub() },
                         dismissGitHubNote: { model.store.dismissGitHubNote() },
                         dueClear: model.dueClear(agent), meter: model.meter(agent, keepsCountRoom: true),
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
-                        // GitHub is asked by the monitor at its own pace: a tab that comes on show is no news.
+                        // The plugins look at their own pace: a tab that comes on show is no news.
                         refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
-                        checkPulls: { model.store.checkPulls(pane: agent.paneID) },
+                        checkPulls: model.store.keepsPulls ? { model.store.checkPulls(pane: agent.paneID) } : nil,
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
                         openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
@@ -192,11 +193,24 @@ struct AgentPulls: Equatable {
 
     init() {}
 
-    /// Sorts them by the URLs listed for the sessions. `known` is what
-    /// GitHub said of those, by URL.
-    init(session: [String], earlier: [String], branch: PullRequest?, known: [String: PullRequest]) {
+    /// Whether something keeps up with them. When not, how they stand is not known.
+    var areKept = true
+
+    /// Sorts them by the URLs listed for the sessions. `known` is what was
+    /// last told of those, by URL. With `titles`, nothing keeps up with them:
+    /// all are listed, by what they were called.
+    init(
+        session: [String], earlier: [String], branch: PullRequest?, known: [String: PullRequest],
+        titles: [String: String]? = nil
+    ) {
+        areKept = titles == nil
         // The branch's is often asked first: it fills in until the rest is known.
-        func pull(_ url: String) -> PullRequest? { known[url] ?? (branch?.url == url ? branch : nil) }
+        func pull(_ url: String) -> PullRequest? {
+            known[url] ?? (branch?.url == url ? branch : nil)
+                ?? titles.flatMap { titles in
+                    PullRequest.number(of: url).map { .init(number: $0, title: titles[url] ?? "", url: url, state: .open) }
+                }
+        }
         self.session = session.compactMap(pull)
         self.earlier = earlier.compactMap(pull)
         if let branch, !session.contains(branch.url), !earlier.contains(branch.url) { self.branch = branch }
@@ -268,7 +282,7 @@ struct AgentDetailBody: View {
     /// How `gh` stands, when there is no sign-in to GitHub to look them up with.
     var gitHubNote: GitHubCLI.Standing?
     /// The organizations that keep some of them from being looked up.
-    var gitHubRefusals: [PullRequestRefusal] = []
+    var pullRefusals: [PullRequestRefusal] = []
     var isCheckingGitHub = false
     var checkGitHub: () -> Void = {}
     var dismissGitHubNote: () -> Void = {}
@@ -280,7 +294,7 @@ struct AgentDetailBody: View {
     /// Asks GitHub again how the pull requests stand.
     var refreshPulls: () -> Void = {}
     /// The same because the user wants it, who is shown that it is under way.
-    var checkPulls: () -> Void = {}
+    var checkPulls: (() -> Void)?
     var answer: (String, Bool) -> Void = { _, _ in }
     /// Reviews a turn, by its number, at a file if one was clicked.
     var review: (Int, String?) -> Void = { _, _ in }
@@ -405,8 +419,8 @@ struct AgentDetailBody: View {
                 }
             }
             let work = SessionWork(agent: agent, pulls: pulls)
-            let showsPulls = !work.shownPulls.isEmpty || !work.donePulls.isEmpty || gitHubNote != nil || !gitHubRefusals.isEmpty
-            let trouble = PullRequestTrouble(isSignedOut: gitHubNote != nil, refusals: gitHubRefusals.map(\.refusal))
+            let showsPulls = !work.shownPulls.isEmpty || !work.donePulls.isEmpty || gitHubNote != nil || !pullRefusals.isEmpty
+            let trouble = PullRequestTrouble(isSignedOut: gitHubNote != nil, refusals: pullRefusals.map(\.trouble))
             let mark = { PullRequestMark(url: $0, checks: store.checks, trouble: trouble) }
             if showsPulls {
                 block("Pull Requests", accessory: {
@@ -414,10 +428,10 @@ struct AgentDetailBody: View {
                         pulls: work.shownPulls, pane: agent.paneID, checks: store.checks, check: checkPulls)
                 }) {
                     ForEach(work.pulls) { item in
-                        PullRequestRow(pull: item.pull, mark: mark(item.id)) { removePull(item.id, item.isEarlier) }
+                        PullRequestRow(pull: item.pull, mark: mark(item.id), isKept: pulls.areKept) { removePull(item.id, item.isEarlier) }
                     }
                     FewOrFolded(items: work.donePulls, word: "done", isOpen: store.isOpen(.donePulls, of: agent)) { item in
-                        PullRequestRow(pull: item.pull, mark: mark(item.id)) { removePull(item.id, item.isEarlier) }
+                        PullRequestRow(pull: item.pull, mark: mark(item.id), isKept: pulls.areKept) { removePull(item.id, item.isEarlier) }
                     }
                     if let pull = work.branch {
                         Text("On this branch, not from this session")
@@ -425,7 +439,7 @@ struct AgentDetailBody: View {
                             .foregroundStyle(Color.part(.faintText))
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, work.pulls.isEmpty && work.donePulls.isEmpty ? 0 : 4)
-                        PullRequestRow(pull: pull, mark: mark(pull.url))
+                        PullRequestRow(pull: pull, mark: mark(pull.url), isKept: pulls.areKept)
                     }
                     if gitHubNote != nil, let trouble = store.signInTrouble() {
                         SignInTroubleNote(trouble: trouble, dismiss: dismissGitHubNote)
@@ -434,11 +448,11 @@ struct AgentDetailBody: View {
                             standing: gitHubNote, signIn: store.showSignIn, hasPulls: !pulls.isEmpty,
                             isChecking: isCheckingGitHub, check: checkGitHub, dismiss: dismissGitHubNote)
                     }
-                    ForEach(gitHubRefusals, id: \.refusal.message) { refused in
+                    ForEach(pullRefusals, id: \.trouble.message) { refused in
                         AccessNote(
-                            message: refused.message, page: refused.refusal.page,
-                            button: refused.refusal.reason == .approval ? "Request Access…" : "Grant Access…"
-                        ) { store.dismiss(refused.refusal) }
+                            message: refused.message, page: refused.trouble.url.flatMap(URL.init(string:)),
+                            button: refused.trouble.button ?? "Open in Browser"
+                        ) { store.dismiss(refused) }
                     }
                 }
                 .task(id: agent.paneID) { refreshPulls() }
@@ -452,7 +466,7 @@ struct AgentDetailBody: View {
             if work.hasEarlier || !cleared.pullRequests.isEmpty || !cleared.tickets.isEmpty {
                 EarlierBlock(
                     work: work, clearedPulls: cleared.pullRequests.count, clearedTickets: cleared.tickets.count,
-                    pullMark: mark, ticketMark: store.tickets.mark, show: showTicket,
+                    areKept: pulls.areKept, pullMark: mark, ticketMark: store.tickets.mark, show: showTicket,
                     removePull: { removePull($0, true) },
                     removeTicket: { store.remove(ticket: $0, earlier: true, paneID: agent.paneID) },
                     clear: { store.clearDone(work, paneID: agent.paneID) },
@@ -686,6 +700,8 @@ private struct ContextBreakdownView: View {
 struct PullRequestRow: View {
     let pull: PullRequest
     let mark: PullRequestMark
+    /// Whether something keeps up with it, so that how it stands is known.
+    var isKept = true
     var remove: (() -> Void)?
     @State private var isHovered = false
 
@@ -716,7 +732,7 @@ struct PullRequestRow: View {
     }
 
     @ViewBuilder private var line: some View {
-        PullRequestLink(pull: pull).fixedSize()
+        PullRequestLink(pull: pull, isKept: isKept).fixedSize()
         mark
         Text(pull.title)
             .lineLimit(1)
@@ -729,6 +745,7 @@ struct PullRequestRow: View {
 /// do. A click opens it in the browser.
 private struct PullRequestLink: View {
     let pull: PullRequest
+    let isKept: Bool
     @State private var isHovered = false
 
     private var standing: (text: String, color: Color) {
@@ -742,9 +759,9 @@ private struct PullRequestLink: View {
                     : ("Queued", Color.part(.review))
             } else if pull.isDraft {
                 ("Draft", Color.part(.secondaryText))
-            } else if pull.review == "APPROVED" {
+            } else if pull.review == .approved {
                 ("Approved", Color.part(.success))
-            } else if pull.review == "CHANGES_REQUESTED" {
+            } else if pull.review == .changesRequested {
                 ("Changes requested", Color.part(.failure))
             } else {
                 ("Open", Color.part(.success))
@@ -773,8 +790,8 @@ private struct PullRequestLink: View {
         Button(action: open) {
             HStack(spacing: 6) {
                 Text("PR \(pull.number)").underline(isHovered).monospacedDigit()
-                Text(standing.text).foregroundStyle(standing.color).lineLimit(1)
-                if let checks {
+                if isKept { Text(standing.text).foregroundStyle(standing.color).lineLimit(1) }
+                if isKept, let checks {
                     IconView(checks.icon, size: 14)
                         .foregroundStyle(checks.color)
                         .help(checks.meaning)

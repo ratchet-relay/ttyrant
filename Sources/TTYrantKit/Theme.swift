@@ -27,6 +27,11 @@ public struct Theme: Equatable, Identifiable, Sendable {
         /// The parts of the app with a color of their own. The rest follow the
         /// other colors, and keep following them when those change.
         public var parts: [ThemePart: String] = [:]
+        /// The kinds of code with a color of their own. The rest follow one of
+        /// the sixteen (see `codeColor(of:)`).
+        public var code: [CodeToken.Kind: String] = [:]
+        /// The kinds of code drawn in more than a color. The rest are plain.
+        public var codeStyles: [CodeToken.Kind: CodeStyle] = [:]
 
         /// Without colors of their own, the panels take the terminal's
         /// background and the border a shade of the panels'.

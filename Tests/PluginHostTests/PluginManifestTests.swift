@@ -138,6 +138,23 @@ import Testing
         }
     }
 
+    @Test func readsWhatPullRequestsLookLike() throws {
+        #expect(try manifest().pullPatterns == [])
+        let match = "https://example\\.com/pull/[0-9]+"
+        #expect(try manifest(["provides": ["pulls": ["patterns": [["match": .string(match)]]]]]).pullPatterns == [match])
+        #expect(problem(["provides": ["pulls": ["patterns": "x"]]]) != nil)
+        #expect(problem(["provides": ["pulls": ["patterns": [["match": "("]]]]]) != nil)
+        #expect(problem(["provides": ["pulls": ["patterns": [[:]]]]]) != nil)
+        #expect(problem(["program": nil, "provides": ["pulls": [:]]]) == "It names no program, which its \"pulls\" need.")
+        let urls = PullURLs([match, "https://other\\.example/[a-z]+", "("])
+        #expect(
+            urls.find(in: "see https://other.example/x, https://example.com/pull/12/files and https://example.com/pull/12")
+                == ["https://other.example/x", "https://example.com/pull/12"])
+        #expect(urls.find(in: "https://example.com/issues/12").isEmpty)
+        // Too slow to wait for: it finds nothing, and holds nothing up.
+        #expect(PullURLs(["(a+)+$"]).find(in: String(repeating: "a", count: 40) + "b").isEmpty)
+    }
+
     private func patterns(_ patterns: JSON) -> [String: JSON?] {
         ["provides": ["tickets": ["capabilities": [], "patterns": patterns]]]
     }

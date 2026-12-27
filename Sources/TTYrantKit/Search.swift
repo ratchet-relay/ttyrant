@@ -33,11 +33,13 @@ public struct SearchQuery: Equatable, Sendable {
     /// that is not valid, which is found nowhere.
     private let pattern: NSRegularExpression?
 
-    public init(_ text: String) {
+    /// `pullURLs` finds the URLs of pull requests in a text.
+    public init(_ text: String, pullURLs: (String) -> [String] = { _ in [] }) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         self.text = trimmed
         let lowered = trimmed.lowercased()
-        let url = PullRequest.urls(in: lowered.hasPrefix("github.com/") ? "https://" + lowered : lowered).first
+        // Often copied without its scheme.
+        let url = pullURLs(lowered).first ?? pullURLs("https://" + lowered).first
         pullRequestURL = url
         pullRequestNumber = lowered.wholeMatch(of: /(?:(?:pr|pull|pull request)\s*)?#?([0-9]+)/).flatMap { Int($0.output.1) }
         ticketName = Self.withoutScheme(lowered)

@@ -1,9 +1,10 @@
 import FakeGitHubAPI
 import Foundation
 import os
+import PluginKit
 import Testing
 @testable import GitHubAPI
-@testable import TTYrantKit
+@testable import github
 
 /// When GitHub is asked, about what, and when it is left alone.
 @MainActor
@@ -38,13 +39,14 @@ import Testing
     /// One that asks by itself only as often as a test says.
     private func monitor(_ change: (inout PullRequestMonitor.Pace) -> Void = { _ in }) -> PullRequestMonitor {
         var pace = PullRequestMonitor.Pace()
-        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry, pace.gathering) = (600, 600, 600, 600, 600, 0.1)
         change(&pace)
-        return PullRequestMonitor(client: gitHub.client(budget: budget), pace: pace) { [weak self] in
-            guard let self else { return }
-            answers.merge($0) { $1 }
-            if let first = $0[place(1)] { history.append(first) }
-        }
+        return PullRequestMonitor(client: gitHub.client(budget: budget), pace: pace) { [weak self] in await self?.take($0) }
+    }
+
+    private func take(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
+        answers.merge(found) { $1 }
+        if let first = found[place(1)] { history.append(first) }
     }
 
     /// Long, as CI's machines stand still for many seconds now and then.
@@ -103,10 +105,8 @@ import Testing
             return FakeGitHub.batch(request) { "{\"pullRequest\":\(FakeGitHub.pull(Int($0["number"] ?? "") ?? 0))}" }
         }
         var pace = PullRequestMonitor.Pace()
-        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
-        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak self] in
-            if let first = $0[self?.place(1) ?? .url("")] { self?.history.append(first) }
-        }
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry, pace.gathering) = (600, 600, 600, 600, 600, 0.1)
+        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak self] in await self?.take($0) }
         let first = place(1)
         tell.withLock { $0 = { [weak monitor] in monitor?.isInFront(true) } }
         monitor.track([first])
@@ -114,6 +114,27 @@ import Testing
         monitor.refresh([first])
         try await wait { history.count >= 2 }
         #expect(history.allSatisfy { $0.error == nil })
+    }
+
+    /// Found by its branch, a pull request is listed by its URL a moment later.
+    @Test func whatABranchHasJustToldIsNotAskedForAgain() async throws {
+        let monitor = monitor()
+        let branch = PullRequestPlace.branch(.init(base: .init(owner: "o", name: "r"), head: .branch("feature", owner: nil)))
+        monitor.track([branch])
+        try await wait { answers[branch] != nil }
+        let count = asked.count
+        monitor.track([branch, place(7)])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(asked.count == count)
+        monitor.refresh([place(7)])
+        try await wait { answers[place(7)] != nil }
+        #expect(asked.last == ["7"])
+    }
+
+    /// One in CI, at the pace there is.
+    @Test func oneThatRunsChecksTakesTwoQueriesAMinute() {
+        let pace = PullRequestMonitor.Pace()
+        #expect(pace.active >= 30 && pace.settled >= 60 && pace.background >= 180)
     }
 
     @Test func eachIsAskedAboutAsOftenAsItsStateCallsFor() async throws {

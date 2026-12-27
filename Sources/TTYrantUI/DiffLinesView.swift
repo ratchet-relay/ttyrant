@@ -497,7 +497,13 @@ final class DiffRowView: NSView, @preconcurrency NSLayoutManagerDelegate {
         let whole = NSRange(location: 0, length: text.length)
         for token in content.tokens {
             let range = NSIntersectionRange(token.range, whole)
-            if range.length > 0 { text.addAttribute(.foregroundColor, value: NSColor(colors.code.color(token.kind)), range: range) }
+            guard range.length > 0 else { continue }
+            text.addAttribute(.foregroundColor, value: NSColor(colors.code.color(token.kind)), range: range)
+            guard let style = colors.code.styles[token.kind] else { continue }
+            text.addAttributes(style.lines, range: range)
+            // The height of a wrapped line is worked out from the plain font's letters.
+            let styled = style.font(from: font)
+            if styled.maximumAdvancement.width == font.maximumAdvancement.width { text.addAttribute(.font, value: styled, range: range) }
         }
         if let found = content.found, line.kind != .hunk, line.kind != .note {
             for range in found.ranges(in: line.text) {

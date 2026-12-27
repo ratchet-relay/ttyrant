@@ -81,6 +81,7 @@ final class PluginFeed {
             told.folder = event.directory
             told.command = command
             told.output = event.output
+            told.errors = event.errors
             told.outcome = event.name == "PostToolUse" ? .finished : .failed
             return told
         default: return nil

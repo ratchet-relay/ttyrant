@@ -106,16 +106,15 @@ final class CodeProblems: NSObject, NSViewToolTipOwner, @preconcurrency NSAccess
         for key in [NSAttributedString.Key.underlineStyle, .underlineColor] {
             layout.removeTemporaryAttribute(key, forCharacterRange: whole)
         }
+        // A theme can underline a kind of code, with the same attribute.
+        view.coloring.underlineAgain()
         shown = bySource.values.joined().sorted {
             ($0.range.location, $0.range.length, $0.message) < ($1.range.location, $1.range.length, $1.message)
         }
         var lines: [Int: NSColor] = [:]
-        // An error's color is over a warning's, where they meet.
+        mark(within: whole, layout)
         for severity in [CodeProblem.Severity.warning, .error] {
             for problem in shown where problem.severity == severity {
-                layout.addTemporaryAttributes(
-                    [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: Self.color(severity)],
-                    forCharacterRange: problem.range)
                 guard let numbers = view.lineNumbers else { continue }
                 for line in numbers.number(at: problem.range.location)...numbers.number(at: NSMaxRange(problem.range) - 1) {
                     lines[line] = Self.color(severity)
@@ -125,6 +124,28 @@ final class CodeProblems: NSObject, NSViewToolTipOwner, @preconcurrency NSAccess
         view.lineNumbers?.marks = lines
         view.setAccessibilityCustomRotors(shown.isEmpty ? [] : [rotor])
         placeTips()
+    }
+
+    /// Underlines the part of each problem that is in `range`, over what a
+    /// theme underlines there.
+    private func mark(within range: NSRange, _ layout: NSLayoutManager) {
+        // An error's color is over a warning's, where they meet.
+        for severity in [CodeProblem.Severity.warning, .error] {
+            for problem in shown where problem.severity == severity {
+                let part = NSIntersectionRange(problem.range, range)
+                guard part.length > 0 else { continue }
+                layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: part)
+                layout.addTemporaryAttributes(
+                    [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: Self.color(severity)], forCharacterRange: part)
+            }
+        }
+    }
+
+    /// The text of these ranges was colored again, which took its marks off.
+    func markAgain(in ranges: [NSRange]) {
+        guard !shown.isEmpty, let view, let layout = view.layoutManager else { return }
+        let whole = NSRange(location: 0, length: view.string.utf16.count)
+        for range in ranges { mark(within: NSIntersectionRange(range, whole), layout) }
     }
 
     // MARK: The message under the pointer

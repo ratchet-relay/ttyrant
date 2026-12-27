@@ -317,6 +317,7 @@ struct ThemeDetails: View {
             ForEach(ThemePart.groups, id: \.self) { group in
                 PartGroup(store: store, group: group, half: half)
             }
+            CodeGroup(store: store, half: half)
         } header: {
             Text(title("App colors"))
         }
@@ -439,6 +440,127 @@ struct PartGroup: View {
             ColorWell(title: title, hex: shown) { hex in
                 if let rgb = RGB(hex: hex) { store.editTheme { set(&$0, rgb) } }
             }
+        }
+    }
+}
+
+/// The colors and styles of code, in the editors and the diffs, folded like
+/// the groups of the app's colors.
+struct CodeGroup: View {
+    let store: AppearanceStore
+    let half: WritableKeyPath<Theme, Theme.Colors>
+    @State var isOpen = false
+
+    private var theme: Theme { store.appearance.theme }
+    private var colors: Theme.Colors { theme[keyPath: half] }
+
+    private func shippedStyle(_ kind: CodeToken.Kind) -> CodeStyle {
+        Theme.builtIn(theme.id)?[keyPath: half].codeStyles[kind] ?? []
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isOpen) {
+            VStack(alignment: .leading, spacing: 8) {
+                Group {
+                    ForEach(CodeToken.Kind.allCases, id: \.self) { kind in row(kind) }
+                }
+                .disabled(!store.canChangeTheme)
+                Text("For code in the editors and the diffs. A color that is not set follows one of the terminal's colors.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
+            .padding(.top, 6)
+        } label: {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { isOpen.toggle() }
+            } label: {
+                heading.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var heading: some View {
+        let changed = CodeToken.Kind.allCases.filter {
+            theme.isSet($0, in: half) || (colors.codeStyles[$0] ?? []) != shippedStyle($0)
+        }.count
+        return HStack(spacing: 8) {
+            Text("Code")
+            if changed > 0 { Text("\(changed) changed").foregroundStyle(.secondary) }
+            Spacer(minLength: 8)
+            HStack(spacing: 3) {
+                ForEach(CodeToken.Kind.allCases, id: \.self) { kind in
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(themeHex: colors.codeColor(of: kind)))
+                        .strokeBorder(.primary.opacity(0.2))
+                        .frame(width: 13, height: 13)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func row(_ kind: CodeToken.Kind) -> some View {
+        let isSet = theme.isSet(kind, in: half)
+        let source = "From \(ThemeDetails.ansiNames[kind.followed])"
+        return SettingRow(title: kind.title) {
+            if isSet {
+                Button {
+                    store.editTheme { $0.reset(kind, in: half) }
+                } label: {
+                    IconView(.reset)
+                }
+                .buttonStyle(.borderless)
+                .help("Reset: \(source)")
+                .accessibilityLabel("Reset \(kind.title)")
+            } else {
+                Text(source).foregroundStyle(.secondary)
+            }
+            styles(kind)
+            ColorWell(title: kind.title, hex: colors.codeColor(of: kind)) { hex in
+                if let rgb = RGB(hex: hex) { store.editTheme { $0[keyPath: half].code[kind] = rgb.hex } }
+            }
+        }
+    }
+
+    private func styles(_ kind: CodeToken.Kind) -> some View {
+        let style = colors.codeStyles[kind] ?? []
+        return Menu(Self.text(of: style)) {
+            ForEach(CodeStyle.all, id: \.word) { entry in
+                Toggle(
+                    entry.word.capitalized,
+                    isOn: Binding {
+                        style.contains(entry.style)
+                    } set: { isOn in
+                        var changed = style
+                        if isOn { changed.insert(entry.style) } else { changed.remove(entry.style) }
+                        store.editTheme { $0[keyPath: half].codeStyles[kind] = changed.isEmpty ? nil : changed }
+                    })
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel("Style of \(kind.title)")
+    }
+
+    static func text(of style: CodeStyle) -> String {
+        style.isEmpty ? "Plain" : CodeStyle.all.filter { style.contains($0.style) }.map { $0.word.capitalized }.joined(separator: ", ")
+    }
+}
+
+extension CodeToken.Kind {
+    var title: String {
+        switch self {
+        case .keyword: "Keyword"
+        case .typeName: "Type"
+        case .string: "String"
+        case .number: "Number"
+        case .comment: "Comment"
+        case .quotedName: "Quoted name"
+        case .parameter: "Parameter"
+        case .variable: "Variable"
+        case .command: "Function or command"
+        case .option: "Option"
         }
     }
 }

@@ -106,49 +106,43 @@ final class DiffPageModel {
     }
 }
 
-/// The colors code is drawn in, from the theme's sixteen colors, so a diff
+/// The colors code is drawn in outside an editor, and the styles with them:
+/// the theme's own for code, or else from its sixteen colors, so a diff
 /// follows the theme as the terminal does.
 struct CodeColors: Equatable {
-    var keyword: Color
-    var typeName: Color
-    var string: Color
-    var number: Color
-    var comment: Color
+    private var colors: [CodeToken.Kind: Color]
+    var styles: [CodeToken.Kind: CodeStyle]
 
-    /// The sixteen are made for the terminal's background. On a surface that is
+    /// The colors are made for the terminal's background. On a surface that is
     /// light when that one is dark, or the other way around, they are moved as
     /// far as it takes to read there.
     init(_ appearance: Appearance, on surface: ThemeSurface = .center) {
-        let palette = appearance.ansiHexes
-        let colors = appearance.colors
-        let background = colors.background(of: surface)
-        let isTurnedOver = background.isLight != colors.background(of: .center).isLight
+        let theme = appearance.colors
+        let background = theme.background(of: surface)
+        let isTurnedOver = background.isLight != theme.background(of: .center).isLight
         let ink = background.isLight ? RGB(red: 0, green: 0, blue: 0) : RGB(red: 255, green: 255, blue: 255)
-        func color(_ index: Int, _ fallback: NSColor) -> Color {
-            guard palette.indices.contains(index), let own = RGB(hex: palette[index]) else { return Color(nsColor: fallback) }
+        colors = [:]
+        for kind in CodeToken.Kind.allCases {
+            guard let own = RGB(hex: theme.codeColor(of: kind)) else { continue }
             let shown = isTurnedOver ? own.readable(on: background, toward: ink) : own
-            return Color(nsColor: NSColor(hex: shown.hex) ?? fallback)
+            colors[kind] = Color(themeHex: shown.hex)
         }
-        keyword = color(13, .systemPurple)
-        typeName = color(14, .systemCyan)
-        string = color(2, .systemGreen)
-        number = color(3, .systemYellow)
-        comment = color(8, .systemGray)
+        styles = theme.codeStyles
     }
 
-    func color(_ kind: CodeToken.Kind) -> Color {
-        switch kind {
-        case .keyword: keyword
-        case .typeName: typeName
-        case .string: string
-        case .number: number
-        case .comment: comment
-        // Not in a diff, whose tokenizer does not tell these.
-        case .command: typeName
-        case .quotedName: string
-        case .parameter, .variable, .option: number
-        }
+    /// An editor's own, so that code beside one looks as it does in it.
+    init(_ editor: EditorColors) {
+        colors = Dictionary(uniqueKeysWithValues: CodeToken.Kind.allCases.map { ($0, Color(nsColor: editor.color($0))) })
+        styles = editor.styles
     }
+
+    func color(_ kind: CodeToken.Kind) -> Color { colors[kind] ?? .primary }
+
+    var keyword: Color { color(.keyword) }
+    var typeName: Color { color(.typeName) }
+    var string: Color { color(.string) }
+    var number: Color { color(.number) }
+    var comment: Color { color(.comment) }
 }
 
 /// Beside the file's name: whether its change is staged, its size, and the button that stages it.
@@ -294,6 +288,14 @@ struct DiffLineRow: View {
             if start > position { result += piece(position, start) }
             var colored = piece(start, end)
             colored.foregroundColor = colors.color(token.kind)
+            if let style = colors.styles[token.kind] {
+                var intent: InlinePresentationIntent = []
+                if style.contains(.italic) { intent.insert(.emphasized) }
+                if style.contains(.bold) { intent.insert(.stronglyEmphasized) }
+                if !intent.isEmpty { colored.inlinePresentationIntent = intent }
+                if style.contains(.underline) { colored.underlineStyle = .single }
+                if style.contains(.strikethrough) { colored.strikethroughStyle = .single }
+            }
             result += colored
             position = end
         }

@@ -1,15 +1,16 @@
 import Foundation
 import GitHubAPI
+import PluginKit
 
 /// What a pull request is looked up by.
-public enum PullRequestPlace: Hashable, Sendable {
+enum PullRequestPlace: Hashable, Sendable {
     /// Its URL: no working tree is needed, so one gone since is still found.
     case url(String)
     case branch(PullRequestBranch)
 
     /// A branch's. Nil when it is not certain which repository and branch on
     /// GitHub are meant. Runs git, blocking.
-    public init?(branch: String, in directory: String) {
+    init?(branch: String, in directory: String) {
         guard let place = PullRequestBranch(branch, in: directory) else { return nil }
         self = .branch(place)
     }
@@ -88,10 +89,8 @@ struct PullRequestLookup {
         let repository: GitHubRepository, number: Int
         switch place {
         case .url(let url):
-            guard let match = url.wholeMatch(of: /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([0-9]+)/),
-                let named = Int(match.3)
-            else { return nil }
-            (repository, number) = (GitHubRepository(owner: String(match.1), name: String(match.2)), named)
+            guard let reference = PullRequestURL(url) else { return nil }
+            (repository, number) = (reference.repository, reference.number)
         case .branch(let branch):
             repository = branch.base
             switch branch.head {
@@ -129,7 +128,7 @@ struct PullRequestLookup {
             if owner == nil, defaultBranchRef?.name == branch { return nil }
             // Forks have branches of the same name.
             let own = (pullRequests?.all ?? []).filter { $0.isFrom(owner) }
-            return own.first { $0.state == PullRequest.State.open.rawValue } ?? own.first
+            return own.first { $0.state == "OPEN" } ?? own.first
         }
     }
 }
@@ -211,14 +210,20 @@ private struct Found: Decodable {
 
     /// Asks for the checks that did not fit in the answer too.
     func pull(with client: GitHubClient) async throws -> PullRequest? {
-        guard let state = PullRequest.State(rawValue: state) else { return nil }
+        guard let state = PullRequest.State(rawValue: state.lowercased()) else { return nil }
         var pull = PullRequest(number: number, title: title, url: url, state: state)
         pull.isDraft = isDraft
         pull.commit = headRefOid
-        pull.review = reviewDecision
+        pull.review =
+            switch reviewDecision {
+            case "APPROVED": .approved
+            case "CHANGES_REQUESTED": .changesRequested
+            case "REVIEW_REQUIRED": .required
+            default: nil
+            }
         // GitHub gives one that is merged this time too.
         pull.ended = closedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) }
-        pull.checks = PullRequest.checks(try await checks(with: client))
+        pull.checks = CheckRun.taken(together: try await checks(with: client))
         // A draft cannot be in a queue.
         guard state == .open, !isDraft else { return pull }
         if isInMergeQueue {
@@ -237,7 +242,7 @@ private struct Found: Decodable {
         return pull
     }
 
-    private func checks(with client: GitHubClient) async throws -> [PullRequest.CheckRun] {
+    private func checks(with client: GitHubClient) async throws -> [CheckRun] {
         struct Answer: Decodable {
             struct Node: Decodable { var commits: Nodes<LastCommit>? }
             var node: Node?
@@ -296,7 +301,7 @@ private struct Check: Decodable {
     var context: String?
     var state: String?
 
-    var run: PullRequest.CheckRun {
+    var run: CheckRun {
         .init(
             workflow: checkSuite?.workflowRun?.workflow?.name ?? "", name: name ?? context ?? "", started: startedAt,
             outcome: conclusion ?? state)

@@ -66,6 +66,53 @@ private struct SeededNumbers: RandomNumberGenerator {
         view.look = .init(font: font, text: colors.text, colors: colors)
     }
 
+    /// Styles are drawn over the text like the colors: nothing of them is in
+    /// the text itself, where AppKit would lay it out again at every key.
+    @Test(arguments: Editor.allCases) func aStyleIsDrawnWithItsKindAndGoesWithIt(editor: Editor) throws {
+        let (text, opening) =
+            switch editor {
+            case .c: ("int a; /* b */ return 1;\nint c;", "/*")
+            case .sql: ("select 1 -- b\nselect 2", "--")
+            case .bash: ("if x # b\nthen y", "#")
+            }
+        let view = view(editor, text)
+        let plain = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let comment = (text as NSString).range(of: "b").location
+        let keys: [NSAttributedString.Key] = [.obliqueness, .strokeWidth, .underlineStyle, .strikethroughStyle]
+        func styles(at location: Int) -> Set<NSAttributedString.Key> {
+            Set(keys.filter { view.layoutManager?.temporaryAttribute($0, atCharacterIndex: location, effectiveRange: nil) != nil })
+        }
+        func textIsPlain() -> Bool {
+            (0..<view.string.utf16.count).allSatisfy { location in
+                view.textStorage?.attribute(.font, at: location, effectiveRange: nil) as? NSFont == plain
+                    && keys.allSatisfy { view.textStorage?.attribute($0, at: location, effectiveRange: nil) == nil }
+            }
+        }
+        #expect(styles(at: comment).isEmpty && styles(at: 0).isEmpty)
+
+        var styled = light
+        styled.styles = [.comment: [.italic, .bold], .keyword: .underline, .typeName: [.underline, .strikethrough]]
+        color(view, styled)
+        view.finishReading()
+        #expect(styles(at: comment) == [.obliqueness, .strokeWidth])
+        #expect(view.drawn(.strokeColor, at: comment) as? NSColor == styled.comment)
+        #expect(styles(at: 0) == (editor == .c ? [.underlineStyle, .strikethroughStyle] : [.underlineStyle]))
+        #expect(styles(at: text.utf16.count - 1).isEmpty && textIsPlain())
+
+        // Typed into the comment, and then the comment is one no more.
+        view.insertText("c", replacementRange: NSRange(location: comment + 1, length: 0))
+        view.finishReading()
+        #expect(styles(at: comment + 1) == [.obliqueness, .strokeWidth])
+        view.insertText("", replacementRange: (text as NSString).range(of: opening))
+        view.finishReading()
+        #expect(styles(at: comment).isEmpty && textIsPlain())
+
+        // A theme without styles leaves none behind.
+        color(view, other)
+        view.finishReading()
+        #expect((0..<view.string.utf16.count).allSatisfy { styles(at: $0).isEmpty })
+    }
+
     /// The color each character should have, from reading all of the text now.
     private func expected(_ editor: Editor, _ text: String, _ colors: EditorColors) -> [NSColor] {
         var all = Array(repeating: colors.text, count: text.utf16.count)

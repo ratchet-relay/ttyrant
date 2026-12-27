@@ -6,6 +6,7 @@ public struct GitHubClient: Sendable {
     private let api: URL
     private let session: URLSession
     private let token: @Sendable () async -> String?
+    private let renewed: @Sendable () async -> String?
     private let fallback: @Sendable () async -> String?
     private let onRefused: @Sendable (GitHubRefusal) -> Void
     /// What GitHub lets be asked; nil when nobody keeps count.
@@ -15,6 +16,8 @@ public struct GitHubClient: Sendable {
     private let pairs = TokenPairs()
 
     /// `token` is asked at each request, as a renewed one ends the one before.
+    /// `renewed` is asked when there was none or GitHub did not take it, for
+    /// who has to go and get the present one; without it, `token` is again.
     /// `fallback` gives that of another sign-in, tried when an organization
     /// refuses the first, and only if both are the same user's. While `budget`
     /// is used up nothing is sent, and `GitHubError.limited` is thrown. It
@@ -22,12 +25,14 @@ public struct GitHubClient: Sendable {
     /// `onRefused` hears of each refusal of the first, also when the other got the answer.
     public init(
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
-        token: @escaping @Sendable () async -> String?, fallback: @escaping @Sendable () async -> String? = { nil },
+        token: @escaping @Sendable () async -> String?, renewed: (@Sendable () async -> String?)? = nil,
+        fallback: @escaping @Sendable () async -> String? = { nil },
         budget: GitHubBudget? = nil, onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in }
     ) {
         self.api = api
         self.session = session
         self.token = token
+        self.renewed = renewed ?? token
         self.fallback = fallback
         self.budget = budget
         otherBudget = budget.map { _ in GitHubBudget() }
@@ -179,10 +184,12 @@ public struct GitHubClient: Sendable {
 
     /// The reply, and the token it was given to.
     private func ask<Answer: Decodable>(_ body: Data) async throws -> (Reply<Answer>, String) {
-        guard let first = await token() else { throw GitHubError.signedOut }
+        var known = await token()
+        if known == nil { known = await renewed() }
+        guard let first = known else { throw GitHubError.signedOut }
         let reply: Reply<Answer> = try await send(body, first)
         // It may have been renewed while this was on its way.
-        guard reply.error == .signedOut, let second = await token(), second != first else { return (reply, first) }
+        guard reply.error == .signedOut, let second = await renewed(), second != first else { return (reply, first) }
         return (try await send(body, second), second)
     }
 
