@@ -633,13 +633,42 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         editor.setSelectedRange(NSRange(location: 8, length: 0))
         press(#selector(NSResponder.deleteBackward(_:)))
         #expect(editor.string == "select ")
-        type("(1)")
+        // Put in whole: typed, the closing one would be the editor's.
+        editor.string = "select (1)"
         editor.setSelectedRange(NSRange(location: 8, length: 0))
         press(#selector(NSResponder.deleteBackward(_:)))
         #expect(editor.string == "select 1)")
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         press(#selector(NSResponder.deleteBackward(_:)))
         #expect(editor.string == "select 1)")
+    }
+
+    /// The parentheses a completion wrote are no longer where the editor
+    /// remembers them once the text is another.
+    @Test func settingTheTextWholeForgetsTheParenthesesThatWereFilledIn() {
+        type("select cou")
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "select count()")
+        editor.string = "select count(abc)"
+        editor.setSelectedRange(NSRange(location: 13, length: 0))
+        press(#selector(NSResponder.deleteBackward(_:)))
+        #expect(editor.string == "select countabc)")
+        // Nor is a closing one stepped over where one used to be.
+        editor.string = ""
+        type("select cou")
+        press(#selector(NSResponder.insertTab(_:)))
+        editor.string = "select count(a))"
+        editor.setSelectedRange(NSRange(location: 14, length: 0))
+        type(")")
+        #expect(editor.string == "select count(a)))")
+    }
+
+    @Test func returnInTheParenthesesThatWereFilledInSplitsThem() {
+        type("select cou")
+        press(#selector(NSResponder.insertTab(_:)))
+        press(#selector(NSResponder.insertNewline(_:)))
+        #expect(editor.string == "select count(\n\t\n)")
+        #expect(editor.selectedRange() == NSRange(location: 15, length: 0))
     }
 
     @Test func optionDeleteStopsAtAMark() {
@@ -904,9 +933,10 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         #expect(canceled == 1)
         type("), get_users(")
         #expect(editor.parameterHint.isOpen)
-        // Return stays a new line.
+        // Return stays a new line: between the parentheses, which are an empty pair.
         press(#selector(NSResponder.insertNewline(_:)))
-        #expect(editor.string.hasSuffix("get_users(\n"))
+        #expect(editor.string.hasSuffix("get_users(\n\t\n)"))
+        #expect(editor.selectedRange().location == editor.string.utf16.count - 2)
         #expect(editor.parameterHint.isOpen)
     }
 

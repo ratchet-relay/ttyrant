@@ -103,7 +103,8 @@ extension EditorLanguage {
         EditorLanguage(
             id: LanguageKey.sql.id, syntax: .byText(SQLSyntax(dialect: context.dialect, marksMacroValues: context.marksMacroValues)),
             completer: SQLCompleter(context), hinter: SQLHinter(context),
-            closesWhatIsAround: { text in context.dialect.map { SQLCompletion.closesWhatIsAround(text, dialect: $0) } ?? false },
+            // Without a dialect nothing says what is a string, and a bracket would be closed in one.
+            pairs: context.dialect == nil ? [] : CodePair.standard,
             returnAccepts: true)
     }
 }
