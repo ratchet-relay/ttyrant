@@ -63,6 +63,7 @@ enum SettingsIndex {
             "Version", "Check for updates automatically", "Download and install updates automatically", "Last checked",
         ]),
         named(.general, "Tabs", ["Return to the last used tab when closing a tab"]),
+        named(.general, "App font", ["Font", "Size"]),
         named(.accounts, "", ["GitHub", "GitHub CLI", "Use the GitHub CLI where TTYrant is not approved"]),
         named(.appearance, "", ["Themes"]),
         named(.appearance, "Backgrounds", ["App border", "Panels"], keywords: "Colors"),
@@ -70,7 +71,9 @@ enum SettingsIndex {
         named(.appearance, "Terminal background", ["Opacity", "Blur what shows through"]),
         named(.appearance, "Terminal font", ["Font", "Size", "Draw bold text in a bold font"]),
         named(.appearance, "Cursor", ["Shape", "Style"]),
-        named(.appearance, "App font", ["Font", "Size"]),
+        named(.terminal, "Default background", ["Opacity", "Blur what shows through"]),
+        named(.terminal, "Default font", ["Font", "Size", "Draw bold text in a bold font"]),
+        named(.terminal, "Default cursor", ["Shape", "Style"]),
         named(.terminal, "Selection", ["Copy text as soon as it is selected"]),
         named(.terminal, "Scrollback", ["Unlimited", "Lines to keep", "Save the history of open terminals"]),
         named(.git, "Changes", [

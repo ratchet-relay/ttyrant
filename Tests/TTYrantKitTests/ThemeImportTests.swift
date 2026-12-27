@@ -26,7 +26,6 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(colors.palette[0] == "#45475a" && colors.palette[1] == "#f38ba8" && colors.palette[15] == "#a6adc8")
         // Not in the file.
         #expect(colors.palette[2] == Theme.standard.dark.palette[2])
-        #expect(theme.font == nil)
     }
 
     @Test func commentsAndTrailingCommasAreFine() throws {

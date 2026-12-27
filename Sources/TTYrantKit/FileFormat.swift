@@ -223,9 +223,33 @@ extension FileFormat {
                 file["colors"] = colors.isEmpty ? nil : colors
                 file["carriedOver"] = carried.isEmpty ? nil : carried
             },
+            // 2 to 3: a theme is colors only. The terminals' font, the cursor's shape and blink
+            // and the background's opacity and blur are this file's: `font` as before, `cursor`
+            // and `background`, for every theme. `takeFromTheme` asks the app to take what each
+            // theme's file had of them into `themes`, by the theme's id, as that theme's own.
+            // What step 1 to 2 carried over for a theme was for every theme before, and is again.
+            { file in
+                if var carried = file["carriedOver"] as? [String: Any] {
+                    var background: [String: Any] = [:]
+                    background["opacity"] = carried.removeValue(forKey: "backgroundOpacity")
+                    background["blur"] = carried.removeValue(forKey: "backgroundBlur")
+                    if !background.isEmpty { file["background"] = background }
+                    if let cursor = carried.removeValue(forKey: "cursor") { file["cursor"] = cursor }
+                    file["carriedOver"] = carried.isEmpty ? nil : carried
+                }
+                file["takeFromTheme"] = true
+            },
         ])
     /// `~/.config/ttyrant/themes/<id>.json`: a theme of the user's own, or the changes to a built-in one.
-    public static let theme = FileFormat(name: "theme")
+    public static let theme = FileFormat(
+        name: "theme",
+        migrations: [
+            // 1 to 2: a theme is colors only. What it set besides them is the user's settings
+            // now, in the config file, which takes them from each theme's file as it is on disk.
+            { file in
+                for key in ["backgroundOpacity", "backgroundBlur", "font", "cursor"] { file[key] = nil }
+            },
+        ])
     /// `~/.config/ttyrant/connections.json`: the saved database connections.
     public static let connections = FileFormat(name: "connections")
     /// `~/.config/ttyrant/macros.json`: the saved macros.

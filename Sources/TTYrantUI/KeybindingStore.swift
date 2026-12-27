@@ -142,7 +142,13 @@ final class AppearanceStore {
     }
 
     /// Adds a copy of the theme in use, and uses it.
-    func duplicateTheme() { add(library.duplicate(of: appearance.theme)) }
+    func duplicateTheme() {
+        let original = appearance.theme.id
+        let copy = library.duplicate(of: appearance.theme)
+        add(copy)
+        // Its font, cursor and background too, which are not in a theme.
+        edit { $0.copyLook(of: original, to: copy.id) }
+    }
 
     /// Adds a theme that starts as the standard one, and uses it.
     func newTheme() { add(library.newTheme()) }
@@ -183,6 +189,8 @@ final class AppearanceStore {
         updated.remove(id)
         if updated.theme(id) == nil, appearance.themeID == id { use(updated.theme(Theme.standard.id) ?? .standard) }
         set(updated)
+        // A built-in theme is still there, as shipped, and keeps what it had of its own.
+        if updated.theme(id) == nil { edit { $0.dropLook(of: id) } }
     }
 
     private func read(_ data: Data?) {
@@ -197,6 +205,16 @@ final class AppearanceStore {
                 updated.dropCarriedOver()
                 file?.write(updated.encoded())
             }
+        }
+        if updated.takesFromThemes {
+            // As they are on disk: read here, the files have lost what is taken.
+            let files = (try? FileManager.default.contentsOfDirectory(at: themesURL, includingPropertiesForKeys: nil)) ?? []
+            var themes: [String: Data] = [:]
+            for file in files where file.pathExtension == "json" && !file.lastPathComponent.hasPrefix(".") {
+                themes[file.deletingPathExtension().lastPathComponent] = try? Data(contentsOf: file)
+            }
+            updated.take(fromThemeFiles: themes)
+            file?.write(updated.encoded())
         }
         set(updated)
     }

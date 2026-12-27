@@ -57,13 +57,13 @@ extension Appearance {
 
     var terminalCursor: TerminalCursor {
         let shape: TerminalCursor.Shape =
-            switch theme.cursorShape {
+            switch cursorShape {
             case .block: .block
             case .box: .box
             case .bar: .bar
             case .underline: .underline
             }
-        return TerminalCursor(shape: shape, blinks: theme.cursorBlinks)
+        return TerminalCursor(shape: shape, blinks: cursorBlinks)
     }
 
     /// The installed families a terminal can use, by name.

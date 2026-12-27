@@ -68,11 +68,6 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
             theme.light.cursor = "#ff9f0a"
             theme.dark.palette.reverse()
             theme.light.usage.middle = RGB(red: 1, green: 2, blue: 3)
-            theme.backgroundOpacity = 0.65
-            theme.backgroundBlur = true
-            theme.font = Theme.Font(family: "Menlo", size: 15, bold: true)
-            theme.cursorShape = .bar
-            theme.cursorBlinks = false
             #expect(ThemeLibrary(files: [id: try #require(theme.encoded())]).theme(id) == theme)
         }
     }
@@ -101,7 +96,6 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
     @Test func anExportedThemeIsWholeAndImportsBesideTheOneItCameFrom() throws {
         var nord = try #require(Theme.builtIn("nord"))
         nord.dark.appBorder = "#5e3a3a"
-        nord.font = Theme.Font(family: "Menlo", size: 14)
         for theme in [nord, .standard] {
             let library = ThemeLibrary()
             let read = try library.theme(importing: theme.exported(), from: "file")
@@ -191,17 +185,82 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
         #expect(Appearance(json: appearance.encoded()).themeID == "sea")
     }
 
-    @Test func theConfigFilesFontIsForThemesThatNameNone() throws {
-        var appearance = Appearance(json: json(#"{"font": {"family": "Menlo", "size": 14}}"#))
-        #expect(appearance.terminalFont == Theme.Font(family: "Menlo", size: 14))
+    /// A theme is colors only: the font, the cursor and how solid the
+    /// background is are for every theme, until one is given its own.
+    @Test func aThemeHasItsOwnFontCursorAndBackgroundOnlyWhereTheUserSetThem() throws {
+        var appearance = Appearance(json: json(
+            #"{"font": {"family": "Menlo", "size": 14}, "background": {"opacity": 0.8, "blur": true}, "cursor": {"shape": "bar", "blink": false}}"#))
+        #expect(appearance.problems.isEmpty)
+        let everyTheme = appearance.terminalLook
+        #expect(everyTheme.font == TerminalFont(family: "Menlo", size: 14) && everyTheme.backgroundOpacity == 0.8)
+        #expect(everyTheme.backgroundBlur && everyTheme.cursorShape == .bar && !everyTheme.cursorBlinks && appearance.isTranslucent)
         appearance.use(try #require(Theme.builtIn("nord")))
-        #expect(appearance.terminalFont.family == "Menlo")
-        var theme = appearance.theme
-        theme.font = Theme.Font(family: "Monaco", size: 11)
-        appearance.use(theme)
-        #expect(appearance.terminalFont.family == "Monaco")
+        #expect(appearance.terminalLook == everyTheme)
+
+        // What every theme has is not its own, and set back to that it is its own no more.
+        appearance.setOwn(.fontSize, 14)
+        #expect(!appearance.themeHasOwn(.fontSize) && appearance.themeLooks.isEmpty)
+        appearance.setOwn(.cursorShape, .box)
+        appearance.setOwn(.cursorShape, .bar)
+        #expect(!appearance.themeHasOwn(.cursorShape) && appearance.themeLooks.isEmpty)
+        appearance.setOwn(.fontSize, 16)
+        appearance.setOwn(.fontFamily, nil)
+        appearance.setOwn(.backgroundOpacity, 1)
+        #expect(appearance.themeHasOwn(.fontSize) && !appearance.themeHasOwn(.fontBold))
+        #expect(appearance.terminalFont == TerminalFont(family: nil, size: 16) && !appearance.isTranslucent)
+        #expect(appearance.cursorShape == .bar)
+        // While every theme has the same there is nothing to reset; the rest follows.
+        appearance.terminalDefaults.font.size = 16
+        appearance.terminalDefaults.cursorShape = .underline
+        #expect(!appearance.themeHasOwn(.fontSize) && appearance.cursorShape == .underline)
+        appearance.terminalDefaults.font.size = 14
+        #expect(appearance.themeHasOwn(.fontSize) && appearance.terminalFont.size == 16)
+        let saved = Appearance(json: appearance.encoded())
+        #expect(saved == appearance && saved.problems.isEmpty)
+
         appearance.use(.standard)
-        #expect(appearance.terminalFont.family == "Menlo")
+        #expect(appearance.terminalFont == TerminalFont(family: "Menlo", size: 14) && appearance.isTranslucent)
+        appearance.copyLook(of: "nord", to: "soft")
+        #expect(appearance.terminalFont.family == nil)
+        appearance.dropLook(of: "soft")
+        appearance.use(try #require(Theme.builtIn("nord")))
+        appearance.resetOwn(.fontSize)
+        appearance.resetOwn(.fontFamily)
+        #expect(appearance.themeLooks["nord"]?.backgroundOpacity == 1)
+        appearance.resetOwn(.backgroundOpacity)
+        #expect(appearance.themeLooks.isEmpty && appearance.terminalFont.family == "Menlo")
+    }
+
+    @Test func aSettingWithAMistakeIsSkippedAndSaidSo() {
+        let appearance = Appearance(json: json(
+            #"{"background": {"opacity": 0.1, "blur": "yes"}, "cursor": {"shape": "star", "blink": "no"}}"#))
+        #expect(appearance.problems.count == 4)
+        #expect(appearance.backgroundOpacity == 1 && !appearance.backgroundBlur)
+        #expect(appearance.cursorShape == .block && appearance.cursorBlinks)
+        #expect(Appearance(json: json(#"{"background": 1, "cursor": "bar", "font": 2, "themes": []}"#)).problems.count == 4)
+        let own = Appearance(json: json(#"{"themes": {"nord": {"font": {"size": 500}, "cursor": {"shape": "bar"}}, "sea": 1}}"#))
+        #expect(own.problems == ["themes.nord.font.size must be between 6 and 72.", "themes.sea must be an object."])
+        #expect(own.themeLooks["nord"]?.cursorShape == .bar)
+    }
+
+    /// As version 1 of a theme's file had them. An exported one is read the same way.
+    @Test func aThemesFileFromBeforeThemesWereColorsOnlyLosesTheRest() throws {
+        let old = ##"""
+            {"name": "Sea", "dark": {"foreground": "#d2d4da", "background": "#17191d", "ansi": \##(sixteen)},
+             "backgroundOpacity": 0.9, "backgroundBlur": true, "font": {"family": "Menlo", "size": 15, "bold": true},
+             "cursor": {"shape": "bar", "blink": false}}
+            """##
+        let read = FileFormat.theme.read(json(old))
+        #expect(read.status == .upgraded(from: 1))
+        let body = try #require(read.body)
+        let theme = try #require(ThemeLibrary(files: ["sea": body]).theme("sea"))
+        #expect(theme.name == "Sea" && theme.dark.foreground == "#d2d4da")
+        let encoded = try #require(theme.encoded())
+        let saved = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(Set(saved.keys) == ["name", "dark"])
+        let imported = try ThemeLibrary().theme(importing: json(old), from: "file")
+        #expect(imported.dark == theme.dark)
+        #expect(FileFormat.theme.currentVersion == 2)
     }
 
     @Test func aSelectionWithoutAColorIsAShadeOfTheBackground() {
@@ -240,10 +299,11 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
         #expect(appearance.selectionHex == "#334455")
         #expect(appearance.ansiHexes == Array(repeating: "#abcdef", count: 16))
         #expect(appearance.colors.panelBackground == "#282828")
-        #expect(theme.backgroundOpacity == 0.8 && theme.backgroundBlur)
-        #expect(theme.cursorShape == .bar && !theme.cursorBlinks)
+        // These went to the theme at version 2 and are settings again at version 3.
+        #expect(appearance.backgroundOpacity == 0.8 && appearance.backgroundBlur)
+        #expect(appearance.cursorShape == .bar && !appearance.cursorBlinks)
         #expect(theme.light == Theme.builtIn("gruvbox")?.light)
-        #expect(appearance.terminalFont == Theme.Font(family: "Menlo", size: 14, bold: true))
+        #expect(appearance.terminalFont == TerminalFont(family: "Menlo", size: 14, bold: true))
         #expect(appearance.scrollbackLines == 9000)
     }
 
@@ -291,6 +351,70 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
     @Test func aFileWithNoLookOfItsOwnStaysBare() {
         let read = FileFormat.config.read(json(#"{"font": {"size": 14}}"#))
         let object = read.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        #expect(object.map { Set($0.keys) } == ["font"])
+        // The last is for the app, which finds nothing to take and drops it.
+        #expect(object.map { Set($0.keys) } == ["font", "takeFromTheme"])
+        var appearance = Appearance(json: read.body)
+        appearance.take(fromThemeFiles: [:])
+        #expect(appearance.encoded() == Appearance(json: json(#"{"font": {"size": 14}}"#)).encoded())
+    }
+}
+
+/// Version 2 files, frozen: themes held the font, the cursor and the
+/// background's opacity and blur. From version 3 the config file has them,
+/// for every theme and as each theme's own.
+@Suite struct ConfigVersion2Tests {
+    private let config = ##"{"version": 2, "colors": {"theme": "sea"}, "font": {"family": "Monaco", "size": 12}, "scrollback": {"lines": 9000}}"##
+    private let sea = ##"""
+        {"name": "Sea", "dark": {"foreground": "#d2d4da", "background": "#17191d", "ansi": \##(sixteen)},
+         "backgroundOpacity": 0.9, "backgroundBlur": true, "font": {"size": 15, "bold": true},
+         "cursor": {"shape": "bar", "blink": false}}
+        """##
+
+    private func upgraded() -> Appearance {
+        let read = FileFormat.config.read(json(config))
+        #expect(read.status == .upgraded(from: 2))
+        let appearance = Appearance(json: read.body)
+        #expect(appearance.problems.isEmpty && appearance.takesFromThemes)
+        // Still asked for if the app quits before it is done.
+        #expect(Appearance(json: appearance.encoded()).takesFromThemes)
+        return appearance
+    }
+
+    @Test func whatEachThemeSetBecomesItsOwnAndEveryThemeLooksAsItDid() throws {
+        var appearance = upgraded()
+        appearance.take(fromThemeFiles: [
+            "sea": json(sea), "soft": json(#"{"backgroundBlur": true, "backgroundOpacity": 0.5}"#),
+            "nord": json(##"{"dark": {"foreground": "#111111"}}"##), "broken": json("no"),
+            "odd": json(##"{"font": 3, "cursor": {"shape": "star"}, "backgroundOpacity": 7}"##),
+        ])
+        #expect(!appearance.takesFromThemes && Set(appearance.themeLooks.keys) == ["sea", "soft"])
+        #expect(appearance.terminalDefaults.font == TerminalFont(family: "Monaco", size: 12))
+        #expect(appearance.scrollbackLines == 9000 && appearance.themeID == "sea")
+        let saved = Appearance(json: appearance.encoded())
+        #expect(saved == appearance && !saved.takesFromThemes && saved.problems.isEmpty)
+
+        // A theme's font was a whole one: without a family it was the system's, not Monaco.
+        let body = try #require(FileFormat.theme.read(json(sea)).body)
+        let theme = try #require(ThemeLibrary(files: ["sea": body]).theme("sea"))
+        appearance.use(theme)
+        #expect(appearance.terminalFont == TerminalFont(family: nil, size: 15, bold: true))
+        #expect(appearance.backgroundOpacity == 0.9 && appearance.backgroundBlur)
+        #expect(appearance.cursorShape == .bar && !appearance.cursorBlinks)
+        appearance.use(.standard)
+        #expect(appearance.terminalFont == TerminalFont(family: "Monaco", size: 12))
+        #expect(appearance.backgroundOpacity == 0.5 && appearance.backgroundBlur && appearance.cursorShape == .block)
+        appearance.use(try #require(Theme.builtIn("nord")))
+        #expect(appearance.terminalLook == appearance.terminalDefaults)
+    }
+
+    /// A file saved since has none of them, whatever is written in it.
+    @Test func aThemesFileAtALaterVersionIsNotAskedForThem() {
+        var appearance = upgraded()
+        appearance.take(fromThemeFiles: ["sea": json(#"{"version": 2, "backgroundOpacity": 0.5, "cursor": {"shape": "bar"}}"#)])
+        #expect(appearance.themeLooks.isEmpty && !appearance.takesFromThemes)
+    }
+
+    @Test func theCurrentVersionIsThree() {
+        #expect(FileFormat.config.currentVersion == 3)
     }
 }

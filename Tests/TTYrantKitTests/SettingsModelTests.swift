@@ -153,7 +153,7 @@ import Testing
 @Suite struct AppearanceTests {
     @Test func noFileGivesTheDefaults() {
         let appearance = Appearance()
-        #expect(appearance.terminalFont == Theme.Font(size: 13))
+        #expect(appearance.terminalFont == TerminalFont(size: 13))
         #expect(appearance.theme == .standard)
         #expect(appearance.problems.isEmpty)
     }
@@ -161,7 +161,7 @@ import Testing
     @Test func aFileIsReadAndEveryKeyIsOptional() {
         let json = #"{"font": {"family": "Menlo", "size": 15}, "colors": {"theme": "nord"}}"#
         let appearance = Appearance(json: Data(json.utf8))
-        #expect(appearance.terminalFont == Theme.Font(family: "Menlo", size: 15))
+        #expect(appearance.terminalFont == TerminalFont(family: "Menlo", size: 15))
         #expect(appearance.theme.id == "nord")
         #expect(appearance.problems.isEmpty)
     }
@@ -178,8 +178,17 @@ import Testing
 
     @Test func whatIsSavedIsWhatIsLoaded() {
         var appearance = Appearance()
-        appearance.defaultFont = Theme.Font(family: "JetBrains Mono", size: 14, bold: true)
+        appearance.terminalDefaults.font = TerminalFont(family: "JetBrains Mono", size: 14, bold: true)
+        appearance.terminalDefaults.backgroundOpacity = 0.65
+        appearance.terminalDefaults.backgroundBlur = true
+        appearance.terminalDefaults.cursorShape = .bar
+        appearance.terminalDefaults.cursorBlinks = false
         appearance.use(Theme.builtIn("nord")!)
+        // Nord's own, the system's font among them.
+        appearance.setOwn(.fontFamily, nil)
+        appearance.setOwn(.fontSize, 11)
+        appearance.setOwn(.backgroundBlur, false)
+        appearance.setOwn(.cursorShape, .underline)
         #expect(Appearance(json: appearance.encoded()) == appearance)
         #expect(Appearance(json: Appearance().encoded()) == Appearance())
     }

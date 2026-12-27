@@ -5,8 +5,10 @@ import Foundation
 /// named by its id. A built-in theme's file holds only what was changed; any
 /// other must have a whole dark or light half, or both.
 ///
-/// `{"name": "Sea", "dark": {"foreground": "#d2d4da", "background": "#17191d", "ansi": [16 colors], "cursor": "#ff9f0a", "selection": "#334455", "panelBackground": "#101214", "appBorder": "#35373a", "usageColors": [3 colors], "agents": {"blocked": "#ff5555"}}, "light": {...}, "backgroundOpacity": 0.9, "backgroundBlur": true, "font": {"family": "Menlo", "size": 13, "bold": false}, "cursor": {"shape": "bar", "blink": false}}`
+/// `{"name": "Sea", "dark": {"foreground": "#d2d4da", "background": "#17191d", "ansi": [16 colors], "cursor": "#ff9f0a", "selection": "#334455", "panelBackground": "#101214", "appBorder": "#35373a", "usageColors": [3 colors], "agents": {"blocked": "#ff5555"}}, "light": {...}}`
 /// The colors of the parts of the app are in five groups: see `ThemePart`.
+/// A theme is colors and nothing else: the font, the cursor's shape and how
+/// solid the background is are the user's settings, in the config file.
 public struct ThemeLibrary: Equatable, Sendable {
     public private(set) var themes = Theme.builtIns
     /// What is wrong with each file that was not used, or cannot be saved
@@ -169,7 +171,6 @@ extension Theme {
                     problems.append("name must be text.")
                 }
             }
-            own.changeRest(by: object, problems: &problems)
             theme = own
         }
         guard problems.isEmpty else {
@@ -189,44 +190,6 @@ extension Theme {
             }
             let half = name == "dark" ? \Theme.dark : \Theme.light
             self[keyPath: half].change(by: entries, at: name, problems: &problems)
-        }
-        changeRest(by: object, problems: &problems)
-    }
-
-    private mutating func changeRest(by object: [String: Any], problems: inout [String]) {
-        if let opacity = object["backgroundOpacity"] {
-            if let opacity = opacity as? Double, Appearance.backgroundOpacityRange.contains(opacity) {
-                backgroundOpacity = opacity
-            } else {
-                problems.append("backgroundOpacity must be between 0.3 and 1.")
-            }
-        }
-        if let blur = object["backgroundBlur"] {
-            if let blur = blur as? Bool { backgroundBlur = blur } else { problems.append("backgroundBlur must be true or false.") }
-        }
-        if let entries = object["font"] {
-            if let entries = entries as? [String: Any] {
-                font = Font(entries, problems: &problems)
-            } else {
-                problems.append("font must be an object.")
-            }
-        }
-        if let cursor = object["cursor"] {
-            guard let cursor = cursor as? [String: Any] else {
-                problems.append("cursor must be an object with a shape and blink; its color goes in dark and light.")
-                return
-            }
-            if let blink = cursor["blink"] {
-                if let blink = blink as? Bool { cursorBlinks = blink } else { problems.append("cursor.blink must be true or false.") }
-            }
-            if let shape = cursor["shape"] {
-                if let known = (shape as? String).flatMap(CursorShape.init(rawValue:)) {
-                    cursorShape = known
-                } else {
-                    let names = CursorShape.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
-                    problems.append("cursor.shape must be one of \(names).")
-                }
-            }
         }
     }
 
@@ -249,32 +212,11 @@ extension Theme {
             let entries = self[keyPath: half].entries(changedFrom: shipped?[keyPath: half])
             if !entries.isEmpty { object[key] = entries }
         }
-        if backgroundOpacity != 1 { object["backgroundOpacity"] = (backgroundOpacity * 100).rounded() / 100 }
-        if backgroundBlur { object["backgroundBlur"] = true }
-        object["font"] = font?.entries
-        var cursor: [String: Any] = [:]
-        if !cursorBlinks { cursor["blink"] = false }
-        if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }
-        if !cursor.isEmpty { object["cursor"] = cursor }
         return object
     }
 }
 
-extension Theme.Font {
-    /// Reads `{"family": "Menlo", "size": 13, "bold": false}`, every key optional.
-    init(_ entries: [String: Any], problems: inout [String]) {
-        self.init()
-        if let family = entries["family"] as? String, !family.isEmpty { self.family = family }
-        if let size = entries["size"] {
-            if let size = size as? Double, Appearance.fontSizeRange.contains(size) {
-                self.size = size
-            } else {
-                problems.append("font.size must be between 6 and 72.")
-            }
-        }
-        if let bold = entries["bold"] as? Bool { self.bold = bold }
-    }
-
+extension TerminalFont {
     var entries: [String: Any] {
         var entries: [String: Any] = ["size": size]
         entries["family"] = family

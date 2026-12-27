@@ -264,7 +264,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         // The terminal paints its own default background, see-through when
         // asked; its text, and cells a program colors, stay solid.
         let background = color(appearance.backgroundHex)
-            .withAlphaComponent(appearance.theme.backgroundOpacity)
+            .withAlphaComponent(appearance.backgroundOpacity)
         engine.setColors(
             foreground: color(appearance.textHex),
             background: background,
