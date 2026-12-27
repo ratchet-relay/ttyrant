@@ -256,11 +256,10 @@ final class TicketFinder {
     }
 
     /// Keeps a pane's tickets current for as long as they are on screen, until its task is canceled.
+    /// Coming on screen is no event: with each switch of tabs it would ask about them all.
     func keepCurrent(pane: String) async {
         onScreen[pane, default: 0] += 1
         defer { onScreen[pane] = onScreen[pane].flatMap { $0 > 1 ? $0 - 1 : nil } }
-        // Nothing that happened while they were hidden was heard of.
-        refreshListed(pane: pane, at: Date())
         while !Task.isCancelled {
             retry(pane: pane)
             if let agent = agents().first(where: { $0.paneID == pane }) {

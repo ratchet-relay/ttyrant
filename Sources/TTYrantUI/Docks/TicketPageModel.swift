@@ -148,11 +148,10 @@ final class TicketPageModel {
     var signInTrouble: SignInTrouble? { shown.flatMap { finder.signInTrouble($0.listed.plugin) } }
 
     /// Keeps the ticket on show current while the page is on screen, until its task is canceled.
+    /// Coming on screen is no event: with each switch of tabs it would be read again.
     func keepCurrent() async {
         keepers += 1
         defer { keepers -= 1 }
-        // Nothing that happened while it was hidden was heard of.
-        refreshShown()
         while !Task.isCancelled {
             refresh()
             try? await Task.sleep(for: .seconds(60))

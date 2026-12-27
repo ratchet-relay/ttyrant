@@ -75,7 +75,8 @@ struct AgentDetailView: View {
                         dismissGitHubNote: { model.store.dismissGitHubNote() },
                         dueClear: model.dueClear(agent), meter: model.meter(agent, keepsCountRoom: true),
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
-                        refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: true) },
+                        // GitHub is asked by the monitor at its own pace: a tab that comes on show is no news.
+                        refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: false) },
                         checkPulls: { model.store.checkPulls(pane: agent.paneID) },
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
