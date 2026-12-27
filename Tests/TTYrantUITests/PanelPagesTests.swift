@@ -46,7 +46,7 @@ import TTYrantKit
         #expect(log.opened == ["One", "One"])
         // Going back or forward is no move of its own, nor is closing nothing.
         #expect(moves == [["a", nil, "One"], ["a", "One", nil]])
-        pages.keep { $0 != "a" }
+        pages.keep { subject, _ in subject != "a" }
         #expect(pages.shown == nil && moves.count == 2)
     }
 

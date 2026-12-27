@@ -9,20 +9,27 @@ struct PanelPage: Hashable {
     let id: AnyHashable
     /// These are asked each time the page is drawn, so that it follows what they read.
     let title: @MainActor () -> String
+    /// For the title, when it does not say everything.
+    let help: String?
     let icon: @MainActor () -> AnyView
     /// Its own buttons, between its title and Hide.
     let buttons: @MainActor () -> AnyView
     let content: @MainActor () -> AnyView
     /// Called each time the page is opened, also by going back or forward to it.
     let onOpen: @MainActor () -> Void
+    /// Whether there is still something to show. Back and Forward pass over it when not.
+    let isThere: @MainActor () -> Bool
 
     init(
-        id: AnyHashable, title: @escaping @MainActor () -> String, onOpen: @escaping @MainActor () -> Void = {},
+        id: AnyHashable, title: @escaping @MainActor () -> String, help: String? = nil,
+        isThere: @escaping @MainActor () -> Bool = { true }, onOpen: @escaping @MainActor () -> Void = {},
         @ViewBuilder icon: @escaping @MainActor () -> some View, @ViewBuilder buttons: @escaping @MainActor () -> some View,
         @ViewBuilder content: @escaping @MainActor () -> some View
     ) {
         self.id = id
         self.title = title
+        self.help = help
+        self.isThere = isThere
         self.onOpen = onOpen
         self.icon = { AnyView(icon()) }
         self.buttons = { AnyView(buttons()) }
@@ -92,8 +99,8 @@ final class PanelPages: HistoryPanel {
 
     /// Drops the pages of subjects that are gone. The panel may be about
     /// another one by now, so it is its view that says when a page has gone.
-    func keep(where isThere: (String) -> Bool) {
-        open.keys.filter { !isThere($0) }.forEach { open[$0] = nil }
+    func keep(where isThere: (String, PanelPage) -> Bool) {
+        open.filter { !isThere($0.key, $0.value) }.keys.forEach { open[$0] = nil }
     }
 
     // MARK: History
@@ -106,6 +113,7 @@ final class PanelPages: HistoryPanel {
     func go(to place: AnyHashable) -> PanelStep {
         guard let place = place.base as? Place else { return .gone }
         guard place.subject == subject() else { return .notOnShow }
+        if let page = place.page, !page.isThere() { return .gone }
         put(place)
         return .went
     }
@@ -152,6 +160,8 @@ struct PagedPanel<Panel: View>: View {
                 .foregroundStyle(Color.part(.text))
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
+                .help(page.help ?? "")
             Spacer(minLength: 4)
             page.buttons()
             IconButton(icon: .subtract, help: "Hide", action: onHide)

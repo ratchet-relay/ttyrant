@@ -35,8 +35,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private let workspacesView: NSView
     /// The Agent Detail panel, to know when it has the keyboard.
     private let detailView: NSView
-    private let gitModel = GitPanelModel()
-    private let diffModel = DiffPanelModel()
+    let gitModel = GitPanelModel()
+    let diffs = PaneDiffs()
     let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
     let macrosModel: MacrosPanelModel
@@ -61,8 +61,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private var cardBranchesAsked: Set<String> = []
     /// How long a branch read counts as the branch: a card on show reads it again after that.
     private static let cardBranchLife: TimeInterval = 5
-    /// How the Diff panel asks git for a change, from the settings.
-    private var diffOptions = GitDiff.Options()
     /// Whether discarding changes from the Git panel asks first.
     private var confirmsDiscard = true
     let statusBar = StatusBarView(frame: .zero)
@@ -78,7 +76,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let connectionsPanel = "connections"
     static let macrosPanel = "macros"
     static let agentDetailPanel = "agentDetail"
-    static let diffPanel = "diff"
     /// What the history calls the panes. A place there is a `PaneID`.
     private static let panesInHistory = "panes"
 
@@ -92,22 +89,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Docks holding exactly this window's panels, whatever they were handed
-    /// or saved with, and none on show that is turned off. A diff needs a file
-    /// clicked, so a slot showing it shows the agent's detail when that lives
-    /// there too, and nothing otherwise.
+    /// or saved with, and none on show that is turned off.
     private static func arranged(_ docks: [DockEdge: Dock], _ store: PanelStore) -> [DockEdge: Dock] {
         var layout = WindowLayout()
         layout.docks = docks
         if docks[.right] == nil { layout.docks[.right] = Dock(length: 320) }
         if docks[.bottom] == nil { layout.docks[.bottom] = Dock(length: 220) }
         layout.arrangePanels(store.panels.map { ($0.id, $0.home) })
-        if layout.isShowing(diffPanel), let place = layout.place(of: diffPanel) {
-            if layout.place(of: agentDetailPanel) == place {
-                layout.showPanel(agentDetailPanel)
-            } else {
-                layout.hidePanel(diffPanel)
-            }
-        }
         store.absent.forEach { layout.hidePanel($0) }
         return layout.docks
     }
@@ -132,7 +120,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let views: [String: NSView] = [
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
             Self.connectionsPanel: connectionsView, Self.agentDetailPanel: detailView,
-            Self.diffPanel: DiffPanelView.hosted(diffModel), Self.macrosPanel: macrosView,
+            Self.macrosPanel: macrosView,
         ]
         area = DockAreaView(
             frame: NSRect(
@@ -267,20 +255,26 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onOpenWorktree = { [weak self] in self?.openWorktree($0) }
         gitModel.onRemoveWorktree = { [weak self] in self?.removeWorktree($0) }
         statusBar.onShowGit = { [weak self] in self?.togglePanel(Self.gitPanel) }
-        gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1) }
+        gitModel.onShowDiff = { [weak self] in self?.showDiff(of: $0, staged: $1, isStep: $2) }
         gitModel.onStage = { [weak self] in self?.changeIndex($0, stage: true) }
         gitModel.onUnstage = { [weak self] in self?.changeIndex($0, stage: false) }
         gitModel.onCommit = { [weak self] in self?.commit(message: $0) }
         gitModel.onDiscard = { [weak self] in self?.discard($0) }
         gitModel.onReturnKeyboard = { [weak self] in self?.focusActivePane() }
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
-        diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
-        diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
+        gitModel.shown = { [weak self] in
+            guard let self, agentsModel.showsDetail else { return nil }
+            return diffs.shown(on: agentsModel.pages.shown, over: agentsModel.pages.subject())
+        }
+        diffs.status = { [weak self] in self?.gitModel.status }
+        diffs.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         agentsModel.onShowTicket = { [weak self] in self?.show($1, over: $0) }
         agentsModel.pages.onMove = { [weak self] in
             guard let self else { return }
             notePane()
             history.move(from: $0, to: $1, in: Self.agentDetailPanel, showing: layout.shownPanels)
+            // Closed in a tab with no agent, there is nothing under it to see.
+            if $1.page == nil, agentsModel.detailed == nil, !agentsModel.isTabSilent { hidePanel(Self.agentDetailPanel) }
         }
         agentsModel.pages.onChange = { [weak self] in
             // What had the keyboard there, such as a comment, is out of sight now.
@@ -357,17 +351,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.font = appearance.appFont
         workspacesModel.font = appearance.appFont
         gitModel.font = appearance.appFont
-        diffModel.font = appearance.appFont
-        diffModel.codeFont = appearance.diffFont
-        diffModel.codeColors = CodeColors(appearance, on: .panel)
-        diffModel.wraps = appearance.diffWraps
-        diffModel.colorsSyntax = appearance.diffColorsSyntax
-        let options = GitDiff.Options(
-            contextLines: appearance.diffContextLines, ignoresWhitespace: appearance.diffIgnoresWhitespace)
-        if options != diffOptions {
-            diffOptions = options
-            loadDiff()
-        }
+        diffs.apply(appearance)
         git.showsUntracked = appearance.gitShowsUntracked
         confirmsDiscard = appearance.gitConfirmsDiscard
         gitModel.showsMessageGuide = appearance.gitMessageGuide
@@ -1364,7 +1348,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 continue
             }
             heldTickets[pane] = nil
-            guard agent.sessionID == held.session else { continue }
+            // Nor does it take the place of a diff opened since.
+            guard agent.sessionID == held.session, agentsModel.pages.page(over: pane) == nil else { continue }
             let page = app.tickets.restore(held.ticket, for: pane)
             agentsModel.pages.restore(page, over: pane)
             // Not the user's move: what they went back from stays ahead.
@@ -1818,11 +1803,20 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if window?.firstResponder === window { focusActivePane() }
     }
 
-    /// Drops the pages of agents that ended, and the moves that opened and closed them.
-    private func forgetAgents(where isGone: (String) -> Bool) {
-        agentsModel.pages.keep { !isGone($0) }
+    /// Drops the pages of agents that ended and the diffs of panes that
+    /// closed, and the moves that opened and closed them.
+    private func forgetPages(_ roster: AgentRoster) {
+        let panes = Set(layout.panes.map(\.rawValue.uuidString))
+        // A pane of another window can have a page here, over its agent.
+        func isPaneGone(_ pane: String) -> Bool { roster[pane] == nil && !panes.contains(pane) }
+        func isGone(_ page: PanelPage?, over pane: String) -> Bool {
+            guard let page else { return false }
+            return page.id.base is DiffPlace ? isPaneGone(pane) : roster[pane] == nil
+        }
+        agentsModel.pages.keep { !isGone($1, over: $0) }
+        diffs.keep { !isPaneGone($0) }
         func isGoneMove(_ move: PanelHistory<AnyHashable>.Move) -> Bool {
-            (move.from.base as? PanelPages.Place).map { isGone($0.subject) } ?? false
+            [move.from, move.to].contains { ($0.base as? PanelPages.Place).map { isGone($0.page, over: $0.subject) } ?? false }
         }
         if history.moves.contains(where: isGoneMove) { history.forget(where: isGoneMove) }
     }
@@ -1832,56 +1826,23 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func showDocks() {
         area.show(layout.docks(without: absentPanels))
         agentsModel.showsDetail = layout.isShowing(Self.agentDetailPanel)
-        let showsDiff = layout.isShowing(Self.diffPanel)
-        gitModel.shown = showsDiff ? diffModel.subject.map { ($0.file.path, $0.staged) } : nil
     }
 
     // MARK: Diffs and the index
 
-    /// Shows a file's change in the right dock: the staged one, or the one
-    /// in the working tree.
-    func showDiff(of file: GitFile, staged: Bool) {
-        guard let root = git.status?.root else { return }
-        let subject = DiffPanelModel.Subject(root: root, file: file, staged: staged)
-        if diffModel.subject != subject {
-            diffModel.subject = subject
-            diffModel.diff = nil
+    /// Shows a file's change over the detail, as a ticket: the staged one, or
+    /// the one in the working tree. A step from one diff to the next, as with
+    /// the arrow keys, is no move in the history.
+    func showDiff(of file: GitFile, staged: Bool, isStep: Bool = false) {
+        let pages = agentsModel.pages
+        guard let root = git.status?.root, let pane = pages.subject() else { return }
+        let page = diffs.page(DiffPlace(root: root, file: file, staged: staged), for: pane)
+        if isStep, pages.page(over: pane)?.id.base is DiffPlace {
+            pages.put(PanelPages.Place(subject: pane, page: page))
+        } else {
+            pages.show(page, over: pane)
         }
-        showPanel(Self.diffPanel)
-        loadDiff()
-    }
-
-    private func loadDiff() {
-        guard let subject = diffModel.subject else { return }
-        let options = diffOptions
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let diff = GitDiff.load(subject.file, staged: subject.staged, options: options, in: subject.root) ?? GitDiff()
-            await self?.loaded(diff, for: subject, options: options)
-        }
-    }
-
-    private func loaded(_ diff: GitDiff, for subject: DiffPanelModel.Subject, options: GitDiff.Options) {
-        // An answer asked with the settings as they were is not shown.
-        guard diffModel.subject == subject, options == diffOptions else { return }
-        if diffModel.diff != diff { diffModel.diff = diff }
-    }
-
-    /// The repository changed: the diff on show is asked for again. When the
-    /// file's change has moved between the index and the working tree, as
-    /// after staging it, the diff follows it there.
-    private func followDiff() {
-        guard var subject = diffModel.subject, let status = git.status, status.root == subject.root else { return }
-        if let file = status.files.first(where: { $0.path == subject.file.path }) {
-            subject.file = file
-            let has = (staged: file.staged != nil, unstaged: file.unstaged != nil)
-            if subject.staged, !has.staged, has.unstaged { subject.staged = false }
-            if !subject.staged, !has.unstaged, has.staged { subject.staged = true }
-        }
-        diffModel.subject = subject
-        if layout.isShowing(Self.diffPanel) {
-            gitModel.shown = (subject.file.path, subject.staged)
-            loadDiff()
-        }
+        showPanel(Self.agentDetailPanel)
     }
 
     /// Stages files' changes or takes them out of the index, off the main
@@ -2185,7 +2146,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             panes[id] = pane
             wire(pane, id)
         }
-        pages.forEach(agentsModel.pages.put)
+        for var place in pages {
+            // A diff is drawn and staged by the window it is in.
+            if let diff = place.page?.id.base as? DiffPlace { place.page = diffs.page(diff, for: place.subject) }
+            agentsModel.pages.put(place)
+        }
         heldTickets.merge(held) { $1 }
         jump { layout.insert(tab, at: index) }
     }
@@ -2416,7 +2381,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
         putBackTickets()
-        if let roster = app?.agents.roster { forgetAgents { roster[$0] == nil } }
+        if let roster = app?.agents.roster { forgetPages(roster) }
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }
@@ -2436,7 +2401,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     private func showGitStatus() {
         gitModel.status = git.status
-        followDiff()
+        if let status = git.status { diffs.follow(status) }
         statusBar.show(branch: git.status?.headName)
         countWorktreePanes()
     }

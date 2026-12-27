@@ -71,7 +71,8 @@ final class AgentsPanelModel {
     /// The agent the detail stays on, whichever pane is active, until it
     /// is unpinned.
     private(set) var pinnedPane: String?
-    /// What covers the detail, for each agent by its pane.
+    /// What covers the detail, for each agent by its pane. A tab with no
+    /// agent has its page over its first pane, whichever of them is active.
     let pages = PanelPages()
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
@@ -154,7 +155,10 @@ final class AgentsPanelModel {
 
     init(store: AgentStore) {
         self.store = store
-        pages.subject = { [weak self] in self?.detailed?.paneID }
+        pages.subject = { [weak self] in
+            guard let self else { return nil }
+            return detailed?.paneID ?? tabPanes.first ?? activePane
+        }
     }
 
     // MARK: Workspaces and moving

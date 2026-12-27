@@ -123,7 +123,7 @@ import Testing
     @Test func keysShowStageAndDiscard() {
         let model = panel()
         var shown: [String] = [], staged: [String] = [], unstaged: [String] = [], discarded: [String] = []
-        model.onShowDiff = { file, _ in shown.append(file.path) }
+        model.onShowDiff = { file, _, _ in shown.append(file.path) }
         model.onStage = { staged += $0.map(\.path) }
         model.onUnstage = { unstaged += $0.map(\.path) }
         model.onDiscard = { discarded += $0.map(\.path) }

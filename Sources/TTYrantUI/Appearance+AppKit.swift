@@ -38,7 +38,7 @@ extension Appearance {
         return .systemFont(ofSize: size)
     }
 
-    /// The Diff panel's font, or the system monospaced one when the family
+    /// The font of diffs, or the system monospaced one when the family
     /// is not installed.
     var diffFont: NSFont {
         let size = CGFloat(diffFontSize)
