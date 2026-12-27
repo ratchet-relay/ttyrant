@@ -21,7 +21,10 @@ struct DiffLines: NSViewRepresentable {
         /// What Find looks for, and the line of the match it is at.
         var found: SearchQuery?
         var current: Int?
+        /// The line a new comment is being written on. Another begun there would throw it away.
+        var drafting: Int?
 
+        func takesComment(_ index: Int) -> Bool { lines[index].kind != .hunk && lines[index].id != drafting }
         func top(_ index: Int) -> CGFloat { tops[index] - tops[range.lowerBound] }
         func height(_ index: Int) -> CGFloat { tops[index + 1] - tops[index] }
         /// The line at a height, or the nearest.
@@ -106,6 +109,7 @@ final class DiffLinesView: NSView {
     private(set) var rows: [Int: DiffRowView] = [:]
     private var spare: [DiffRowView] = []
     private weak var watched: NSClipView?
+    private weak var host: NSView?
 
     override var isFlipped: Bool { true }
 
@@ -135,6 +139,18 @@ final class DiffLinesView: NSView {
     override func setFrameOrigin(_ origin: NSPoint) {
         super.setFrameOrigin(origin)
         showRows()
+    }
+
+    /// SwiftUI puts it in a view of its own and moves that one, as when a file
+    /// above is folded: neither this view nor the clip view hears of it.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        let center = NotificationCenter.default
+        if let host { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: host) }
+        host = superview
+        guard let host else { return }
+        host.postsFrameChangedNotifications = true
+        center.addObserver(self, selector: #selector(scrolled), name: NSView.frameDidChangeNotification, object: host)
     }
 
     private func watch() {
@@ -205,7 +221,7 @@ final class DiffLinesView: NSView {
                 line: line, tokens: content.tokens[line.id] ?? [], numberWidth: content.numberWidth, font: content.font, colors: content.colors,
                 found: content.found, isCurrent: content.current == line.id))
         row.selected = selected(in: index)
-        row.comment = line.kind == .hunk ? nil : { [weak self] in self?.comment(line) }
+        row.comment = content.takesComment(index) ? { [weak self] in self?.comment(line) } : nil
     }
 
     // MARK: Commenting
@@ -213,7 +229,7 @@ final class DiffLinesView: NSView {
     private var hovered: Int? {
         didSet {
             guard hovered != oldValue else { return }
-            guard let hovered, let content, content.lines[hovered].kind != .hunk else { return addButton.isHidden = true }
+            guard let hovered, let content, content.takesComment(hovered) else { return addButton.isHidden = true }
             addButton.image = Self.plus(content.colors)
             addButton.frame = NSRect(x: 2, y: content.top(hovered) + (content.height(hovered) - 15) / 2, width: 15, height: 15)
             addButton.isHidden = false
@@ -293,14 +309,16 @@ final class DiffLinesView: NSView {
 
     func clearSelection() { selection = nil }
 
-    private func spot(at point: NSPoint) -> Spot? {
+    /// The gap between characters nearest to a point, or the character under it.
+    private func spot(at point: NSPoint, isCharacter: Bool = false) -> Spot? {
         guard let content, !content.range.isEmpty else { return nil }
         if point.y < 0 { return Spot(line: content.range.lowerBound, offset: 0) }
         let index = content.index(at: point.y)
         let length = content.lines[index].text.utf16.count
         if point.y >= content.top(content.range.upperBound) { return Spot(line: index, offset: length) }
         guard let row = rows[index] else { return Spot(line: index, offset: 0) }
-        return Spot(line: index, offset: min(row.offset(at: convert(point, to: row)), length))
+        let offset = isCharacter ? row.character(at: convert(point, to: row)) : row.offset(at: convert(point, to: row))
+        return Spot(line: index, offset: min(offset, length))
     }
 
     private func select(_ from: Spot, _ to: Spot) {
@@ -309,35 +327,49 @@ final class DiffLinesView: NSView {
         selection = (from, to)
     }
 
-    private func selectWord(at spot: Spot) {
-        guard let content else { return }
+    /// What a selection grows by: one click begins it by characters, two by words, three by lines.
+    private enum Unit { case character, word, line }
+    /// What the clicks selected, which a drag grows from and never cuts into.
+    private var start: (from: Spot, to: Spot, unit: Unit)?
+
+    private func range(at point: NSPoint, by unit: Unit) -> (from: Spot, to: Spot)? {
+        guard let content, let spot = spot(at: point, isCharacter: unit == .word) else { return nil }
         let text = content.lines[spot.line].text
-        guard !text.isEmpty else { return }
-        let word = NSAttributedString(string: text).doubleClick(at: min(spot.offset, text.utf16.count - 1))
-        select(Spot(line: spot.line, offset: word.location), Spot(line: spot.line, offset: NSMaxRange(word)))
+        switch unit {
+        case .character: return (spot, spot)
+        case .word:
+            guard !text.isEmpty else { return (spot, spot) }
+            let word = NSAttributedString(string: text).doubleClick(at: min(spot.offset, text.utf16.count - 1))
+            return (Spot(line: spot.line, offset: word.location), Spot(line: spot.line, offset: NSMaxRange(word)))
+        case .line: return (Spot(line: spot.line, offset: 0), Spot(line: spot.line, offset: text.utf16.count))
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         focus()
-        guard let content, let spot = spot(at: convert(event.locationInWindow, from: nil)) else { return }
-        switch event.clickCount {
-        case 1:
-            if event.modifierFlags.contains(.shift), let selection { select(selection.from, spot) } else { select(spot, spot) }
-        case 2: selectWord(at: spot)
-        default: select(Spot(line: spot.line, offset: 0), Spot(line: spot.line, offset: content.lines[spot.line].text.utf16.count))
+        let point = convert(event.locationInWindow, from: nil)
+        let unit: Unit = event.clickCount == 1 ? .character : event.clickCount == 2 ? .word : .line
+        guard let range = range(at: point, by: unit) else { return }
+        if unit == .character, event.modifierFlags.contains(.shift), let selection {
+            start = (selection.from, selection.from, unit)
+            select(selection.from, range.to)
+        } else {
+            start = (range.from, range.to, unit)
+            select(range.from, range.to)
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
         autoscroll(with: event)
-        guard let selection, let spot = spot(at: convert(event.locationInWindow, from: nil)) else { return }
-        select(selection.from, spot)
+        guard selection != nil, let start, let range = range(at: convert(event.locationInWindow, from: nil), by: start.unit) else { return }
+        if range.from < start.from { select(start.to, range.from) } else { select(start.from, max(start.to, range.to)) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let spot = spot(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let spot = spot(at: point, isCharacter: true), let word = range(at: point, by: .word) else { return nil }
         let isIn = selected(in: spot.line).map { NSLocationInRange(spot.offset, $0) } ?? false
-        if !isIn { selectWord(at: spot) }
+        if !isIn { select(word.from, word.to) }
         guard selectedText != nil else { return nil }
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copySelection), keyEquivalent: "").target = self
@@ -477,7 +509,15 @@ final class DiffRowView: NSView, @preconcurrency NSLayoutManagerDelegate {
         return text
     }
 
-    /// How far into the text a point is, in UTF-16.
+    /// The character under a point, or the nearest, in UTF-16.
+    func character(at point: NSPoint) -> Int {
+        guard storage.length > 0 else { return 0 }
+        let origin = textRect.origin
+        return layout.characterIndex(
+            for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+    }
+
+    /// How far into the text the gap between characters nearest to a point is, in UTF-16.
     func offset(at point: NSPoint) -> Int {
         guard storage.length > 0 else { return 0 }
         let origin = textRect.origin

@@ -486,6 +486,23 @@ import Testing
                 #expect(canCopy())
                 try send(.leftMouseDown, line: 3, characters: 1, clicks: 2)
                 #expect(view.selectedText == "row")
+                // On the right half of its last letter too.
+                try send(.leftMouseDown, line: 3, characters: 2.7, clicks: 2)
+                #expect(view.selectedText == "row")
+                // Dragged on, it stays whole, and grows by words either way.
+                try send(.leftMouseDragged, line: 3, characters: 1)
+                #expect(view.selectedText == "row")
+                try send(.leftMouseDragged, line: 4, characters: 1)
+                #expect(view.selectedText == "row 2\nrow")
+                try send(.leftMouseDragged, line: 2, characters: 4.2)
+                #expect(view.selectedText == "1\nrow")
+                // Three clicks go by lines.
+                try send(.leftMouseDown, line: 3, characters: 1, clicks: 3)
+                try send(.leftMouseDragged, line: 3, characters: 2)
+                #expect(view.selectedText == "row 2")
+                try send(.leftMouseDragged, line: 2, characters: 2)
+                #expect(view.selectedText == "row 1\nrow 2")
+                try send(.leftMouseDown, line: 3, characters: 1, clicks: 2)
 
                 for (key, code) in [("j", UInt16(38)), ("\r", 36)] {
                     let event = NSEvent.keyEvent(
@@ -511,6 +528,56 @@ import Testing
                 // Not `performClick`: it waits for events, which ends the run loop the tests are on.
                 #expect(button.sendAction(button.action, to: button.target))
                 #expect(model.draft?.line.id == 4 && button.isHidden)
+                // Not again while it is written: that would throw away what is typed.
+                model.draftText = "typed"
+                try await settled(scroll)
+                view.mouseMoved(with: moved)
+                #expect(view.subviews.allSatisfy { !($0 is NSButton) || $0.isHidden })
+                #expect(view.rows[4]?.accessibilityCustomActions() == nil && view.rows[3]?.accessibilityCustomActions()?.count == 1)
+                #expect(model.draftText == "typed")
+            }
+        }
+    }
+
+    /// What moves up onto the screen as a file above it is folded has its lines at once.
+    @Test func foldingAFileShowsTheLinesOfTheNext() async throws {
+        try await reviewed(["a.txt": 900, "b.txt": 200]) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            try await shown(model) { _, scroll in
+                try await settled(scroll)
+                @MainActor func rows() -> Int { codeViews(in: scroll.documentView).first { $0.key == b }?.rows.count ?? 0 }
+                #expect(rows() == 0)
+                model.toggleFolded(a)
+                #expect(await holds { rows() > 15 }, "\(rows())")
+                model.toggleFolded(a)
+                #expect(await holds { rows() == 0 }, "\(rows())")
+            }
+        }
+    }
+
+    /// A box opened above the match Find is at, or closed, parts the lines
+    /// anew, and the match is still gone to.
+    @Test func findGoesToItsMatchAfterABoxOpensAboveIt() async throws {
+        try await reviewed(["a.txt": 150, "b.txt": 150]) { model, root in
+            let a = ReviewModel.key(root: root, path: "a.txt")
+            try await shown(model) { _, scroll in
+                try await settled(scroll)
+                @MainActor func shows() -> Bool {
+                    guard let match = model.match, let frame = model.spots[match] else { return false }
+                    return frame.minY - model.view.offset >= 40 && frame.maxY - model.view.offset <= model.view.height
+                }
+                model.startFinding()
+                model.findText = "needle of a"
+                #expect(model.matches.count == 1)
+                #expect(await holds(shows))
+                let line = try #require(model.diffs[a]?.lines.first { $0.new == 50 })
+                for isOpening in [true, false] {
+                    if isOpening { model.startComment(root: root, path: "a.txt", on: line) } else { model.cancelDraft() }
+                    try await settled(scroll)
+                    try await wheel(scroll, of: model, to: 0)
+                    model.stepMatch(1)
+                    #expect(await holds(shows), "opening: \(isOpening)")
+                }
             }
         }
     }

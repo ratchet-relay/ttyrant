@@ -1574,6 +1574,7 @@ struct ReviewView: View {
         let measured = heights.lines(of: diff, key: key, width: room?.width ?? 1060, font: model.codeFont)
         let current: Int? = if case .line(key, let id)? = model.match { id } else { nil }
         let kept: Int? = if case .line(key, let id)? = room?.line { id } else { nil }
+        let drafting = model.draft.flatMap { $0.root == part.root && $0.path == file.path && $0.editing == nil ? $0.line.id : nil }
         VStack(alignment: .leading, spacing: 0) {
             if diff.lines.isEmpty {
                 Text("No change left in this file.").foregroundStyle(Color.part(.faintText, on: .center)).padding(10)
@@ -1588,7 +1589,7 @@ struct ReviewView: View {
                             content: .init(
                                 lines: diff.lines, range: range, tops: measured.tops, numberWidth: measured.numberWidth, tokens: model.tokens[key] ?? [:],
                                 font: model.codeFont, colors: DiffLineColors(code: model.codeColors), found: model.found,
-                                current: current.flatMap { range.contains($0) ? $0 : nil }),
+                                current: current.flatMap { range.contains($0) ? $0 : nil }, drafting: drafting.flatMap { range.contains($0) ? $0 : nil }),
                             model: model, comment: { model.startComment(root: part.root, path: file.path, on: $0) }, focus: { focused = true }
                         )
                         .frame(height: measured.height(range))
@@ -1828,15 +1829,23 @@ private struct Spotted: View {
     let spot: ScrollSpot
     let place: ReviewModel.Place
     var isKept = false
+    /// Tells it from another for the same place: as a box parts a file's lines
+    /// anew, the new one says where the place is before the old one goes.
+    @State private var id = UUID()
 
     var body: some View {
         if isKept || model.cursor == place || model.match == place {
             Color.clear
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ScrollSpot.space)) } action: {
                     model.spots[place] = $0
+                    spot.tellers[place] = id
                     spot.settle(model)
                 }
-                .onDisappear { model.spots[place] = nil }
+                .onDisappear {
+                    guard spot.tellers[place] == id else { return }
+                    model.spots[place] = nil
+                    spot.tellers[place] = nil
+                }
         }
     }
 }
@@ -1920,6 +1929,8 @@ private final class ScrollSpot {
         case match
     }
     var goal: Goal?
+    /// Which `Spotted` last said where each place is.
+    var tellers: [ReviewModel.Place: UUID] = [:]
     /// Scrolls the review to an offset.
     var scroll: (CGFloat) -> Void = { _ in }
     /// The width the review is laid out at, and the one its files had been told
