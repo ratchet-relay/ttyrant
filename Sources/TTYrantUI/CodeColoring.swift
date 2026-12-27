@@ -93,13 +93,16 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
             let start = document.range(of: part.lowerBound).location
             let whole = NSRange(location: start, length: NSMaxRange(document.range(of: part.upperBound - 1)) - start)
             guard whole.length > 0 else { continue }
-            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
+            for key in CodeStyle.paintedKeys { layout.removeTemporaryAttribute(key, forCharacterRange: whole) }
             for line in part {
                 let start = document.range(of: line).location
                 for token in document.tokens(of: line) {
-                    layout.addTemporaryAttribute(
-                        .foregroundColor, value: colors.color(token.kind),
-                        forCharacterRange: NSRange(location: start + token.range.location, length: token.range.length))
+                    let range = NSRange(location: start + token.range.location, length: token.range.length)
+                    let color = colors.color(token.kind)
+                    layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
+                    if let style = colors.styles[token.kind] {
+                        layout.addTemporaryAttributes(style.painted(in: color), forCharacterRange: range)
+                    }
                 }
             }
         }

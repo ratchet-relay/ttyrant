@@ -3,11 +3,12 @@ import Foundation
 /// One stretch of code worth coloring. Plain names, operators and
 /// punctuation are not tokens: they keep the text color.
 public struct CodeToken: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
+    /// Each is named as in a theme's file, under `code`.
+    public enum Kind: String, CaseIterable, Equatable, Sendable {
         case keyword
         /// A type's name: a built-in one, or a capitalized name where the
         /// language capitalizes types.
-        case typeName
+        case typeName = "type"
         case string
         case number
         case comment
@@ -17,7 +18,7 @@ public struct CodeToken: Equatable, Sendable {
         case parameter
         case variable
         /// A program or function that a script runs.
-        case command
+        case command = "function"
         /// What a command is told with a dash, such as `--silent`.
         case option
     }

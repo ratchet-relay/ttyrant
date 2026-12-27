@@ -132,7 +132,7 @@ enum VSCodeTheme {
     static func theme(
         _ object: [String: Any], path: String, name: String, reading: (String) -> Data?
     ) throws(ThemeImportProblem) -> Theme {
-        let all = try colors(object, path: path, reading: reading, depth: 0)
+        let (all, rules) = try colors(object, path: path, reading: reading, depth: 0)
         func color(_ names: String...) -> ClearColor? {
             for name in names { if let color = all[name] { return color } }
             return nil
@@ -158,6 +158,15 @@ enum VSCodeTheme {
         if let accent = ["focusBorder", "button.background"].compactMap({ all[$0] }).first(where: { $0.opacity >= 0.5 }) {
             colors.parts[.accent] = accent.rgb.hex
         }
+        for (kind, scopes) in codeScopes {
+            if let color = scopes.lazy.compactMap({ value(\.foreground, of: $0, in: rules) }).first {
+                colors.code[kind] = color.over(background).hex
+            }
+            // One that says "no style" settles it too.
+            if let style = scopes.lazy.compactMap({ value(\.style, of: $0, in: rules) }).first, !style.isEmpty {
+                colors.codeStyles[kind] = style
+            }
+        }
         return Theme(name: own.isEmpty ? name : own, colors: colors)
     }
 
@@ -177,11 +186,68 @@ enum VSCodeTheme {
         return names + names.map { "Bright" + $0 }
     }()
 
-    /// The theme's colors over those of the file it includes.
+    /// What a theme gives the code it names by scope, as TextMate grammars name code.
+    fileprivate struct TokenRule {
+        /// `keyword.control` is for that scope and those under it.
+        var scopes: [String]
+        var foreground: ClearColor?
+        /// Empty takes away what a wider rule gave.
+        var style: CodeStyle?
+    }
+
+    /// The scopes that stand for each kind of code, the first that the theme
+    /// has anything for. A name in quotes has none: grammars call it a string,
+    /// and here it is told apart from one.
+    private static let codeScopes: [(CodeToken.Kind, [String])] = [
+        (.keyword, ["keyword", "keyword.control", "storage.modifier"]),
+        (.typeName, ["entity.name.type", "support.type", "entity.name.class", "storage.type"]),
+        (.string, ["string", "string.quoted"]),
+        (.number, ["constant.numeric"]),
+        (.comment, ["comment", "comment.line"]),
+        (.parameter, ["variable.parameter"]),
+        (.variable, ["variable", "variable.other"]),
+        (.command, ["entity.name.function", "support.function"]),
+        (.option, ["constant.other.option", "string.unquoted"]),
+    ]
+
+    /// What code of a scope gets, as VS Code picks it: from the rule that
+    /// names the most of the scope, and the last of those that name as much.
+    private static func value<Value>(_ path: KeyPath<TokenRule, Value?>, of scope: String, in rules: [TokenRule]) -> Value? {
+        var best: (value: Value, length: Int)?
+        for rule in rules {
+            guard let value = rule[keyPath: path] else { continue }
+            for named in rule.scopes where named == scope || scope.hasPrefix(named + ".") {
+                if named.count >= best?.length ?? 0 { best = (value, named.count) }
+            }
+        }
+        return best?.value
+    }
+
+    /// The rules of a `tokenColors` list. One for code inside other code
+    /// ("source.css entity.name.tag") or with exceptions is left out: it says
+    /// nothing of a kind of code wherever it is.
+    private static func rules(_ entries: [[String: Any]]) -> [TokenRule] {
+        entries.compactMap { entry in
+            guard let settings = entry["settings"] as? [String: Any] else { return nil }
+            let listed = (entry["scope"] as? [String]) ?? (entry["scope"] as? String).map { [$0] } ?? []
+            let scopes = listed.flatMap { $0.split(separator: ",") }.map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.contains(" ") }
+            guard !scopes.isEmpty else { return nil }
+            // A word that is no style here, such as a later VS Code's, is passed over.
+            let style = (settings["fontStyle"] as? String).map { words in
+                CodeStyle(CodeStyle.all.filter { words.split(separator: " ").contains(Substring($0.word)) }.map(\.style))
+            }
+            return TokenRule(scopes: scopes, foreground: (settings["foreground"] as? String).flatMap(ClearColor.init(hex:)), style: style)
+        }
+    }
+
+    /// The theme's colors over those of the file it includes, and its rules
+    /// for code after that file's.
     private static func colors(
         _ object: [String: Any], path: String, reading: (String) -> Data?, depth: Int
-    ) throws(ThemeImportProblem) -> [String: ClearColor] {
+    ) throws(ThemeImportProblem) -> (colors: [String: ClearColor], rules: [TokenRule]) {
         var colors: [String: ClearColor] = [:]
+        var rules: [TokenRule] = []
         if let include = object["include"] as? String {
             guard depth < 8 else { throw ThemeImportProblem(message: "It includes too many files, one in another.") }
             guard let file = Self.path(include, from: path), let data = reading(file) else {
@@ -190,7 +256,7 @@ enum VSCodeTheme {
             guard let included = Self.object(data) else {
                 throw ThemeImportProblem(message: "It includes another file, “\(include)”, which is not JSON.")
             }
-            colors = try Self.colors(included, path: file, reading: reading, depth: depth + 1)
+            (colors, rules) = try Self.colors(included, path: file, reading: reading, depth: depth + 1)
         }
         // Older themes have the editor's colors with those of the code, in an entry for no kind of code.
         for entry in object["tokenColors"] as? [[String: Any]] ?? [] where entry["scope"] == nil {
@@ -202,12 +268,13 @@ enum VSCodeTheme {
         for (name, value) in object["colors"] as? [String: Any] ?? [:] {
             if let color = (value as? String).flatMap(ClearColor.init(hex:)) { colors[name] = color }
         }
-        return colors
+        rules += Self.rules(object["tokenColors"] as? [[String: Any]] ?? [])
+        return (colors, rules)
     }
 }
 
 /// A color that can be see-through, as other apps have them.
-private struct ClearColor {
+fileprivate struct ClearColor {
     let rgb: RGB
     let opacity: Double
 

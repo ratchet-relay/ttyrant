@@ -83,6 +83,35 @@ import TTYrantKit
         #expect(store.appearance.theme == .standard)
     }
 
+    /// The Code group: a well for each kind of code, which shows the color it follows until one is picked.
+    @Test func aCodeColorIsSavedAndTakenBack() async throws {
+        let (store, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = NSHostingView(rootView: Form { CodeGroup(store: store, half: \.dark, isOpen: true) }.formStyle(.grouped))
+        host.frame = NSRect(x: 0, y: 0, width: 475, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        try await settle(host)
+        let found = wells(in: host)
+        #expect(Set(found.keys) == Set(CodeToken.Kind.allCases.map(\.title)) && found.count == CodeToken.Kind.allCases.count)
+        let well = try #require(found["Keyword"])
+        #expect(well.color.hex == Theme.standard.dark.palette[13])
+        // Opening a picker saves nothing.
+        for well in found.values { pick(nil, in: well) }
+        #expect(store.appearance.theme == .standard)
+
+        pick("#ca9ee6", in: well)
+        #expect(store.appearance.theme.dark.code == [.keyword: "#ca9ee6"] && store.appearance.theme.light.code.isEmpty)
+        store.flush()
+        let file = store.themesURL.appendingPathComponent("soft.json")
+        #expect(try String(contentsOf: file, encoding: .utf8).contains("#ca9ee6"))
+        store.editTheme { $0.reset(.keyword, in: \.dark) }
+        #expect(store.appearance.theme == .standard)
+        #expect(CodeGroup.text(of: []) == "Plain" && CodeGroup.text(of: [.bold, .italic]) == "Italic, Bold")
+    }
+
     /// The cursor of a theme that sets none shows a system color.
     @Test func openingAPickerWithNoColorChangesNothing() async throws {
         _ = NSApplication.shared

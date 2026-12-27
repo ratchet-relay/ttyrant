@@ -7,6 +7,8 @@ import Foundation
 ///
 /// `{"name": "Sea", "dark": {"foreground": "#d2d4da", "background": "#17191d", "ansi": [16 colors], "cursor": "#ff9f0a", "selection": "#334455", "panelBackground": "#101214", "appBorder": "#35373a", "usageColors": [3 colors], "agents": {"blocked": "#ff5555"}}, "light": {...}}`
 /// The colors of the parts of the app are in five groups: see `ThemePart`.
+/// Those of code are in `code`, and its styles in `codeStyles`:
+/// `"code": {"keyword": "#ca9ee6"}, "codeStyles": {"comment": "italic"}`.
 /// A theme is colors and nothing else: the font, the cursor's shape and how
 /// solid the background is are the user's settings, in the config file.
 public struct ThemeLibrary: Equatable, Sendable {
@@ -157,6 +159,8 @@ extension Theme {
                     appBorder: entries["appBorder"] == nil ? nil : colors.appBorder)
                 whole.usage = colors.usage
                 whole.parts = colors.parts
+                whole.code = colors.code
+                whole.codeStyles = colors.codeStyles
                 return whole
             }
             let (dark, light) = (half("dark"), half("light"))
@@ -253,6 +257,29 @@ extension Theme.Colors {
                 if let value = own[part.key], let color = color(value, named: part.rawValue) { parts[part] = color }
             }
         }
+        if let entry = entries["code"] {
+            if let own = entry as? [String: Any] {
+                for kind in CodeToken.Kind.allCases {
+                    if let value = own[kind.rawValue], let color = color(value, named: "code.\(kind.rawValue)") { code[kind] = color }
+                }
+            } else {
+                problems.append("\(half).code must be an object with colors.")
+            }
+        }
+        if let entry = entries["codeStyles"] {
+            if let own = entry as? [String: Any] {
+                for kind in CodeToken.Kind.allCases {
+                    guard let value = own[kind.rawValue] else { continue }
+                    if let style = (value as? String).flatMap(CodeStyle.init(words:)) {
+                        codeStyles[kind] = style.isEmpty ? nil : style
+                    } else {
+                        problems.append("\(half).codeStyles.\(kind.rawValue) must be styles such as \"italic bold\".")
+                    }
+                }
+            } else {
+                problems.append("\(half).codeStyles must be an object with styles.")
+            }
+        }
         if let usage = entries["usageColors"] {
             let stops = (usage as? [String])?.compactMap(RGB.init(hex:))
             if let stops, stops.count == 3, (usage as? [Any])?.count == 3 {
@@ -287,6 +314,14 @@ extension Theme.Colors {
             }
             if !own.isEmpty { entries[group] = own }
         }
+        // A built-in theme's file says "" for a style taken away, as it holds only changes.
+        var (colors, styles): ([String: String], [String: String]) = ([:], [:])
+        for kind in CodeToken.Kind.allCases {
+            if shipped?.code[kind] != code[kind] { colors[kind.rawValue] = code[kind] }
+            if shipped?.codeStyles[kind] != codeStyles[kind] { styles[kind.rawValue] = (codeStyles[kind] ?? []).words }
+        }
+        if !colors.isEmpty { entries["code"] = colors }
+        if !styles.isEmpty { entries["codeStyles"] = styles }
         return entries
     }
 }
