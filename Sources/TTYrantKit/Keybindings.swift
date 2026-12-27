@@ -175,14 +175,15 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .showWorkspace1, .showWorkspace2, .showWorkspace3, .showWorkspace4, .showWorkspace5,
             .showWorkspace6, .showWorkspace7, .showWorkspace8, .showWorkspace9:
             "ctrl+\(workspacePosition! + 1)"
-        case .toggleWorkspacesPanel: "cmd+opt+1"
-        case .toggleGitPanel: "cmd+opt+2"
-        case .toggleAgentsPanel: "cmd+opt+3"
-        case .toggleConnectionsPanel: "cmd+opt+4"
+        // Option with a number is for panels: one hand reaches it.
+        case .toggleWorkspacesPanel: "opt+1"
+        case .toggleGitPanel: "opt+2"
+        case .toggleAgentsPanel: "opt+3"
+        case .toggleConnectionsPanel: "opt+4"
         case .newConnection: nil
-        case .toggleMacrosPanel: "cmd+opt+6"
+        case .toggleMacrosPanel: "opt+6"
         case .newMacro: nil
-        case .toggleAgentDetail: "cmd+opt+5"
+        case .toggleAgentDetail: "opt+5"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
         case .clearFinishedTurns: nil

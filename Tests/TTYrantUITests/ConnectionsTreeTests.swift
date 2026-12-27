@@ -475,7 +475,7 @@ private func waitFor(_ condition: () -> Bool) async {
     /// A menu as text: a line for each group, a submenu's items in brackets.
     private func menu(_ id: String, in model: ConnectionsPanelModel) throws -> [String] {
         func text(_ item: ConnectionsMenuItem) -> String {
-            let key = item.shortcut.map { " ⌘\($0.rawValue.uppercased())" } ?? ""
+            let key = item.shortcut.map { $0 == .delete ? " ⌘⌫" : " ⌘\($0.rawValue.uppercased())" } ?? ""
             guard case .submenu(let items) = item.action else { return item.title + key + (item.isEnabled ? "" : " (off)") }
             return "\(item.title) [\(items.map(text).joined(separator: ", "))]"
         }
@@ -491,7 +491,7 @@ private func waitFor(_ condition: () -> Bool) async {
         model.expanded.formUnion([place + "/Views", place + "/Functions"])
         #expect(try menu("a", in: model) == [
             "New Query", "Edit Connection… ⌘E, Duplicate Connection", "Copy Name", "Disconnect, Refresh ⌘R",
-            "Remove Connection…",
+            "Remove Connection… ⌘⌫",
         ])
         #expect(try menu("b", in: model)[3] == "Connect, Refresh ⌘R (off)")
         #expect(try menu("a/app", in: model) == ["New Query", "Copy Name", "Disconnect, Refresh ⌘R"])
@@ -501,16 +501,16 @@ private func waitFor(_ condition: () -> Bool) async {
         ])
         #expect(try menu(place + "/Tables", in: model) == ["New Table…, New Query", "Refresh ⌘R"])
         #expect(try menu(place + "/Tables/order", in: model) == [
-            "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table…",
+            "Open Table, Design Table… ⌘E, New Table…, New Query", "Rename", "Truncate Table…, Drop Table… ⌘⌫",
             "Duplicate Table…, Export Table [Structure Only…, Structure and Data…, Data Only…]",
             "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Tables/order/id", in: model) == ["Copy [Name, Qualified Name]", "Refresh ⌘R"])
         #expect(try menu(place + "/Views/late", in: model) == [
-            "Open View, New View…, New Query", "Drop View…", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
+            "Open View, New View…, New Query", "Drop View… ⌘⌫", "Export View…", "Copy [Name, Qualified Name, DDL], View DDL", "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Functions/function sum(a text)", in: model) == [
-            "Edit Function… ⌘E, New Function…, New Query", "Drop Function…", "Copy [Name, Qualified Name, DDL], View DDL",
+            "Edit Function… ⌘E, New Function…, New Query", "Drop Function… ⌘⌫", "Copy [Name, Qualified Name, DDL], View DDL",
             "Refresh ⌘R",
         ])
         #expect(try menu(place + "/Functions/function sum(a integer)", in: model)[0]
@@ -558,7 +558,7 @@ private func waitFor(_ condition: () -> Bool) async {
         model.select(query)
         #expect(model.selectedRow?.name == "late")
         #expect(try menu("a/app//Queries/late", in: model) == [
-            "Open Query, Run Query, New Query", "Rename, Duplicate", "Delete…", "Copy Name, Show in Finder", "Refresh ⌘R",
+            "Open Query, Run Query, New Query", "Rename, Duplicate", "Delete… ⌘⌫", "Copy Name, Show in Finder", "Refresh ⌘R",
         ])
     }
 
@@ -569,10 +569,10 @@ private func waitFor(_ condition: () -> Bool) async {
         let model = await openModel(driver)
         model.expanded.insert("a/app/shop/Views")
         #expect(try menu("a/app/shop/Views/late", in: model).prefix(2) == [
-            "Open View, Edit View… ⌘E, New View…, New Query", "Drop View…",
+            "Open View, Edit View… ⌘E, New View…, New Query", "Drop View… ⌘⌫",
         ])
         #expect(try menu("a/app/shop/Views/sums", in: model).prefix(2) == [
-            "Open View, Edit Materialized View… ⌘E, New View…, New Query", "Refresh Data…, Drop View…",
+            "Open View, Edit Materialized View… ⌘E, New View…, New Query", "Refresh Data…, Drop View… ⌘⌫",
         ])
         var edited: [String] = []
         model.onEditView = { edited.append("\($1 ?? "") \($2.schema ?? "") \($2.name)") }
@@ -680,11 +680,21 @@ private func waitFor(_ condition: () -> Bool) async {
         model.selected = "a/app/shop/Tables/orders"
         #expect(try press("e", 14))
         #expect(done == ["edit a", "design orders"])
+        // Command-Delete asks what the row's menu asks, and never empties a table.
+        var asked: [String] = []
+        model.onChangeTable = { asked.append("\($3) \($2.name)") }
+        model.onRemove = { asked.append("remove \($0)") }
+        #expect(try press("\u{7f}", 51))
+        #expect(try !press("\u{7f}", 51, []))
+        model.selected = "a"
+        #expect(try press("\u{7f}", 51))
+        #expect(asked == ["drop orders", "remove a"])
         // No Edit there, and not the same key.
         model.selected = "a/app/shop"
         #expect(try !press("e", 14))
         #expect(try !press("e", 14, [.command, .shift]))
         #expect(try !press("d", 2))
+        #expect(try !press("\u{7f}", 51))
         #expect(done.count == 2)
 
         driver.server.state.withLock { $0.extra = ["new"] }
@@ -893,13 +903,22 @@ private func waitFor(_ condition: () -> Bool) async {
         await waitFor { !isOutlined(Controller.connectionsPanel) }
     }
 
-    /// With no other panel to choose from, one press still hides it; so does
-    /// a click on its button.
-    @Test func aPanelAloneIsHiddenByOnePress() {
-        let controller = makeWindow([(Controller.workspacesPanel, DockPlace(.left))])
+    /// The shortcut shows a panel with the keyboard, gives it that when it is
+    /// elsewhere, and hides it, also when no other panel is on show. A click on
+    /// its button leaves the keyboard with the pane.
+    @Test(arguments: ["workspaces", "agents"])
+    func aPanelAloneTakesTheKeyboardBeforeItHides(panel: String) {
+        let controller = makeWindow([(panel, DockPlace(.left))])
         defer { controller.window?.close() }
-        controller.togglePanel(Controller.workspacesPanel)
-        #expect(!controller.layout.isShowing(Controller.workspacesPanel))
+        #expect(controller.paneWithKeyboard != nil)
+        controller.togglePanel(panel)
+        #expect(hasKeyboard(controller, panel))
+        controller.togglePanel(panel)
+        #expect(!controller.layout.isShowing(panel) && controller.paneWithKeyboard != nil)
+        controller.togglePanel(panel)
+        #expect(hasKeyboard(controller, panel))
+        controller.togglePanel(panel, byClick: true)
+        #expect(!controller.layout.isShowing(panel))
         controller.togglePanel(Controller.connectionsPanel, byClick: true)
         #expect(controller.paneWithKeyboard != nil)
         controller.togglePanel(Controller.connectionsPanel, byClick: true)

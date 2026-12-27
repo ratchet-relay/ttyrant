@@ -250,8 +250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // further chord for an action, have none, so they are matched here.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let chord = KeyChord(event: event) else { return event }
-            if MainActor.assumeIsolated({ ChordRecorder.shared.take(chord) }) { return nil }
-            let handled = MainActor.assumeIsolated { self?.handleBindingWithoutMenuItem(chord) ?? false }
+            let handled = MainActor.assumeIsolated {
+                ChordRecorder.shared.take(chord) || self?.take(event, chord) ?? false
+            }
             return handled ? nil : event
         }
         bringToFront()
@@ -1058,6 +1059,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuItemChosen(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let action = ActionID(rawValue: name) else { return }
         perform(action)
+    }
+
+    /// Runs what a key press is bound to, before the window and the menu see
+    /// it. False when it is theirs.
+    func take(_ event: NSEvent, _ chord: KeyChord) -> Bool {
+        let keybindings = store.keybindings
+        if keybindings.bindings[chord] != nil, keybindings.userEntries[chord] == nil,
+            let responder = event.window?.firstResponder, Self.isTyping(event, chord, into: responder)
+        {
+            // Straight to the text: the menu, which has the shortcut too, would get it first.
+            responder.keyDown(with: event)
+            return true
+        }
+        return handleBindingWithoutMenuItem(chord)
+    }
+
+    /// Whether Option and a key type a character that people need where the
+    /// keyboard is, which a default shortcut must not take: `€` on a British
+    /// keyboard, `[` on a German one. The likes of `¢` and `™` are not worth
+    /// it: a US keyboard has one on every number, and no shortcut would work
+    /// in a text. In a terminal Option is Meta, unless the user turned that
+    /// off, and types none.
+    static func isTyping(_ event: NSEvent, _ chord: KeyChord, into responder: NSResponder) -> Bool {
+        let types = (responder as? NSTextView)?.isEditable ?? (responder as? any OptionTyping)?.optionTypesCharacters ?? false
+        guard types, chord.modifiers == .option, let typed = event.characters, typed != event.charactersIgnoringModifiers,
+            typed.unicodeScalars.count == 1, let character = typed.unicodeScalars.first
+        else { return false }
+        return character == "€" || (0x21...0x7e).contains(character.value)
     }
 
     /// Types a shortcut's text in an editor, over what is selected. False

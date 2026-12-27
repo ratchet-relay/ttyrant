@@ -200,7 +200,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         workspacesModel.onSetCollapsed = { [weak self] id, collapsed in
             self?.changeWorkspace(id) { $0.isCollapsed = collapsed ? true : nil }
         }
-        workspacesModel.onEndEditing = { [weak self] in self?.focusActivePane() }
+        workspacesModel.onEndEditing = { [weak self] isLeaving in
+            guard isLeaving else { self?.focusActivePane(); return }
+            // Later: the window is changing its first responder. The pane has
+            // the keyboard only if nothing else took it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.window, window.firstResponder === window else { return }
+                focusActivePane()
+            }
+        }
         workspacesModel.onHide = { [weak self] in self?.hidePanel(Self.workspacesPanel) }
         gitModel.onHide = { [weak self] in self?.hidePanel(Self.gitPanel) }
         agentsModel.onHide = { [weak self] in self?.hidePanel(Self.agentsPanel) }
@@ -1575,15 +1583,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: Docks
 
-    /// Whether a panel's shortcut gives it the keyboard before it hides it.
-    /// The Git, Connections and Macros panels have keys of their own. The others only
-    /// need it to be the one stepped through, when there is a choice.
+    /// Whether a panel's shortcut gives it the keyboard before it hides it: every
+    /// panel with a list has keys of its own. A click on its button does so for
+    /// the Git panel only.
     private func shortcutGivesKeyboard(to panel: String, byClick: Bool) -> Bool {
-        if panel == Self.gitPanel { return true }
-        guard !byClick, keyboardPanels[panel] != nil else { return false }
-        if panel == Self.connectionsPanel || panel == Self.macrosPanel { return true }
-        return layout.isShowing(panel)
-            && layout.shownPanels.values.contains { $0 != panel && keyboardPanels[$0] != nil }
+        panel == Self.gitPanel || !byClick && keyboardPanels[panel] != nil
     }
 
     /// The panels turned off, or gone with their plugin.
