@@ -18,6 +18,12 @@ struct EditorLanguage {
     /// over and deletes together, and the quotes that go around a selection.
     /// With none, the editor does nothing of the kind.
     var pairs = CodePair.standard
+    /// The words that open and close a block, for indentation. Every bracket
+    /// of `pairs` opens and closes one with nothing said here.
+    var blocks = CodeBlocks()
+    /// Tabs or spaces, and how wide: the user's setting for this language,
+    /// asked at each key. The registry gives it to the languages it makes.
+    var indent: () -> CodeIndent = { .standard }
     /// Whether Return writes the completion that is selected, as Tab always does.
     var returnAccepts = false
     /// Whether Tab asks for completions where none are listed.

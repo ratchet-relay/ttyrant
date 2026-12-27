@@ -7,9 +7,9 @@ extension EditorLanguages {
     /// colors it and does nothing more. A grammar that cannot be used is not
     /// registered: text in that language stays plain, and the log says why.
     @discardableResult
-    func register(grammar json: Data, as id: String) -> Bool {
+    func register(grammar json: Data, as id: String, name: String? = nil) -> Bool {
         do {
-            register(EditorLanguage(id: id, syntax: .byLine(try GrammarSyntax(json: json))))
+            register(EditorLanguage(id: id, syntax: .byLine(try GrammarSyntax(json: json))), name: name)
             return true
         } catch {
             Logger(subsystem: "com.ttyrant.TTYrant", category: "grammars")

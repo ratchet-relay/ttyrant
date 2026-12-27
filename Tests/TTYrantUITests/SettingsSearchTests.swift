@@ -88,6 +88,7 @@ import TTYrantKit
         let pages: [(String, SettingsSection)] = [
             ("GeneralPane", .general), ("AccountsPane", .accounts), ("ThemesPane", .appearance),
             ("AppearancePane", .terminal), ("GitPane", .git), ("AgentsPane", .agents), ("DatabasesPane", .databases),
+            ("CodeEditorPane", .codeEditor),
         ]
         let control = #/(?:Toggle|Picker|LabeledContent|CountField|SettingRow|\brow)\(\s*(?:title: )?"([^"\\]+)"/#
         for (file, section) in pages {

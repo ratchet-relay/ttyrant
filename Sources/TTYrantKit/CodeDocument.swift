@@ -29,6 +29,16 @@ public enum CodePlace: Equatable, Sendable {
     case unknown
 }
 
+/// Where the code of a line ends, before a place in it.
+public enum CodeEnd: Equatable, Sendable {
+    /// The last unit that is no space and not in a comment.
+    case at(Int)
+    /// There is none.
+    case nothing
+    /// Its line is still to be read.
+    case unknown
+}
+
 /// A text being edited, by line, with the tokens of each. After an edit only
 /// what it may have changed is read again, and `update` says which lines are
 /// to be colored again.
@@ -307,5 +317,31 @@ public final class CodeDocument {
         return lines[line].tokens.contains { token in
             Self.isText(token.kind) && NSMaxRange(token.range) == offset + 1 && token.range.location < offset
         }
+    }
+
+    /// Whether the unit at `location` is of a keyword, by the token that
+    /// lies over the others there. Nil when the line is still to be read.
+    public func isKeyword(at location: Int) -> Bool? {
+        let line = line(at: location)
+        guard isRead(through: line) else { return nil }
+        let offset = location - lines[line].start
+        return lines[line].tokens.last { NSLocationInRange(offset, $0.range) }?.kind == .keyword
+    }
+
+    /// The last unit of code before `location` in its line: spaces, tabs and
+    /// comments are passed over. A string is not, as it is no end of a
+    /// line's code to leave out. Nothing is read for it.
+    public func lastCode(before location: Int) -> CodeEnd {
+        let line = line(at: location)
+        guard isRead(through: line) else { return .unknown }
+        let start = lines[line].start
+        var at = min(location, NSMaxRange(range(of: line)))
+        while at > start {
+            let unit = units[at - 1]
+            let isComment = lines[line].tokens.last { NSLocationInRange(at - 1 - start, $0.range) }?.kind == .comment
+            if unit != 32, unit != 9, !isComment { return .at(at - 1) }
+            at -= 1
+        }
+        return .nothing
     }
 }

@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             applyDatabaseIdleTime()
             if historySetting.changed(to: appearance) { saveHistory(quitting: false) }
             agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
+            EditorLanguages.standard.indents = appearance.editorIndents
             // Turned off, a plugin that runs must not keep the token.
             if gitHubFellBack != appearance.gitHubFallsBackToCLI {
                 gitHubFellBack = appearance.gitHubFallsBackToCLI
@@ -135,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appearanceStore.start()
         gitHubFellBack = appearance.gitHubFallsBackToCLI
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
+        EditorLanguages.standard.indents = appearance.editorIndents
         applyDatabaseIdleTime()
         connections.start()
         macros.start()

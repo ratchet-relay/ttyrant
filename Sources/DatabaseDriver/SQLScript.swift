@@ -133,7 +133,7 @@ package enum SQLScript {
         makesRoutine(words) && !Set(["begin", "then", "loop", "while", "repeat"]).isDisjoint(with: words)
     }
 
-    private static func makesRoutine(_ words: [String]) -> Bool {
+    static func makesRoutine(_ words: [String]) -> Bool {
         guard words.first == "create" || words.first == "alter" else { return false }
         let routines: Set = ["function", "procedure", "trigger", "event"]
         let others: Set = ["table", "view", "index", "database", "schema", "user", "role", "server", "tablespace"]
