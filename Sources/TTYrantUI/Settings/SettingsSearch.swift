@@ -96,6 +96,8 @@ enum SettingsIndex {
             "Autocomplete as you type", "Suggest database objects", "Show parameter hints",
         ]),
         named(.databases, "Connections Panel", ["Open the connection's own database", "List system schemas"]),
+        named(.codeEditor, "SQL", ["Indent with", "Width"]),
+        named(.codeEditor, "Bash", ["Indent with", "Width"]),
     ].flatMap { $0 }
 
     private static func named(
