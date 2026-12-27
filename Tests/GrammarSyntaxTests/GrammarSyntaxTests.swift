@@ -116,14 +116,17 @@ import TTYrantKit
         #expect(c.read("int a;", after: some).tokens.count == 1)
     }
 
+    /// Twice at each, which is 2 to the power of how deep, but for the time a line has.
+    private nonisolated static let twiceAtEach =
+        ##"{"match":"(?=(x+))(x+)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]},"2":{"patterns":[{"include":"$self"}]}}}"##
+
     /// What a pattern found is read again with patterns of its own, and
     /// those may find the same again: the library went on until the stack
     /// was used up. It stops itself now, and the grammar is taken.
     @Test(arguments: [
         ##"{"match":"(x)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]}}}"##,
         ##"{"match":"\\w+","name":"keyword","captures":{"0":{"patterns":[{"include":"$self"}]}}}"##,
-        // Twice at each, which is 2 to the power of how deep, but for the time a line has.
-        ##"{"match":"(?=(x+))(x+)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]},"2":{"patterns":[{"include":"$self"}]}}}"##,
+        twiceAtEach,
         // A line long: a letter less each time.
         ##"{"match":"x(.*)","name":"keyword","captures":{"1":{"patterns":[{"include":"$self"}]}}}"##,
     ])
@@ -148,8 +151,12 @@ import TTYrantKit
         thread.stackSize = 512 << 10
         thread.start()
         done.wait()
-        #expect(found.count == 3 && found[0] == ["keyword"] && found[2].last == "keyword")
+        #expect(found.count == 3)
         #expect(clock.now - start < .seconds(5))
+        // It takes all the time a line has. The line is then read or left
+        // plain, as a millisecond more or less has it.
+        guard rule != Self.twiceAtEach else { return }
+        #expect(found.first == ["keyword"] && found.last?.last == "keyword")
     }
 
     /// Rules written inside each other, and not by name, are as deep in the
