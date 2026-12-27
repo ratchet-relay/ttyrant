@@ -231,13 +231,13 @@ import TTYrantKit
     @Test func closingAsksAboutARunningProgram() async throws {
         let controller = makeWindow()
         controller.newWorkspace(directory: nil)
-        controller.newTab(directory: nil, startupCommand: "sleep 60")
+        controller.newTab(directory: nil, startupCommand: sleepsForGood)
         let pane = try #require(controller.activePane)
         let tab = try #require(controller.layout.selected)
         let window = try #require(controller.window)
         defer { close(controller) }
         await waitUntil { pane.busyWith == "sleep" }
-        // This has failed on CI, for a reason not known yet: shows what the shell was at.
+        // If the command is on the screen and the pane still names no program, the fault is the app's.
         try #require(pane.busyWith == "sleep", "On screen: \((pane as? TerminalPane)?.engine.transcript(maxLines: 40) ?? "nothing")")
 
         var asked: [String] = []
