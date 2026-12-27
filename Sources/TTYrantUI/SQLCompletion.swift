@@ -472,11 +472,12 @@ private struct Finder {
             if definesTable { addKeywords() }
             return
         }
-        if endsValue(last, before: before) {
+        let endsCase = endsCase(before)
+        if endsCase || endsValue(last, before: before) {
             // An alias may be meant, which Return must not turn into a keyword.
             let isStar = last.isMark("*")
             guard isStar || typed.isEmpty || typed.count > 1 else { return }
-            if definesTable, last.name != nil { addTypes() }
+            if definesTable, !endsCase, last.name != nil { addTypes() }
             return addKeywords()
         }
         addColumns()
@@ -515,6 +516,28 @@ private struct Finder {
                 || ["select", "distinct", "all", "returning"].contains(previous.word)
         case .mark: return false
         }
+    }
+
+    /// Whether the last word is the `end` of a `case` that is a value. The
+    /// `end` of a block or of a `case` statement comes after a `;`, so what it
+    /// closes is not in `before`.
+    private func endsCase(_ before: [SQLWord]) -> Bool {
+        guard before.last?.word == "end" else { return false }
+        // `case a when 1 then begin end`, a block with nothing in it.
+        if locals != nil, before.dropLast().last?.word == "begin" { return false }
+        var open = 0
+        for index in before.indices.reversed() {
+            // `t.end` is a column.
+            if index > before.startIndex, before[index - 1].isMark(".") { continue }
+            switch before[index].word {
+            case "end": open += 1
+            case "case":
+                open -= 1
+                if open == 0 { return true }
+            default: break
+            }
+        }
+        return false
     }
 
     /// Whether a function can stand where a table's name goes.
