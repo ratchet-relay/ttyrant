@@ -63,7 +63,7 @@ struct JiraTickets: Sendable {
         let page = Regex {
             /https?:\/\//
             Capture { host }
-            /\/(?:browse|issues|jira\/[a-z]+\/(?:c\/)?projects\/[a-z0-9_]+\/issues)\//
+            /\/(?:(?:jira\/)?(?:browse|issues)|jira\/[a-z]+\/(?:c\/)?projects\/[a-z0-9_]+\/issues)\//
             Capture { key }
             /(?:[\/?#].*)?/
         }

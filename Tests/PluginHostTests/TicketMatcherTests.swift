@@ -164,6 +164,9 @@ import Testing
         ("see https://example.atlassian.net/browse/APP-49?focusedCommentId=1.", ["APP-49"]),
         // Of a project that is not in the list yet.
         ("https://example.atlassian.net/browse/NEW-49", ["NEW-49"]),
+        ("look at https://example.atlassian.net/jira/browse/APP-49 please", ["APP-49"]),
+        ("https://example.atlassian.net/jira/issues/APP-49", ["APP-49"]),
+        ("https://example.atlassian.net/jira/other/APP-49", []),
         ("https://example.atlassian.net/jira/software/c/projects/APP/issues/APP-49", ["APP-49"]),
         ("https://example.atlassian.net/jira/software/projects/APP/boards/1/backlog?a=b&selectedIssue=APP-49&c=d", ["APP-49"]),
         ("https://example.atlassian.net/jira/software/projects/APP/boards/1", []),
