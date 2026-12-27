@@ -54,7 +54,6 @@ public final class PTYProcess: @unchecked Sendable {
     private let outputQueue: DispatchQueue
     private let writeQueue = DispatchQueue(label: "ttyrant.pty.write")
     private var output: Output?
-    private var exitSource: DispatchSourceProcess?
 
     private final class Output: Sendable {
         let call: @Sendable (ArraySlice<UInt8>) -> Void
@@ -157,18 +156,27 @@ public final class PTYProcess: @unchecked Sendable {
         self.output = Output(onOutput)
 
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        // The handler holds the source until it has run. A pane that closes
+        // hangs up its program and lets go of this object at once, and the
+        // reader, the last to hold it, ends while the program is still on its
+        // way out: a source that only this object held went with it, and the
+        // program was never waited for and stayed behind defunct.
         source.setEventHandler { [weak self] in
             var status: Int32 = 0
-            waitpid(pid, &status, 0)
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            // Canceling lets go of this handler, and with it of the source.
+            source.cancel()
             let code = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-            guard let self else { return }
+            guard let self else {
+                // Nobody is left to read what the program wrote.
+                if slave >= 0 { close(slave) }
+                return
+            }
             self.lock.withLock { self.exited = true }
-            self.exitSource?.cancel()
             self.letGoOfTerminal()
             // Let output that is still in the pipe reach the screen first.
             self.callbackQueue.asyncAfter(deadline: .now() + 0.05) { onExit(code) }
         }
-        exitSource = source
         source.resume()
 
         Thread.detachNewThread { [self] in readLoop() }
