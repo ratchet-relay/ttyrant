@@ -105,7 +105,26 @@ extension EditorLanguage {
             completer: SQLCompleter(context), hinter: SQLHinter(context),
             // Without a dialect nothing says what is a string, and a bracket would be closed in one.
             pairs: context.dialect == nil ? [] : CodePair.standard,
+            blocks: context.dialect.map(sqlBlocks) ?? CodeBlocks(),
             returnAccepts: true)
+    }
+
+    /// SQL's words, in either case. `BEGIN` opens a block only in a
+    /// routine's code: anywhere else it starts a transaction. `END` closes,
+    /// and with it `END IF`, `END LOOP` and `END CASE`. A branch's word
+    /// closes only under a line that ends in `THEN`, so that the `ELSE` of a
+    /// `CASE` written in one line each stays where it is.
+    private static func sqlBlocks(_ dialect: SQLDialect) -> CodeBlocks {
+        let branch = ["then"]
+        return CodeBlocks(
+            words: [
+                .init(text: "begin", opens: true, counts: { SQLScript.isRoutineCode(at: $1, in: $0, dialect: dialect) }),
+                .init(text: "then", opens: true), .init(text: "loop", opens: true), .init(text: "case", opens: true),
+                .init(text: "else", opens: true, closes: true, after: branch), .init(text: "end", closes: true),
+                .init(text: "elsif", closes: true, after: branch), .init(text: "elseif", closes: true, after: branch),
+                .init(text: "when", closes: true, after: branch),
+            ],
+            ignoresCase: true)
     }
 }
 

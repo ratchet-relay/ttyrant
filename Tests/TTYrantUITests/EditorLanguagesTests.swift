@@ -455,6 +455,48 @@ import TTYrantKit
             bash.editor.doCommand(by: newline)
             keys("echo ${files[0]}", in: bash.editor)
             try shot("script-brackets\(name)", bash.editor)
+
+            // Indentation, each key typed and Return pressed for each line: the indents are the editor's.
+            func lines(_ text: String, in view: CodeTextView) {
+                for (index, line) in text.components(separatedBy: "\n").enumerated() {
+                    if index > 0 {
+                        view.doCommand(by: newline)
+                        view.finishReading()
+                    }
+                    keys(line, in: view)
+                }
+            }
+            let routine = SQLEditing()
+            routine.dialect = sql.dialect
+            place(routine.editor, appearance)
+            lines(
+                "begin;\nupdate orders set state = 'paid';\ncommit;\ncreate function owed(who int) returns numeric language plpgsql as $$\nbegin\nif who is null then\nreturn 0;\nelse\nreturn (select case\nwhen sum(total) > 0 then sum(total)\nelse 0\nend from orders where customer = who);\nend if;\nend\n$$;",
+                in: routine.editor)
+            try shot("sql-indent\(name)", routine.editor)
+
+            // Spaces, two wide.
+            let loop = BashEditing()
+            loop.editor.language?.indent = { CodeIndent(usesSpaces: true, width: 2) }
+            place(loop.editor, appearance)
+            lines(
+                "for region in us eu; do\nif [[ -d $region ]]; then\necho done with $region\nelse\ncase $region in\nus) echo west ;;\nesac\nfi\ndone\nfile=1",
+                in: loop.editor)
+            try shot("script-indent\(name)", loop.editor)
+
+            // Tabs that look eight wide, and a closing bracket typed on its own line.
+            let wide = CodeTextView()
+            var c8 = EditorLanguages.withC.language("c")
+            c8?.indent = { CodeIndent(usesSpaces: false, width: 8) }
+            wide.language = c8
+            place(wide, appearance)
+            lines("int main(void)\n{\nfor (int i = 0; i < 3; i++) {\nputs(\"x\");", in: wide)
+            wide.setSelectedRange(NSRange(location: wide.string.utf16.count, length: 0))
+            lines("\nint a[] = {\n1, 2,\n", in: wide)
+            keys("};", in: wide)
+            try shot("c-indent\(name)", wide)
+            try (routine.editor.string + "\n=====\n" + loop.editor.string + "\n=====\n" + wide.string)
+                .replacingOccurrences(of: "\t", with: "→")
+                .write(to: folder.appendingPathComponent("indent\(name).txt"), atomically: true, encoding: .utf8)
         }
     }
 }

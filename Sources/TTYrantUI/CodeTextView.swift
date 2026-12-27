@@ -10,7 +10,9 @@ final class CodeTextView: NSTextView {
         let coloring = CodeColoring(self)
         // A change nobody announced: what was remembered of the text no longer holds.
         coloring.onCharactersChange = { [weak self] in
-            if self?.isEditing == false { self?.added.forgetAll() }
+            guard let self, !isEditing else { return }
+            added.forgetAll()
+            indented = nil
         }
         return coloring
     }()
@@ -65,12 +67,39 @@ final class CodeTextView: NSTextView {
         didSet {
             guard let look, look != oldValue else { return }
             closeCompletions()
-            coloring.setBase([.font: look.font, .foregroundColor: look.text])
+            setBase()
             coloring.colors = look.colors
             highlight()
             placeholderMayHaveChanged()
             problems.layoutChanged()
         }
+    }
+
+    /// How many columns wide a tab is in the text now.
+    private(set) var tabWidth: Int?
+
+    /// Gives all of the text its font, its color and its tab stops: a tab is
+    /// as wide as the language's indent, in spaces of the font.
+    private func setBase() {
+        guard let look else { return }
+        let width = indent.width
+        tabWidth = width
+        let stops = NSMutableParagraphStyle()
+        stops.tabStops = []
+        stops.defaultTabInterval = CGFloat(width) * (" " as NSString).size(withAttributes: [.font: look.font]).width
+        // One that cannot change: with a mutable one in the text and in what
+        // is typed, AppKit takes twice as long for a key in a long file.
+        let style = stops.copy() as? NSParagraphStyle ?? stops
+        defaultParagraphStyle = style
+        coloring.setBase([.font: look.font, .foregroundColor: look.text, .paragraphStyle: style])
+    }
+
+    /// The language is another, or the settings are: a tab may be as wide as
+    /// another number of spaces now.
+    @objc private func indentMayHaveChanged() {
+        guard look != nil, tabWidth != indent.width else { return }
+        setBase()
+        problems.layoutChanged()
     }
 
     /// The theme's font and colors, for it and what it scrolls in.
@@ -91,6 +120,7 @@ final class CodeTextView: NSTextView {
         didSet {
             closeCompletions()
             coloring.document.syntax = language?.syntax
+            indentMayHaveChanged()
             highlight()
             updateHint()
         }
@@ -129,6 +159,7 @@ final class CodeTextView: NSTextView {
     override var string: String {
         didSet {
             added.forgetAll()
+            indented = nil
             highlight()
         }
     }
@@ -146,6 +177,8 @@ final class CodeTextView: NSTextView {
             let changes = zip(ranges.map(\.rangeValue), replacementStrings).sorted { $0.0.location > $1.0.location }
             for (range, text) in changes { added.move(through: range, by: text.utf16.count - range.length) }
         }
+        // A change after the indentation Return made is what is typed there.
+        if isEditing, let made = indented, ranges.contains(where: { $0.rangeValue.location < NSMaxRange(made) }) { indented = nil }
         return isEditing
     }
 
@@ -163,7 +196,10 @@ final class CodeTextView: NSTextView {
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let text = (string as? NSAttributedString)?.string ?? string as? String
         // A key, and not a completion being written.
-        if let text, replacementRange.location == NSNotFound, typeInPair(text) { return }
+        if let text, replacementRange.location == NSNotFound {
+            finishClosingWord(before: text)
+            if typeInPair(text) || typeClosing(text) { return }
+        }
         typed = text?.count == 1 ? text?.first : nil
         isInserting = true
         super.insertText(string, replacementRange: replacementRange)
@@ -188,13 +224,18 @@ final class CodeTextView: NSTextView {
     /// made, so that the list of completions stays by its word and the hint
     /// is worked out once, and the view scrolls to it. `key` is the
     /// character that was typed, if one was. `remember` runs once the text
-    /// is another. False when the text may not change.
+    /// is another. A change that is `quiet` asks for no completions: the
+    /// list stays as it is. False when the text may not change.
     @discardableResult
     func change(
-        _ range: NSRange, to text: String, selecting selection: NSRange, typed key: Character? = nil, remember: () -> Void = {}
+        _ range: NSRange, to text: String, selecting selection: NSRange, typed key: Character? = nil, quiet: Bool = false,
+        remember: () -> Void = {}
     ) -> Bool {
         breakUndoCoalescing()
         guard shouldChangeText(in: range, replacementString: text) else { return false }
+        let kept = keepsListClosed
+        if quiet { keepsListClosed = true }
+        defer { keepsListClosed = kept }
         (typed, isInserting) = (key, true)
         textStorage?.replaceCharacters(in: range, with: text)
         remember()
@@ -454,10 +495,16 @@ final class CodeTextView: NSTextView {
         closeCompletions()
         closeHint()
         let center = NotificationCenter.default
-        for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSView.boundsDidChangeNotification] {
+        for name in [
+            NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSView.boundsDidChangeNotification,
+            EditorLanguages.indentsChanged,
+        ] {
             center.removeObserver(self, name: name, object: nil)
         }
         guard let newWindow else { return }
+        // The settings may have changed while it was in no window.
+        indentMayHaveChanged()
+        center.addObserver(self, selector: #selector(indentMayHaveChanged), name: EditorLanguages.indentsChanged, object: nil)
         center.addObserver(self, selector: #selector(windowLeft), name: NSWindow.didResignKeyNotification, object: newWindow)
         center.addObserver(self, selector: #selector(viewMovedAway), name: NSWindow.didResizeNotification, object: newWindow)
         if let clip = enclosingScrollView?.contentView {
@@ -614,26 +661,56 @@ final class CodeTextView: NSTextView {
 
     // MARK: Indentation
 
+    /// Where the indentation is that the last Return wrote, until a change
+    /// touches it. What closes a block takes one indent off there, and
+    /// nowhere else. What is done with it is in `CodeIndentation.swift`.
+    var indented: NSRange?
+
     /// Return starts the new line with the spaces and tabs of this one, up to
-    /// the cursor when that is among them.
+    /// the cursor when that is among them, and with one indent more after
+    /// what opens a block.
     override func insertNewline(_ sender: Any?) {
         dismissed = nil
+        guard selectedRange().location <= (string as NSString).length, !hasMarkedText() else { return super.insertNewline(sender) }
+        finishClosingWord()
+        if splitEmptyPair() { return }
         let cursor = selectedRange().location
         let text = string as NSString
-        guard cursor <= text.length, !hasMarkedText() else { return super.insertNewline(sender) }
-        if splitEmptyPair() { return }
         var end = text.lineRange(for: NSRange(location: cursor, length: 0)).location
         let start = end
         while end < cursor, [32, 9].contains(text.character(at: end)) { end += 1 }
-        guard end > start else { return super.insertNewline(sender) }
+        let more = opensBlock(before: cursor) ? indent.text : ""
+        guard end > start || !more.isEmpty else { return super.insertNewline(sender) }
+        let written = text.substring(with: NSRange(location: start, length: end - start)) + more
         // One change, undone by itself.
         breakUndoCoalescing()
-        insertText("\n" + text.substring(with: NSRange(location: start, length: end - start)), replacementRange: selectedRange())
+        insertText("\n" + written, replacementRange: selectedRange())
+        if selectedRange() == NSRange(location: cursor + 1 + written.utf16.count, length: 0) {
+            indented = NSRange(location: cursor + 1, length: written.utf16.count)
+        }
         breakUndoCoalescing()
     }
 
-    /// The spaces that count as one indent, where no tab says so.
-    static let indentWidth = 4
+    /// Tab types a tab, or the spaces up to where one would end, by the
+    /// language's setting. With lines selected it adds one indent to each.
+    override func insertTab(_ sender: Any?) {
+        guard !hasMarkedText(), selectedRanges.count == 1 else { return super.insertTab(sender) }
+        let selected = selectedRange()
+        let text = string as NSString
+        guard NSMaxRange(selected) <= text.length else { return super.insertTab(sender) }
+        if text.rangeOfCharacter(from: .newlines, range: selected).location != NSNotFound {
+            closeCompletions()
+            // It is not to open the list.
+            keepsListClosed = true
+            defer { keepsListClosed = false }
+            return indentLines(in: selected)
+        }
+        let indent = indent
+        guard indent.usesSpaces else { return super.insertTab(sender) }
+        finishClosingWord()
+        let cursor = selectedRange()
+        insertText(indent.tab(atColumn: indent.column(of: cursor.location, in: string as NSString)), replacementRange: cursor)
+    }
 
     /// Shift-Tab takes one indent off the cursor's line, or off each line
     /// with something selected.
@@ -641,10 +718,11 @@ final class CodeTextView: NSTextView {
         guard !hasMarkedText() else { return }
         let text = string as NSString
         let selected = selectedRange()
+        let indent = indent
         var ranges: [NSRange] = []
         var line = text.lineRange(for: NSRange(location: selected.location, length: 0))
         while true {
-            let length = Self.firstIndent(of: line, in: text)
+            let length = indent.firstIndent(of: line, in: text)
             if length > 0 { ranges.append(NSRange(location: line.location, length: length)) }
             let next = NSMaxRange(line)
             guard next < NSMaxRange(selected), next > line.location else { break }
@@ -665,20 +743,6 @@ final class CodeTextView: NSTextView {
         setSelectedRange(NSRange(location: start, length: moved(NSMaxRange(selected)) - start))
         didChangeText()
         breakUndoCoalescing()
-    }
-
-    /// How long the first indent of a line is: a tab with the few spaces
-    /// before it, or as many spaces as one takes, or those there are.
-    private static func firstIndent(of line: NSRange, in text: NSString) -> Int {
-        var length = 0
-        while length < min(line.length, indentWidth) {
-            switch text.character(at: line.location + length) {
-            case 9: return length + 1
-            case 32: length += 1
-            default: return length
-            }
-        }
-        return length
     }
 
     // MARK: Moving to the start of a line

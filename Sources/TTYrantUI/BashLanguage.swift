@@ -23,8 +23,18 @@ extension EditorLanguage {
     /// Tab asks for them and writes the only one, and Return is always a new line.
     static func bash(_ context: BashContext) -> EditorLanguage {
         EditorLanguage(
-            id: LanguageKey.bash.id, syntax: .byText(BashSyntax()), completer: BashCompleter(context), tabAsks: true,
-            fillsInOnlyOne: true)
+            id: LanguageKey.bash.id, syntax: .byText(BashSyntax()), completer: BashCompleter(context), blocks: bashBlocks,
+            tabAsks: true, fillsInOnlyOne: true)
+    }
+
+    /// Bash's words, which count where a command goes: there they are
+    /// keywords. `{` and `}` are brackets. The patterns of a `case` are not
+    /// here.
+    private static var bashBlocks: CodeBlocks {
+        CodeBlocks(
+            words: ["then", "do", "in"].map { .init(text: $0, opens: true) }
+                + [.init(text: "else", opens: true, closes: true)]
+                + ["fi", "done", "esac", "elif"].map { .init(text: $0, closes: true) })
     }
 }
 
