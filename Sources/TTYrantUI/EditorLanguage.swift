@@ -14,6 +14,8 @@ struct EditorLanguage {
     var completer: (any CodeCompleter)?
     /// Without one there is no hint of what a call takes.
     var hinter: (any CodeHinter)?
+    /// Without one nothing is marked as wrong while the text is written.
+    var checker: (any CodeChecker)?
     /// What opens and closes in it: the brackets the editor closes, steps
     /// over and deletes together, and the quotes that go around a selection.
     /// With none, the editor does nothing of the kind.

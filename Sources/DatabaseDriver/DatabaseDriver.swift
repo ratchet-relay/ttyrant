@@ -179,6 +179,7 @@ public protocol DatabaseConnection: Sendable {
     /// Called before `DatabaseDriver.script(changing:to:)` is run on this
     /// connection. Throws when the server would not take the definition, where
     /// finding out later would be too late. Leaves the database as it was.
+    /// The position of an error is one in `definition`.
     func prepare(changing routine: CatalogObject, from original: RoutineDefinition, to definition: String) async throws
 
     /// A table's DDL in two, for its rows to go between. A partitioned table

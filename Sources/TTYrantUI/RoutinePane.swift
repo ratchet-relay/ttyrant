@@ -63,6 +63,8 @@ final class RoutineModel {
         var text: String
         var isWarning = false
     }
+    /// Where the database points in the text of the last save.
+    private(set) var mark: CodeEditor.Mark?
     /// How running the statements went, until something is edited.
     private(set) var notice: Notice?
 
@@ -298,6 +300,7 @@ final class RoutineModel {
     /// Shows the statements. Nothing runs until the user says so there.
     func review() {
         guard canReview, let driver, let store else { return NSSound.beep() }
+        mark = nil
         let made = driver.dialect.routineCreated(by: text)
         problem = mismatch(made, hasSchemas: driver.hasSchemas)
         guard problem == nil, let made else { return }
@@ -323,6 +326,7 @@ final class RoutineModel {
                     before = try await Self.signatures(of: routine, on: connection)
                 })
         }
+        review.onFailed = { [weak self, text] in self?.show($0, of: review.script, in: text) }
         review.onApplied = { [weak self] in
             // Not to be made a second time while it is looked up.
             self?.phase = .loading
@@ -361,7 +365,18 @@ final class RoutineModel {
                         throw TableDesignReview.Outdated()
                     }
                     if hasOverloads { before = try await Self.signatures(of: place.routine, on: connection) }
-                    try await connection.prepare(changing: place.routine, from: original, to: text)
+                    do {
+                        try await connection.prepare(changing: place.routine, from: original, to: text)
+                    } catch var error as DatabaseError {
+                        // It points into the definition, and the others into all that is sent.
+                        let sent = text.withoutLastSemicolon
+                        if let index = review.script.statements.lastIndex(of: sent) {
+                            // The end of the definition is past what is sent of it.
+                            let end = sent.unicodeScalars.count + 1
+                            error.position = error.position.map { review.script.position(min($0, end), inStatement: index) }
+                        }
+                        throw error
+                    }
                 })
         }
         review.onApplied = { [weak self] in
@@ -369,11 +384,20 @@ final class RoutineModel {
             guard hasOverloads else { return load(saying: saved) }
             Task { await self.follow(from: before) }
         }
+        review.onFailed = { [weak self] in self?.show($0, of: review.script, in: text) }
         review.onHalfApplied = { [weak self] in
             self?.isHalfApplied = true
             self?.onChange()
         }
         onReview(review)
+    }
+
+    /// Marks where the database points, if that is in the definition.
+    private func show(_ error: DatabaseError, of script: TableScript, in text: String) {
+        guard let place = error.position.flatMap(script.statement), script.statements[place.index] == text.withoutLastSemicolon,
+            let range = QueryText.mark(place.position, of: script.statements[place.index], in: text)
+        else { return }
+        mark = .init(text: text, range: range, message: error.message)
     }
 
     private var saved: Notice { Notice(text: "The \(kind) was saved to the database.") }
@@ -610,7 +634,8 @@ private struct RoutineText: View {
             CodeEditor(
                 text: $model.text, label: "Definition",
                 language: .sql(editor, dialect: model.driver?.dialect, assistance: model.assistance),
-                look: .init(font: model.codeFont, text: model.textColor, colors: model.sqlColors), background: model.background)
+                look: .init(font: model.codeFont, text: model.textColor, colors: model.sqlColors), background: model.background,
+                mark: model.mark)
         }
         .font(Font(model.font as CTFont))
         .foregroundStyle(Color(nsColor: model.textColor))

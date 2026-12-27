@@ -516,8 +516,46 @@ struct MySQLDriverTests {
         let message = "You have an error in your SQL syntax; check the manual ... near 'frm t' at line 1"
         #expect(MySQLConnection.position(of: message, in: "select * frm t") == 10)
         #expect(MySQLConnection.position(of: message, in: "select frm t; select frm t") == nil)
-        #expect(MySQLConnection.position(of: "near '' at line 1", in: "select") == nil)
+        // Of several, the one on the line it says.
+        let second = message.replacingOccurrences(of: "line 1", with: "line 2")
+        #expect(MySQLConnection.position(of: second, in: "select frm t,\r\nselect frm t") == 23)
+        #expect(MySQLConnection.position(of: second, in: "\n\n select frm t,\r\nselect frm t") == 26)
+        #expect(MySQLConnection.position(of: second, in: "select frm t,\nfrm t frm t") == nil)
+        // The line is one of the statement that failed, and which that is is not said.
+        #expect(MySQLConnection.position(of: second, in: "select frm t;\r\nselect frm t") == nil)
+        let two = "create procedure a() begin\n frm t;\nend;\ncreate procedure b() begin\n frm t;\nend"
+        #expect(MySQLConnection.position(of: second, in: two) == nil)
+        // Nothing is quoted where the text ends too early.
+        #expect(MySQLConnection.position(of: "near '' at line 1", in: "select") == 7)
+        // Counted in code points.
+        #expect(MySQLConnection.position(of: message, in: "select '👍🏽' frm t") == 13)
         #expect(MySQLConnection.position(of: "Unknown column 'x'", in: "select x") == nil)
+    }
+
+    /// As one that ends in a stray parenthesis does.
+    @Test func aPositionInALongStatementIsFoundAtOnce() {
+        let sql = "insert into t values " + String(repeating: "(1, 'one'), ", count: 200_000) + "(1))"
+        let start = ContinuousClock.now
+        #expect(MySQLConnection.position(of: "near ')' at line 1", in: sql) == nil)
+        #expect(start.duration(to: .now) < .seconds(30))
+    }
+
+    /// The server counts lines after the space before a statement.
+    @Test func theLineOfAnErrorIsCountedAsTheServerDoes() async throws {
+        let connection = try await connect()
+        for before in ["", "\n\n  ", "-- one\n\n", "select 1;\n\n"] {
+            let sql = before + "select 1 as x,\n  2 x x,\n  3 x x"
+            let error = await #expect(throws: DatabaseError.self) { try await connection.run(sql, rowLimit: 1) }
+            let position = try #require(error?.position, "\(before.debugDescription): \(error?.message ?? "")")
+            #expect(position == before.unicodeScalars.count + 22, "\(before.debugDescription)")
+        }
+        // Short enough to be there twice.
+        for before in ["", "\n\n  ", "-- one\n\n", "select 1;\n\n"] {
+            let sql = before + "select ')',\n 1 )"
+            let error = await #expect(throws: DatabaseError.self) { try await connection.run(sql, rowLimit: 1) }
+            #expect(error?.position == before.unicodeScalars.count + 16, "\(before.debugDescription): \(error?.message ?? "")")
+        }
+        await connection.close()
     }
 
     @Test func aResultPastTheLimitIsCutShortAndTheQueryStopped() async throws {
@@ -1160,6 +1198,28 @@ struct MySQLDriverTests {
                     changing: function, from: changed,
                     to: changed.sql.replacingOccurrences(of: "return a * 3;", with: bad))
             }
+        }
+        // It points into the definition, and not into the one with the other name.
+        for (bad, at) in [("return a 1;", "1;"), ("return a; end loop x;", "loop x")] {
+            let text = changed.sql.replacingOccurrences(of: "return a * 3;", with: bad)
+            let error = await #expect(throws: DatabaseError.self) {
+                try await connection.prepare(changing: function, from: changed, to: text)
+            }
+            let position = try #require(error?.position)
+            #expect(String(String.UnicodeScalarView(text.unicodeScalars.dropFirst(position - 1))).hasPrefix(at))
+        }
+        // One that misses its end points past it, whatever it ends in.
+        let open = "create function twice(a int) returns int deterministic begin return a;"
+        for end in ["", "\n", "\n\n"] {
+            let refused = await #expect(throws: DatabaseError.self) {
+                try await connection.prepare(changing: function, from: changed, to: open + end)
+            }
+            #expect(refused?.position == (open + end).unicodeScalars.count + 1)
+            // A new one is sent as its script.
+            let script = TableScript(statements: [(open + end).withoutLastSemicolon], isAtomic: false)
+            let failed = await #expect(throws: DatabaseError.self) { try await connection.run(script.sql, rowLimit: 1) }
+            let place = try #require(failed?.position.flatMap(script.statement))
+            #expect(place == (0, script.statements[0].unicodeScalars.count + 1))
         }
         #expect(try await connection.routine(function) == changed)
         let names = try await connection.catalog().map { "\($0.kind) \($0.name)" }

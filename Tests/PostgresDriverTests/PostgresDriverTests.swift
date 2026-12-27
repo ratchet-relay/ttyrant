@@ -359,6 +359,22 @@ struct PostgresDriverTests {
         await connection.close()
     }
 
+    /// An error in a function's body is counted from the start of what is sent, as any other.
+    @Test func anErrorInAFunctionsBodyPointsIntoTheScript() async throws {
+        let connection = try await connect()
+        for (body, quote) in [("begin\n  retrun 1;\nend", "$$"), ("begin\n  perform ''é''; retrun 1;\nend", "'")] {
+            let function = "create function pointed() returns int language plpgsql as \(quote)\n\(body)\n\(quote)"
+            let script = TableScript(statements: ["select 'é👍🏽'", function], isAtomic: true)
+            let error = await #expect(throws: DatabaseError.self) { try await connection.run(script.sql, rowLimit: 1) }
+            let place = try #require(error?.position.flatMap(script.statement))
+            #expect(place.index == 1)
+            #expect(String(String.UnicodeScalarView(function.unicodeScalars.dropFirst(place.position - 1))).hasPrefix("retrun"))
+            // The script began the transaction, so it is the script's to end.
+            _ = try await connection.run("rollback", rowLimit: 1)
+        }
+        await connection.close()
+    }
+
     @Test func aScriptThatFailsIsStillAllOrNothing() async throws {
         let connection = try await connect()
         _ = try await connection.run("create table limit_failing (x int)", rowLimit: 1)

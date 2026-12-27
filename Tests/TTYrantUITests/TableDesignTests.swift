@@ -41,8 +41,10 @@ private struct ServerDriver: DatabaseDriver {
     var capabilities = DriverCapabilities(canDesignTables: true)
     let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// Another driver to write the statements, where what they say matters.
+    var scripts: (any DatabaseDriver)?
     func script(for draft: TableDraft) throws -> TableScript {
-        TableScript(statements: ["one", "two"], isAtomic: isAtomic)
+        try scripts?.script(for: draft) ?? TableScript(statements: ["one", "two"], isAtomic: isAtomic)
     }
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         state.withLock { $0.open += 1 }
@@ -1010,8 +1012,11 @@ private struct ServerDriver: DatabaseDriver {
     }
 
     /// A design tab on `orders`, read, of a driver that works as PostgreSQL does.
-    private func designing(_ change: @Sendable (inout ServerDriver.State) -> Void = { _ in }) async -> TableDesignModel {
-        let driver = ServerDriver(dialect: .postgres, capabilities: PostgresDriver().capabilities)
+    private func designing(
+        scripts: (any DatabaseDriver)? = nil, _ change: @Sendable (inout ServerDriver.State) -> Void = { _ in }
+    ) async -> TableDesignModel {
+        var driver = ServerDriver(dialect: .postgres, capabilities: PostgresDriver().capabilities)
+        driver.scripts = scripts
         driver.state.withLock { change(&$0) }
         kept.append(store(driver))
         let model = TableDesignModel(
@@ -1051,6 +1056,25 @@ private struct ServerDriver: DatabaseDriver {
         #expect(model.design[trigger: 0]?.isEnabled == false)
         model.function(ofTrigger: 0).wrappedValue = "CREATE OR REPLACE FUNCTION shop.touch() -- edited"
         #expect(try model.design.draft().triggers[0].value.functionDefinition == "CREATE OR REPLACE FUNCTION shop.touch() -- edited")
+    }
+
+    @Test func aFailedSaveMarksTheTriggerItPointsInto() async throws {
+        let model = await designing(scripts: PostgresDriver())
+        model.addTrigger()
+        model.addTrigger()
+        let function = model.function(ofTrigger: 0)
+        function.wrappedValue = "\n" + function.wrappedValue.replacingOccurrences(of: "RETURN NEW", with: "RETRUN NEW")
+        model.page = .columns
+        var shown: TableDesignReview?
+        model.onReview = { shown = $0 }
+        model.review()
+        let review = try #require(shown)
+        let before = try #require(review.script.sql.range(of: "RETRUN")).lowerBound
+        let position = review.script.sql.unicodeScalars.distance(from: review.script.sql.startIndex, to: before) + 1
+        review.onFailed(DatabaseError(kind: .query, message: "bad", position: position))
+        #expect(model.page == .triggers && model.pickedTriggers == [0])
+        let mark = try #require(model.mark)
+        #expect(mark.text == function.wrappedValue && (mark.text as NSString).substring(with: mark.range) == "RETRUN")
     }
 
     @Test func aNewTriggerStartsFromOneThatRuns() async throws {

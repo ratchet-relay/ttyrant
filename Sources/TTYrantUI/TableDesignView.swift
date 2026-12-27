@@ -475,7 +475,8 @@ private struct TriggerEditor: View {
             language: .sql(
                 dialect: model.driver?.dialect, assistance: model.assistance,
                 names: { [weak model] in model?.triggerNames ?? .init() }),
-            look: .init(font: model.codeFont, text: model.text, colors: model.sqlColors), background: model.background)
+            look: .init(font: model.codeFont, text: model.text, colors: model.sqlColors), background: model.background,
+            mark: model.mark.flatMap { $0.text == text.wrappedValue ? $0 : nil })
             .opacity(isLocked ? 0.45 : 1)
     }
 }

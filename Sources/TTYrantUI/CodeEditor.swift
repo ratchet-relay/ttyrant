@@ -14,6 +14,13 @@ struct CodeEditor: NSViewRepresentable {
         var update: @MainActor (AnyObject) -> Void = { _ in }
     }
 
+    /// What a save came back with, for the text that was saved.
+    struct Mark: Equatable {
+        var text: String
+        var range: NSRange
+        var message: String
+    }
+
     @Binding var text: String
     let label: String
     var isEditable = true
@@ -21,10 +28,14 @@ struct CodeEditor: NSViewRepresentable {
     let look: CodeTextView.Look
     /// Of the pane it is in; its own stands out from it, to look like a place to write.
     let background: NSColor
+    var mark: Mark?
 
     final class Coordinator {
         var language: AnyObject?
+        var mark: Mark?
     }
+
+    private static let saving = "save"
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -55,5 +66,10 @@ struct CodeEditor: NSViewRepresentable {
         view.insertionPointColor = look.text
         // Only when it is another: coloring again closes the list of completions.
         view.look = look
+        guard mark != context.coordinator.mark else { return }
+        context.coordinator.mark = mark
+        guard let mark, view.string == mark.text else { return view.setProblems([], from: Self.saving) }
+        view.setProblems([CodeProblem(range: mark.range, message: mark.message, version: view.version)], from: Self.saving)
+        view.scrollRangeToVisible(mark.range)
     }
 }

@@ -32,11 +32,15 @@ final class TableDesignReview {
     let noun: String
     private(set) var phase = Phase.asking
     private(set) var failure: String?
+    /// What the database said was wrong with the statements, while that is shown.
+    @ObservationIgnored private var error: DatabaseError?
 
     /// Runs the statements, calling back right before they are sent.
     @ObservationIgnored var perform: (_ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _ in }
     @ObservationIgnored var onApplied: () -> Void = {}
     @ObservationIgnored var onHalfApplied: () -> Void = {}
+    /// The sheet was closed on an error.
+    @ObservationIgnored var onFailed: (DatabaseError) -> Void = { _ in }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -53,6 +57,7 @@ final class TableDesignReview {
         guard phase == .asking else { return }
         phase = .checking
         failure = nil
+        error = nil
         task = Task {
             do {
                 try await perform { self.phase = .running }
@@ -74,6 +79,7 @@ final class TableDesignReview {
         }
         let wasSent = phase != .checking
         let error = error as? DatabaseError
+        self.error = error
         let done = error?.resultsBefore.count ?? 0
         // Without a transaction, what was done stays done. When the
         // connection is lost, nobody said how far it got.
@@ -94,7 +100,9 @@ final class TableDesignReview {
     func cancel() {
         task?.cancel()
         switch phase {
-        case .asking, .checking, .halfApplied: onClose()
+        case .asking, .checking, .halfApplied:
+            onClose()
+            if let error { onFailed(error) }
         case .running: phase = .stopping
         case .stopping: break
         }
