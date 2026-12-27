@@ -46,23 +46,56 @@ public enum BashCheck {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
         let exit = ProcessExit(of: process)
-        // It stops reading at the first error, which is not to end the app.
-        let writing = input.fileHandleForWriting
-        _ = fcntl(writing.fileDescriptor, F_SETNOSIGPIPE, 1)
         guard (try? process.run()) != nil else { return nil }
-        let end = DispatchWorkItem { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: end)
         // As it is run: with these line breaks, and one at the end.
         let sent = Data((script.replacingOccurrences(of: "\r\n", with: "\n") + "\n").utf8)
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? writing.write(contentsOf: sent)
-            try? writing.close()
-        }
-        let said = errors.fileHandleForReading.readDataToEndOfFile()
+        let said = exchange(sent, to: input.fileHandleForWriting, from: errors.fileHandleForReading, limit: limit)
+        if said == nil { kill(process.processIdentifier, SIGKILL) }
         exit.wait()
-        end.cancel()
-        guard process.terminationReason == .exit else { return nil }
+        guard let said, process.terminationReason == .exit else { return nil }
         return String(decoding: said, as: UTF8.self)
+    }
+
+    /// Writes all of `sent` while reading until the other end closes. Nil when
+    /// that takes longer than `limit` seconds. It does both on this thread: work
+    /// put on a queue waits for as long as every thread there is taken.
+    private static func exchange(_ sent: Data, to input: FileHandle, from output: FileHandle, limit: TimeInterval) -> Data? {
+        let (writing, reading) = (input.fileDescriptor, output.fileDescriptor)
+        // It stops reading at the first error, which is not to end the app.
+        _ = fcntl(writing, F_SETNOSIGPIPE, 1)
+        _ = fcntl(writing, F_SETFL, fcntl(writing, F_GETFL) | O_NONBLOCK)
+        let deadline = ContinuousClock.now + .seconds(limit)
+        let bytes = [UInt8](sent)
+        var (written, isWriting) = (0, true)
+        var said = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 << 10)
+        defer { if isWriting { try? input.close() } }
+        while true {
+            let left = ContinuousClock.now.duration(to: deadline) / .milliseconds(1)
+            guard left > 0 else { return nil }
+            // One that is negative is passed over.
+            var ends = [
+                pollfd(fd: reading, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: isWriting ? writing : -1, events: Int16(POLLOUT), revents: 0),
+            ]
+            let ready = poll(&ends, 2, Int32(clamping: Int(left.rounded(.up))))
+            if ready < 0, errno != EINTR { return nil }
+            guard ready > 0 else { continue }
+            if ends[0].revents != 0 {
+                let count = read(reading, &buffer, buffer.count)
+                if count == 0 { return said }
+                if count > 0 { said.append(contentsOf: buffer[..<count]) } else if errno != EINTR { return nil }
+            }
+            if ends[1].revents != 0 {
+                let count = bytes[written...].withUnsafeBytes { write(writing, $0.baseAddress, $0.count) }
+                if count > 0 { written += count }
+                let hasFailed = count < 0 && errno != EAGAIN && errno != EINTR
+                if hasFailed || written == bytes.count {
+                    try? input.close()
+                    isWriting = false
+                }
+            }
+        }
     }
 
     /// The first error and the warnings. What follows an error is the text of
