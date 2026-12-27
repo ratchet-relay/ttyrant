@@ -3,8 +3,13 @@ import Testing
 @testable import TTYrantKit
 
 @Suite struct AppLinkTests {
+    /// As the GitHub plugin's manifest has it.
+    private func pullURLs(_ text: String) -> [String] {
+        text.matches(of: /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+/).map { String($0.output) }
+    }
+
     private func read(_ text: String) throws -> AppLink {
-        try AppLink(#require(URL(string: text)), home: "/Users/me")
+        try AppLink(#require(URL(string: text)), home: "/Users/me", pullURLs: pullURLs)
     }
 
     private func isRefused(_ text: String) -> Bool {

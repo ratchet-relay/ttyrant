@@ -11,27 +11,9 @@ struct GitHubIssues: Sendable {
 
     /// The plugin's own, for as long as it runs.
     private static let memory = Memory()
-    private static let shared = OSAllocatedUnfairLock<GitHubClient?>(initialState: nil)
-
-    /// One for as long as the plugin runs, so that it keeps count of what
-    /// GitHub lets be asked, and knows whose the two sign-ins are. Made at the
-    /// first call, which gives the tokens as they are at each request of any
-    /// call. A time GitHub gave is kept whoever signs in meanwhile: the
-    /// plugin cannot tell another user from a renewed token without asking.
-    private static func client(_ call: PluginServer.Call) -> GitHubClient {
-        shared.withLock { kept in
-            if let kept { return kept }
-            let client = GitHubClient(
-                token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") },
-                budget: GitHubBudget(),
-                onRefused: { if let refusal = try? JSON(encoding: $0) { call.refused("github", refusal) } })
-            kept = client
-            return client
-        }
-    }
 
     static var handlers: [String: PluginServer.Handler] {
-        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues { GitHubIssues(client: client(call), memory: memory) }
+        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues { GitHubIssues(client: GitHub.shared(call.app).client, memory: memory) }
         @Sendable func repository(_ params: JSON) -> GitHubRepository? {
             params["remote"]?.text.flatMap(GitHubRepository.init(remote:))
         }

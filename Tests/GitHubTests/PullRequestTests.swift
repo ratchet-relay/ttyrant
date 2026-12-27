@@ -2,8 +2,9 @@ import FakeGitHubAPI
 import Foundation
 import GitHubAPI
 import os
+import PluginKit
 import Testing
-@testable import TTYrantKit
+@testable import github
 
 @Suite struct PullRequestTests {
     private let url = "https://github.com/o/r/pull/7"
@@ -41,7 +42,7 @@ import Testing
         #expect(pull.state == .open)
         #expect(!pull.isDraft)
         #expect(pull.commit == "abc")
-        #expect(pull.review == "APPROVED")
+        #expect(pull.review == .approved)
         #expect(pull.checks == .passing)
         #expect(pull.ended == nil)
         #expect(pull.queue == nil)
@@ -85,40 +86,40 @@ import Testing
         #expect(try await find("https://example.com/o/r/pull/7", with: missing.client { nil }) == nil)
     }
 
-    private func run(_ outcome: String?, at started: String? = nil, of name: String = "label", in workflow: String = "Labels") -> PullRequest.CheckRun {
+    private func run(_ outcome: String?, at started: String? = nil, of name: String = "label", in workflow: String = "Labels") -> CheckRun {
         .init(workflow: workflow, name: name, started: started, outcome: outcome)
     }
 
     @Test func oneFailedCheckFailsThemAllAndOneUnfinishedKeepsThemRunning() {
         let passed = run("SUCCESS", of: "a"), skipped = run("SKIPPED", of: "b"), failed = run("FAILURE", of: "c")
         let going = run(nil, of: "d"), pending = run("PENDING", of: "e")
-        #expect(PullRequest.checks([]) == nil)
-        #expect(PullRequest.checks([passed, skipped]) == .passing)
-        #expect(PullRequest.checks([passed, going]) == .running)
-        #expect(PullRequest.checks([pending]) == .running)
-        #expect(PullRequest.checks([going, failed, passed]) == .failing)
+        #expect(CheckRun.taken(together: []) == nil)
+        #expect(CheckRun.taken(together: [passed, skipped]) == .passing)
+        #expect(CheckRun.taken(together: [passed, going]) == .running)
+        #expect(CheckRun.taken(together: [pending]) == .running)
+        #expect(CheckRun.taken(together: [going, failed, passed]) == .failing)
     }
 
     @Test func onlyTheNewestRunOfACheckCounts() {
         let canceled = run("CANCELLED", at: "2026-12-24T20:56:37Z")
         let passed = run("SUCCESS", at: "2026-12-24T20:56:44Z")
-        #expect(PullRequest.checks([canceled, passed]) == .passing)
-        #expect(PullRequest.checks([passed, canceled]) == .passing)
-        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z"), passed]) == .passing)
+        #expect(CheckRun.taken(together: [canceled, passed]) == .passing)
+        #expect(CheckRun.taken(together: [passed, canceled]) == .passing)
+        #expect(CheckRun.taken(together: [run("FAILURE", at: "2026-12-24T20:56:37Z"), passed]) == .passing)
 
         // The newest one was canceled or failed itself.
-        #expect(PullRequest.checks([passed, run("CANCELLED", at: "2026-12-24T20:57:00Z")]) == .failing)
-        #expect(PullRequest.checks([passed, run("FAILURE", at: "2026-12-24T20:57:00Z")]) == .failing)
+        #expect(CheckRun.taken(together: [passed, run("CANCELLED", at: "2026-12-24T20:57:00Z")]) == .failing)
+        #expect(CheckRun.taken(together: [passed, run("FAILURE", at: "2026-12-24T20:57:00Z")]) == .failing)
 
         // Another check, by its name or its workflow, is not replaced.
-        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z", of: "test"), passed]) == .failing)
-        #expect(PullRequest.checks([run("FAILURE", at: "2026-12-24T20:56:37Z", in: "CI"), passed]) == .failing)
+        #expect(CheckRun.taken(together: [run("FAILURE", at: "2026-12-24T20:56:37Z", of: "test"), passed]) == .failing)
+        #expect(CheckRun.taken(together: [run("FAILURE", at: "2026-12-24T20:56:37Z", in: "CI"), passed]) == .failing)
     }
 
     @Test func aRunThatHasNotStartedIsTheNewest() {
         let failed = run("FAILURE", at: "2026-12-24T20:56:37Z")
-        #expect(PullRequest.checks([run(nil), failed]) == .running)
-        #expect(PullRequest.checks([failed, run(nil)]) == .running)
+        #expect(CheckRun.taken(together: [run(nil), failed]) == .running)
+        #expect(CheckRun.taken(together: [failed, run(nil)]) == .running)
     }
 
     private func queued(_ entry: String, _ state: String = "OPEN", isDraft: Bool = false) async throws -> PullRequest.QueueEntry? {
@@ -155,37 +156,5 @@ import Testing
         #expect(try await removal("merged") == nil)
         #expect(try await removal("failed_checks", "MERGED") == nil)
         #expect(try await find(FakeGitHub.pull(7, with: ["timelineItems": "{\"nodes\":[]}"]))?.queueRemoval == nil)
-    }
-
-    @Test func aBranchIsMeasuredAgainstTheRemotesDefault() throws {
-        let made = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-progress-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: made) }
-        let repo = made.appendingPathComponent("repo").path
-        let remote = made.appendingPathComponent("remote.git").path
-        let identity = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-        func git(_ arguments: [String], in directory: String) throws {
-            try #require(Git.run(identity + arguments, in: directory) != nil, "git \(arguments.joined(separator: " "))")
-        }
-        func commit(_ text: String, _ file: String) throws {
-            try Data(text.utf8).write(to: URL(fileURLWithPath: repo).appendingPathComponent(file))
-            try git(["add", file], in: repo)
-            try git(["commit", "--quiet", "-m", file], in: repo)
-        }
-        try git(["init", "--quiet", "--initial-branch=trunk", repo], in: made.path)
-        try commit("one\ntwo\n", "a.txt")
-        // No remote: nothing to measure against.
-        #expect(BranchProgress.load(in: repo) == nil)
-
-        try git(["init", "--quiet", "--bare", remote], in: made.path)
-        try git(["remote", "add", "origin", remote], in: repo)
-        try git(["push", "--quiet", "-u", "origin", "trunk"], in: repo)
-        try git(["remote", "set-head", "origin", "trunk"], in: repo)
-        #expect(BranchProgress.load(in: repo) == nil)
-
-        try git(["checkout", "--quiet", "-b", "feature/3-more"], in: repo)
-        try commit("one\n", "a.txt")
-        try commit("new\nlines\nhere\n", "b.txt")
-        #expect(BranchProgress.load(in: repo) == BranchProgress(base: "origin/trunk", commits: 2, added: 3, deleted: 1))
     }
 }

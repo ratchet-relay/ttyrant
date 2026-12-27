@@ -16,6 +16,8 @@ final class AppLinks {
         /// Says whether there is such a page.
         var showSettings: @MainActor (String?) -> Bool
         var showPullRequest: @MainActor (String) -> Void
+        /// Finds the URLs of pull requests in a text.
+        var pullURLs: @MainActor (String) -> [String] = { _ in [] }
         var showTicket: @MainActor (_ key: String) -> Void
         var newTab: @MainActor (_ folder: String, _ command: String?, _ runs: Bool) -> Void
         var askToOpen: @MainActor (_ folder: String) -> Bool = LinkDialog.askToOpen
@@ -72,7 +74,7 @@ final class AppLinks {
         // Another dialog can have opened since.
         guard !actions.isAsking() else { return }
         do throws(AppLink.Refusal) {
-            switch try AppLink(url) {
+            switch try AppLink(url, pullURLs: actions.pullURLs) {
             case .pullRequest(let url): actions.showPullRequest(url)
             case .ticket(let key): actions.showTicket(key)
             case .session(let id): actions.showSession(id)

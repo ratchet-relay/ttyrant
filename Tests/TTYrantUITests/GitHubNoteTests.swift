@@ -1,6 +1,5 @@
 import FakeGitHubAPI
 import Foundation
-import GitHubAPI
 import os
 import Testing
 import TTYrantKit
@@ -25,9 +24,9 @@ import TTYrantKit
 
     private func store(defaults: UserDefaults? = nil) -> AgentStore {
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
-        return AgentStore(
-            defaults: defaults, client: gitHub.client { [token] in token.withLock { $0 } },
-            cli: GitHubCLI(places: [folder.path]))
+        let store = AgentStore(defaults: defaults, cli: GitHubCLI(places: [folder.path]))
+        store.connect(gitHub.client { [token] in token.withLock { $0 } })
+        return store
     }
 
     private func wait(until done: () throws -> Bool) async throws {
@@ -89,7 +88,7 @@ import TTYrantKit
         try await check(store)
         try await wait { try note(store) == .missing }
         token.withLock { $0 = "ours" }
-        store.signInChanged()
+        store.onCLIReady()
         try await wait { store.pulls[url] != nil }
         #expect(store.gitHub == .missing)
         #expect(try note(store) == nil)
@@ -169,7 +168,7 @@ import TTYrantKit
         #expect(try note(store) == nil)
 
         token.withLock { $0 = nil }
-        store.signInChanged()
+        store.onCLIReady()
         try await wait { try note(store) == .missing }
         #expect(store.pulls[url]?.number == 7)
         store.dismissGitHubNote()
@@ -189,11 +188,13 @@ import TTYrantKit
 
     private func store(defaults: UserDefaults? = nil, _ reply: OSAllocatedUnfairLock<FakeGitHub.Reply>) -> (AgentStore, FakeGitHub) {
         let gitHub = FakeGitHub { _ in reply.withLock { $0 } }
-        return (AgentStore(defaults: defaults, client: gitHub.client(), cli: GitHubCLI(places: [folder.path])), gitHub)
+        let store = AgentStore(defaults: defaults, cli: GitHubCLI(places: [folder.path]))
+        store.connect(gitHub.client())
+        return (store, gitHub)
     }
 
     private func refusals(_ store: AgentStore) throws -> [PullRequestRefusal] {
-        store.gitHubRefusals(for: try #require(store.roster["p"]))
+        store.pullRefusals(for: try #require(store.roster["p"]))
     }
 
     @Test func anOrganizationThatRefusesIsSaidWithItsPage() async throws {
@@ -205,18 +206,18 @@ import TTYrantKit
         try await wait { try !refusals(store).isEmpty }
         let refusal = try #require(try refusals(store).first)
         #expect(refusal.message == "Can’t check PR 7 in o/r. An owner of o has to approve TTYrant on GitHub.")
-        #expect(refusal.refusal.page?.absoluteString == "https://github.com/settings/connections/applications/Ov23abc")
+        #expect(refusal.trouble.url == "https://github.com/settings/connections/applications/Ov23abc")
         #expect(try note(store) == nil)
 
         // Let in, the pull request takes the note's place.
         reply.withLock { $0 = Self.found }
-        store.signInChanged()
+        store.onCLIReady()
         try await wait { store.pulls[url] != nil }
         #expect(try refusals(store).isEmpty)
 
         // Kept out again, it stays beside the note.
         reply.withLock { $0 = Self.refused }
-        store.signInChanged()
+        store.onCLIReady()
         try await wait { try !refusals(store).isEmpty }
         #expect(store.pulls[url]?.number == 7)
 
@@ -226,17 +227,19 @@ import TTYrantKit
     }
 
     @Test func aRefusalNamesWhatIsMissed() {
-        func message(_ reason: GitHubRefusal.Reason, _ paths: String...) -> String {
+        func message(_ need: String, _ paths: String...) -> String {
             PullRequestRefusal(
-                refusal: GitHubRefusal(reason, organization: "acme"), urls: paths.map { "https://github.com/acme/\($0)" }).message
+                trouble: .init(.refused, need, owner: "acme"),
+                missed: paths.map {
+                    .init(url: "https://github.com/acme/\($0)", owner: "acme", repository: "acme/\($0.prefix { $0 != "/" })")
+                }).message
         }
-        let approve = " An owner of acme has to approve TTYrant on GitHub."
-        #expect(message(.approval, "app/pull/12") == "Can’t check PR 12 in acme/app." + approve)
-        #expect(message(.approval, "app/pull/15", "app/pull/12") == "Can’t check PRs 12 and 15 in acme/app." + approve)
-        #expect(message(.approval, "app/pull/12", "site/pull/3") == "Can’t check PRs 3 and 12 in acme." + approve)
+        let approve = "An owner of acme has to approve TTYrant."
+        #expect(message(approve, "app/pull/12") == "Can’t check PR 12 in acme/app. " + approve)
+        #expect(message(approve, "app/pull/15", "app/pull/12") == "Can’t check PRs 12 and 15 in acme/app. " + approve)
+        #expect(message(approve, "app/pull/12", "site/pull/3") == "Can’t check PRs 3 and 12 in acme. " + approve)
         #expect(
-            message(.singleSignOn)
-                == "Can’t check acme for this session’s pull requests. acme uses single sign-on. Give TTYrant access to it on GitHub.")
+            message(approve) == "Can’t check acme for this session’s pull requests. " + approve)
     }
 
     @Test func theSignInNoteSaysWhatItIsForBesideListedPullRequests() {
@@ -257,7 +260,7 @@ import TTYrantKit
         // The second look starts once the first has been taken in.
         for _ in 0..<2 {
             let asked = gitHub.requests.count
-            store.signInChanged()
+            store.onCLIReady()
             try await wait { gitHub.requests.count > asked }
         }
         #expect(try refusals(store).count == 1)
@@ -272,7 +275,7 @@ import TTYrantKit
         try start(first)
         try openPullRequest(first)
         try await wait { try !refusals(first).isEmpty }
-        first.dismiss(try #require(try refusals(first).first).refusal)
+        first.dismiss(try #require(try refusals(first).first))
         #expect(try refusals(first).isEmpty)
 
         // The next run remembers.
@@ -282,15 +285,15 @@ import TTYrantKit
         try openPullRequest(second)
         for count in 1...2 {
             try await wait { gitHub.requests.count >= count }
-            second.signInChanged()
+            second.onCLIReady()
         }
         #expect(try refusals(second).isEmpty)
 
         reply.withLock { $0 = Self.found }
-        first.signInChanged()
+        first.onCLIReady()
         try await wait { first.pulls[url] != nil }
         reply.withLock { $0 = Self.refused }
-        first.signInChanged()
+        first.onCLIReady()
         try await wait { try !refusals(first).isEmpty }
     }
 }

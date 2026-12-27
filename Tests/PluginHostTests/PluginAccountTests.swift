@@ -46,6 +46,19 @@ import Testing
         #expect(try await tokens.next() == ["two"])
     }
 
+    /// A token may have run out since it was given. It is told also when nothing has changed.
+    @Test func aPluginCanAskForItsAccountsAnew() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let latest = OSAllocatedUnfairLock(initialState: Self.account("one"))
+        let supervisor = try makeSupervisor { latest.withLock { $0 } }
+        defer { supervisor.turn(on: false) }
+        #expect(try await supervisor.call(method("token")) == "one")
+        let began = Date()
+        #expect(try await supervisor.call(method("renewed")) == "one")
+        // It was answered, and did not give up on waiting.
+        #expect(Date().timeIntervalSince(began) < 9)
+    }
+
     /// Such as one read just before the user signed out.
     @Test func anOlderAnswerThatComesLateIsNotTaken() async throws {
         defer { try? FileManager.default.removeItem(at: root) }

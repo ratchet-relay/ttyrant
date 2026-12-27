@@ -12,6 +12,9 @@ public final class PluginServer: @unchecked Sendable {
     /// Hears how things stand in the app, once it started and at each change.
     public typealias ContextHandler = @Sendable (_ context: PluginContext, _ app: App) async -> Void
 
+    /// Hears that an account is another now, or has another token.
+    public typealias AccountsHandler = @Sendable (_ app: App) async -> Void
+
     /// An error for the app to show.
     public struct Refusal: Error {
         public var code: Int
@@ -43,6 +46,10 @@ public final class PluginServer: @unchecked Sendable {
             server.write(.notification(PluginMessage.refused, ["account": .string(account), "refusal": refusal]))
         }
 
+        /// Has the app say what its accounts are now, and waits for that, ten
+        /// seconds at most: a token may have run out since it was given.
+        public func renewAccounts() async { await server.renewAccounts() }
+
         /// Tells the app news of a role the plugin's manifest has.
         public func send(_ update: PluginUpdate) {
             server.write(.notification(PluginMessage.update, update.params))
@@ -72,8 +79,9 @@ public final class PluginServer: @unchecked Sendable {
     private let handlers: [String: Handler]
     private let onEvent: EventHandler?
     private let onContext: ContextHandler?
+    private let onAccounts: AccountsHandler?
     private enum News {
-        case event(PluginEvent), context(PluginContext)
+        case event(PluginEvent), context(PluginContext), accounts
     }
     private let news = AsyncStream.makeStream(of: News.self)
     private let lock = NSLock()
@@ -86,13 +94,29 @@ public final class PluginServer: @unchecked Sendable {
     /// Without a version it answers with the app's, as the plugins that come with the app do.
     public init(
         id: String, version: String? = nil, handlers: [String: Handler], onEvent: EventHandler? = nil,
-        onContext: ContextHandler? = nil
+        onContext: ContextHandler? = nil, onAccounts: AccountsHandler? = nil
     ) {
         self.id = id
         self.version = version
         self.handlers = handlers
         self.onEvent = onEvent
         self.onContext = onContext
+        self.onAccounts = onAccounts
+    }
+
+    /// Who waits to be told of the accounts.
+    private var renewals: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    fileprivate func renewAccounts() async {
+        let id = UUID()
+        await withCheckedContinuation { continuation in
+            lock.withLock { renewals[id] = continuation }
+            write(.notification(PluginMessage.accounts, [:]))
+            Task { [self] in
+                try? await Task.sleep(for: .seconds(10))
+                lock.withLock { renewals.removeValue(forKey: id) }?.resume()
+            }
+        }
     }
 
     var dataFolder: String { lock.withLock { folder } }
@@ -106,6 +130,7 @@ public final class PluginServer: @unchecked Sendable {
                 switch one {
                 case .event(let event): await onEvent?(event, App(server: self))
                 case .context(let context): await onContext?(context, App(server: self))
+                case .accounts: await onAccounts?(App(server: self))
                 }
             }
         }
@@ -119,7 +144,12 @@ public final class PluginServer: @unchecked Sendable {
             } else if method == PluginMessage.settings {
                 lock.withLock { values = params }
             } else if method == PluginMessage.accounts {
-                lock.withLock { signIns = params }
+                let (isNew, waiting) = lock.withLock {
+                    defer { (signIns, renewals) = (params, [:]) }
+                    return (signIns != params, Array(renewals.values))
+                }
+                for one in waiting { one.resume() }
+                if isNew { news.continuation.yield(.accounts) }
             } else if method == PluginMessage.event {
                 // One of a name this plugin was not built with is left out.
                 if let event = try? params.decoded(as: PluginEvent.self) { news.continuation.yield(.event(event)) }

@@ -1,7 +1,9 @@
 import FakeGitHubAPI
 import Foundation
 import os
+import PluginKit
 import Testing
+@testable import github
 @testable import TTYrantKit
 @testable import TTYrantUI
 
@@ -16,6 +18,16 @@ import Testing
     private let url = "https://github.com/o/r/pull/7"
     private var agents = AgentRoster()
 
+    private var answers: [String: PullRequestReport.Answer] = [:]
+    /// As the plugin does when an agent becomes idle.
+    private var askAnew: () -> Void = {}
+
+    private func take(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
+        for case (.url(let url), let answer) in found {
+            answers[url] = .init(pull: answer.pull, asked: answer.asked, checked: answer.checked)
+        }
+    }
+
     private func gitHub(says state: String) { self.state.withLock { $0 = state } }
 
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
@@ -25,14 +37,14 @@ import Testing
         var pace = PullRequestMonitor.Pace()
         pace.settled = 0.05
         pace.gathering = 0
-        var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
-        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak watch] found in
-            answers.merge(found) { $1 }
-            watch?.answered()
+        let monitor = PullRequestMonitor(client: gitHub.client(), pace: pace) { [weak self, weak watch] found in
+            await self?.take(found)
+            await watch?.answered()
         }
         monitor.track([.url(url)])
-        watch.answer = { answers[.url($0)] }
-        watch.ask = { monitor.refresh(Set($0.map { .url($0) })) }
+        watch.answer = { [weak self] in self?.answers[$0] }
+        askAnew = { [url] in monitor.refresh([.url(url)]) }
+        watch.onChange = { [weak self] in self?.askAnew() }
         watch.isOn = true
         return watch
     }
@@ -45,9 +57,7 @@ import Testing
     private func finishATurn(opening: Bool = true) throws {
         try apply(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)
         try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"go","session_id":"s"}"#)
-        if opening {
-            try apply(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s","tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"\#(url)"}}"#)
-        }
+        if opening { agents.note(opened: [url], session: "s", turn: nil, paneID: "p") }
         try apply(#"{"hook_event_name":"Stop","session_id":"s"}"#)
     }
 
@@ -142,6 +152,7 @@ import Testing
         #expect(watch.waitingPanes == ["p"])
         try apply(#"{"hook_event_name":"Interrupt","session_id":"s"}"#)
         watch.agentsChanged()
+        askAnew()
         #expect(await heard(waiting.end).contains("was merged"))
     }
 

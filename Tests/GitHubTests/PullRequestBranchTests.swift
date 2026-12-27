@@ -1,9 +1,11 @@
 import FakeGitHubAPI
 import Foundation
 import GitHubAPI
+import LocalGit
 import os
+import PluginKit
 import Testing
-@testable import TTYrantKit
+@testable import github
 
 /// Which pull request a branch has, by the repository's git settings. The
 /// answers are those of `gh pr view`, but for the cases that say otherwise.
@@ -170,5 +172,29 @@ import Testing
         try push(to: "origin", as: "main")
         try git("config", "push.default", "upstream")
         #expect(try await find([FakeGitHub.pull(9)]) == nil)
+    }
+
+    @Test func aPullRequestIsLikelyForABranchPushedToGitHub() throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-likely-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: repo.path) != nil) }
+        try git("init", "--quiet", "--initial-branch=main")
+        try git("-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "--allow-empty", "-m", "one")
+        try git("remote", "add", "origin", "git@github.com:o/r.git")
+        try git("update-ref", "refs/remotes/origin/main", "HEAD")
+        try git("update-ref", "refs/remotes/origin/work", "HEAD")
+        // The default branch is not known yet: `work` might be it.
+        #expect(!PullRequestBranch.isPushed("work", in: repo.path))
+        try git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+        #expect(PullRequestBranch.isPushed("work", in: repo.path))
+        #expect(!PullRequestBranch.isPushed("main", in: repo.path))
+        #expect(!PullRequestBranch.isPushed("unpushed", in: repo.path))
+        try git("remote", "set-url", "origin", "https://github.com/o/r")
+        #expect(PullRequestBranch.isPushed("work", in: repo.path))
+        try git("remote", "set-url", "origin", "https://gitlab.com/o/r")
+        #expect(!PullRequestBranch.isPushed("work", in: repo.path))
     }
 }

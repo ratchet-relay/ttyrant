@@ -15,11 +15,12 @@ public enum PluginAccount: String, CaseIterable, Sendable {
 /// What a plugin can be to the app, by its name in `provides`.
 public enum PluginRole: String, CaseIterable, Sendable {
     case tickets
+    case pulls
 
     /// Whether it takes a running plugin. One that is only data does not.
     var needsProgram: Bool {
         switch self {
-        case .tickets: true
+        case .tickets, .pulls: true
         }
     }
 }
@@ -78,6 +79,8 @@ public struct PluginManifest: Equatable, Sendable {
     public var unknownEvents: [String]
     /// What its tickets look like, for a plugin that provides them.
     public var ticketPatterns: [TicketPattern]
+    /// What the URLs of its pull requests look like, for a plugin that provides them.
+    public var pullPatterns: [String]
     /// The app's accounts it needs. Only for the plugins that come with the app.
     public var accounts: [PluginAccount]
     /// Nil when there is nothing to set.
@@ -125,6 +128,7 @@ public struct PluginManifest: Equatable, Sendable {
         }
         do {
             ticketPatterns = try TicketPattern.read(fields.provides?[PluginRole.tickets.rawValue]?["patterns"])
+            pullPatterns = try PullURLs.read(fields.provides?[PluginRole.pulls.rawValue]?["patterns"])
             settings = try fields.settings.map(PluginSettings.init)
             try check()
         } catch let problem as Problem {

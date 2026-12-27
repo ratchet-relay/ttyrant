@@ -1,15 +1,24 @@
 import FakeGitHubAPI
 import Foundation
-import GitHubAPI
 import os
+import PluginKit
 import Testing
 import TTYrantKit
+@testable import github
 @testable import TTYrantUI
 
 @MainActor
 @Suite struct AgentStoreTests {
     private func event(_ name: String, pane: String) -> AgentEvent {
         AgentEvent(paneID: pane, name: name)
+    }
+
+    /// The event, as that of a command that opened a pull request.
+    private func opening(_ url: String, _ event: AgentEvent) -> AgentEvent {
+        var event = event
+        event.sessionID = event.sessionID ?? "s1"
+        (event.command, event.output) = ("gh pr create", url)
+        return event
     }
 
     /// The pull requests are saved with the session they belong to, not
@@ -394,7 +403,8 @@ import TTYrantKit
         for name in trees {
             try #require(await git(["worktree", "add", "--quiet", "-b", name, tree(name).path], in: repo.path) != nil)
         }
-        let store = AgentStore(client: gitHub(open).client())
+        let store = AgentStore()
+        store.connect(gitHub(open).client())
         func run(_ command: String) {
             for name in ["PreToolUse", "PostToolUse"] {
                 var bash = event(name, cwd: repo.path, tool: "Bash", detail: command)
@@ -443,7 +453,8 @@ import TTYrantKit
         try "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try #require(await git(["add", "."], in: repo.path) != nil)
         try #require(await git(["commit", "--quiet", "-m", "start"], in: repo.path) != nil)
-        let store = AgentStore(client: gitHub(open).client())
+        let store = AgentStore()
+        store.connect(gitHub(open).client())
         open.withLock { $0 = ["feature"] }
         func pulls() throws -> AgentPulls {
             let agent = try #require(store.roster["pane-1"])
@@ -480,19 +491,43 @@ import TTYrantKit
         try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
         try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
         let open = OSAllocatedUnfairLock(initialState: Set(["feature"]))
-        var pace = PullRequestMonitor.Pace()
-        pace.settled = 0.05
-        pace.rare = 3600
-        let store = AgentStore(client: gitHub(open).client(), pace: pace)
+        let store = AgentStore()
+        store.connect(gitHub(open).client()) {
+            $0.settled = 0.05
+            $0.rare = 3600
+        }
         let url = "https://github.com/o/feature/pull/7"
-        var opened = event("PostToolUse", cwd: repo.path)
-        opened.pullRequestURLs = [url]
-        store.apply(opened)
+        store.apply(opening(url, event("PostToolUse", cwd: repo.path)))
         try await wait { store.git["pane-1"]?.pull?.url == url && store.pulls[url] != nil }
 
         open.withLock { $0 = [] }
         try await wait { store.git["pane-1"].map { $0.pull == nil } == true && store.pulls[url] == nil }
         #expect(store.roster["pane-1"]?.pullRequests == [url])
+    }
+
+    /// Such as when its remote was removed: the plugin knows the branch, and no
+    /// place on its platform to look for a pull request.
+    @Test func aBranchThatCanNoLongerBePlacedHasNoPullRequest() async throws {
+        let repo = try await repository("unplaced")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try #require(await git(["commit", "--quiet", "--allow-empty", "-m", "start"], in: repo.path) != nil)
+        try #require(await git(["checkout", "--quiet", "-b", "feature"], in: repo.path) != nil)
+        let store = AgentStore()
+        store.apply(event("SessionStart", cwd: repo.path))
+        try await wait { store.git["pane-1"]?.branchName == "feature" }
+        let folder = try #require(store.git["pane-1"]?.root)
+        func tell(_ branches: [PullRequestReport.Branch]) throws {
+            let content = try PullRequestUpdate(report: .init(branches: branches)).content()
+            try store.take(PluginUpdate(role: "pulls", content: content), from: "github", name: "GitHub")
+        }
+        let pull = PullRequest(number: 7, title: "T", url: "https://github.com/o/r/pull/7", state: .open)
+        try tell([.init(folder: folder, name: "feature", isPushed: true, answer: .init(pull: pull, asked: Date()))])
+        #expect(store.git["pane-1"]?.pull == pull)
+        // Not asked about yet, which says nothing.
+        try tell([])
+        #expect(store.git["pane-1"]?.pull == pull)
+        try tell([.init(folder: folder, name: "feature", isPushed: false)])
+        #expect(store.git["pane-1"]?.pull == nil)
     }
 
     /// Trouble on the way to GitHub says nothing of the pull request. A note
@@ -509,7 +544,8 @@ import TTYrantKit
                 "{\"pullRequest\":\(FakeGitHub.pull(7)),\"pullRequests\":{\"nodes\":[\(FakeGitHub.pull(7))]}}"
             }
         }
-        let store = AgentStore(client: gitHub.client())
+        let store = AgentStore()
+        store.connect(gitHub.client())
         store.apply(event("SessionStart", cwd: repo.path))
         try await wait { store.git["pane-1"]?.pull != nil }
 
@@ -530,19 +566,20 @@ import TTYrantKit
         #expect(try await look(1, with: .init(isOffline: true)) == 7)
         #expect(try await look(2, with: .init(status: 429)) == 7)
         func agent() throws -> Agent { try #require(store.roster["pane-1"]) }
-        #expect(try store.gitHubRefusals(for: agent()).isEmpty)
+        #expect(try store.pullRefusals(for: agent()).isEmpty)
         let refused = "{\"message\":\"Resource protected by organization SAML enforcement.\"}"
-        #expect(try await look(3, with: .init(status: 403, body: refused)) { try !store.gitHubRefusals(for: agent()).isEmpty } == 7)
-        #expect(try store.gitHubRefusals(for: agent()) == [
-            PullRequestRefusal(refusal: .init(.singleSignOn, organization: "o"), urls: ["https://github.com/o/r/pull/7"])])
+        #expect(try await look(3, with: .init(status: 403, body: refused)) { try !store.pullRefusals(for: agent()).isEmpty } == 7)
+        let refusal = try #require(store.pullRefusals(for: agent()).first)
+        #expect(refusal.trouble.owner == "o")
+        #expect(refusal.missed == [.init(url: "https://github.com/o/r/pull/7", owner: "o", repository: "o/r")])
         store.showSignIn = {}
         store.checkGitHub()
         try await wait { store.gitHub != nil }
         #expect(try store.gitHubNote(for: agent()) == nil)
         #expect(try await look(4, with: .init(status: 401)) {
-            try store.gitHubNote(for: agent()) != nil && store.gitHubRefusals(for: agent()).isEmpty
+            try store.gitHubNote(for: agent()) != nil && store.pullRefusals(for: agent()).isEmpty
         } == 7)
-        #expect(try store.gitHubRefusals(for: agent()).isEmpty)
+        #expect(try store.pullRefusals(for: agent()).isEmpty)
         #expect(try store.gitHubNote(for: agent()) != nil)
     }
 
@@ -581,7 +618,8 @@ import TTYrantKit
             sessionID: "s2", transcriptPath: nil, turns: turns("s2"), pullRequests: [old(3)], openedPullRequests: [old(3): true]
         ).save(in: archive)
 
-        let store = AgentStore(archive: archive, client: gitHub.client())
+        let store = AgentStore(archive: archive)
+        store.connect(gitHub.client())
         func start(_ session: String, _ reason: String) {
             var event = event("SessionStart", pane: "p")
             event.sessionID = session
@@ -706,7 +744,8 @@ import TTYrantKit
         let url = "https://github.com/o/r/pull/7"
         let archive = folder.appendingPathComponent("turns")
         try TurnArchive(sessionID: "s1", transcriptPath: nil, turns: [], pullRequests: [url]).save(in: archive)
-        let store = AgentStore(archive: archive, client: gitHub.client())
+        let store = AgentStore(archive: archive)
+        store.connect(gitHub.client())
         var start = event("SessionStart", pane: "p")
         start.sessionID = "s1"
         start.reason = "resume"
@@ -721,7 +760,7 @@ import TTYrantKit
         try await wait { (try? work().pulls.count) == 1 }
         #expect(try work().donePulls.isEmpty)
         state.withLock { $0 = "MERGED" }
-        store.loadPulls(pane: "p", now: true)
+        store.checkPulls(pane: "p")
         try await wait { (try? work().donePulls.count) == 1 }
         #expect(try work().pulls.isEmpty && !work().hasEarlier)
         store.clearDone(try work(), paneID: "p")
@@ -766,13 +805,10 @@ import TTYrantKit
     @Test func anIdleAgentsPullRequestIsKeptCurrent() async throws {
         let state = OSAllocatedUnfairLock(initialState: "OPEN")
         let gitHub = FakeGitHub(pulls: { _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
-        var pace = PullRequestMonitor.Pace()
-        pace.settled = 0.05
-        let store = AgentStore(client: gitHub.client(), pace: pace)
+        let store = AgentStore()
+        store.connect(gitHub.client()) { $0.settled = 0.05 }
         let url = "https://github.com/o/r/pull/7"
-        var opened = event("PostToolUse", pane: "p")
-        opened.pullRequestURLs = [url]
-        store.apply(opened)
+        store.apply(opening(url, event("PostToolUse", pane: "p")))
         store.apply(event("Stop", pane: "p"))
         try await wait { store.pulls[url]?.state == .open }
         state.withLock { $0 = "MERGED" }

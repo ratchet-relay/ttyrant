@@ -1,4 +1,5 @@
 import AppKit
+import FakeGitHubAPI
 import SwiftTerm
 import Testing
 import TerminalEngine
@@ -286,6 +287,7 @@ import TTYrantKit
         try Data(#"{"type":"ai-title","aiTitle":"Build the panel"}"#.utf8).write(to: transcript)
         let session = UUID().uuidString.lowercased()
         let store = AgentStore(archive: dir.appendingPathComponent("turns"))
+        store.connect(FakeGitHub(pulls: { _ in [] }).client())
         func apply(_ fields: [String: Any]) throws {
             let payload = try JSONSerialization.data(withJSONObject: fields)
             store.apply(try #require(AgentEvent(paneID: "p", payload: payload)))
@@ -296,6 +298,7 @@ import TTYrantKit
             "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": session,
             "tool_input": ["command": "gh pr create"], "tool_response": ["stdout": "https://github.com/o/r/pull/166"],
         ])
+        try #require(await waitUntil { store.roster["p"]?.pullRequests.isEmpty == false })
         try apply(["hook_event_name": "Stop", "session_id": session])
         store.saveNow(synchronously: true)
         #expect(store.removeFinishedTurns() == 1)

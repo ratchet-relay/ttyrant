@@ -84,6 +84,15 @@ public struct TurnArchive: Codable, Equatable, Sendable {
             { _ in },
             // 9 to 10: the file may hold `worktrees`. Nothing else changes.
             { _ in },
+            // 10 to 11: the plugin `github-issues` is `github` now, in `tickets` and `ticketQuestions`.
+            { body in
+                for list in ["tickets", "ticketQuestions"] {
+                    guard let held = body[list] as? [[String: Any]] else { continue }
+                    body[list] = held.map { one in
+                        one["plugin"] as? String == "github-issues" ? one.merging(["plugin": "github"]) { $1 } : one
+                    }
+                }
+            },
         ])
     public static let standardDirectory = ShellIntegration.standard.root.appendingPathComponent("turns")
     /// How long a file is kept since it was last written, whatever its transcript.

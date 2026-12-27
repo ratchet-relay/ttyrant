@@ -1,0 +1,227 @@
+import Foundation
+import GitHubAPI
+import PluginKit
+
+/// Decides what is looked up of pull requests, and when, from what happens in
+/// the app, and tells the app what came of it.
+actor PullRequestDesk {
+    /// A folder with the branch checked out in it, whose pull request may be there.
+    private struct Spot: Hashable {
+        var folder: String
+        var branch: String
+    }
+
+    /// Where a branch's pull request is looked up, as its folder's git says.
+    private struct Lookup {
+        var place: PullRequestPlace?
+        var isPushed: Bool
+    }
+
+    private let client: GitHubClient
+    private let send: @Sendable (PluginUpdate) -> Void
+    private let pace: PullRequestMonitor.Pace
+    private lazy var monitor = PullRequestMonitor(client: client, pace: pace) { [weak self] in await self?.answered($0) }
+    private var context = PluginContext()
+    private var lookups: [Spot: Lookup] = [:]
+    private var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
+    private var awaited: Set<String> = []
+    /// Those a command has just opened, and when: the app does not list them yet.
+    private var opened: [String: Date] = [:]
+    private var sent = PullRequestReport()
+
+    init(client: GitHubClient, pace: PullRequestMonitor.Pace = .init(), send: @escaping @Sendable (PluginUpdate) -> Void) {
+        self.client = client
+        self.pace = pace
+        self.send = send
+    }
+
+    // MARK: What the app tells
+
+    func take(_ context: PluginContext) async {
+        self.context = context
+        monitor.isInFront(context.isInFront)
+        await lookUp(spots(of: context.agents), again: false)
+        track()
+        // GitHub takes a moment to list the checks of a new one, as after any push.
+        for (url, date) in opened where context.agents.contains(where: { $0.pulls?.contains(url) == true }) {
+            monitor.refresh([.url(url)], since: date, pushed: true)
+            opened[url] = nil
+        }
+        // Somebody has begun to wait for these: what was known before may be old.
+        let awaited = Set(context.agents.flatMap { $0.awaitedPulls ?? [] })
+        let new = awaited.subtracting(self.awaited)
+        self.awaited = awaited
+        if !new.isEmpty { monitor.refresh(Set(new.map { .url($0) })) }
+        report()
+    }
+
+    func take(_ event: PluginEvent) async {
+        let date = Date(timeIntervalSince1970: event.time)
+        switch event.name {
+        case .sessionStarted, .turnEnded:
+            await refresh(event.agent, since: date)
+        case .commandFinished:
+            guard event.outcome == .finished, let command = event.command else { return }
+            // Only what it opened: other commands print pull requests it
+            // merely looked at, or name the command without running it.
+            if ShellText.opensPullRequest(command) {
+                let opened = PullRequestURL.opened(in: event.output ?? "")
+                if !opened.isEmpty { tell(.init(opened: opened), cause: event.id) }
+                for url in opened { self.opened[url] = date }
+            }
+            if ShellText.changesPullRequest(command) { await refresh(event.agent, since: date, pushed: true) }
+        case .agentIdle:
+            let awaited = context.agents.first { $0.id == event.agent }?.awaitedPulls ?? []
+            if !awaited.isEmpty { monitor.refresh(Set(awaited.map { .url($0) }), since: date) }
+        case .appActivated:
+            // Not at each switch back and forth.
+            monitor.refresh(since: date - 5)
+        case .systemWoke:
+            monitor.refresh()
+        case .sessionEnded, .promptSent, .branchChanged, .appDeactivated:
+            break
+        }
+    }
+
+    /// The user signed in or out, or has another token: another user has
+    /// limits of their own, and may see what the one before could not.
+    func accountsChanged() {
+        // At once, so that the report no longer tells of one.
+        client.budget?.forget()
+        monitor.refresh()
+        report()
+    }
+
+    /// Looks at all the pull requests of an agent now, and returns once GitHub
+    /// was asked, whether or not it did say.
+    func check(agent: String) async throws {
+        let began = Date()
+        guard client.budget?.pause() == nil else { return report() }
+        await refresh(agent, since: began)
+        // The app gives up on the call after thirty seconds.
+        while Date().timeIntervalSince(began) < 25, client.budget?.pause() == nil {
+            let isDone = places(of: agent).allSatisfy { answers[$0].map { $0.asked >= began } ?? false }
+            if isDone { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        report()
+    }
+
+    // MARK: Where to look
+
+    private func spots(of agents: [PluginContext.Agent]) -> Set<Spot> {
+        // The default branch has no pull request of its own.
+        Set(agents.flatMap(\.folders).compactMap { folder in
+            folder.isDefaultBranch ? nil : folder.branch.map { Spot(folder: folder.path, branch: $0) }
+        })
+    }
+
+    /// Has git say where these are looked up: those not known yet, or all of
+    /// them `again`, as a push or a new remote can make it another place.
+    private func lookUp(_ wanted: Set<Spot>, again: Bool) async {
+        let spots = wanted.filter { again || lookups[$0] == nil }
+        guard !spots.isEmpty else { return }
+        // Off the threads that Swift's tasks share: git and ssh may take a while.
+        let found: [Spot: Lookup] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Dictionary(uniqueKeysWithValues: spots.map { spot in
+                    (spot, Lookup(
+                        place: PullRequestPlace(branch: spot.branch, in: spot.folder),
+                        isPushed: PullRequestBranch.isPushed(spot.branch, in: spot.folder)))
+                }))
+            }
+        }
+        lookups.merge(found) { $1 }
+    }
+
+    private func places(of agent: String) -> Set<PullRequestPlace> {
+        places(of: context.agents.filter { $0.id == agent })
+    }
+
+    private func places(of agents: [PluginContext.Agent]) -> Set<PullRequestPlace> {
+        // Those of other platforms are for other plugins.
+        let urls = agents.flatMap { $0.pulls ?? [] }.filter { PullRequestURL($0) != nil }
+        return Set(urls.map { .url($0) }).union(spots(of: agents).compactMap { lookups[$0]?.place })
+    }
+
+    private func track() {
+        let spots = spots(of: context.agents)
+        lookups = lookups.filter { spots.contains($0.key) }
+        let places = places(of: context.agents)
+        for case .url(let url) in places where answers[.url(url)] == nil {
+            // As the monitor does with one found by its branch.
+            answers[.url(url)] = answers.values.filter { $0.pull?.url == url && $0.error == nil }.max { $0.asked < $1.asked }
+        }
+        answers = answers.filter { places.contains($0.key) }
+        let awaited = Set(context.agents.flatMap { $0.awaitedPulls ?? [] }.map { PullRequestPlace.url($0) })
+        monitor.track(places, awaited: awaited)
+    }
+
+    private func refresh(_ agent: String?, since date: Date, pushed: Bool = false) async {
+        guard let agent else { return }
+        await lookUp(spots(of: context.agents.filter { $0.id == agent }), again: true)
+        track()
+        monitor.refresh(places(of: agent), since: date, pushed: pushed)
+        report()
+    }
+
+    // MARK: What the app is told
+
+    private func answered(_ found: [PullRequestPlace: PullRequestMonitor.Answer]) {
+        let places = places(of: context.agents)
+        for (place, answer) in found where places.contains(place) { answers[place] = answer }
+        report()
+    }
+
+    /// Tells how all of them stand, when that is not what was told last.
+    private func report() {
+        var report = PullRequestReport(limitedUntil: client.budget?.pause())
+        for (place, answer) in answers {
+            guard case .url(let url) = place else { continue }
+            report.pulls[url] = answer.told(of: PullRequestURL(url)?.repository)
+        }
+        report.branches = lookups.compactMap { spot, lookup in
+            // Not asked about yet: it is not known whether there is one.
+            if let place = lookup.place, answers[place] == nil { return nil }
+            let base: GitHubRepository? = if case .branch(let branch) = lookup.place { branch.base } else { nil }
+            return .init(
+                folder: spot.folder, name: spot.branch, isPushed: lookup.isPushed,
+                answer: lookup.place.flatMap { answers[$0] }?.told(of: base))
+        }.sorted { ($0.folder, $0.name) < ($1.folder, $1.name) }
+        guard report != sent else { return }
+        sent = report
+        tell(.init(report: report))
+    }
+
+    private func tell(_ update: PullRequestUpdate, cause: String? = nil) {
+        guard let content = try? update.content() else { return }
+        send(PluginUpdate(role: "pulls", cause: cause, content: content))
+    }
+}
+
+extension PullRequestMonitor.Answer {
+    /// The same in the app's words. `asked` is the repository it was asked of.
+    fileprivate func told(of asked: GitHubRepository?) -> PullRequestReport.Answer {
+        let repository = pull.flatMap { PullRequestURL($0.url)?.repository } ?? asked
+        return .init(
+            pull: pull, trouble: error?.trouble(owner: repository?.owner), asked: self.asked, checked: checked,
+            owner: repository?.owner, repository: repository.map { "\($0.owner)/\($0.name)" })
+    }
+}
+
+extension GitHubError {
+    fileprivate func trouble(owner: String?) -> PullRequestReport.Trouble? {
+        switch self {
+        case .signedOut: .init(.signedOut, "You are not signed in to GitHub.")
+        case .refused(let refusal):
+            .init(
+                .refused, refusal.need, owner: refusal.organization ?? owner, url: refusal.page?.absoluteString,
+                button: refusal.reason == .approval ? "Request Access…" : "Grant Access…")
+        case .limited: .init(.limited, "GitHub’s rate limit is reached.")
+        case .unreachable: .init(.unreachable, "GitHub could not be reached.")
+        case .other(let words) where !words.isEmpty: .init(.other, "GitHub said: \(words)")
+        // That it is not there is an answer, and never comes as an error.
+        case .other, .notFound: .init(.other, "GitHub did not say why.")
+        }
+    }
+}

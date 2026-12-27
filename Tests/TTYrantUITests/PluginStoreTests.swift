@@ -1,6 +1,7 @@
 import Foundation
 import os
 import PluginHost
+import PluginKit
 import Testing
 @testable import TTYrantUI
 
@@ -44,6 +45,67 @@ struct PluginStoreTests {
         #expect(store.entries.map(\.name) == ["two", "Zebra"])
         #expect(store.entries.map(\.statusText) == ["It needs a newer version of TTYrant.", "Starts when it is needed"])
         #expect(store.entries.map(\.version) == [nil, "1.2.0"])
+    }
+
+    /// What was saved for `github-issues` is the plugin `github`'s, once and only when it has nothing of its own.
+    @Test func aRenamedPluginKeepsWhatWasSavedForIt() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ text: String, _ path: String) throws {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        func read(_ path: String) -> String? { try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        try write("{}", "settings/github-issues/settings.json")
+        try write("old", "state/data/github-issues/memory")
+        try write("new", "state/data/github/memory")
+        makeStore([]).start()
+        #expect(read("settings/github/settings.json") == "{}")
+        // Another copy of the app may still go by the old id.
+        #expect(read("settings/github-issues/settings.json") == "{}")
+        #expect(read("state/data/github/memory") == "new")
+        #expect(read("state/data/github-issues/memory") == "old")
+    }
+
+    @Test func thePluginsWithPullRequestsAreThoseThatAreOn() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "One", provides: #"{"pulls": {"patterns": [{"match": "https://one/[0-9]+"}]}}"#)
+        try addPlugin("two", name: "Two")
+        let store = makeStore()
+        var heard: [Set<String>] = []
+        store.onPullPluginsChanged = { [weak store] in heard.append(store?.pullPlugins ?? []) }
+        store.start()
+        #expect(heard.last == ["one"])
+        let entry = try #require(store.entries.first)
+        #expect(entry.abilities.contains("Find your agents’ pull requests and follow them"))
+        store.turn(entry, on: false)
+        #expect(await eventually { heard.last == [] })
+        // A link still names one.
+        #expect(store.pullURLs.find(in: "https://one/7") == ["https://one/7"])
+    }
+
+    /// Such as when it is updated while an agent has a pull request listed.
+    @Test(arguments: [true, false]) func aPluginThatIsAddedStartsForPullRequestsOnlyWhenItIsOn(isOn: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ran = root.appendingPathComponent("ran")
+        try addPlugin("one", name: "One", script: "touch '\(ran.path)'; sleep 30", provides: #"{"pulls": {}}"#)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"enabled": \#(isOn)}"#.utf8).write(to: settings)
+        let store = makeStore()
+        store.update(PluginContext(agents: [.init(id: "a", state: .idle, pulls: ["u"])]))
+        store.start()
+        let entry = try #require(store.entries.first)
+        #expect(entry.isOn == isOn)
+        if isOn {
+            #expect(await eventually { FileManager.default.fileExists(atPath: ran.path) })
+            store.turn(entry, on: false)
+        } else {
+            #expect(entry.supervisor?.isUp == false)
+            try await Task.sleep(for: .milliseconds(500))
+            // Nor was it started and stopped at once.
+            let log = try #require(entry.supervisor?.log.url)
+            #expect((try? String(contentsOf: log, encoding: .utf8))?.contains("Started") != true)
+        }
     }
 
     @Test func saysWhatAPluginCanDoWithoutWhatIsRefused() async throws {

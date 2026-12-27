@@ -181,7 +181,7 @@ private final class Here {}
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let plugin = try Plugin(
-            folder: sources.appendingPathComponent("Plugins/github-issues"),
+            folder: sources.appendingPathComponent("Plugins/github"),
             programFolder: Bundle(for: Here.self).bundleURL.deletingLastPathComponent())
         let supervisor = PluginSupervisor(plugin, isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0")
         defer { supervisor.turn(on: false) }

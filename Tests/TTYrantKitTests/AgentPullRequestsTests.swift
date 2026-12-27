@@ -13,11 +13,12 @@ import Testing
         try event(#"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"\#(session)"}"#)
     }
 
-    private let created = #"""
-        {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s1",
-         "tool_input":{"command":"git push -u origin HEAD && gh pr create --fill"},
-         "tool_response":{"stdout":"https://github.com/o/r/pull/80\n","stderr":"remote: Create a pull request: https://github.com/o/r/pull/new/b"}}
-        """#
+    /// A command of the agent's has opened these, as a plugin says.
+    private func open(_ urls: [String] = ["https://github.com/o/r/pull/80"], in roster: inout AgentRoster, pane: String = "p") throws {
+        let command = try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#, pane: pane)
+        let session = try #require(roster[pane]?.sessionID)
+        roster.note(opened: urls, session: session, turn: roster.turn(of: command), paneID: pane)
+    }
 
     @Test func aLinkFindsThePanesOfASessionAndOfAPullRequestsOpener() throws {
         var roster = AgentRoster()
@@ -28,11 +29,7 @@ import Testing
                 #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(session)","prompt":"go"}"#, pane: pane))
         }
         try start("a", "s1")
-        roster.apply(try event(
-            #"""
-            {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s1",
-             "tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"https://github.com/o/r/pull/7"}}
-            """#, pane: "a"))
+        try open(["https://github.com/o/r/pull/7"], in: &roster, pane: "a")
         try start("b", "s2")
         #expect(roster.panes(ofSession: "S1") == ["a"])
         #expect(roster.panes(ofSession: "s3").isEmpty)
@@ -45,67 +42,10 @@ import Testing
         #expect(roster.panes(ofSession: "s1") == ["b", "a"])
     }
 
-    @Test func findsTheURLsInText() {
-        let text = """
-            https://github.com/ratchet-relay/ratchet-sdk-java/pull/80
-            again https://github.com/ratchet-relay/ratchet-sdk-java/pull/80, and https://github.com/o/r.js/pull/7.
-            not https://github.com/o/r/pull/new/branch nor https://github.com/o/r/issues/3
-            """
-        #expect(PullRequest.urls(in: text) == [
-            "https://github.com/ratchet-relay/ratchet-sdk-java/pull/80", "https://github.com/o/r.js/pull/7",
-        ])
-    }
-
-    @Test func readsThePullRequestAGhPrCreateOpened() throws {
-        #expect(try event(created).pullRequestURLs == ["https://github.com/o/r/pull/80"])
-        // A pull request it only looked at is not one it worked on.
-        let viewed = try event(
-            #"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr list"},"tool_response":{"stdout":"https://github.com/o/r/pull/9"}}"#)
-        #expect(viewed.pullRequestURLs.isEmpty)
-    }
-
-    /// A command that only names `gh pr create` opened nothing, whatever
-    /// pull requests it prints.
-    @Test func onlyACommandThatRunsGhPrCreateOpensOne() {
-        let runs = [
-            "gh pr create --fill",
-            "cd repo && git push -q -u origin HEAD && gh pr create --base main",
-            "git push; gh pr create",
-            "URL=$(gh pr create --fill)\necho \"$URL\"",
-            "echo \"opened $(gh pr create --fill)\"",
-            "GH_TOKEN=\"$T\" /opt/homebrew/bin/gh pr create",
-            "gh -R o/r pr create --title 'x'",
-            "gh pr \\\n  create --fill",
-            "if true; then gh pr create; fi",
-            "(cd repo && gh pr create)",
-            "timeout 60 gh pr new --fill",
-            "git commit -qam \"Don't stop\" && gh pr create --body \"$(cat <<'EOF'\nIt's \"done\"\nEOF\n)\"",
-            "cat > pr.md <<'E'\nDon't (yet\nE\ngh pr create --body-file pr.md",
-            "# open it\ngh pr create",
-        ]
-        for command in runs {
-            #expect(ShellText.opensPullRequest(command), "\(command)")
-            #expect(ShellText.changesPullRequest(command), "\(command)")
-        }
-        let names = [
-            "git log -3 -S'gh pr create' -- Agent.swift",
-            "grep -rn \"gh pr create\" Sources",
-            "echo gh pr create",
-            "python3 - <<'E'\nif 'x' in l:\n  gh pr create\nE",
-            "python3 - \"$T\" <<'E'\nfor c in l:\ngh pr create\nE\ngh pr list",
-            "ls # then\nls # && gh pr create",
-            "gh pr view 84",
-            "gh pr list --search create",
-            "gh issue create",
-            "git commit -m \"Run it\ngh pr create\"",
-        ]
-        for command in names { #expect(!ShellText.opensPullRequest(command), "\(command)") }
-    }
-
     @Test func theListLastsTheSessionAndAClearStartsItOver() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
-        roster.apply(try event(created))
+        try open(in: &roster)
         roster.note(pullRequests: ["https://github.com/o/r/pull/81", "https://github.com/o/r/pull/80"], paneID: "p")
         #expect(roster["p"]?.pullRequests == ["https://github.com/o/r/pull/80", "https://github.com/o/r/pull/81"])
 
@@ -223,7 +163,7 @@ import Testing
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"go"}"#))
-        roster.apply(try event(created))
+        try open(in: &roster)
         roster.note(pullRequests: [other], paneID: "p")
         #expect(roster["p"]?.turns.first?.openedPullRequests == [url])
 
@@ -233,12 +173,12 @@ import Testing
             #expect(agent.listedPullRequests + agent.earlierPullRequests == [other], place)
             #expect(agent.turns.first?.openedPullRequests == nil, place)
             #expect(SessionRecord(agent).pulls.map(\.url) == [other], place)
-            #expect(SessionRecord(agent).matchNames(SearchQuery(url)) == nil, place)
+            #expect(SessionRecord(agent).matchNames(SearchQuery(url, pullURLs: { [$0] })) == nil, place)
         }
         try check("removed")
         roster.note(pullRequests: [url], paneID: "p")
         try check("found by its branch")
-        roster.apply(try event(created))
+        try open(in: &roster)
         try check("opened again")
         roster.apply(try start("clear", session: "s2"))
         try check("after a /clear")
@@ -288,7 +228,7 @@ import Testing
     @Test func resumingAClearedSessionShowsItsListAgain() throws {
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
-        roster.apply(try event(created))
+        try open(in: &roster)
         roster.apply(try start("clear", session: "s2"))
         roster.note(pullRequests: ["https://github.com/o/r/pull/82"], paneID: "p")
 
@@ -305,7 +245,7 @@ import Testing
         let other = "https://github.com/o/x/pull/1"
         var roster = AgentRoster()
         roster.apply(try start("startup", session: "s1"))
-        roster.apply(try event(created))
+        try open(in: &roster)
         roster.note(pullRequests: [other], paneID: "p")
         roster.note(branches: [], pullRequestTitles: [old: "T"], paneID: "p")
         roster.apply(try start("clear", session: "s2"))
@@ -385,8 +325,8 @@ import Testing
         for (prompt, opens) in [("one", false), ("open it", true), ("three", false)] {
             roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"\#(prompt)"}"#))
             if opens {
-                roster.apply(try event(created))
-                roster.apply(try event(created))
+                try open(in: &roster)
+                try open(in: &roster)
             }
             roster.apply(try event(#"{"hook_event_name":"Stop","session_id":"s1"}"#))
         }
@@ -397,7 +337,7 @@ import Testing
         let titles = [url: "Search it all"]
         let record = SessionRecord(agent, titles: titles)
         for query in ["80", "pr 80", url, "search it"] {
-            #expect(record.matchNames(SearchQuery(query))?.turn == agent.turns[1].id, "\(query)")
+            #expect(record.matchNames(SearchQuery(query, pullURLs: { $0.hasPrefix("https://github.com") ? [$0] : [] }))?.turn == agent.turns[1].id, "\(query)")
         }
         let other = record.matchNames(SearchQuery("81"))
         #expect(other != nil && other?.turn == nil)
@@ -411,14 +351,25 @@ import Testing
         #expect(SessionRecord(archive).matchNames(SearchQuery("80"))?.turn == agent.turns[1].id)
     }
 
-    @Test func aPushOrAChangeToAPullRequestIsToldFromReading() {
-        for command in [
-            "git push", "git -C ../tree push -u origin HEAD", "git add . && git commit -m 'x' && git push --force-with-lease",
-            "gh pr merge 7 --squash", "gh pr ready", "GIT_TRACE=1 git push",
-        ] { #expect(ShellText.changesPullRequest(command), "\(command)") }
-        for command in [
-            "git status", "git stash push", "git log --grep push", "echo 'git push'", "gh pr view 7", "gh pr checks --watch",
-            "git commit -m \"then git push\"", "docker push x",
-        ] { #expect(!ShellText.changesPullRequest(command), "\(command)") }
+    /// A plugin says so only a moment after the command has ended.
+    @Test func whatACommandOpenedIsItsSessionsAndTurnsAlsoAfterAClear() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"go"}"#))
+        let turn = roster.turn(of: try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#))
+        roster.apply(try start("clear", session: "s2"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s2","prompt":"more"}"#))
+        roster.note(opened: [url], session: "s1", turn: turn, paneID: "p")
+        var agent = try #require(roster["p"])
+        #expect(agent.pullRequests.isEmpty)
+        #expect(agent.earlierPullRequests == [url])
+        #expect((agent.turns + agent.clearedTurns).first { $0.id == turn }?.openedPullRequests == [url])
+
+        // Another Claude in the same pane has nothing to do with it.
+        roster.apply(try start("startup", session: "s3"))
+        roster.note(opened: [url], session: "gone", turn: turn, paneID: "p")
+        agent = try #require(roster["p"])
+        #expect(agent.sessionPullRequests["gone"] == nil && agent.pullRequests.isEmpty)
     }
 }

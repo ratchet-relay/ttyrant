@@ -106,7 +106,7 @@ import Testing
     init() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let patterns = try Plugin(folder: root.appendingPathComponent("Plugins/github-issues")).manifest.ticketPatterns
+        let patterns = try Plugin(folder: root.appendingPathComponent("Plugins/github")).manifest.ticketPatterns
         matcher = TicketMatcher(patterns)
         #expect(patterns.count == 5)
         #expect(matcher.refusals == [:])

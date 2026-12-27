@@ -28,6 +28,17 @@ private final class Here {}
         #expect(plugin.manifest.version == "0.0.0")
     }
 
+    /// As in search and in links, from the manifest alone.
+    @Test func gitHubsManifestFindsItsPullRequests() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Plugins/github")
+        let manifest = try Plugin(folder: folder, programFolder: Bundle(for: Here.self).bundleURL.deletingLastPathComponent()).manifest
+        let urls = PullURLs(manifest.pullPatterns)
+        #expect(urls.find(in: "https://github.com/a/b.js/pull/12/files?w=1") == ["https://github.com/a/b.js/pull/12"])
+        #expect(urls.find(in: "https://github.com/a/b/issues/12 https://example.com/a/b/pull/12").isEmpty)
+        #expect(manifest.declares(nil, for: PullSource.role))
+    }
+
     /// Its version is the app's, so the program has none of its own.
     @Test(arguments: BundledPlugins.ids) func answersWithTheVersionOfTheApp(_ id: String) throws {
         let program = Bundle(for: Here.self).bundleURL.deletingLastPathComponent().appendingPathComponent(id)

@@ -29,6 +29,7 @@ final class PluginStore {
         /// Whether calls failed as it could not be checked, and it has not run since.
         @ObservationIgnored fileprivate var wasWaiting = false
         @ObservationIgnored fileprivate var file: WatchedFile?
+        @ObservationIgnored fileprivate var onTurned: () -> Void = {}
         /// The settings file as it was read, so that saving one value keeps the rest.
         @ObservationIgnored fileprivate var settings: [String: JSON] = [:]
 
@@ -97,6 +98,8 @@ final class PluginStore {
     @ObservationIgnored var onRefused: (PluginAccount, JSON) -> Void = { _, _ in }
     /// A plugin, by its id, has news of a role it has.
     @ObservationIgnored var onUpdate: (String, PluginUpdate) -> Void = { _, _ in }
+    /// The plugins that have pull requests and are on may be others now.
+    @ObservationIgnored var onPullPluginsChanged: () -> Void = {}
     /// How things stand in the app, for the plugins that list events.
     @ObservationIgnored private var context = PluginContext()
     /// Called when there may be tickets to find that could not be before: a
@@ -167,11 +170,27 @@ final class PluginStore {
     }
 
     func start() {
+        for (old, new) in BundledPlugins.renamed { rename(old, to: new) }
         let folders = folders
         PluginInstaller(folders: folders).clearIncoming()
         DispatchQueue.global(qos: .utility).async { folders.endLeftovers() }
         for source in sources() + installed { add(source) }
         sort()
+        onPullPluginsChanged()
+    }
+
+    /// Gives a plugin what was saved for it under an id it had before. A copy:
+    /// an installed app that shares the settings may still have it under the old one.
+    private func rename(_ old: String, to new: String) {
+        let files = FileManager.default
+        for folder in [settingsFolder, folders.root.appendingPathComponent("data")] {
+            let (from, to) = (folder.appendingPathComponent(old), folder.appendingPathComponent(new))
+            // What the new one has saved since is not written over.
+            guard files.fileExists(atPath: from.path), !files.fileExists(atPath: to.path) else { continue }
+            do { try files.copyItem(at: from, to: to) } catch {
+                problems.note("What \(old) had saved could not be given to \(new): \(error.localizedDescription)")
+            }
+        }
     }
 
     private func sort() {
@@ -213,8 +232,11 @@ final class PluginStore {
                 guard let entry, entry.read(data) else { return }
                 self?.changed(entry)
             }
+            entry.onTurned = { [weak self] in self?.onPullPluginsChanged() }
             entry.file = file
             file.start()
+            // Only now is it known whether it is on: the context can start it.
+            supervisor.update(context)
             keepFilled(entry)
         }
     }
@@ -368,6 +390,7 @@ final class PluginStore {
         entries.removeAll { $0.id == id }
         if let source = installed.first(where: { $0.folder.lastPathComponent == id }) { add(source) }
         sort()
+        onPullPluginsChanged()
         try result.get()
     }
 
@@ -390,7 +413,6 @@ final class PluginStore {
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
             owner.store = self
-            supervisor.update(context)
             return entry
         } catch {
             let id = source.folder.lastPathComponent
@@ -460,6 +482,33 @@ final class PluginStore {
     func update(_ context: PluginContext) {
         self.context = context
         for entry in entries { entry.supervisor?.update(context) }
+    }
+
+    // MARK: Pull requests
+
+    /// Those that are on and have pull requests, by their ids.
+    var pullPlugins: Set<String> {
+        Set(entries.filter { $0.isOn && $0.supervisor?.plugin.manifest.declares(nil, for: PullSource.role) == true }.map(\.id))
+    }
+
+    /// Finds the URLs of the plugins' pull requests, also of those that are
+    /// off: it takes nothing of them but their manifests.
+    var pullURLs: PullURLs { PullURLs(entries.flatMap { $0.supervisor?.plugin.manifest.pullPatterns ?? [] }) }
+
+    /// Has all of them look at an agent's pull requests now. What keeps one
+    /// from it is in its log, and in the pull requests' lines.
+    func refreshPulls(of agent: String) async {
+        let ids = pullPlugins
+        let supervisors = entries.filter { ids.contains($0.id) }.compactMap(\.supervisor)
+        await withTaskGroup { group in
+            for supervisor in supervisors {
+                group.addTask {
+                    do { try await PullSource(supervisor)?.refresh(agent: agent) } catch {
+                        supervisor.log.note("It could not check the pull requests: \(error)")
+                    }
+                }
+            }
+        }
     }
 
     /// Whether a plugin is on and its ticket patterns are still being prepared.
@@ -768,9 +817,11 @@ extension PluginStore.Entry {
     }
 
     fileprivate func show(isOn: Bool) {
+        let wasOn = self.isOn
         self.isOn = isOn
         supervisor?.turn(on: isOn)
         showStatus()
+        if isOn != wasOn { onTurned() }
     }
 
     fileprivate func showStatus() {
@@ -805,6 +856,7 @@ extension PluginManifest {
         guard program != nil else { return [] }
         // True of every program, whatever the plugin declares: nothing holds it back.
         var abilities = ["Read and change your files, and use the network"] + eventAbilities
+        if declares(nil, for: PullSource.role) { abilities.append("Find your agents’ pull requests and follow them") }
         guard declares(nil, for: "tickets") else { return abilities }
         let places = ticketPatterns.enumerated().filter { refusals[$0.offset] == nil }
             .reduce(into: Set<TicketPattern.Place>()) { $0.formUnion($1.element.places) }

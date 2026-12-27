@@ -15,13 +15,14 @@ public enum PluginAPI {
 /// - `stream`, with part of a result
 /// - `update`, with news of a `role` it has: see `PluginUpdate`
 /// - `refused`, when an `account` was kept out of something, with the `refusal`
+/// - `accounts`, to be told of its accounts as they are now: a token may have run out
 ///
 /// And from the app:
 /// - `cancel`
 /// - `settings`, with all of the plugin's settings when one was changed
-/// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out
+/// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out, and when the plugin asks
 /// - `event`, when something happened that its manifest lists: see `PluginEvent`
-/// - `context`, to those that list events, after the greeting and when it changed: see `PluginContext`
+/// - `context`, to those that list events or provide `pulls`, after the greeting and when it changed: see `PluginContext`
 ///
 /// A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a

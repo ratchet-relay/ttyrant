@@ -39,6 +39,11 @@ import Testing
         return turn
     }
 
+    /// As the GitHub plugin's manifest has it.
+    private func pullURLs(_ text: String) -> [String] {
+        text.matches(of: /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+/).map { String($0.output) }
+    }
+
     private let pull = SessionRecord.Pull(url: "https://github.com/o/r/pull/166", title: "Search it all")
 
     @Test func aSessionThatOnlyWorkedOnAPullRequestIsNotItsOpener() {
@@ -59,7 +64,7 @@ import Testing
         #expect(SearchQuery("fix 166").pullRequestNumber == nil)
         #expect(SearchQuery("166a").pullRequestNumber == nil)
         for text in ["https://github.com/O/r/pull/166/files", "github.com/o/r/pull/166"] {
-            #expect(SearchQuery(text).pullRequestURL == "https://github.com/o/r/pull/166", "\(text)")
+            #expect(SearchQuery(text, pullURLs: pullURLs).pullRequestURL == "https://github.com/o/r/pull/166", "\(text)")
         }
         #expect(SearchQuery("  ").isEmpty)
     }
@@ -113,10 +118,10 @@ import Testing
 
     @Test func aPullRequestIsNotFoundByAnotherThatBeginsTheSame() {
         let record = SessionRecord(title: "a", pulls: [pull], turns: [turn("see https://github.com/o/r/pull/166")])
-        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/16")) == nil)
-        #expect(record.matchTexts(SearchQuery("https://github.com/o/r/pull/16")) == nil)
-        #expect(record.matchNames(SearchQuery("https://github.com/x/r/pull/166")) == nil)
-        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/166"))?.score.rank == .pullRequest)
+        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/16", pullURLs: pullURLs)) == nil)
+        #expect(record.matchTexts(SearchQuery("https://github.com/o/r/pull/16", pullURLs: pullURLs)) == nil)
+        #expect(record.matchNames(SearchQuery("https://github.com/x/r/pull/166", pullURLs: pullURLs)) == nil)
+        #expect(record.matchNames(SearchQuery("https://github.com/o/r/pull/166", pullURLs: pullURLs))?.score.rank == .pullRequest)
         #expect(record.matchNames(SearchQuery("16"))?.score.rank == .name)
     }
 
@@ -195,9 +200,9 @@ import Testing
             sessionID: "s", transcriptPath: nil, turns: [], pullRequests: [pull.url], pullRequestTitles: [pull.url: "Search it all"])
         for text in ["166", pull.url, "search it"] {
             saved.removedPullRequests = nil
-            #expect(SessionRecord(saved).matchNames(SearchQuery(text)) != nil, "\(text)")
+            #expect(SessionRecord(saved).matchNames(SearchQuery(text, pullURLs: pullURLs)) != nil, "\(text)")
             saved.removedPullRequests = [pull.url]
-            #expect(SessionRecord(saved).matchNames(SearchQuery(text)) == nil, "\(text)")
+            #expect(SessionRecord(saved).matchNames(SearchQuery(text, pullURLs: pullURLs)) == nil, "\(text)")
         }
     }
 
@@ -221,16 +226,12 @@ import Testing
     @Test func aSessionKnowsWhichPullRequestsItOpened() throws {
         func event(_ json: String) throws -> AgentEvent { try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))) }
         let start = try event(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)
-        func created(_ url: String, by agent: String = "") throws -> AgentEvent {
-            try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s"\#(agent),"tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"\#(url)"}}"#)
-        }
         let (mine, branch, sub, old) = (pull.url, pull.url + "1", pull.url + "2", pull.url + "3")
         var roster = AgentRoster()
         roster.apply(start)
         // The branch lookup may find it before the command has ended, and does after.
         roster.note(pullRequests: [mine, branch], paneID: "p")
-        roster.apply(try created(mine))
-        roster.apply(try created(sub, by: #","agent_id":"a1""#))
+        for url in [mine, sub] { roster.note(opened: [url], session: "s", turn: nil, paneID: "p") }
         roster.note(pullRequests: [mine, branch, sub, old], paneID: "p")
         #expect(roster["p"]?.sessionDetails["s"]?.openedPullRequests == [mine: true, branch: false, sub: true, old: false])
 
