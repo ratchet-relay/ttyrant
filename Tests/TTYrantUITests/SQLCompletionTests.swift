@@ -354,6 +354,46 @@ private func texts(
         #expect(complete("select count(*) n|") == nil)
     }
 
+    /// `end` is a keyword of PostgreSQL's, and one that MySQL does not reserve.
+    @Test func onlyKeywordsComeAfterTheEndOfACase() {
+        var mysql = SQLDialect.mysql
+        mysql.unreservedKeywords.insert("end")
+        for dialect in [SQLDialect.postgres, mysql] {
+            for sql in [
+                "select case when a then 1 end fr|", "select case when a then case b when 1 then 2 end end fr|",
+                "select case when t.end then 1 end fr|", "create view v as select case when a then 1 end fr|",
+            ] {
+                let items = complete(sql, dialect)?.items ?? []
+                #expect(items.first?.text == "from", "\(sql)")
+                #expect(items.allSatisfy { $0.kind == .keyword }, "\(sql)")
+            }
+            // An alias may be meant.
+            #expect(complete("select case when a then 1 end f|", dialect) == nil)
+            // Still inside of the outer one, where a value goes.
+            #expect(texts("select case when a then 1 else cou|", dialect).contains("count()"))
+        }
+        let body = "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n    "
+        let items = inEditor(body + "SELECT CASE WHEN a THEN 1 END fr|")
+        #expect(items.first?.text == "from" && items.allSatisfy { $0.kind == .keyword })
+    }
+
+    @Test func theEndOfABlockIsNotThatOfACase() {
+        var mysql = SQLDialect.mysql
+        mysql.unreservedKeywords.insert("end")
+        for dialect in [SQLDialect.postgres, mysql] {
+            var known = names()
+            known.routineSyntax = (dialect == .postgres ? PostgresDriver() as any DatabaseDriver : MySQLDriver()).capabilities.routineSyntax
+            let header = dialect == .postgres
+                ? "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n    " : "CREATE FUNCTION f() RETURNS INT\nBEGIN\n    "
+            for block in [
+                "IF a THEN SELECT 1; END", "IF a THEN SELECT 1; END IF", "LOOP SELECT 1; END LOOP",
+                "CASE a WHEN 1 THEN SELECT 1; END", "CASE a WHEN 1 THEN BEGIN END",
+            ] {
+                #expect(texts(header + block + " cou|", dialect, names: known).contains("count()"), "\(block)")
+            }
+        }
+    }
+
     @Test func typesComeWhereATypeGoes() {
         #expect(texts("select id::uu|") == ["uuid"])
         #expect(texts("select cast(id as uu|") == ["uuid"])
