@@ -525,8 +525,15 @@ final class ReviewModel {
             if cursor?.file != oldValue?.file { refreshMarked() }
         }
     }
-    /// The line the keys are at, and where it is in the scroll view, while it is made. Not observed: it changes at every scroll.
-    @ObservationIgnored var cursorFrame: (place: Place, rect: CGRect)?
+    /// Where the places a scroll can go to are in the whole of the review, while
+    /// they are made: the cursor's line, the match Find is at and a line kept in
+    /// its place. Not observed: only a scroll asks.
+    @ObservationIgnored var spots: [Place: CGRect] = [:]
+    /// The line the keys are at, and where it is on the screen, while it is made.
+    var cursorFrame: (place: Place, rect: CGRect)? {
+        guard let cursor, let rect = spots[cursor] else { return nil }
+        return (cursor, rect.offsetBy(dx: 0, dy: -view.offset))
+    }
     /// The chunks whose lines the view has made, by their first line. Not observed: only the tests ask.
     @ObservationIgnored var madeChunks: Set<Place> = []
     /// The cursor's line while it is too far from the screen to be made. Apart
@@ -1116,27 +1123,31 @@ private final class ReviewHostingView: NSHostingView<ReviewView> {
 struct ReviewView: View {
     let model: ReviewModel
     @FocusState private var focused: Bool
-    @State private var spot = MatchSpot()
+    @State private var spot = ScrollSpot()
     @State private var heights = DiffHeights()
     @State private var room: Room?
+    /// Where the review is scrolled to: set to scroll it.
+    @State private var position = ScrollPosition()
 
     /// How wide the files are; nil until they are laid out. In one with the
     /// line below, so what is drawn at a width has that width's line.
     private struct Room: Equatable {
         var width: CGFloat
-        /// The line that was at the top of the screen as the width changed, and
-        /// where. It stays made, as only then can it be scrolled to.
+        /// The line kept in its place as the width changed or its file was shown
+        /// whole. It stays made, as only then is it known where it is.
         var line: ReviewModel.Place?
-        var anchor = UnitPoint.top
-        /// Goes up to have the line put back though the width is the same.
-        var count = 0
+    }
+
+    /// How far down the review is scrolled, how tall it is, and how much of it shows.
+    private struct Scrolled: Equatable {
+        var offset: CGFloat
+        var whole: CGFloat
+        var height: CGFloat
     }
     /// The width of the whole pane: the keys are beside the review when there is room.
     @State private var paneWidth: CGFloat = 0
     private var showsKeys: Bool { paneWidth >= 760 }
 
-    /// The space of all that scrolls.
-    private static let whole = "whole review"
     /// Between the files, and between a file's name and its lines.
     private static let gap: CGFloat = 12
 
@@ -1156,74 +1167,73 @@ struct ReviewView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     if showsKeys { ReviewKeys(model: model) }
-                    ScrollViewReader { reader in
-                        ScrollView {
-                            // Not lazy: SwiftUI guesses the heights of what a lazy stack has not made,
-                            // so the scroll bar jumps and a scroll misses. Here each file leaves out
-                            // what is far from the screen, and an empty space takes its exact height.
-                            ExactWidth {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    header(turn).padding(.bottom, Self.gap)
-                                    let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
-                                    ForEach(turn.parts) { part in
-                                        if let files = part.files, !files.isEmpty {
-                                            if names {
-                                                Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
-                                                    .foregroundStyle(Color.part(.secondaryText, on: .center))
-                                                    .padding(.top, 6)
-                                                    .padding(.bottom, Self.gap)
-                                            }
-                                            ForEach(files) { file in
-                                                fileSection(part, file)
-                                            }
+                    ScrollView {
+                        // Not lazy: SwiftUI guesses the heights of what a lazy stack has not made,
+                        // so the scroll bar jumps and a scroll misses. Here each file leaves out
+                        // what is far from the screen, and an empty space takes its exact height.
+                        ExactWidth(laid: spot.laid) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                header(turn).padding(.bottom, Self.gap)
+                                let names = turn.parts.filter { $0.files?.isEmpty == false }.count > 1
+                                ForEach(turn.parts) { part in
+                                    if let files = part.files, !files.isEmpty {
+                                        if names {
+                                            Label(PathDisplay.abbreviated(part.root, home: NSHomeDirectory()), icon: .branch)
+                                                .foregroundStyle(Color.part(.secondaryText, on: .center))
+                                                .padding(.top, 6)
+                                                .padding(.bottom, Self.gap)
                                         }
-                                    }
-                                    if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
-                                        Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
-                                            .foregroundStyle(Color.part(.faintText, on: .center))
-                                    }
-                                    if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            caption("Claude said")
-                                            MarkdownView(
-                                                text: message, font: model.font, codeFont: model.codeFont, found: model.found,
-                                                isTarget: model.match == .message)
-                                                .textSelection(.enabled)
+                                        ForEach(files) { file in
+                                            fileSection(part, file)
                                         }
-                                        .padding(.top, 8)
-                                        .background { spot.mark(.message, of: model) }
-                                        .id(ReviewModel.Place.message)
                                     }
                                 }
-                            }
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resize(to: $0) }
-                            .padding(20)
-                            .frame(maxWidth: 1100, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .coordinateSpace(name: Self.whole)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: {
-                                model.view.offset = -$0.minY
-                                model.view.whole = $0.height
-                            }
-                        }
-                        .coordinateSpace(name: MatchSpot.space)
-                        .background {
-                            GeometryReader { geometry in
-                                Color.clear.onChange(of: geometry.size.height, initial: true) {
-                                    spot.height = geometry.size.height
-                                    model.view.height = geometry.size.height
+                                if turn.parts.allSatisfy({ $0.files?.isEmpty != false }) {
+                                    Text(turn.parts.isEmpty && turn.looked ? "Not in a git repository." : turn.isRunning ? "No files changed yet." : "This turn changed no files.")
+                                        .foregroundStyle(Color.part(.faintText, on: .center))
+                                }
+                                if let message = turn.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        caption("Claude said")
+                                        MarkdownView(
+                                            text: message, font: model.font, codeFont: model.codeFont, found: model.found,
+                                            isTarget: model.match == .message)
+                                            .textSelection(.enabled)
+                                    }
+                                    .padding(.top, 8)
+                                    .background { Spotted(model: model, spot: spot, place: .message) }
                                 }
                             }
                         }
-                        .task(id: room) { await resized(reader) }
-                        .onChange(of: model.scrollTarget) { scrollToFile(reader) }
-                        .onChange(of: model.hasLoaded) { scrollToFile(reader) }
-                        .task(id: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { await scrollToCursor(reader) }
-                        .task(id: model.matchCount) {
-                            guard let match = model.match else { return }
-                            await scroll(reader, to: match)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resize(to: $0) }
+                        // As wide as the files were told they are when this was laid out.
+                        .background(alignment: .topLeading) {
+                            Color.clear.frame(width: room?.width ?? 0, height: 0)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                                    spot.toldWidth = $0
+                                    spot.settle(model)
+                                }
                         }
-                        .onAppear { scrollToFile(reader) }
+                        .padding(20)
+                        .frame(maxWidth: 1100, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .coordinateSpace(name: ScrollSpot.space)
+                    }
+                    .scrollPosition($position)
+                    .onScrollGeometryChange(for: Scrolled.self) {
+                        Scrolled(offset: $0.contentOffset.y + $0.contentInsets.top, whole: $0.contentSize.height, height: $0.containerSize.height)
+                    } action: { scrolled(from: $0, to: $1) }
+                    .onChange(of: model.scrollTarget) { goToFile() }
+                    .onChange(of: model.hasLoaded) { spot.settle(model) }
+                    .onChange(of: CursorStop(line: model.cursor, isCommenting: model.draft != nil)) { followCursor() }
+                    .onChange(of: model.matchCount) {
+                        guard model.match != nil else { return }
+                        spot.goal = .match
+                        spot.settle(model)
+                    }
+                    .onAppear {
+                        spot.scroll = { position.scrollTo(y: $0) }
+                        goToFile()
                     }
                 }
                 footer(turn)
@@ -1281,65 +1291,60 @@ struct ReviewView: View {
         .environment(\.surface, .center)
     }
 
-    /// Brings the file asked for to the top, once every file has its place. At
-    /// once: an animation makes each step wait for it, and drags as a key is held.
-    private func scrollToFile(_ reader: ScrollViewProxy) {
-        guard let target = model.scrollTarget, model.hasLoaded, room != nil else { return }
+    /// Has the file asked for kept at the top. At once: an animation makes each
+    /// step wait for it, and drags as a key is held.
+    private func goToFile() {
+        guard let target = model.scrollTarget else { return }
         model.scrollTarget = nil
-        // After the view has the diffs just read, or the file just unfolded.
-        DispatchQueue.main.async { reader.scrollTo(target, anchor: .top) }
+        spot.goal = .file(target)
+        spot.settle(model)
     }
 
-    /// Takes a new width, after noting the line at the top of the screen.
+    /// Takes where the review is scrolled to and how tall it is.
+    private func scrolled(from old: Scrolled, to new: Scrolled) {
+        var view = model.view
+        (view.offset, view.whole, view.height) = (new.offset, new.whole, new.height)
+        model.view = view
+        // What the reader scrolls away from is no longer kept in its place. A
+        // review grown shorter moves by itself, as its height changes or after, from past its end.
+        let isMoved = new.offset != old.offset && new.whole == old.whole && new.height == old.height && old.offset < old.whole - old.height + 1
+        if isMoved, !spot.asked(for: new.offset, in: view) { spot.goal = nil } else { spot.settle(model) }
+    }
+
+    /// Takes a new width. A file or a line kept in its place stays there; else
+    /// the line at the top of the screen does.
     private func resize(to width: CGFloat) {
-        // While the last one is still being put back, it is that line that is being read.
-        guard !spot.isRestoring else {
-            room?.width = width
-            return
+        var line = room?.line
+        switch spot.goal {
+        case .file, .line: break
+        case .cursor, .match, nil:
+            if let top = room.flatMap({ spot.topLine(of: model, heights: heights, width: $0.width) }) {
+                spot.goal = .line(top.place, y: top.y)
+                line = top.place
+            }
         }
-        let top = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
-        spot.isRestoring = top != nil
-        room = Room(width: width, line: top?.place, anchor: top?.anchor ?? .top, count: room?.count ?? 0)
+        room = Room(width: width, line: line)
     }
 
     /// Shows the marked file whole or not, with the line being read in its place.
     private func toggleWhole() {
         let isDone = model.toggleWhole { key, moved in
-            // The line the keys are at, or the one at the top of the screen.
-            var line: (place: ReviewModel.Place, anchor: UnitPoint)?
-            if let cursor = model.cursorFrame, cursor.place == model.cursor, cursor.rect.maxY > 0, cursor.rect.minY < spot.height, spot.height > cursor.rect.height {
-                line = (cursor.place, UnitPoint(x: 0, y: cursor.rect.minY / (spot.height - cursor.rect.height)))
+            // The line the keys are at, or the one at the top of the screen, and how far down it is.
+            var line: (place: ReviewModel.Place, y: CGFloat)?
+            if let cursor = model.cursorFrame, cursor.rect.maxY > 0, cursor.rect.minY < model.view.height {
+                line = (cursor.place, cursor.rect.minY)
             } else {
                 line = room.flatMap { spot.topLine(of: model, heights: heights, width: $0.width) }
             }
             // One of a file above does not move.
             guard let line, case .line(key, let id) = line.place, let to = moved(id) else { return {} }
             return {
-                spot.isRestoring = true
+                // Where it is comes once its file is laid out anew, and it is scrolled to then.
                 room?.line = .line(key, to)
-                room?.anchor = line.anchor
-                room?.count += 1
+                spot.goal = .line(.line(key, to), y: line.y)
             }
         }
         if !isDone { NSSound.beep() }
-    }
-
-    /// Puts that line back where it was. A scroll can go by where the line was
-    /// before the files took the new width, so it goes on until one moves nothing.
-    private func resized(_ reader: ScrollViewProxy) async {
-        guard let room else { return }
-        if let line = room.line {
-            var last: CGFloat?
-            for _ in 0..<20 {
-                reader.scrollTo(line, anchor: room.anchor)
-                guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
-                let now = spot.top(of: line)
-                if now != nil, now == last { break }
-                last = now
-            }
-        }
-        spot.isRestoring = false
-        scrollToFile(reader)
     }
 
     /// When the cursor's line has to be looked for: as it moves, and as a box
@@ -1349,48 +1354,20 @@ struct ReviewView: View {
         var isCommenting: Bool
     }
 
-    /// Scrolls as little as shows the cursor's line, clear of the pinned name.
-    private func scrollToCursor(_ reader: ScrollViewProxy) async {
-        guard let line = model.cursor else { return }
-        for tries in 0..<400 {
-            if spot.isRestoring {
-                // It would be brought to where the lines are only for now.
-            } else if let frame = model.cursorFrame, frame.place == line {
-                let (top, bottom) = (MatchSpot.nameHeight + 8, spot.height - 12)
-                let room = spot.height - frame.rect.height
-                // One taller than the screen shows its start.
-                let y: CGFloat? =
-                    if frame.rect.minY < top || frame.rect.height > bottom - top { top }
-                    else if frame.rect.maxY > bottom { bottom - frame.rect.height }
-                    else { nil }
-                guard let y, room > 0, abs(frame.rect.minY - y) > 1 else {
-                    // On the screen it is made anyway.
-                    if model.sought != nil { model.sought = nil }
-                    return
-                }
-                // The same point of the line and of the screen are put together.
-                reader.scrollTo(line, anchor: UnitPoint(x: 0, y: y / room))
-            } else if tries >= 2, model.sought != line {
-                model.sought = line
-            }
-            guard (try? await Task.sleep(for: .milliseconds(15))) != nil else { return }
+    /// Has the cursor's line kept on the screen.
+    private func followCursor() {
+        guard let line = model.cursor else {
+            if spot.goal == .cursor { spot.goal = nil }
+            return
         }
-    }
-
-    /// Brings a match into view. A scroll is sometimes lost, so it goes on
-    /// until the match is seen to stay. Many tries: a busy main thread can take several to draw one.
-    private func scroll(_ reader: ScrollViewProxy, to match: ReviewModel.Place) async {
-        var seen = 0
-        for _ in 0..<400 {
-            // A task canceled as its sleep ends would scroll to the old match.
-            guard !Task.isCancelled, model.match == match else { return }
-            seen = spot.shows(match) ? seen + 1 : 0
-            if seen == 2 { return }
-            if seen == 0 {
-                if case .path(let key) = match { reader.scrollTo(key, anchor: .top) } else { reader.scrollTo(match, anchor: .center) }
-            }
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-        }
+        // Kept in its place as its file was shown whole, it is on the screen there.
+        if case .line(line, _) = spot.goal {} else { spot.goal = .cursor }
+        // One too far from the screen to be made has to be, for its place to be known.
+        var isMade = model.spots[line] != nil
+        if case .line(let key, let id) = line { isMade = isMade || model.madeChunks.contains(.line(key, id - id % ReviewModel.chunkSize)) }
+        let sought = isMade ? nil : line
+        if model.sought != sought { model.sought = sought }
+        spot.settle(model)
     }
 
     private func stopFinding() {
@@ -1438,8 +1415,7 @@ struct ReviewView: View {
             }
         }
         .padding(.bottom, 4)
-        .background { spot.mark(.prompt, of: model) }
-        .id(ReviewModel.Place.prompt)
+        .background { Spotted(model: model, spot: spot, place: .prompt) }
     }
 
     private func marked(_ text: String, _ place: ReviewModel.Place) -> AttributedString {
@@ -1452,8 +1428,6 @@ struct ReviewView: View {
         // As tall as its text or its box, and the same for a name not made.
         let nameHeight = max(16, ceil(model.font.ascender - model.font.descender + model.font.leading)) + 14
         return WhenNear { isNear in
-            // What a scroll to the file goes to. On macOS 27 one to all of the file goes nowhere.
-            Color.clear.frame(height: 0).id(key)
             Group {
                 if isNear { fileName(part, file, key: key, isFolded: isFolded).frame(height: nameHeight) } else { Color.clear.frame(height: nameHeight) }
             }
@@ -1478,7 +1452,10 @@ struct ReviewView: View {
         }
         .coordinateSpace(name: PinnedToTop.space)
         .overlay(alignment: .leading) { MarkedBar(model: model, key: key).padding(.bottom, Self.gap) }
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.whole)).minY } action: { model.view.tops[key] = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ScrollSpot.space)).minY } action: {
+            model.view.tops[key] = $0
+            spot.settle(model)
+        }
     }
 
     private func fileName(_ part: Agent.Turn.Part, _ file: GitSnapshot.File, key: String, isFolded: Bool) -> some View {
@@ -1520,7 +1497,7 @@ struct ReviewView: View {
         .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 6).fill(model.background))
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.part(.text, on: .center).opacity(0.07)).padding(-0.5))
-        .background { spot.mark(.path(key), of: model) }
+        .background { Spotted(model: model, spot: spot, place: .path(key)) }
     }
 
     private func isReverted(_ key: String) -> Bool {
@@ -1623,7 +1600,7 @@ struct ReviewView: View {
                             }
                         }
                     }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { spot.moved(.init(file: key, start: chunk.lowerBound), to: $0) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ScrollSpot.space)) } action: { spot.moved(.init(file: key, start: chunk.lowerBound), to: $0) }
                     .onDisappear {
                         spot.left(.init(file: key, start: chunk.lowerBound))
                         model.madeChunks.remove(first)
@@ -1659,9 +1636,7 @@ struct ReviewView: View {
             // A line of code sees to its own: its numbers and sign are not worth a text field each.
             if line.kind == .hunk || line.kind == .note { row.textSelection(.enabled) } else { row }
         }
-        .background { spot.mark(place, of: model) }
-        .background { CursorPlace(model: model, place: place) }
-        .id(place)
+        .background { Spotted(model: model, spot: spot, place: place, isKept: room?.line == place) }
     }
 
     /// What the keys do now, in short, for a pane too narrow to list them beside the review.
@@ -1837,16 +1812,23 @@ private struct CursorMark: View {
     }
 }
 
-/// Behind the line the keys are at and its comments: keeps where they are.
-private struct CursorPlace: View {
+/// Behind what a scroll can go to: keeps where it is in the whole of the review
+/// while it is the cursor's line with its comments, the match Find is at, or a
+/// line kept in its place, and has the review scrolled as it moves.
+private struct Spotted: View {
     let model: ReviewModel
+    let spot: ScrollSpot
     let place: ReviewModel.Place
+    var isKept = false
 
     var body: some View {
-        if model.cursor == place {
+        if isKept || model.cursor == place || model.match == place {
             Color.clear
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MatchSpot.space)) } action: { model.cursorFrame = (place, $0) }
-                .onDisappear { if model.cursorFrame?.place == place { model.cursorFrame = nil } }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ScrollSpot.space)) } action: {
+                    model.spots[place] = $0
+                    spot.settle(model)
+                }
+                .onDisappear { model.spots[place] = nil }
         }
     }
 }
@@ -1906,14 +1888,24 @@ private struct WhenNear<Content: View>: View {
 /// Takes the width given and no more. Text comes out a fraction of a point
 /// wider than its room, which would then count as the room.
 private struct ExactWidth: Layout {
+    /// Where to note the width, for what has to know it before any view is told.
+    var laid: LaidWidth?
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let size = subviews.first?.sizeThatFits(proposal) ?? .zero
         return CGSize(width: proposal.width.map { $0.isFinite ? $0 : size.width } ?? size.width, height: size.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        laid?.width = bounds.width
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: proposal.height))
     }
+}
+
+/// The width the review was last laid out at. Written as it is laid out and
+/// read after, both on the main thread.
+private final class LaidWidth: @unchecked Sendable {
+    var width: CGFloat = 0
 }
 
 /// Keeps a file's name at the top of the screen while its lines pass under it.
@@ -1932,27 +1924,60 @@ private struct PinnedToTop: ViewModifier {
     }
 }
 
-/// Where the match Find is at has been drawn. Not observed, so scrolling
-/// draws nothing again.
+/// What the review keeps in its place, and where its lines are. Not observed,
+/// so scrolling draws nothing again.
 @MainActor
-private final class MatchSpot {
-    static let space = "review"
-    var place: ReviewModel.Place?
-    /// Whether a line is being put back in its place, after a new width or a file shown whole.
-    var isRestoring = false
+private final class ScrollSpot {
+    /// The space of all that scrolls: how far down a thing is there is the offset that brings it to the top.
+    nonisolated static let space = "whole review"
     /// Room for the name pinned to the top.
     static let nameHeight: CGFloat = 36
-    /// Its place in the scroll view, whose height is `height`.
-    var frame: CGRect?
-    var height: CGFloat = 0
+    /// How far off the review can be and still count as there: offsets are rounded to whole pixels.
+    private static let slack: CGFloat = 0.6
+
+    /// What stays where it is while the files around it are laid out, until
+    /// another takes its place or the reader scrolls.
+    enum Goal: Equatable {
+        /// A file's name at the top.
+        case file(String)
+        /// A line this far below the top of the screen.
+        case line(ReviewModel.Place, y: CGFloat)
+        /// The cursor's line on the screen, clear of the pinned name.
+        case cursor
+        /// The match Find is at on the screen.
+        case match
+    }
+    var goal: Goal?
+    /// Scrolls the review to an offset.
+    var scroll: (CGFloat) -> Void = { _ in }
+    /// The width the review is laid out at, and the one its files had been told
+    /// by then. A new width is laid out twice: first with the lines near the
+    /// screen wrapped anew among spaces still as tall as at the old width, so
+    /// nothing is where it will be until the two are the same.
+    let laid = LaidWidth()
+    var toldWidth: CGFloat = 0
+    /// The offsets asked for and not heard of yet, the oldest first.
+    private var asked: [CGFloat] = []
+
+    /// Where an offset asked for takes the review: its end cannot come up to the top.
+    private static func reach(_ offset: CGFloat, in view: ReviewModel.ViewPlace) -> CGFloat { max(min(offset, view.whole - view.height), 0) }
+
+    /// Whether a scroll is one asked for here. Any other is the reader's. Not by
+    /// `ScrollPosition.isPositionedByUser`: that stays false for a scroll made on
+    /// the scroll view itself, as the tests make theirs.
+    func asked(for offset: CGFloat, in view: ReviewModel.ViewPlace) -> Bool {
+        guard let index = asked.lastIndex(where: { abs(Self.reach($0, in: view) - offset) <= Self.slack }) else { return false }
+        asked.removeSubrange(...index)
+        return true
+    }
 
     /// Lines of a file that are made together, by the first of them.
     struct Chunk: Hashable {
         var file: String
         var start: Int
     }
-    /// The chunks of the files near the screen, in the scroll view, and where
-    /// each was at the width before: a new width moves them before it is heard of.
+    /// The chunks of the files near the screen, in the whole of the review, and
+    /// where each was at the width before: a new width moves them before it is heard of.
     private var chunks: [Chunk: (now: CGRect, before: CGRect?)] = [:]
 
     func moved(_ chunk: Chunk, to frame: CGRect) {
@@ -1960,21 +1985,63 @@ private final class MatchSpot {
         chunks[chunk] = (frame, last.flatMap { $0.now.width == frame.width ? $0.before : $0.now })
     }
 
-    /// Where the chunk that holds a line is now.
-    func top(of place: ReviewModel.Place) -> CGFloat? {
-        guard case .line(let key, let id) = place else { return nil }
-        // A line's id is its index: see `GitDiff`.
-        return chunks.first { $0.key.file == key && $0.key.start == id - id % ReviewModel.chunkSize }?.value.now.minY
-    }
-
     func left(_ chunk: Chunk) { chunks[chunk] = nil }
 
-    /// The line at the top of the screen at a width, and the anchor that scrolls
-    /// it back to where it was. Nil at the very top, and where no lines are.
-    func topLine(of model: ReviewModel, heights: DiffHeights, width: CGFloat) -> (place: ReviewModel.Place, anchor: UnitPoint)? {
+    private var isSettling = false
+
+    /// Scrolls to where the goal has the review, unless it is there. Asked for as
+    /// a goal is set and each time what it names is laid out anew, so no scroll
+    /// is tried again to see whether it worked. It waits for the main thread's
+    /// next turn: the views laid out together say where they are one after
+    /// another, in no order, and only then have all.
+    func settle(_ model: ReviewModel) {
+        guard !isSettling else { return }
+        isSettling = true
+        Task { @MainActor in
+            isSettling = false
+            settleNow(model)
+        }
+    }
+
+    private func settleNow(_ model: ReviewModel) {
+        // Until the diffs are read no file has its place.
+        guard model.hasLoaded, abs(laid.width - toldWidth) < 0.01, let goal, let y = offset(for: goal, in: model) else { return }
+        guard abs(Self.reach(y, in: model.view) - model.view.offset) > Self.slack else { return }
+        asked = asked.suffix(7) + [y]
+        scroll(y)
+    }
+
+    /// The offset a goal asks for. Nil when it is met wherever the review is, or
+    /// what it names has no place yet.
+    private func offset(for goal: Goal, in model: ReviewModel) -> CGFloat? {
+        let view = model.view
+        switch goal {
+        case .file(let key): return view.tops[key]
+        case .line(let line, let y): return model.spots[line].map { $0.minY - y }
+        case .cursor:
+            guard let frame = model.cursor.flatMap({ model.spots[$0] }) else { return nil }
+            let (top, bottom) = (Self.nameHeight + 8, view.height - 12)
+            // As little as shows it. One taller than the screen shows its start.
+            if frame.minY - view.offset < top || frame.height > bottom - top { return frame.minY - top }
+            if frame.maxY - view.offset > bottom { return frame.maxY - bottom }
+            return nil
+        case .match:
+            guard let match = model.match else { return nil }
+            let frame = model.spots[match]
+            if let frame, shows(match, at: frame, in: view) { return nil }
+            // A file's name is not made far from the screen, and its file's place is known.
+            if case .path(let key) = match { return view.tops[key] }
+            return frame.map { $0.midY - view.height / 2 }
+        }
+    }
+
+    /// The line at the top of the screen at a width, and how far down it is.
+    /// Nil at the very top, and where no lines are.
+    func topLine(of model: ReviewModel, heights: DiffHeights, width: CGFloat) -> (place: ReviewModel.Place, y: CGFloat)? {
         // Clear of the pinned name.
         let edge: CGFloat = 40
-        let tops = chunks.compactMapValues { [$0.now, $0.before].compactMap(\.self).first { $0.width == width }?.minY }
+        let offset = model.view.offset
+        let tops = chunks.compactMapValues { chunk in [chunk.now, chunk.before].compactMap(\.self).first { $0.width == width }.map { $0.minY - offset } }
         guard let (chunk, top) = tops.filter({ $0.value <= edge }).max(by: { $0.value < $1.value }), let diff = model.diffs[chunk.file],
             chunk.start < diff.lines.count
         else { return nil }
@@ -1984,33 +2051,16 @@ private final class MatchSpot {
         // Comments are not in the heights: with one in the chunk, only its first line's place is known.
         let isPlain = !range.contains { index in model.comments.contains { ReviewModel.isShown($0, on: diff.lines[index]) } } && model.draft == nil
         let index = isPlain ? range.last { y($0) <= edge } ?? range.lowerBound : range.lowerBound
-        // The same point of the line and of the screen are put together.
-        let room = height - lines.height(index..<index + 1)
-        guard room > 0 else { return nil }
-        return (.line(chunk.file, diff.lines[index].id), UnitPoint(x: 0, y: y(index) / room))
+        return (.line(chunk.file, diff.lines[index].id), y(index))
     }
 
     /// Whether a match is on screen, clear of the pinned file name. One
     /// taller than the screen only has to reach into it.
-    func shows(_ match: ReviewModel.Place) -> Bool {
-        guard place == match, let frame else { return false }
+    private func shows(_ match: ReviewModel.Place, at frame: CGRect, in view: ReviewModel.ViewPlace) -> Bool {
         // A file's name is pinned to the top while any of it shows.
         let top: CGFloat = if case .path = match { 0 } else { 40 }
-        return frame.height > height - top ? frame.maxY > top && frame.minY < height : frame.minY >= top && frame.maxY <= height
-    }
-
-    /// Behind the view of a place: keeps its frame while Find is at it.
-    @ViewBuilder func mark(_ place: ReviewModel.Place, of model: ReviewModel) -> some View {
-        if model.match == place {
-            GeometryReader { geometry in
-                Color.clear
-                    .onChange(of: geometry.frame(in: .named(Self.space)), initial: true) { _, frame in
-                        self.place = place
-                        self.frame = frame
-                    }
-                    .onDisappear { if self.place == place { self.place = nil } }
-            }
-        }
+        let (minY, maxY) = (frame.minY - view.offset, frame.maxY - view.offset)
+        return frame.height > view.height - top ? maxY > top && minY < view.height : minY >= top && maxY <= view.height
     }
 }
 
@@ -2075,7 +2125,7 @@ private struct ReviewLineRow<Row: View>: View {
     let path: String
     let line: GitDiff.Line
     let comments: [ReviewComment]
-    let spot: MatchSpot
+    let spot: ScrollSpot
     @ViewBuilder let row: () -> Row
     @State private var isHovered = false
 
@@ -2120,7 +2170,7 @@ private struct CommentCard: View {
     let comment: ReviewComment
     /// The diff line it sits on; nil when the diff no longer shows it.
     let line: GitDiff.Line?
-    let spot: MatchSpot
+    let spot: ScrollSpot
 
     private var place: ReviewModel.Place { .comment(ReviewModel.key(root: comment.root, path: comment.path), comment.id) }
 
@@ -2169,8 +2219,7 @@ private struct CommentCard: View {
                 Rectangle().fill(Color.part(.accent, on: .center).opacity(comment.sent == nil ? 0.8 : 0.3)).frame(width: 2)
             }
             .opacity(comment.sent == nil ? 1 : 0.6)
-            .background { spot.mark(place, of: model) }
-            .id(place)
+            .background { Spotted(model: model, spot: spot, place: place) }
         }
     }
 }

@@ -99,6 +99,10 @@ import Testing
     /// A review of a turn that added files, two long ones if not told, in a
     /// repository of its own. Each has its text 30 lines before its end.
     private func reviewed(_ files: KeyValuePairs<String, Int> = ["a.txt": 150, "b.txt": 150], line: ((Int) -> String)? = nil, before old: ((Int) -> String)? = nil, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
+        try await reviewed(files.map { $0 }, line: line, before: old, body)
+    }
+
+    private func reviewed(_ files: [(key: String, value: Int)], line: ((Int) -> String)?, before old: ((Int) -> String)?, _ body: @MainActor (ReviewModel, _ root: String) async throws -> Void) async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-review-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -338,6 +342,91 @@ import Testing
                         try await Task.sleep(for: .milliseconds(10))
                         #expect(abs(height() - whole) < 1, "at \(y)")
                     }
+                }
+            }
+        }
+    }
+
+    /// Counts how often a review moves: a scroll that arrives in steps, or goes
+    /// by and comes back, moves it more than once.
+    @MainActor private final class Moves: NSObject {
+        private(set) var count = 0
+        private var last: CGFloat
+
+        init(_ scroll: NSScrollView) {
+            last = scroll.contentView.bounds.minY
+            super.init()
+            scroll.contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        }
+
+        @objc private func moved(_ note: Notification) {
+            guard let y = (note.object as? NSView)?.bounds.minY, y != last else { return }
+            last = y
+            count += 1
+        }
+    }
+
+    /// In a long review with a file shown whole, each file, line and match is
+    /// gone to in one scroll, however far off it is.
+    @Test func aLongReviewGoesToEachPlaceInOneScroll() async throws {
+        let files = (0..<40).map { (key: String(format: "f%02d.txt", $0), value: $0 == 20 ? 3000 : 60 + $0 * 53 % 300) }
+        try await reviewed(files, line: { $0 % 40 < 25 ? Self.mixed($0) : "row \($0)" }, before: { "row \($0)" }) { model, root in
+            let keys = files.map { ReviewModel.key(root: root, path: $0.key) }
+            try await shown(model) { window, scroll in
+                @MainActor func press(_ key: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) async throws {
+                    let event = try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                    if modifiers.contains(.command) { #expect(window.performKeyEquivalent(with: event)) } else { window.sendEvent(event) }
+                }
+                let moves = Moves(scroll)
+                // Does something, and waits until the review is where that has it.
+                @MainActor func goes(_ what: String, _ act: () async throws -> Void, to isThere: () -> Bool) async throws {
+                    let (count, from) = (moves.count, scroll.contentView.bounds.minY)
+                    try await act()
+                    let isHeld = await holds(isThere)
+                    try #require(isHeld, "\(what)")
+                    try await settled(scroll)
+                    let moved = moves.count - count
+                    #expect(moved == (scroll.contentView.bounds.minY == from ? 0 : 1), "\(what): \(moved) scrolls")
+                }
+                @MainActor func showsMatch() -> Bool {
+                    guard let match = model.match, let frame = model.spots[match] else { return false }
+                    return frame.minY - model.view.offset >= 40 && frame.maxY - model.view.offset <= model.view.height
+                }
+                window.makeKey()
+                try await settled(scroll)
+                #expect((scroll.documentView?.frame.height ?? 0) > 60_000)
+
+                for index in [39, 0, 21, 22, 38, 1, 20] {
+                    try await goes("file \(index)") { model.show(keys[index]) } to: { isAt(keys[index], model, scroll) }
+                }
+                // Among the lines of the long file, which is then shown whole around the one the keys are at.
+                try await press("\r", 36)
+                try await goes("line") { for _ in 0..<60 { model.step(1) } } to: { showsCursor(model) }
+                let y = try #require(cursorTop(model))
+                try await goes("whole file") {
+                    try await press("\\", 42, .command)
+                    try await wait { model.diffs[keys[20]]?.lines.count ?? 0 >= 3000 }
+                } to: { cursorTop(model).map { abs($0 - y) < 2 } == true }
+                try await wheel(scroll, of: model, to: 300)
+                try await goes("line left far below") { model.step(1) } to: { showsCursor(model) }
+
+                model.startFinding()
+                try await settled(scroll)
+                for name in ["f39", "f00", "f20", "f21", "f02"] {
+                    try await goes("match in \(name)") { model.findText = "needle of \(name)" } to: { showsMatch() }
+                }
+                model.stopFinding()
+                try await settled(scroll)
+
+                // A file gone to stays at the top at each width.
+                try await goes("file 30") { model.show(keys[30]) } to: { isAt(keys[30], model, scroll) }
+                for width in [600.0, 800] {
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    let isHeld = await holds { abs(scroll.frame.width - Self.room(in: width)) < 1 && isAt(keys[30], model, scroll) }
+                    #expect(isHeld, "\(width)")
                 }
             }
         }
