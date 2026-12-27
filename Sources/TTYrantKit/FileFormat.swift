@@ -301,5 +301,13 @@ extension FileFormat {
             { _ in },
             // 2 to 3: a window may hold `ticket`. Nothing else changes.
             { _ in },
+            // 3 to 4: a pane may hold `ticket`, the one open over its agent's detail, and
+            // `ticketSession`, that agent's session. A window's own `ticket` goes: it did
+            // not say which agent it was open for.
+            { file in
+                guard var windows = file["windows"] as? [[String: Any]] else { return }
+                for index in windows.indices { windows[index]["ticket"] = nil }
+                file["windows"] = windows
+            },
         ])
 }

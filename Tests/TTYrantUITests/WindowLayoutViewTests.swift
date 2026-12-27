@@ -168,7 +168,7 @@ import TTYrantKit
         let moving = tab.panes.compactMap { source.pane($0) }
         let target = makeWindow()
 
-        let (detached, panes, _) = try #require(source.detach(tab.id))
+        let (detached, panes, _, _) = try #require(source.detach(tab.id))
         target.adopt(detached, panes: panes, at: 0)
 
         #expect(source.layout.tabs.count == 1)
