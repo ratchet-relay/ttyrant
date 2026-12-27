@@ -57,7 +57,7 @@ struct TicketsBlock: View {
             if !isAdding { note }
         }
         // Kept current while it is on screen.
-        .task(id: agent.paneID) { await finder.keepCurrent(pane: agent.paneID) }
+        .task(id: agent.paneID) { await finder.keepOnScreen(pane: agent.paneID) }
     }
 
     private func row(_ item: SessionWork.Ticket) -> TicketRow {

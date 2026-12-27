@@ -24,7 +24,7 @@ struct TicketPageView: View {
         .font(Font(model.font as CTFont))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Kept current while it is on screen.
-        .task { await model.keepCurrent() }
+        .task(id: model.shown?.listed.id) { await model.keepCurrent() }
     }
 }
 

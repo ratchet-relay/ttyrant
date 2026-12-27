@@ -147,111 +147,64 @@ import TTYrantKit
         #expect(model.shown?.ticket != nil && model.readsComments)
     }
 
-    @Test func theTicketOnShowIsReadAgainButNotAtEachSwitch() async throws {
+    /// The rest is the plugin's to read, which is told that the page is open.
+    @Test func aPagePutBackIsReadOnceItIsOnScreenAndNotAtEachSwitch() async throws {
         let platform = Platform()
         let model = open(platform)
-        // Dates of its own, as the tests may wait long for the main thread.
-        let start = Date()
-        func later() -> Date { Date() + TicketFinder.recentDelay }
         model.restore(Self.listed("A-1"))
-        // Hidden, it is left alone.
-        model.refreshShown(at: later())
         #expect(!model.isLoading)
         let panel = Task { await model.keepCurrent() }
-        defer { panel.cancel() }
         await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
         await waitUntil { !model.isLoading }
-        model.refreshShown(at: start + TicketFinder.recentDelay - 1)
-        #expect(!model.isLoading)
-        model.refreshShown(at: later())
-        #expect(model.isLoading)
-        // One reading is under way.
-        model.refreshShown(at: later())
-        await platform.answer(
-            .success(TicketAnswer(ticket: Self.ticket("A-1", status: "Done"))),
-            .success(TicketComments(comments: [TicketComment(id: "1", body: "One")])))
-        await waitUntil { !model.isLoading }
-        #expect(model.shown?.ticket?.status.name == "Done" && model.shown?.comments?.count == 1)
-        #expect(platform.tickets.isEmpty && platform.comments.isEmpty)
+        #expect(model.finder.forPlugins.open == [Self.listed("A-1").id])
         panel.cancel()
         await panel.value
-        model.refreshShown(at: later() + 1000)
-        #expect(!model.isLoading)
+        #expect(model.finder.forPlugins.open.isEmpty)
+        let again = Task { await model.keepCurrent() }
+        defer { again.cancel() }
+        await waitUntil { !model.finder.forPlugins.open.isEmpty }
+        #expect(!model.isLoading && platform.tickets.isEmpty)
     }
 
-    /// The app's events read nothing while the plugin's platform wants to be
-    /// left alone. What the user opens is still asked of the plugin.
-    @Test func aPluginThatSaysToWaitIsNotAskedByThePanelBeforeThen() async throws {
-        let platform = Platform()
-        let model = open(platform)
-        model.restore(Self.listed("A-1"))
-        let panel = Task { await model.keepCurrent() }
-        defer { panel.cancel() }
-        let limited = TicketStanding(.unreachable, message: "Asked too much.", retryAfter: 600)
-        await platform.answer(.success(TicketAnswer(standing: limited)), .success(TicketComments(standing: limited)))
-        await waitUntil { !model.isLoading }
-        #expect(model.shown?.problem?.message == "Asked too much.")
-        model.refreshShown(at: Date() + TicketFinder.recentDelay)
-        model.refresh()
-        #expect(!model.isLoading)
-        model.refreshShown(at: Date() + 700)
-        #expect(model.isLoading)
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
-        await waitUntil { !model.isLoading }
-        model.load()
-        #expect(model.isLoading)
-    }
-
-    /// Put back at launch and never read, as the lists were told to wait
-    /// before it came on screen: the user opened it, so it is read, and says why not.
-    @Test func aPageNeverReadIsReadThoughThePluginSaidToWait() async throws {
-        let platform = Platform()
-        let model = open(platform)
-        model.restore(Self.listed("A-1"))
-        let limited = TicketStanding(.unreachable, message: "Asked too much.", retryAfter: 3600)
-        model.finder.heed(limited, of: "made-up")
-        let panel = Task { await model.keepCurrent() }
-        defer { panel.cancel() }
-        await platform.answer(.success(TicketAnswer(standing: limited)), .success(TicketComments(standing: limited)))
-        await waitUntil { !model.isLoading }
-        #expect(model.shown?.problem?.message == "Asked too much.")
-        // Read once, it waits like any other.
-        model.refreshShown(at: Date() + TicketFinder.recentDelay)
-        model.refresh()
-        #expect(!model.isLoading)
-    }
-
-    /// As when the dock moves the panel: the new task begins before the old one has ended.
-    @Test func aPanelThatWasMovedIsStillKeptCurrent() async throws {
-        let platform = Platform()
-        let model = open(platform)
-        model.restore(Self.listed("A-1"))
-        model.isTried(at: Date() + 1000)
-        let old = Task { await model.keepCurrent() }
-        let new = Task { await model.keepCurrent() }
-        defer { new.cancel() }
-        try await Task.sleep(for: .milliseconds(50))
-        old.cancel()
-        await old.value
-        model.refreshShown(at: Date() + 2000)
-        #expect(model.isLoading)
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
-        await waitUntil { !model.isLoading }
-    }
-
-    @Test func anEventDuringAMoveReadsNothing() async throws {
+    @Test func whatThePluginReadsByItselfIsShown() async throws {
         let platform = Platform()
         let model = await shown(platform)
-        model.isTried(at: Date() + 1000)
-        let panel = Task { await model.keepCurrent() }
-        defer { panel.cancel() }
-        try await Task.sleep(for: .milliseconds(50))
+        let status = Ticket.Status(name: "Done", category: .inProgress)
+        model.take(TicketReading(
+            id: "A-1", asked: Date(), answer: TicketAnswer(ticket: Self.ticket("A-1", status: "Done")),
+            comments: TicketComments(comments: [.init(id: "1", body: "One"), .init(id: "2", body: "Two")]),
+            moves: TicketMoves(moves: [Self.moves[1]])))
+        #expect(await waitUntil { model.shown?.ticket?.status == status })
+        #expect(model.shown?.comments?.map(\.id) == ["1", "2"])
+        #expect(model.shown?.moves == .init(from: status, list: [Self.moves[1]]))
+
+        // Trouble is said, and what was read stays.
+        let trouble = TicketStanding(.unreachable, message: "No network.")
+        model.take(TicketReading(id: "A-1", asked: Date(), answer: TicketAnswer(standing: trouble)))
+        #expect(await waitUntil { model.shown?.problem?.message == "No network." })
+        #expect(model.shown?.ticket?.status == status && model.shown?.comments?.count == 2)
+        // Read as it was, the trouble is over.
+        model.take(TicketReading(id: "A-1", asked: Date(), answer: TicketAnswer(ticket: Self.ticket("A-1", status: "Done"))))
+        #expect(await waitUntil { model.shown?.problem == nil })
+        #expect(platform.tickets.isEmpty && platform.comments.isEmpty)
+    }
+
+    /// What the plugin began to read before may say what was so before.
+    @Test func whatThePluginReadsDoesNotUndoAMove() async throws {
+        let platform = Platform()
+        let model = await shown(platform)
+        let old = TicketReading(id: "A-1", asked: Date(), answer: TicketAnswer(ticket: Self.ticket("A-1", status: "Doing")))
+        let id = Self.listed("A-1").id
+        func tell() { if model.finder.take(old.answer, of: id, asked: Date(timeIntervalSince1970: old.asked)) { model.take(old) } }
         model.move(Self.moves[0])
         #expect(model.shown?.sending == .move)
-        model.refreshShown(at: Date() + 2000)
-        #expect(!model.isLoading)
+        tell()
         await platform.answerTicket("A-1")
+        await waitUntil { !platform.moved.isEmpty }
+        tell()
         await answerReading(platform, model, status: "Done")
+        tell()
+        try await Task.sleep(for: .milliseconds(50))
         #expect(platform.moved == ["A-1 done"] && model.shown?.ticket?.status.name == "Done")
         #expect(platform.tickets.isEmpty && platform.comments.isEmpty)
     }
@@ -336,8 +289,6 @@ import TTYrantKit
         }
         model.show(Self.listed("A-1"))
         await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(comments(20)))
-        // Drawn late, on a slow machine, it would read the ticket again.
-        model.isTried(at: Date() + 1000)
         await waitUntil { !model.isLoading && (scroll()?.documentView?.frame.height ?? 0) > 800 }
         let before = try #require(scroll())
         before.contentView.scroll(to: NSPoint(x: 0, y: 250))
@@ -400,7 +351,7 @@ import TTYrantKit
         platform.isOn = false
         let model = open(platform)
         model.restore(Self.listed("A-1"))
-        model.refresh()
+        model.load()
         #expect(model.shown?.listed == Self.listed("A-1") && !model.isLoading)
         #expect(model.shown?.problem?.message == "The plugin this ticket is from is off.")
         // Turned on, it is read, and is gone.
@@ -440,7 +391,7 @@ import TTYrantKit
         var isStarting = true
         model.finder.isStarting = { _ in isStarting }
         model.restore(Self.listed("A-1"))
-        model.refresh()
+        model.load()
         #expect(model.isLoading && model.shown?.problem == nil)
         isStarting = false
         platform.isOn = true
@@ -511,7 +462,6 @@ import TTYrantKit
         let platform = Platform()
         let model = await shown(platform)
         // On a slow machine it is drawn long after it was read, and would read it again.
-        model.isTried(at: Date() + 1000)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)

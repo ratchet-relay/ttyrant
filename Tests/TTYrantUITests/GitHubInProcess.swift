@@ -39,7 +39,7 @@ final class GitHubInProcess {
             for await update in news { try? store?.take(update, from: "github", name: "GitHub") }
         }
         store.feed.onEvent = { inputs.yield(.event($0)) }
-        store.feed.onContext = { inputs.yield(.context($0)) }
+        store.feed.onContext = { context, _ in inputs.yield(.context(context)) }
         store.refreshPulls = { agent in await withCheckedContinuation { inputs.yield(.check(agent: agent, $0)) } }
         store.set(pullPlugins: ["github"])
         // In front, whatever the tests run beside.

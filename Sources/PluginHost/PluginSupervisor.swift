@@ -230,30 +230,38 @@ public final class PluginSupervisor: @unchecked Sendable {
     }
 
     /// Keeps how things stand in the app for a plugin that lists events or
-    /// has pull requests, and tells it if it runs. It is started for this only
-    /// when there may be pull requests to keep up with.
+    /// has pull requests or tickets, and tells it if it runs. It is started for
+    /// this only when there may be some of those to keep up with. `context` has
+    /// the tickets of this plugin alone.
     public func update(_ context: PluginContext) {
-        let hasPulls = plugin.manifest.declares(nil, for: PluginRole.pulls.rawValue)
-        guard hasPulls || !plugin.manifest.events.isEmpty else { return }
-        let context = hasPulls ? context : context.withoutPulls
+        let (hasPulls, hasTickets) = (has(.pulls), has(.tickets))
+        guard hasPulls || hasTickets || !plugin.manifest.events.isEmpty else { return }
+        var told = context
+        if !hasPulls { told = told.withoutPulls }
+        if !hasTickets { told = told.withoutTickets }
+        // The user is told that a plugin sees these by its events and its pull requests only.
+        if !hasPulls, plugin.manifest.events.isEmpty { told = told.withoutWork }
+        let context = told
         state.withLock { state in
             state.context = context
             return state.connection
         }?.update(context)
-        startForPulls()
+        startToKeepUp()
     }
 
+    private func has(_ role: PluginRole) -> Bool { plugin.manifest.declares(nil, for: role.rawValue) }
+
     /// Starts one that has not been started yet when the context has pull
-    /// requests for it, or branches that may have one: they are to be kept
-    /// up with also while nothing happens.
-    private func startForPulls() {
-        guard plugin.manifest.declares(nil, for: PluginRole.pulls.rawValue) else { return }
+    /// requests for it, or branches that may have one, or tickets on screen:
+    /// they are to be kept up with also while nothing happens.
+    private func startToKeepUp() {
+        let hasPulls = has(.pulls)
         let connection = state.withLock { state -> PluginConnection? in
-            guard case .idle = state.status, state.connection == nil, let agents = state.context?.agents,
-                agents.contains(where: { agent in
-                    agent.pulls?.isEmpty == false || agent.folders.contains { $0.branch != nil && !$0.isDefaultBranch }
-                })
-            else { return nil }
+            guard case .idle = state.status, state.connection == nil, let context = state.context else { return nil }
+            let hasWork = hasPulls && context.agents.contains { agent in
+                agent.pulls?.isEmpty == false || agent.folders.contains { $0.branch != nil && !$0.isDefaultBranch }
+            }
+            guard hasWork || context.shownTickets?.isEmpty == false || context.openTickets?.isEmpty == false else { return nil }
             return connect(&state)
         }
         connection?.start()
@@ -291,7 +299,7 @@ public final class PluginSupervisor: @unchecked Sendable {
             return state.connection
         }
         old?.stop()
-        if on { startForPulls() }
+        if on { startToKeepUp() }
         onChange()
     }
 

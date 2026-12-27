@@ -9,6 +9,7 @@ import PluginKit
 struct GitHub: Sendable {
     let client: GitHubClient
     let desk: PullRequestDesk
+    let tickets: TicketDesk
 
     private static let kept = OSAllocatedUnfairLock<GitHub?>(initialState: nil)
 
@@ -25,7 +26,9 @@ struct GitHub: Sendable {
                 },
                 fallback: { app.fallbackToken(for: "github") }, budget: GitHubBudget(),
                 onRefused: { if let refusal = try? JSON(encoding: $0) { app.refused("github", refusal) } })
-            let made = GitHub(client: client, desk: PullRequestDesk(client: client) { app.send($0) })
+            let made = GitHub(
+                client: client, desk: PullRequestDesk(client: client) { app.send($0) },
+                tickets: TicketDesk(reader: { GitHubIssues(client: client, memory: GitHubIssues.memory) }) { app.send($0) })
             kept = made
             return made
         }

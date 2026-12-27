@@ -13,7 +13,8 @@ public enum PluginAPI {
 /// The app asks and the plugin answers, in any order. Some messages have no
 /// answer. From the plugin:
 /// - `stream`, with part of a result
-/// - `update`, with news of a `role` it has: see `PluginUpdate`
+/// - `update`, with news of a `role` it has: see `PluginUpdate`. A plugin with `tickets` has to send these
+///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`
 /// - `refused`, when an `account` was kept out of something, with the `refusal`
 /// - `accounts`, to be told of its accounts as they are now: a token may have run out
 ///
@@ -22,7 +23,7 @@ public enum PluginAPI {
 /// - `settings`, with all of the plugin's settings when one was changed
 /// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out, and when the plugin asks
 /// - `event`, when something happened that its manifest lists: see `PluginEvent`
-/// - `context`, to those that list events or provide `pulls`, after the greeting and when it changed: see `PluginContext`
+/// - `context`, to those that list events or provide `pulls` or `tickets`, after the greeting and when it changed: see `PluginContext`
 ///
 /// A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a

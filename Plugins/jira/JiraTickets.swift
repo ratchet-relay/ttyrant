@@ -3,20 +3,27 @@ import PluginKit
 import RegexBuilder
 
 /// Answers the app's questions about tickets with Jira's.
-struct JiraTickets: Sendable {
+struct JiraTickets: TicketReader {
     let client: JiraClient
     /// Nil when the user has not signed in.
     let signIn: JiraSignIn?
 
     static var handlers: [String: PluginServer.Handler] {
-        @Sendable func jira(_ call: PluginServer.Call) -> JiraTickets {
-            JiraTickets(client: .shared, signIn: JiraSignIn(call.settings))
-        }
+        @Sendable func jira(_ call: PluginServer.Call) -> JiraTickets { Jira.tickets(call.app) }
         return [
-            "tickets/resolve": { params, call in try JSON(encoding: await jira(call).resolve(params["text"]?.text ?? "")) },
-            "tickets/ticket": { params, call in try JSON(encoding: await jira(call).ticket(params["id"]?.text ?? "")) },
+            "tickets/resolve": { params, call in
+                let asked = Date()
+                let answer = try await jira(call).resolve(params["text"]?.text ?? "")
+                await Jira.desk(call.app).found(answer, asked: asked)
+                return try JSON(encoding: answer)
+            },
+            "tickets/ticket": { params, call in
+                try JSON(encoding: await Jira.desk(call.app).ticket(params["id"]?.text ?? ""))
+            },
             "tickets/search": { params, call in try JSON(encoding: await jira(call).search(params["text"]?.text ?? "")) },
-            "tickets/comments": { params, call in try JSON(encoding: await jira(call).comments(on: params["id"]?.text ?? "")) },
+            "tickets/comments": { params, call in 
+                try JSON(encoding: await Jira.desk(call.app).comments(on: params["id"]?.text ?? ""))
+             },
             "tickets/moves": { params, call in try JSON(encoding: await jira(call).moves(of: params["id"]?.text ?? "")) },
             "tickets/move": { params, call in
                 try JSON(encoding: await jira(call).move(params["id"]?.text ?? "", by: params["move"]?.text ?? ""))

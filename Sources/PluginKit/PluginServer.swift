@@ -12,6 +12,8 @@ public final class PluginServer: @unchecked Sendable {
     /// Hears how things stand in the app, once it started and at each change.
     public typealias ContextHandler = @Sendable (_ context: PluginContext, _ app: App) async -> Void
 
+    /// Hears that the user has changed a setting, which may be its sign-in.
+    public typealias SettingsHandler = @Sendable (_ app: App) async -> Void
     /// Hears that an account is another now, or has another token.
     public typealias AccountsHandler = @Sendable (_ app: App) async -> Void
 
@@ -79,9 +81,10 @@ public final class PluginServer: @unchecked Sendable {
     private let handlers: [String: Handler]
     private let onEvent: EventHandler?
     private let onContext: ContextHandler?
+    private let onSettings: SettingsHandler?
     private let onAccounts: AccountsHandler?
     private enum News {
-        case event(PluginEvent), context(PluginContext), accounts
+        case event(PluginEvent), context(PluginContext), settings, accounts
     }
     private let news = AsyncStream.makeStream(of: News.self)
     private let lock = NSLock()
@@ -94,13 +97,14 @@ public final class PluginServer: @unchecked Sendable {
     /// Without a version it answers with the app's, as the plugins that come with the app do.
     public init(
         id: String, version: String? = nil, handlers: [String: Handler], onEvent: EventHandler? = nil,
-        onContext: ContextHandler? = nil, onAccounts: AccountsHandler? = nil
+        onContext: ContextHandler? = nil, onSettings: SettingsHandler? = nil, onAccounts: AccountsHandler? = nil
     ) {
         self.id = id
         self.version = version
         self.handlers = handlers
         self.onEvent = onEvent
         self.onContext = onContext
+        self.onSettings = onSettings
         self.onAccounts = onAccounts
     }
 
@@ -130,6 +134,7 @@ public final class PluginServer: @unchecked Sendable {
                 switch one {
                 case .event(let event): await onEvent?(event, App(server: self))
                 case .context(let context): await onContext?(context, App(server: self))
+                case .settings: await onSettings?(App(server: self))
                 case .accounts: await onAccounts?(App(server: self))
                 }
             }
@@ -142,7 +147,11 @@ public final class PluginServer: @unchecked Sendable {
             } else if method == PluginMessage.cancel, let id = params["id"]?.integer {
                 lock.withLock { running[id] }?.cancel()
             } else if method == PluginMessage.settings {
-                lock.withLock { values = params }
+                let isNew = lock.withLock {
+                    defer { values = params }
+                    return values != params
+                }
+                if isNew { news.continuation.yield(.settings) }
             } else if method == PluginMessage.accounts {
                 let (isNew, waiting) = lock.withLock {
                     defer { (signIns, renewals) = (params, [:]) }

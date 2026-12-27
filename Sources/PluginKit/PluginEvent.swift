@@ -66,7 +66,8 @@ public struct PluginEvent: Codable, Equatable, Sendable {
     }
 }
 
-/// How things stand in the app, for the plugins that are sent events: one
+/// How things stand in the app, for the plugins that are sent events or have
+/// pull requests or tickets: one
 /// that starts late, or again, has missed some. Always whole.
 public struct PluginContext: Codable, Equatable, Sendable {
     public struct Folder: Codable, Equatable, Sendable {
@@ -107,10 +108,13 @@ public struct PluginContext: Codable, Equatable, Sendable {
         /// every platform's: another's are not its to look up.
         public var pulls: [String]?
         public var awaitedPulls: [String]?
+        /// The plugin's own ids of the tickets listed for it, without those
+        /// done long ago. Only for a plugin that provides `tickets`.
+        public var tickets: [String]?
 
         public init(
             id: String, session: String? = nil, state: State, folders: [Folder] = [], pulls: [String]? = nil,
-            awaitedPulls: [String]? = nil
+            awaitedPulls: [String]? = nil, tickets: [String]? = nil
         ) {
             self.id = id
             self.session = session
@@ -118,22 +122,46 @@ public struct PluginContext: Codable, Equatable, Sendable {
             self.folders = folders
             self.pulls = pulls
             self.awaitedPulls = awaitedPulls
+            self.tickets = tickets
         }
     }
 
     /// Whether the app is in front.
     public var isInFront: Bool
     public var agents: [Agent]
+    /// The plugin's own ids of the tickets in the lists on screen, and of
+    /// those open to be read. Only for a plugin that provides `tickets`.
+    public var shownTickets: [String]?
+    public var openTickets: [String]?
 
-    public init(isInFront: Bool = false, agents: [Agent] = []) {
+    public init(
+        isInFront: Bool = false, agents: [Agent] = [], shownTickets: [String]? = nil, openTickets: [String]? = nil
+    ) {
         self.isInFront = isInFront
         self.agents = agents
+        self.shownTickets = shownTickets
+        self.openTickets = openTickets
     }
 
     /// Without what only a plugin that provides `pulls` is told.
     public var withoutPulls: PluginContext {
         var context = self
         for index in agents.indices { (context.agents[index].pulls, context.agents[index].awaitedPulls) = (nil, nil) }
+        return context
+    }
+
+    /// Without what only a plugin that provides `tickets` is told.
+    public var withoutTickets: PluginContext {
+        var context = self
+        (context.shownTickets, context.openTickets) = (nil, nil)
+        for index in agents.indices { context.agents[index].tickets = nil }
+        return context
+    }
+
+    /// Without the sessions and where they work, which a plugin that only has tickets is not told.
+    public var withoutWork: PluginContext {
+        var context = self
+        for index in agents.indices { (context.agents[index].session, context.agents[index].folders) = (nil, []) }
         return context
     }
 }

@@ -178,21 +178,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.tickets.plugins = { [plugins] in plugins.ticketPlugins }
         agents.tickets.mark = { [plugins] id in plugins.entries.first { $0.id == id }?.mark }
         agents.tickets.isStarting = { [plugins] in plugins.isStartingTickets($0) }
-        agents.tickets.onRefresh = { [weak self] ids, date in
-            self?.tickets.refreshShown(among: ids, at: date)
-        }
+        agents.tickets.onReading = { [weak self] in self?.tickets.take($1, of: $0) }
         plugins.onAccountChanged = { [agents] in agents.tickets.endWait(of: $0) }
         plugins.onTicketsReady = { [weak self, agents] in
             agents.tickets.retry(now: true)
             self?.tickets.pluginsReady()
         }
         agents.feed.onEvent = { [plugins] in plugins.send($0) }
-        agents.feed.onContext = { [plugins] in plugins.update($0) }
+        agents.feed.onContext = { [plugins] in plugins.update($0, $1) }
         agents.refreshPulls = { [plugins] in await plugins.refreshPulls(of: $0) }
         plugins.onUpdate = { [plugins, agents] id, update in
-            guard update.role == PullSource.role, let entry = plugins.entries.first(where: { $0.id == id }) else { return }
-            do { try agents.take(update, from: id, name: entry.name) } catch {
-                entry.supervisor?.log.note("TTYrant could not read what it told of pull requests: \(error)")
+            guard let entry = plugins.entries.first(where: { $0.id == id }) else { return }
+            do {
+                switch update.role {
+                case PullSource.role: try agents.take(update, from: id, name: entry.name)
+                case TicketSource.role: try agents.tickets.take(update, from: id)
+                default: break
+                }
+            } catch {
+                entry.supervisor?.log.note("TTYrant could not read what it told of its \(update.role): \(error)")
             }
         }
         plugins.onPullPluginsChanged = { [plugins, agents] in agents.set(pullPlugins: plugins.pullPlugins) }

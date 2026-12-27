@@ -1,3 +1,4 @@
+import PluginKit
 import SwiftUI
 import TTYrantKit
 
@@ -64,9 +65,9 @@ final class AgentTickets {
         for model in models.values { (model.font, model.codeFont) = fonts }
     }
 
-    /// Those on screen are read again, when they are among these; nil is any.
-    func refreshShown(among ids: Set<AgentTicket.ID>?, at date: Date) {
-        models.values.forEach { $0.refreshShown(among: ids, at: date) }
+    /// A ticket's plugin has read it by itself.
+    func take(_ reading: TicketReading, of id: AgentTicket.ID) {
+        for (key, model) in models where key.ticket == id { model.take(reading) }
     }
 
     func pluginsReady() { models.values.forEach { $0.pluginsReady() } }
