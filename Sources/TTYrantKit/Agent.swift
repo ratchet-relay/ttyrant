@@ -711,6 +711,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
         return cleared
     }
 
+    /// Undo is over: every finished turn is one to clear again.
+    mutating func forgetClearedTurns() {
+        clearedTurns = []
+        ranThroughClearing = []
+    }
+
     /// The pull requests the user cleared last, by session, to bring back. Not saved.
     var clearedPullRequests: [String: Set<String>] = [:]
     /// When the user last asked something. What is done since is still news.
@@ -1453,6 +1459,7 @@ public struct AgentRoster: Equatable, Sendable {
             }
             if event.reason == "clear" {
                 agent.pullRequests = []
+                agent.forgetClearedTurns()
                 // Often cleared partway through a task: it is still at work there.
                 if !worktrees.isEmpty, agent.worktrees.isEmpty {
                     agent.sessionDetails[agent.sessionID ?? "", default: .init()].worktrees = worktrees
@@ -1470,7 +1477,7 @@ public struct AgentRoster: Equatable, Sendable {
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []
-                agent.clearedTurns = []
+                agent.forgetClearedTurns()
                 agent.clearedPullRequests = [:]
                 agent.sessionPullRequests = [:]
                 agent.sessionTickets = [:]

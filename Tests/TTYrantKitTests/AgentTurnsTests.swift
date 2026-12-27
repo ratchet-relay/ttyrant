@@ -232,6 +232,30 @@ import Testing
         #expect(roster["p"]?.canUndoClearingTurns == false)
     }
 
+    /// A turn that ran through the clearing and was ended by a `/clear` can
+    /// be cleared at once, also while the new session's first turn runs.
+    @Test func aClearEndsUndoForTheTurnsClearedBeforeIt() throws {
+        var roster = AgentRoster()
+        func ask(_ prompt: String) throws {
+            roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"\#(prompt)"}"#))
+        }
+        try ask("one")
+        roster.apply(try event(#"{"hook_event_name":"Stop"}"#))
+        try ask("two")
+        roster.removeFinishedTurns(paneID: "p")
+        #expect(roster["p"]?.canUndoClearingTurns == true)
+
+        roster.apply(try event(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"new"}"#))
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+        try ask("three")
+        #expect(roster["p"]?.canUndoClearingTurns == false)
+
+        #expect(roster.removeFinishedTurns(paneID: "p").map(\.turn.prompt) == ["two"])
+        #expect(roster["p"]?.turns.map(\.prompt) == ["three"])
+        roster.undoClearingTurns(paneID: "p")
+        #expect(roster["p"]?.turns.map(\.prompt) == ["two", "three"])
+    }
+
     /// The files a turn changed are looked up after it ends, and its
     /// background subagents may end while it is cleared.
     @Test func whatHappensToAClearedTurnIsThereWhenItComesBack() throws {
