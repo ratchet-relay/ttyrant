@@ -181,7 +181,7 @@ public struct SubagentReader: Sendable {
         return "```json\n\(String(decoding: data, as: UTF8.self))\n```"
     }
 
-    private static func date(_ value: Any?) -> Date? {
+    static func date(_ value: Any?) -> Date? {
         (value as? String).flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
     }
 }

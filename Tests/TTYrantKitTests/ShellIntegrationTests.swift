@@ -269,7 +269,7 @@ import Testing
         #expect(arguments.last == "hi")
     }
 
-    @Test func theSettingsForAnOlderClaudeLackOnlyTheInterruptHookAndTheOneThatWaits() throws {
+    @Test func theSettingsForAnOlderClaudeLackOnlyTheNewerHooksAndTheOneThatWaits() throws {
         let (integration, scratch) = try installed()
         defer { try? FileManager.default.removeItem(at: scratch) }
         func hooks(_ file: URL) throws -> [String: Any] {
@@ -278,6 +278,7 @@ import Testing
         }
         var all = try hooks(integration.claudeSettings)
         #expect(all.removeValue(forKey: "Interrupt") != nil)
+        #expect(all.removeValue(forKey: "PostModelSwitch") != nil)
         var stop = try #require(all["Stop"] as? [[String: Any]])
         let waiting = try #require((stop.removeLast()["hooks"] as? [[String: Any]])?.first)
         #expect(waiting["asyncRewake"] as? Bool == true)

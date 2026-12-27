@@ -48,8 +48,8 @@ public struct ShellIntegration: Sendable {
     public var fishDataDirectory: URL { root.appendingPathComponent("fish-data") }
     /// The settings the stand-in adds to every `claude` it starts.
     public var claudeSettings: URL { root.appendingPathComponent("claude-settings.json") }
-    /// The same without `Interrupt`, for a Claude older than 2.1.335: those
-    /// do not know that hook, and open a dialog about it at every start.
+    /// The same without `newerEvents`, for a Claude older than 2.1.335: those
+    /// do not know `Interrupt`, and open a dialog about it at every start.
     var claudeSettingsWithoutInterrupt: URL { root.appendingPathComponent("claude-settings-without-interrupt.json") }
     /// One file per pane with a Claude session running in it, named after
     /// the pane, holding what Claude's `SessionStart` hook was given.
@@ -63,8 +63,11 @@ public struct ShellIntegration: Sendable {
     static let agentEvents = [
         "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
         "PermissionRequest", "PermissionDenied", "Notification", "Stop", "StopFailure", "Interrupt",
-        "SubagentStart", "SubagentStop",
+        "SubagentStart", "SubagentStop", AgentEvent.modelSwitch,
     ]
+    /// Those that a Claude older than 2.1.335 may not know. `PostModelSwitch`
+    /// came in 2.1.251, which does not earn it settings of its own.
+    private static let newerEvents: Set<String> = ["Interrupt", AgentEvent.modelSwitch]
     /// What the session hooks, each quit and each launch did, a line each:
     /// the place to look when a session did not come back.
     public var restoreLog: URL { root.appendingPathComponent("restore.log") }
@@ -187,7 +190,7 @@ public struct ShellIntegration: Sendable {
             (agentHook, Self.agentHookScript, true),
             (claudeSettings, claudeSettingsContents(), false),
             (claudeSettingsWithoutInterrupt,
-             claudeSettingsContents(events: Self.agentEvents.filter { $0 != "Interrupt" }), false),
+             claudeSettingsContents(events: Self.agentEvents.filter { !Self.newerEvents.contains($0) }), false),
             (zshDirectory.appendingPathComponent(".zshenv"), Self.zshenv, false),
             (zshDirectory.appendingPathComponent("integration.zsh"), Self.zshIntegration, false),
             (bashStartupFile, Self.bashStartup, false),
