@@ -22,7 +22,6 @@ public struct TicketMatcher: Sendable {
         public var tooSlow: [String] = []
     }
 
-    static let longestMatch = 200
     static let mostMatches = 20
 
     /// By the pattern's place in the manifest.
@@ -58,7 +57,7 @@ public struct TicketMatcher: Sendable {
             var texts: Set<String> = []
             let finished = Self.search(expression, in: text, until: Self.threadTime() + timeLimit) { result in
                 let range = hasGroup ? result.range(withName: "ticket") : result.range
-                guard range.location != NSNotFound, (1...Self.longestMatch).contains(range.length) else { return true }
+                guard range.location != NSNotFound, range.length > 0 else { return true }
                 let match = whole.substring(with: range)
                 guard !match.contains(where: \.isWhitespace) else { return true }
                 if texts.insert(match).inserted { own.append(range) }

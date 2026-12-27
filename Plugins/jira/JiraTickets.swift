@@ -1,5 +1,6 @@
 import Foundation
 import PluginKit
+import RegexBuilder
 
 /// Answers the app's questions about tickets with Jira's.
 struct JiraTickets: Sendable {
@@ -12,7 +13,7 @@ struct JiraTickets: Sendable {
             JiraTickets(client: .shared, signIn: JiraSignIn(call.settings))
         }
         return [
-            "tickets/resolve": { params, call in try JSON(encoding: await jira(call).find(params["text"]?.text ?? "")) },
+            "tickets/resolve": { params, call in try JSON(encoding: await jira(call).resolve(params["text"]?.text ?? "")) },
             "tickets/ticket": { params, call in try JSON(encoding: await jira(call).ticket(params["id"]?.text ?? "")) },
             "tickets/search": { params, call in try JSON(encoding: await jira(call).search(params["text"]?.text ?? "")) },
             "tickets/comments": { params, call in try JSON(encoding: await jira(call).comments(on: params["id"]?.text ?? "")) },
@@ -26,7 +27,49 @@ struct JiraTickets: Sendable {
 
     private static let fields = "summary,status,issuetype,assignee,labels,priority,parent"
 
-    /// The ticket with a key. The app's patterns leave nothing else of a link.
+    /// The ticket a text names: a key, or a link the user pasted, which the
+    /// app takes for one of any site, as it is found before the sign-in is
+    /// known. When there is none, it says where it looked.
+    func resolve(_ text: String) async throws -> TicketAnswer {
+        let link = Self.link(text)
+        // Whose site a link is to cannot be said without one.
+        guard let signIn else { return try await find(link?.key ?? text) }
+        if let link, link.host != signIn.site {
+            // Not looked up: the same key at the user's site is another ticket.
+            return TicketAnswer(standing: TicketStanding(.ready, message: "Not a link to \(signIn.site)"))
+        }
+        let key = link?.key ?? text
+        var answer = try await find(key)
+        if answer == TicketAnswer() {
+            answer.standing = TicketStanding(.ready, message: "No ticket \(key.uppercased()) at \(signIn.site)")
+        }
+        return answer
+    }
+
+    /// The site and the key of a link to a ticket, or to a board with one
+    /// open, as the patterns for pasted links in the manifest match them.
+    static func link(_ text: String) -> (host: String, key: String)? {
+        let key = /[a-z][a-z0-9_]+-[1-9][0-9]{0,8}/
+        let host = /[a-z0-9-]+(?:\.[a-z0-9-]+)+/
+        let page = Regex {
+            /https?:\/\//
+            Capture { host }
+            /\/(?:browse|issues|jira\/[a-z]+\/(?:c\/)?projects\/[a-z0-9_]+\/issues)\//
+            Capture { key }
+            /(?:[\/?#].*)?/
+        }
+        let board = Regex {
+            /https?:\/\//
+            Capture { host }
+            /\/[^\s?#]*\?(?:[^\s#]*&)?selectedIssue=/
+            Capture { key }
+            /(?:[&#].*)?/
+        }
+        guard let match = text.wholeMatch(of: page.ignoresCase()) ?? text.wholeMatch(of: board.ignoresCase()) else { return nil }
+        return (match.1.lowercased(), match.2.uppercased())
+    }
+
+    /// The ticket with a key. The app's other patterns leave nothing else of a link.
     func find(_ key: String) async throws -> TicketAnswer {
         guard key.wholeMatch(of: /[A-Za-z][A-Za-z0-9_]+-[0-9]{1,9}/) != nil else { return TicketAnswer() }
         return try await load(key.uppercased())

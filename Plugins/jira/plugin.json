@@ -23,6 +23,16 @@
           "in": ["prompt", "title", "pasted"]
         },
         {
+          "label": "Link to a ticket",
+          "match": "(?i)https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)+/(?:browse|issues|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/[a-z][a-z0-9_]+-[1-9][0-9]{0,8}(?![0-9a-z_-])",
+          "in": ["pasted"]
+        },
+        {
+          "label": "Link to a board with a ticket open",
+          "match": "(?i)https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)+/[^\\s?#]*\\?(?:[^\\s#]*&)?selectedIssue=[a-z][a-z0-9_]+-[1-9][0-9]{0,8}(?![0-9a-z_-])",
+          "in": ["pasted"]
+        },
+        {
           "label": "Ticket key",
           "match": "(?<![\\w./#&=-]){project}-[1-9][0-9]{0,8}(?![\\w-]|\\.\\w)",
           "in": ["prompt", "title", "pasted"]

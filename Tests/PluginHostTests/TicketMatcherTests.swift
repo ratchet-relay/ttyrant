@@ -22,10 +22,12 @@ import Testing
         #expect(find("ticket (?<ticket>[0-9]+)", in: "see ticket 12 and ticket 7") == ["12", "7"])
     }
 
-    @Test func leavesOutWhatHasSpacesOrIsTooLong() {
+    /// One word, however long: a link can be.
+    @Test func leavesOutWhatHasSpacesOrIsEmpty() {
         #expect(find("<<[^>]*>>", in: "<<a b>> <<ab>> <<a\nb>>") == ["<<ab>>"])
-        #expect(find("Q[0-9]+", in: "Q" + String(repeating: "1", count: 199)).count == 1)
-        #expect(find("Q[0-9]+", in: "Q" + String(repeating: "1", count: 200)) == [])
+        #expect(find("Q[0-9]*(?<ticket>x?)", in: "Q1 Q2x") == ["x"])
+        let long = "Q" + String(repeating: "1", count: 5000)
+        #expect(find("Q[0-9]+", in: "see \(long) there") == [long])
     }
 
     @Test func sendsEachOnceAndTwentyAtMost() {
@@ -154,7 +156,7 @@ import Testing
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         patterns = try Plugin(folder: root.appendingPathComponent("Plugins/jira")).manifest.ticketPatterns
         matcher = TicketMatcher(patterns, blanks: ["site": ["example.atlassian.net"], "project": ["APP", "A1_B"]])
-        #expect(patterns.count == 5)
+        #expect(patterns.count == 7)
         #expect(matcher.refusals == [:])
     }
 
@@ -190,11 +192,55 @@ import Testing
     }
 
     /// Nobody who does not use Jira hears of it.
-    @Test func beforeTheSignInOnlyAKeyPastedAloneIsFound() {
+    @Test func beforeTheSignInOnlyWhatWasPastedIsFound() {
         let matcher = TicketMatcher(patterns)
         #expect(matcher.find(in: "APP-49 https://example.atlassian.net/browse/APP-49", at: .prompt).matches == [])
+        #expect(matcher.find(in: "https://example.atlassian.net/browse/APP-49", at: .title).matches == [])
         #expect(matcher.find(in: "APP-49", at: .branch).matches == [])
         #expect(matcher.find(in: "app-49", at: .pasted).matches == ["app-49"])
+    }
+
+    /// The plugin has filled no blanks, so the site is not known here: the
+    /// whole link goes to the plugin, which knows whose site it is to.
+    @Test(arguments: [
+        ("https://example.atlassian.net/browse/APP-49", ["https://example.atlassian.net/browse/APP-49"], ["Link to a ticket"]),
+        (
+            "https://Other.example.com/browse/app-49?focusedCommentId=1", ["https://Other.example.com/browse/app-49"],
+            ["Link to a ticket"]
+        ),
+        (
+            "https://example.atlassian.net/jira/software/c/projects/APP/issues/APP-49",
+            ["https://example.atlassian.net/jira/software/c/projects/APP/issues/APP-49"], ["Link to a ticket"]
+        ),
+        (
+            "https://example.atlassian.net/jira/software/projects/APP/boards/1?a=b&selectedIssue=APP-49&c=d",
+            ["https://example.atlassian.net/jira/software/projects/APP/boards/1?a=b&selectedIssue=APP-49"],
+            ["Link to a board with a ticket open"]
+        ),
+        ("https://example.atlassian.net/jira/software/projects/APP/boards/1", [], []),
+        ("https://github.com/dana/app/issues/49", [], []),
+        ("https://example.com/docs/getting-started?lang=en", [], []),
+    ])
+    func aPastedLinkIsFoundBeforeThePluginHasFilledAnyBlanks(_ text: String, _ expected: [String], _ labels: [String]) {
+        let found = TicketMatcher(patterns).find(in: text, at: .pasted)
+        #expect(found.matches == expected && found.labels == labels)
+    }
+
+    /// A board's filters come before the ticket in its link.
+    @Test func aLongLinkToABoardIsFound() {
+        let filters = (0..<40).map { "quickFilter=\(10_000 + $0)" }.joined(separator: "&")
+        let link = "https://example.atlassian.net/jira/software/c/projects/APP/boards/12?\(filters)&selectedIssue=APP-49"
+        #expect(link.count > 700)
+        #expect(TicketMatcher(patterns).find(in: link + "&view=detail", at: .pasted).matches == [link])
+    }
+
+    /// The same, once the site and the projects are known: the link, not the key in it.
+    @Test func aPastedLinkGoesToThePluginWhole() {
+        let found = matcher.find(in: "https://example.atlassian.net/browse/APP-49", at: .pasted)
+        #expect(found.matches == ["https://example.atlassian.net/browse/APP-49"] && found.labels == ["Link to a ticket"])
+        #expect(matcher.find(in: "https://other.atlassian.net/browse/APP-49", at: .pasted).matches
+            == ["https://other.atlassian.net/browse/APP-49"])
+        #expect(matcher.find(in: "APP-49", at: .pasted).matches == ["APP-49"])
     }
 
     @Test func aSiteWithThousandsOfProjectsIsNotTooSlow() {
