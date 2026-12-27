@@ -1053,7 +1053,10 @@ import TTYrantKit
             editor.cursor(end - 1)
             _ = editor.typed(" ")
             editor.cursor(end + 1)
-            #expect(editor.typed(close).hasSuffix("\n\(i)\(i) \(close)¦") || editor.shown.hasSuffix("\n\(i) \(i)\(close)¦"))
+            #expect(editor.typed(close) == "\(start)\n\(i)\(i.dropLast()) \(i.suffix(1))\(close)¦")
+            // Return among the spaces of a line leaves some after the cursor: the bracket would not be first.
+            _ = editor.pressed(Self.newline, in: "\(i)¦\(i)x")
+            #expect(editor.typed(close) == "\(i)\n\(i)\(close)¦\(i)x")
             // Not in a line whose indentation Return did not make.
             #expect(editor.typed(close, in: "\(start)\n\(i)\(i)¦") == "\(start)\n\(i)\(i)\(close)¦")
             // Nor after Return in a line with no indentation: there is none to take off.
@@ -1131,7 +1134,8 @@ import TTYrantKit
         #expect(!editor.list.isOpen)
     }
 
-    @Test func tabWithLinesSelectedAsksBashForNothing() {
+    /// As bash does, the test language asks at Tab.
+    @Test func tabWithLinesSelectedAsksALanguageThatCompletesAtTabForNothing() {
         let languages = EditorLanguages()
         let completer = WordsCompleter()
         languages.register(.words) { .words($0) }
@@ -1250,8 +1254,7 @@ import TTYrantKit
         }
         // Not as what a command is given, in a string or in a comment.
         for other in ["echo then", "echo do", "x=do", "echo 'if x; then", "# then", "cat <<E\nthen"] {
-            let added = other.contains("'") || other.contains("<<") ? "" : ""
-            #expect(editor.pressed(Self.newline, in: "\(other)¦") == "\(other)\n\(added)¦", "\(other)")
+            #expect(editor.pressed(Self.newline, in: "\(other)¦") == "\(other)\n¦", "\(other)")
         }
         // A word that closes, once a key follows that cannot go on with it.
         for (closer, key) in [("fi", " "), ("fi", ";"), ("done", " "), ("done", ";"), ("esac", " "), ("elif", " "), ("else", " ")] {
@@ -1296,6 +1299,54 @@ import TTYrantKit
         #expect(editor.typed(" fi ") == "\(i)if x; then\n\(i)\(i) fi ¦")
         // Not in a line Return did not indent.
         #expect(editor.typed("fi ", in: "\(i)if x; then\n\(i)\(i)¦") == "\(i)if x; then\n\(i)\(i)fi ¦")
+    }
+
+    /// Tab cannot go on with a word either, whichever it writes.
+    @Test(arguments: indents)
+    func tabFinishesAClosingWord(_ indent: CodeIndent) {
+        let editor = shown(.sql, indent)
+        let i = indent.text
+        _ = editor.pressed(Self.newline, in: "\(i)if x then¦")
+        _ = editor.typed("end")
+        #expect(editor.pressed(Self.tab) == "\(i)if x then\n\(i)end\(indent.usesSpaces ? " " : "\t")¦")
+    }
+
+    /// A language that only gives its words, and whose tokens say where they
+    /// are keywords, has all of it with no code of its own.
+    @Test(arguments: indents)
+    func aNewLanguageIndentsByTheWordsItGives(_ indent: CodeIndent) throws {
+        struct Keywords: LineSyntax {
+            func read(_ line: String, after state: Int?) -> (tokens: [CodeToken], end: Int) {
+                let text = line as NSString
+                var tokens: [CodeToken] = []
+                for word in ["begin", "finish"] {
+                    var from = 0
+                    while case let found = text.range(of: word, range: NSRange(location: from, length: text.length - from)), found.length > 0 {
+                        tokens.append(CodeToken(kind: .keyword, range: found))
+                        from = NSMaxRange(found)
+                    }
+                }
+                return (tokens, 0)
+            }
+        }
+        let languages = EditorLanguages()
+        languages.register(EditorLanguage(
+            id: "blocks", syntax: .byLine(Keywords()),
+            blocks: CodeBlocks(words: [.init(text: "begin", opens: true), .init(text: "finish", closes: true)])))
+        let editor = Shown(.c)
+        var language = try #require(languages.language("blocks"))
+        language.indent = { indent }
+        editor.view.language = language
+        let i = indent.text
+        #expect(editor.pressed(Self.newline, in: "\(i)x begin¦") == "\(i)x begin\n\(i)\(i)¦")
+        #expect(editor.typed("y") == "\(i)x begin\n\(i)\(i)y¦")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("finish ") == "\(i)x begin\n\(i)\(i)y\n\(i)finish ¦")
+        // In another case it is another word.
+        #expect(editor.pressed(Self.newline, in: "x BEGIN¦") == "x BEGIN\n¦")
+        // And brackets, with nothing said.
+        #expect(editor.pressed(Self.newline, in: "x (¦") == "x (\n\(i)¦")
+        #expect(editor.typed(")") == "x (\n)¦")
     }
 
     // MARK: SQL's words

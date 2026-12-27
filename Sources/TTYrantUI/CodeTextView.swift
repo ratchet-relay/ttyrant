@@ -705,9 +705,10 @@ final class CodeTextView: NSTextView {
             defer { keepsListClosed = false }
             return indentLines(in: selected)
         }
+        // It cannot go on with a word, whichever it writes.
+        finishClosingWord()
         let indent = indent
         guard indent.usesSpaces else { return super.insertTab(sender) }
-        finishClosingWord()
         let cursor = selectedRange()
         insertText(indent.tab(atColumn: indent.column(of: cursor.location, in: string as NSString)), replacementRange: cursor)
     }

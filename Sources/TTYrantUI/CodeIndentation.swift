@@ -27,6 +27,9 @@ struct CodeBlocks {
         words.first { ignoresCase ? $0.text.caseInsensitiveCompare(text) == .orderedSame : $0.text == text }
     }
 
+    /// How long the longest word that closes is, in UTF-16 units.
+    var longestClosing: Int { words.lazy.filter(\.closes).map(\.text.utf16.count).max() ?? 0 }
+
     func isOne(of words: [String], _ text: String) -> Bool {
         words.contains { ignoresCase ? $0.caseInsensitiveCompare(text) == .orderedSame : $0 == text }
     }
@@ -73,13 +76,17 @@ extension CodeTextView {
 
     // MARK: What closes a block
 
-    /// Whether the line Return indented still starts with what Return wrote.
+    /// Whether the line Return indented still starts with what Return
+    /// wrote, and with no more: Return among the spaces of a line leaves
+    /// some after the cursor.
     private func isStillIndentation(_ made: NSRange) -> Bool {
         let text = string as NSString
-        guard made.length > 0, NSMaxRange(made) <= text.length,
-            text.lineRange(for: NSRange(location: made.location, length: 0)).location == made.location
+        let end = NSMaxRange(made)
+        guard made.length > 0, end <= text.length,
+            text.lineRange(for: NSRange(location: made.location, length: 0)).location == made.location,
+            end == text.length || ![32, 9].contains(text.character(at: end))
         else { return false }
-        return (made.location..<NSMaxRange(made)).allSatisfy { [32, 9].contains(text.character(at: $0)) }
+        return (made.location..<end).allSatisfy { [32, 9].contains(text.character(at: $0)) }
     }
 
     /// A closing bracket typed as the first thing in a line Return indented:
@@ -107,7 +114,9 @@ extension CodeTextView {
         if let key, key.utf16.count != 1 || key.utf16.first.map(Self.isOfWord) == true { return }
         let selected = selectedRange()
         let start = NSMaxRange(made)
-        guard let blocks = language?.blocks, actsOnPairs, selected.length == 0, selected.location > start, isStillIndentation(made),
+        // Further on than any word is long, there is nothing to look at: most keys end here.
+        guard let blocks = language?.blocks, selected.length == 0, selected.location > start,
+            selected.location - start <= blocks.longestClosing, actsOnPairs, isStillIndentation(made),
             word(endingAt: selected.location) == NSRange(location: start, length: selected.location - start),
             let word = blocks.word((string as NSString).substring(with: NSRange(location: start, length: selected.location - start))),
             word.closes, coloring.document.isKeyword(at: start) == true, word.counts?(string, start) ?? true,
