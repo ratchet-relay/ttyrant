@@ -20,14 +20,23 @@ enum PluginSignature {
     enum Problem: Error {
         case unsigned
         case altered
+        /// It could not be found out. Trying again can help.
+        case unchecked
     }
 
     /// Whether macOS would load it as a program or a library, by its content.
     /// Object files and debug symbols are not run, and nobody signs them.
-    static func isNative(_ file: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
-        defer { try? handle.close() }
-        guard let head = try? handle.read(upToCount: 16), head.count == 16 else { return false }
+    /// Throws when the file cannot be read.
+    static func isNative(_ file: URL) throws -> Bool {
+        let head: Data?
+        do {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            head = try handle.read(upToCount: 16)
+        } catch {
+            throw Problem.unchecked
+        }
+        guard let head, head.count == 16 else { return false }
         func number(_ offset: Int) -> UInt32 {
             head.dropFirst(offset).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
         }
@@ -50,28 +59,45 @@ enum PluginSignature {
         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
         """
 
+    /// What the answer of a check says is wrong with a program; nil when nothing is.
+    static func problem(_ status: OSStatus, hadRoom: Bool) -> Problem? {
+        if status == errSecSuccess { return nil }
+        guard SignatureCheck.isBad(status, hadRoom: hadRoom) else { return .unchecked }
+        return status == errSecCSUnsigned ? .unsigned : .altered
+    }
+
+    /// Whether a program with a good signature has one of a Developer ID, by
+    /// the answer of the check for that.
+    static func isDeveloperID(_ status: OSStatus, hadRoom: Bool) throws -> Bool {
+        if status == errSecSuccess { return true }
+        guard hadRoom, status == errSecCSReqFailed else { throw Problem.unchecked }
+        return false
+    }
+
     /// Who signed it with a Developer ID; nil for any other signature. Throws
-    /// when it has none, or was changed since, in any of its architectures.
+    /// when it has none, or was changed since, in any of its architectures, and
+    /// when that could not be found out.
     static func developer(of program: URL) throws -> PluginDeveloper? {
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(program as CFURL, [], &code) == errSecSuccess, let code else {
-            throw Problem.altered
-        }
         let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
-        switch SecStaticCodeCheckValidity(code, flags, nil) {
-        case errSecSuccess: break
-        case errSecCSUnsigned: throw Problem.unsigned
-        default: throw Problem.altered
+        let validity = SignatureCheck.run {
+            let status = SecStaticCodeCreateWithPath(program as CFURL, [], &code)
+            guard status == errSecSuccess, let code else { return status == errSecSuccess ? errSecCSInternalError : status }
+            return SecStaticCodeCheckValidity(code, flags, nil)
         }
+        if let problem = problem(validity.status, hadRoom: validity.hadRoom) { throw problem }
         var requirement: SecRequirement?
-        guard SecRequirementCreateWithString(developerID as CFString, [], &requirement) == errSecSuccess,
-            let requirement, SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
-        else { return nil }
+        guard let code, SecRequirementCreateWithString(developerID as CFString, [], &requirement) == errSecSuccess,
+            let requirement
+        else { throw Problem.unchecked }
+        let origin = SignatureCheck.run { SecStaticCodeCheckValidity(code, flags, requirement) }
+        guard try isDeveloperID(origin.status, hadRoom: origin.hadRoom) else { return nil }
         var information: CFDictionary?
         guard
             SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
-                == errSecSuccess,
-            let information = information as? [String: Any],
+                == errSecSuccess
+        else { throw Problem.unchecked }
+        guard let information = information as? [String: Any],
             let team = information[kSecCodeInfoTeamIdentifier as String] as? String,
             let leaf = (information[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first,
             let summary = SecCertificateCopySubjectSummary(leaf) as String?
@@ -84,11 +110,21 @@ enum PluginSignature {
 
     /// Asks Apple, through `codesign`: the Security framework answers only
     /// from what this Mac has asked before, and says no for a program that is new to it.
-    @Sendable static func isNotarized(_ program: URL) -> Bool {
+    /// Throws when `codesign` gives no answer, in time or at all.
+    @Sendable static func isNotarized(_ program: URL) throws -> Bool {
         let result = try? Tool.run(
             "/usr/bin/codesign",
             ["--verify", "--strict", "--check-notarization", "-R", "=notarized", program.path], timeLimit: 15)
-        return result?.status == 0
+        return try isNotarized(status: result?.status)
+    }
+
+    /// `codesign` ends with 3 for a good signature that does not meet the requirement.
+    static func isNotarized(status: Int32?) throws -> Bool {
+        switch status {
+        case 0: true
+        case 3: false
+        default: throw Problem.unchecked
+        }
     }
 }
 
