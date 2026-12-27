@@ -4,10 +4,10 @@ import PluginHost
 import PluginKit
 import TTYrantKit
 
-/// The ticket a window's Tickets panel shows, read through its plugin.
+/// The ticket an agent's page shows, read through its plugin.
 @MainActor
 @Observable
-final class TicketsPanelModel {
+final class TicketPageModel {
     /// Why something could not be read, for the user.
     struct Problem: Equatable {
         var message: String
@@ -73,7 +73,6 @@ final class TicketsPanelModel {
     let finder: TicketFinder
     var font = NSFont.systemFont(ofSize: 13)
     var codeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    @ObservationIgnored var onHide: () -> Void = {}
 
     private(set) var shown: Known?
     private(set) var isLoading = false
@@ -85,7 +84,7 @@ final class TicketsPanelModel {
     @ObservationIgnored private var tried: Date?
     /// The reading of the ticket itself, until it has finished.
     @ObservationIgnored private var reading: (TicketFinder.Reading, AgentTicket.Reason)?
-    /// How many tasks keep it current. Moved to another dock, the panel may
+    /// How many tasks keep it current. Moved to another dock, the page may
     /// have a new one before the old one has ended.
     @ObservationIgnored private var keepers = 0
     /// Whether the last reading found no plugin to ask.
@@ -129,12 +128,18 @@ final class TicketsPanelModel {
         set { if shown != nil, shown?.sending != .comment { shown?.draft = newValue } }
     }
 
+    /// Whether a comment was begun on any of its tickets and not sent.
+    var hasDraft: Bool { !draft.isEmpty || earlier.contains { !$0.draft.isEmpty } }
+
     /// Shows a ticket: what is known of it at once, and the rest as it arrives.
     func show(_ ticket: AgentTicket) {
         if shown?.listed.id != ticket.id {
             if let shown {
                 earlier.append(shown)
-                if earlier.count > Self.earlierLimit { earlier.removeFirst() }
+                // One with a comment not sent is kept.
+                if earlier.count > Self.earlierLimit, let index = earlier.firstIndex(where: \.draft.isEmpty) {
+                    earlier.remove(at: index)
+                }
             }
             let index = earlier.firstIndex { $0.listed.id == ticket.id }
             shown = index.map { earlier.remove(at: $0) } ?? Known(listed: ticket)
@@ -143,7 +148,7 @@ final class TicketsPanelModel {
     }
 
     /// Puts back the ticket that was on show when the app quit. It is read
-    /// once the panel is on screen, so that a hidden one starts no plugin.
+    /// once the page is on screen, so that a hidden one starts no plugin.
     func restore(_ ticket: AgentTicket) {
         guard shown == nil else { return }
         shown = Known(listed: ticket)
@@ -158,7 +163,7 @@ final class TicketsPanelModel {
     /// Why there is no sign-in for the ticket on show, though the user is signed in.
     var signInTrouble: SignInTrouble? { shown.flatMap { finder.signInTrouble($0.listed.plugin) } }
 
-    /// Keeps the ticket on show current while the panel is on screen, until its task is canceled.
+    /// Keeps the ticket on show current while the page is on screen, until its task is canceled.
     func keepCurrent() async {
         keepers += 1
         defer { keepers -= 1 }

@@ -47,6 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scrollbackOver: { [weak self] limit in
             self?.controllers.reduce(0) { $0 + $1.scrollbackLines(over: limit) } ?? 0
         })
+    /// The tickets read over the agents' details.
+    let tickets: AgentTickets
     private let searchPanel = SearchPanel()
     private lazy var links = AppLinks(AppLinks.Actions(
         showSession: { [weak self] in self?.show(session: $0) },
@@ -88,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let client = accounts.client { [appearanceStore] in appearanceStore.appearance.gitHubFallsBackToCLI }
         self.agents = agents ?? AgentStore(
             defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder(), client: client)
+        tickets = AgentTickets(finder: self.agents.tickets)
         super.init()
     }
 
@@ -95,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let plugins = PluginStore()
         self.init(
             connections: ConnectionStore(),
-            panels: PanelStore(panels: PanelStore.builtIn(with: plugins), defaults: .standard), macros: MacroStore(),
+            panels: PanelStore(panels: PanelStore.builtIn, defaults: .standard), macros: MacroStore(),
             plugins: plugins)
     }
 
@@ -159,11 +162,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.tickets.mark = { [plugins] id in plugins.entries.first { $0.id == id }?.mark }
         agents.tickets.isStarting = { [plugins] in plugins.isStartingTickets($0) }
         agents.tickets.onRefresh = { [weak self] ids, date in
-            self?.controllers.forEach { $0.ticketsModel.refreshShown(among: ids, at: date) }
+            self?.tickets.refreshShown(among: ids, at: date)
         }
         plugins.onTicketsReady = { [weak self, agents] in
             agents.tickets.retry(now: true)
-            self?.controllers.forEach { $0.ticketsModel.pluginsReady() }
+            self?.tickets.pluginsReady()
         }
         plugins.start()
         accounts.onSignedIn = { [weak self] place in
@@ -198,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.showAgentStatus()
                 controller.showAwaitedTurn()
             }
+            if let self { tickets.keep { [roster = self.agents.roster] in roster[$0] != nil } }
         }
         agents.onNeedsUser = { [weak self] agent in self?.announce(agent) }
         agents.start()
@@ -813,7 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func moveTabToNewWindow(_ id: TabID, from source: TerminalWindowController, at screenPoint: NSPoint) {
         let size = source.window?.frame.size
-        guard let (tab, panes) = source.detach(id) else { return }
+        guard let (tab, panes, pages) = source.detach(id) else { return }
         let controller = makeWindow(topLeft: TerminalWindowController.topLeft(forTabDroppedAt: screenPoint))
         if let size, let window = controller.window {
             // Keep the panes the size they were.
@@ -821,14 +825,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.setContentSize(window.contentRect(forFrameRect: NSRect(origin: .zero, size: size)).size)
             window.setFrameTopLeftPoint(topLeft)
         }
-        controller.adopt(tab, panes: panes)
+        controller.adopt(tab, panes: panes, pages: pages)
     }
 
     func moveTab(_ id: TabID, from source: TerminalWindowController, toWindowOf bar: TabBarView, at index: Int) {
         guard let target = controllers.first(where: { $0.tabBar === bar }), target !== source,
-            let (tab, panes) = source.detach(id)
+            let (tab, panes, pages) = source.detach(id)
         else { return }
-        target.adopt(tab, panes: panes, at: index)
+        target.adopt(tab, panes: panes, pages: pages, at: index)
         target.window?.makeKeyAndOrderFront(nil)
     }
 
@@ -913,7 +917,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .newConnection: (activeController ?? openWindow()).showConnectionSheet(editing: nil)
         case .toggleMacrosPanel: activeController?.togglePanel(TerminalWindowController.macrosPanel)
         case .newMacro: (activeController ?? openWindow()).newMacro()
-        case .toggleTicketsPanel: activeController?.togglePanel(TerminalWindowController.ticketsPanel)
         case .toggleAgentDetail: activeController?.togglePanel(TerminalWindowController.agentDetailPanel)
         case .newAgent: activeController?.newAgent()
         case .clearFinishedTurns: activeController?.clearFinishedTurns()
@@ -1157,7 +1160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
         main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
-        main.addItem(menu("View", [.search, nil, .goBack, .goForward, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleTicketsPanel, nil, .toggleAgentDetail]))
+        main.addItem(menu("View", [.search, nil, .goBack, .goForward, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())
         let window = menu(
             "Window",

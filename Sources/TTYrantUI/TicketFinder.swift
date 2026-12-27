@@ -73,8 +73,7 @@ final class TicketFinder {
     /// The mark of a plugin, by its id; nil for one that has none or is gone.
     @ObservationIgnored var mark: (String) -> NSImage? = { _ in nil }
     @ObservationIgnored var agents: () -> [Agent] = { [] }
-    /// Has the Tickets panels read their tickets again, when they are among
-    /// these; nil is any.
+    /// Has the tickets on show read again, when they are among these; nil is any.
     @ObservationIgnored var onRefresh: (Set<AgentTicket.ID>?, Date) -> Void = { _, _ in }
     @ObservationIgnored var change: ((inout AgentRoster) -> Void) -> Void = { _ in }
 

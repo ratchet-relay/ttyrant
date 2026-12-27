@@ -27,10 +27,25 @@ public struct PanelHistory<Place: Equatable> {
     /// where it starts. Going where it is already changes nothing; going
     /// anywhere else drops what was ahead.
     public mutating func visit(_ place: Place, in panel: String) {
-        let from = places.updateValue(place, forKey: panel)
-        guard let from, from != place else { return }
+        if let from = places.updateValue(place, forKey: panel) { add(Move(panel: panel, from: from, to: place)) }
+    }
+
+    /// Notes a move of a panel that can be in several places at once, and so
+    /// says itself where the move is from. One that takes back the last move
+    /// is that move undone, and can be made again as after `goBack`.
+    public mutating func move(from: Place, to: Place, in panel: String) {
+        places[panel] = to
+        if canGoBack, moves[position - 1] == Move(panel: panel, from: to, to: from) {
+            position -= 1
+        } else {
+            add(Move(panel: panel, from: from, to: to))
+        }
+    }
+
+    private mutating func add(_ move: Move) {
+        guard move.from != move.to else { return }
         moves.removeSubrange(position...)
-        moves.append(Move(panel: panel, from: from, to: place))
+        moves.append(move)
         if moves.count > Self.limit { moves.removeFirst(moves.count - Self.limit) }
         position = moves.count
     }

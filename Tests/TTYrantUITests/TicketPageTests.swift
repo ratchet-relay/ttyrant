@@ -6,9 +6,9 @@ import Testing
 import TTYrantKit
 @testable import TTYrantUI
 
-/// The Tickets panel, with a made-up plugin that answers when it is told to.
+/// A ticket's page, with a made-up plugin that answers when it is told to.
 @MainActor
-@Suite struct TicketsPanelTests {
+@Suite struct TicketPageTests {
     private struct Failure: Error {}
 
     /// Holds each question until the test answers it.
@@ -18,7 +18,7 @@ import TTYrantKit
         var isOn = true
         var readsComments = true
         /// Nil for a plugin that moves no tickets.
-        var moves: Result<TicketMoves, any Error>? = .success(TicketMoves(moves: TicketsPanelTests.moves))
+        var moves: Result<TicketMoves, any Error>? = .success(TicketMoves(moves: TicketPageTests.moves))
         var moveAnswer: Result<TicketChange, any Error> = .success(TicketChange(.done))
         var moved: [String] = []
         var addsComments = true
@@ -59,7 +59,7 @@ import TTYrantKit
                 Issue.record("The plugin was not asked for the ticket.")
                 return
             }
-            tickets.removeFirst().answer.resume(returning: TicketAnswer(ticket: TicketsPanelTests.ticket(key, status: status)))
+            tickets.removeFirst().answer.resume(returning: TicketAnswer(ticket: TicketPageTests.ticket(key, status: status)))
         }
 
         private func ticket(_ id: String) async throws -> TicketAnswer {
@@ -99,10 +99,10 @@ import TTYrantKit
             progress: .toDo, reason: .branch)
     }
 
-    private func open(_ platform: Platform) -> TicketsPanelModel {
+    private func open(_ platform: Platform) -> TicketPageModel {
         let finder = TicketFinder()
         finder.plugins = { platform.isOn ? [platform.plugin] : [] }
-        return TicketsPanelModel(finder: finder)
+        return TicketPageModel(finder: finder)
     }
 
     @Test func whatIsKnownShowsAtOnceAndTheRestAsItArrives() async throws {
@@ -221,7 +221,7 @@ import TTYrantKit
         model.show(Self.listed("A-1"))
         await platform.answer(.success(TicketAnswer(standing: standing)), .success(TicketComments(standing: standing)))
         await waitUntil { !model.isLoading }
-        let problem = TicketsPanelModel.Problem(message: "Ask acme.", url: "https://example.com/ask")
+        let problem = TicketPageModel.Problem(message: "Ask acme.", url: "https://example.com/ask")
         #expect(model.shown?.problem == problem && model.shown?.commentsProblem == problem)
         #expect(model.shown?.listed.title == "Old title")
     }
@@ -254,7 +254,7 @@ import TTYrantKit
 
     @Test func aReplyComesUnderWhatItAnswers() async {
         func comment(_ id: String, _ parent: String? = nil) -> TicketComment { .init(id: id, parent: parent, body: id) }
-        let threads = await TicketsPanelModel.threads([
+        let threads = await TicketPageModel.threads([
             comment("1"), comment("2"), comment("3", "1"), comment("4", "3"), comment("5", "1"), comment("6", "gone"),
             comment("7", "8"), comment("8", "7"),
         ])
@@ -264,14 +264,14 @@ import TTYrantKit
 
     @Test(arguments: ["2026-12-24T01:40:53Z", "2026-12-24T01:40:53.120Z", "2026-12-24T02:40:53+01:00"])
     func datesAreRead(_ text: String) throws {
-        #expect(Int(try #require(TicketsPanelModel.date(text)).timeIntervalSince1970) == 1_766_540_453 + 365 * 86400)
+        #expect(Int(try #require(TicketPageModel.date(text)).timeIntervalSince1970) == 1_766_540_453 + 365 * 86400)
     }
 
     /// An update draws in place: the scroll view stays the same and where it was.
     @Test func anUpdateKeepsTheScrollPosition() async throws {
         let platform = Platform()
         let model = open(platform)
-        let view = TicketsPanelView.hosted(model)
+        let view = NSHostingView(rootView: TicketPageView(model: model))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -306,19 +306,9 @@ import TTYrantKit
         #expect(abs(before.contentView.bounds.origin.y - place) < 1)
     }
 
-    @Test func clickingATicketOpensThePanel() {
-        let app = AppDelegate(connections: ConnectionStore(), panels: PanelStore())
-        let controller = TerminalWindowController(app: app, docks: [:])
-        defer { controller.window?.close() }
-        controller.agentsModel.onShowTicket(Self.listed("A-1"))
-        #expect(controller.layout.isShowing(TerminalWindowController.ticketsPanel))
-        #expect(controller.ticketsModel.shown?.listed.key == "A-1")
-    }
-
     // MARK: After a relaunch
 
-    /// Quits with tickets in an agent's session and one on show, and finds
-    /// them in both places once the app is open again.
+    /// Quits with tickets in an agent's session, and finds them there once the app is open again.
     @Test func ticketsComeBackAfterARelaunch() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-tickets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -346,9 +336,6 @@ import TTYrantKit
         let source = TerminalWindowController(app: first, docks: [:])
         defer { source.window?.close() }
         source.newTab(directory: "/tmp")
-        source.show(try #require(first.agents.roster["p"]?.tickets.first))
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
-        await waitUntil { !source.ticketsModel.isLoading }
         first.agents.saveNow(synchronously: true)
         try SavedState(windows: [try #require(source.snapshot(logging: false))]).save(to: file)
 
@@ -359,15 +346,6 @@ import TTYrantKit
         await waitUntil { second.agents.roster["p"]?.tickets.isEmpty == false }
         #expect(second.agents.roster["p"]?.tickets.map(\.key) == ["A-1"])
         #expect(second.agents.roster["p"]?.mentionedTickets.map(\.key) == ["A-2"])
-        // There at once, as it was last read.
-        #expect(copy.ticketsModel.shown?.listed.title == "Title of A-1")
-        #expect(copy.ticketsModel.shown?.ticket == nil)
-        // What the panel does once it is on screen.
-        if !copy.ticketsModel.isLoading { copy.ticketsModel.refresh() }
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1", status: "Done"))), .success(TicketComments()))
-        await waitUntil { !copy.ticketsModel.isLoading }
-        #expect(copy.ticketsModel.shown?.listed.status == "Done")
-        #expect(copy.ticketsModel.shown?.problem == nil)
     }
 
     @Test func aRestoredTicketThatCannotBeReadKeepsWhatWasSaved() async throws {
@@ -431,7 +409,7 @@ import TTYrantKit
     // MARK: Changes
 
     /// A model with A-1 read and on show.
-    private func shown(_ platform: Platform, unavailable: [String: String]? = nil) async -> TicketsPanelModel {
+    private func shown(_ platform: Platform, unavailable: [String: String]? = nil) async -> TicketPageModel {
         let model = open(platform)
         model.show(Self.listed("A-1"))
         await platform.answer(
@@ -442,7 +420,7 @@ import TTYrantKit
     }
 
     /// Answers the reading that follows a change.
-    private func answerReading(_ platform: Platform, _ model: TicketsPanelModel, status: String = "Doing") async {
+    private func answerReading(_ platform: Platform, _ model: TicketPageModel, status: String = "Doing") async {
         await platform.answer(
             .success(TicketAnswer(ticket: Self.ticket("A-1", status: status))), .success(TicketComments()))
         await waitUntil { !model.isLoading && model.shown?.sending == nil }
@@ -490,7 +468,7 @@ import TTYrantKit
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
-        let view = TicketsPanelView.hosted(model)
+        let view = NSHostingView(rootView: TicketPageView(model: model))
         view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
         window.contentView = view
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
@@ -752,7 +730,7 @@ import TTYrantKit
 
     @Test func theMenuSaysWhyThereIsNothingToPick() throws {
         let from = Ticket.Status(name: "Doing", category: .inProgress)
-        func lines(_ list: [TicketMove]? = nil, _ problem: TicketsPanelModel.Problem? = nil) -> [StatusLine] {
+        func lines(_ list: [TicketMove]? = nil, _ problem: TicketPageModel.Problem? = nil) -> [StatusLine] {
             StatusLine.lines(.init(from: from, list: list, problem: problem))
         }
         #expect(StatusLine.lines(nil) == lines() && lines().map(\.title) == ["Loading…"])

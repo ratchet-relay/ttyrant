@@ -169,9 +169,8 @@ import Testing
         #expect(layout.docks[.right]?.length == 416)
     }
 
-    /// A state file at version 2, before the ticket on show was kept, and
-    /// one with a ticket saved before there was a count of comments.
-    @Test func aVersionTwoStateUpgradesAndATicketReads() throws {
+    /// A state file at version 2, and one with the ticket of the Tickets panel there was.
+    @Test func aVersionTwoStateUpgradesAndATicketIsPassedOver() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -188,14 +187,13 @@ import Testing
         }
         try file(2).write(to: url)
         let old = try #require(SavedState.load(from: url))
-        #expect(old.windows.count == 1 && old.windows.first?.ticket == nil)
+        #expect(old.windows.count == 1)
         #expect(FileManager.default.fileExists(atPath: url.path + ".v2.bak"))
 
         try file(3, """
             "ticket": {"plugin": "p", "ticket": "1", "key": "KEY-1", "title": "One", "url": "https://example.com/1",
               "status": "Open", "progress": "toDo", "reason": "pasted", "isRemoved": false},
             """).write(to: url)
-        let ticket = try #require(SavedState.load(from: url)?.windows.first?.ticket)
-        #expect(ticket.key == "KEY-1" && ticket.commentCount == nil)
+        #expect(SavedState.load(from: url)?.windows.count == 1)
     }
 }

@@ -106,4 +106,20 @@ import Testing
         #expect(bindings.bindings[KeyChord("cmd+[")!] == .action(.focusPreviousPane))
         #expect(bindings.chord(for: .goBack) == nil)
     }
+
+    @Test func aMoveStraightBackIsTheLastOneUndone() {
+        var history = PanelHistory<String>()
+        history.move(from: "detail", to: "ticket", in: "agent")
+        history.move(from: "ticket", to: "detail", in: "agent")
+        #expect(!history.canGoBack && history.canGoForward)
+        // After a move elsewhere it is one of its own.
+        history.move(from: "detail", to: "ticket", in: "agent")
+        history.visit("A", in: "tree")
+        history.visit("B", in: "tree")
+        history.move(from: "ticket", to: "detail", in: "agent")
+        #expect(history.position == 3 && !history.canGoForward)
+        #expect(history.moves.last == .init(panel: "agent", from: "ticket", to: "detail"))
+        history.move(from: "detail", to: "detail", in: "agent")
+        #expect(history.moves.count == 3)
+    }
 }
