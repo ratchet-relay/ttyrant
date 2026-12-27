@@ -50,6 +50,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         didSet { tabBar.show(canGoBack: history.canGoBack, canGoForward: history.canGoForward) }
     }
     private let git = GitMonitor()
+    /// The branch each directory was last read to be on, for the cards under
+    /// the tabs: the monitor above knows only the directory of the tab in view.
+    private var cardBranches: [String: (name: String?, read: Date)] = [:]
+    /// The directories whose branch is being read now.
+    private var cardBranchesAsked: Set<String> = []
+    /// How long a branch read counts as the branch: a card on show reads it again after that.
+    private static let cardBranchLife: TimeInterval = 5
     /// How the Diff panel asks git for a change, from the settings.
     private var diffOptions = GitDiff.Options()
     /// Whether discarding changes from the Git panel asks first.
@@ -2876,6 +2883,62 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func tabBarGoForward(_ bar: TabBarView) { goForward() }
 
     func tabBarSearchTabs(_ bar: TabBarView) { app?.searchTabs(from: self) }
+
+    func tabBar(_ bar: TabBarView, cardFor id: TabID) -> TabCard? {
+        guard let tab = layout.tabs.first(where: { $0.id == id }) else { return nil }
+        let roster = app?.agents.roster
+        let name = tab.activePane.rawValue.uuidString
+        let pane = panes[tab.activePane]
+        let title = pane?.title ?? "Shell"
+        // Asked each second a card is on show, so nothing here reads the disk:
+        // a mount that stopped answering would hold the whole app.
+        let directory = roster?[name]?.directory ?? pane?.currentDirectory
+        let place = TabCard.place(directory: directory, branch: directory.flatMap(cardBranch), home: NSHomeDirectory())
+        var card: TabCard
+        if let agent = roster?[name] {
+            card = .agent(agent, title: title, place: place)
+        } else if let pane = pane as? SubagentPane {
+            card = .subagent(pane.model.subagent, now: Date())
+        } else if let pane = pane as? QueryPane {
+            card = pane.card
+        } else if let pane = pane as? TerminalPane {
+            card = .terminal(title: title, place: place, command: pane.command.phase, program: pane.busyWith, now: Date())
+        } else {
+            card = TabCard(title: title, detail: kind(of: tab).title)
+        }
+        // A dot on the tab may be for a pane of a split that is not the one named above.
+        for other in tab.panes where other != tab.activePane {
+            if let agent = roster?[other.rawValue.uuidString], agent.attention != nil {
+                card.lines.append("\(agent.title): \(agent.stateLabel)")
+            } else if let outcome = unseenCommands[other] {
+                card.lines.append(outcome == .failed ? "A command failed in another pane" : "A command finished in another pane")
+            }
+        }
+        return card
+    }
+
+    /// The branch a directory is on, as last read, for the card under a tab.
+    /// It is read again in the background when that is not known or not
+    /// fresh, one read of a directory at a time, and the card on show is
+    /// told when the answer differs.
+    private func cardBranch(of directory: String) -> String? {
+        let known = cardBranches[directory]
+        let isFresh = known.map { Date().timeIntervalSince($0.read) < Self.cardBranchLife } ?? false
+        if !isFresh, cardBranchesAsked.insert(directory).inserted {
+            Task.detached(priority: .utility) { [weak self] in
+                let name = GitHead.branch(holding: directory)
+                await self?.cardBranchRead(name, in: directory)
+            }
+        }
+        return known?.name
+    }
+
+    private func cardBranchRead(_ name: String?, in directory: String) {
+        cardBranchesAsked.remove(directory)
+        let changed = cardBranches[directory]?.name != name
+        cardBranches[directory] = (name, Date())
+        if changed { tabBar.refreshCard() }
+    }
 
     func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? {
         let menu = NSMenu()

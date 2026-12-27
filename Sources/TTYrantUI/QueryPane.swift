@@ -72,6 +72,11 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
+    /// How the last run ended, and what the line under the grid said of it
+    /// then, for the card under the tab. Set only where a run ends: the line
+    /// changes again when another of its results is picked. Nil once the
+    /// tab runs somewhere else, where nothing has run yet.
+    private var lastRun: (text: String, outcome: TabCard.Run)?
     /// The SQL whose results are shown, for an export to run again.
     private var shownSQL: String?
     /// The schema unqualified names landed in when it ran, if known.
@@ -173,6 +178,15 @@ final class QueryPane: NSObject, Pane {
         set { padded.showsFocus = newValue }
     }
     var currentDirectory: String? { nil }
+    /// What the card under its tab says: where it runs, and what it waits
+    /// on or what its last run came to.
+    var card: TabCard {
+        let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
+        let place = [saved?.name ?? (usesURL ? source : nil), knownDatabase].compactMap { $0 }.joined(separator: " · ")
+        return .query(
+            title: title, kind: viewTab == nil ? "Query" : "View", place: place,
+            waiting: waiting.map { ($0.label, ContinuousClock.now - $0.since) }, lastRun: lastRun)
+    }
     var isBusy: Bool { running != nil }
     var busyWith: String? { running != nil ? "a query" : nil }
     var savedKind: String? { Self.kind }
@@ -748,6 +762,7 @@ final class QueryPane: NSObject, Pane {
         let index = results.lastIndex { !$0.columns.isEmpty } ?? results.count - 1
         if index >= 0 { resultPicker.selectItem(at: index) }
         showPickedResult()
+        lastRun = (footer.stringValue, .finished)
     }
 
     @objc private func showPickedResult() {
@@ -763,6 +778,9 @@ final class QueryPane: NSObject, Pane {
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
+        // Stopping a query is the user's doing, not a failure.
+        let outcome: TabCard.Run = (error as? DatabaseError)?.kind == .canceled ? .canceled : .failed
+        defer { lastRun = (footer.stringValue, outcome) }
         guard let error = error as? DatabaseError else {
             say(String(describing: error))
             return
@@ -1104,6 +1122,7 @@ final class QueryPane: NSObject, Pane {
         schema = nil
         sessionDatabase = nil
         sessionSchema = nil
+        lastRun = nil
         forgetNames()
     }
 

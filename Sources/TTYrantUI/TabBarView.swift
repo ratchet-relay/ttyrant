@@ -90,6 +90,9 @@ protocol TabBarDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, give id: TabID, to target: TabBarView, at index: Int)
     /// What a right click on a tab offers.
     func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu?
+    /// What the card under a tab says while the pointer is over the tab,
+    /// nil for no card. Asked again while the card is on show.
+    func tabBar(_ bar: TabBarView, cardFor id: TabID) -> TabCard?
     /// A tab dragged off the bar is over this point, or nil once it is
     /// back on a bar or let go: somewhere outside the bar may want to show
     /// it would take the tab.
@@ -151,6 +154,7 @@ final class TabBarView: NSView {
         for button in [addButton, backButton, forwardButton] { button.contentTintColor = NSColor.part(.secondaryText) }
         // Their text turns over with a light theme.
         views.values.forEach { $0.refresh() }
+        refreshCard()
         leadingFade.needsDisplay = true
         trailingFade.needsDisplay = true
     }
@@ -242,6 +246,8 @@ final class TabBarView: NSView {
         clip.addSubview(dropIndicator)
 
         Self.bars.add(self)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appDidResignActive), name: NSApplication.didResignActiveNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -319,13 +325,134 @@ final class TabBarView: NSView {
         }
         updateSeparators()
         layoutTabs(animated: false)
+        refreshCard()
+    }
+
+    // MARK: Card
+
+    /// How long the pointer rests on a tab before its card shows.
+    static let cardDelay: TimeInterval = 0.5
+    /// How soon after one card the next shows without that wait: the pointer
+    /// went on to another tab.
+    static let cardCarry: TimeInterval = 0.4
+
+    private let cardPopup = TabCardPopup()
+    /// The tab whose card is on show.
+    private(set) var cardTab: TabID?
+    /// What the card on show says, and where it is on the screen.
+    var card: TabCard? { cardPopup.card }
+    var cardFrame: NSRect? { cardPopup.frame }
+    /// The tab the pointer is over.
+    private var hoveredTab: TabID?
+    private var cardWait: Timer?
+    /// Asks for the card again each second it is on show: times in it count.
+    private var cardClock: Timer?
+    private var cardClosed: Date?
+    /// Sees the presses and keys that put the card away.
+    private var cardMonitor: Any?
+
+    fileprivate func itemHover(_ id: TabID, inside: Bool) {
+        guard inside else {
+            // Going from one tab to the next, the next may have said so first.
+            guard hoveredTab == id else { return }
+            hoveredTab = nil
+            updateSeparators()
+            closeCard()
+            return
+        }
+        hoveredTab = id
+        updateSeparators()
+        cardWait?.invalidate()
+        cardWait = nil
+        // The tab in view has nothing to tell that is not already seen.
+        guard NSApplication.shared.isActive, id != selected, drag == nil, window?.attachedSheet == nil else {
+            closeCard()
+            return
+        }
+        if cardPopup.isOpen || cardClosed.map({ Date().timeIntervalSince($0) < Self.cardCarry }) == true {
+            showCard(for: id)
+        } else {
+            watchForCardEnd()
+            cardWait = Timer.scheduledTimer(withTimeInterval: Self.cardDelay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showCard(for: id) }
+            }
+        }
+    }
+
+    /// Shows the card of a tab under it, or the card as it now is when it
+    /// is on show already. The selected tab has none.
+    func showCard(for id: TabID) {
+        cardWait?.invalidate()
+        cardWait = nil
+        guard id != selected, drag == nil, let window, let view = views[id],
+            let card = delegate?.tabBar(self, cardFor: id)
+        else {
+            closeCard()
+            return
+        }
+        // Under the part of the tab that is in view, clear of the bar.
+        let seen = view.convert(view.bounds, to: self).intersection(clipFrame)
+        guard !seen.isEmpty else {
+            closeCard()
+            return
+        }
+        let anchor = window.convertToScreen(convert(NSRect(x: seen.minX, y: 0, width: seen.width, height: bounds.height), to: nil))
+        cardPopup.show(card, under: anchor, of: window, font: font)
+        cardTab = id
+        watchForCardEnd()
+        if cardClock == nil {
+            cardClock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshCard() }
+            }
+        }
+    }
+
+    /// Asks again what the card on show says: something in it changed.
+    func refreshCard() {
+        guard let cardTab else { return }
+        showCard(for: cardTab)
+    }
+
+    /// Puts the card away, and gives up the wait for one. The pointer has
+    /// to leave the tab and come back for another.
+    func closeCard() {
+        cardWait?.invalidate()
+        cardWait = nil
+        cardClock?.invalidate()
+        cardClock = nil
+        if let cardMonitor { NSEvent.removeMonitor(cardMonitor) }
+        cardMonitor = nil
+        guard cardTab != nil else { return }
+        cardTab = nil
+        cardClosed = Date()
+        cardPopup.close()
+    }
+
+    /// A press, a key or a scroll anywhere in the app ends the card. They
+    /// go on to where they were going.
+    private func watchForCardEnd() {
+        guard cardMonitor == nil else { return }
+        let ends: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        cardMonitor = NSEvent.addLocalMonitorForEvents(matching: ends) { [weak self] event in
+            MainActor.assumeIsolated { self?.closeCard() }
+            return event
+        }
+    }
+
+    @objc private func appDidResignActive() { closeCard() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { closeCard() }
     }
 
     /// A hairline sits between two tabs when neither is the selected one.
     private func updateSeparators() {
         for (index, item) in items.enumerated() {
             let next = index + 1 < items.count ? items[index + 1].id : nil
-            views[item.id]?.showsSeparator = item.id != selected && next != selected && next != nil
+            // Nor beside the tab under the pointer, which has a shape of its own.
+            views[item.id]?.showsSeparator =
+                item.id != selected && next != selected && next != nil && item.id != hoveredTab && next != hoveredTab
         }
     }
 
@@ -367,6 +494,8 @@ final class TabBarView: NSView {
     private func scroll(to offset: CGFloat) {
         let offset = min(max(offset, 0), maximumScrollOffset).rounded()
         guard offset != scrollOffset else { return }
+        // The tab its card is under moves away.
+        closeCard()
         scrollOffset = offset
         applyScroll()
     }
@@ -479,6 +608,7 @@ final class TabBarView: NSView {
 
     fileprivate func itemMouseDown(_ id: TabID, _ event: NSEvent) {
         guard let view = views[id], let index = items.firstIndex(where: { $0.id == id }) else { return }
+        closeCard()
         drag = Drag(
             id: id, originalIndex: index,
             grabOffset: view.convert(event.locationInWindow, from: nil).x,
@@ -719,10 +849,27 @@ private final class TabItemView: NSView {
     /// What the icon stands for, and the title, which the tab may cut short.
     private func describe() {
         setAccessibilityLabel([title, dotMeaning].compactMap { $0 }.joined(separator: ", "))
-        toolTip = [kind?.title, title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+        // The card under the tab says the rest to the eye.
+        showTip()
+        setAccessibilityHelp([kind?.title, title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": "))
     }
 
-    var isSelected = false { didSet { refresh() } }
+    var isSelected = false {
+        didSet {
+            refresh()
+            showTip()
+        }
+    }
+
+    /// The selected tab has no card, so its tooltip is the one place its
+    /// whole title can be read when the tab cuts it short.
+    private var isLaidOut = false
+
+    private func showTip() {
+        // Before the tab is laid out its label has no room of its own, and nothing is cut.
+        let isCut = isLaidOut && (label.cell?.cellSize.width ?? 0) > label.frame.width + 0.5
+        toolTip = isSelected && isCut ? title : nil
+    }
     /// Drawn along the top of the tab while it is the selected one.
     var accent: NSColor? { didSet { if accent != oldValue { needsDisplay = true } } }
     /// Shows a dot before the title, in this color.
@@ -786,11 +933,13 @@ private final class TabItemView: NSView {
     private static let flare: CGFloat = 6
     /// How round the top corners of the selected tab are.
     private static let cornerRadius: CGFloat = 10
+    /// How round the shape under the pointer is, on a tab that is not selected.
+    private static let hoverRadius: CGFloat = 9
     private static let topInset = TabBarView.topGap
 
     func refresh() {
-        // A tab that is not selected has no shape of its own: it is part of
-        // the bar, and the pointer only brightens its text.
+        // A tab that is not selected is part of the bar. Under the pointer
+        // its text brightens and it gets a rounded shape, as in Chrome.
         let part: ThemePart = isSelected || isHovered ? .text : .secondaryText
         // The selected tab is one shape with the app's border.
         let color = NSColor.part(part, on: isSelected ? .border : .panel)
@@ -812,6 +961,8 @@ private final class TabItemView: NSView {
         let lead = 11 + size + 6 + (dotColor != nil ? 12 : 0)
         label.frame = NSRect(
             x: body.minX + lead, y: middle - height / 2, width: max(body.width - lead - 32, 0), height: height)
+        isLaidOut = true
+        showTip()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -844,6 +995,11 @@ private final class TabItemView: NSView {
                 let line = NSRect(x: flare + radius, y: top - 2, width: bounds.width - 2 * (flare + radius), height: 2)
                 NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
             }
+        } else if isHovered {
+            // Clear of the strip below and of the tabs beside it.
+            let shape = NSRect(x: flare - 2, y: 3, width: bounds.width - 2 * (flare - 2), height: top - 3)
+            NSColor.part(.rowHover).setFill()
+            NSBezierPath(roundedRect: shape, xRadius: Self.hoverRadius, yRadius: Self.hoverRadius).fill()
         } else if showsSeparator {
             NSColor.part(.faintText).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
@@ -855,8 +1011,15 @@ private final class TabItemView: NSView {
         trackHover(.activeAlways)
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = true }
-    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        bar?.itemHover(id, inside: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        bar?.itemHover(id, inside: false)
+    }
 
     override func mouseDown(with event: NSEvent) {
         // A control-click is a right click, not the start of a drag.
