@@ -1,3 +1,12 @@
+/// What came of taking a panel to a place.
+public enum PanelStep: Sendable {
+    case went
+    /// The place is gone, or the panel is there already.
+    case gone
+    /// It is a place of something the panel does not show now, such as another agent.
+    case notOnShow
+}
+
 /// Where a window's side panels have been, for going back and forward through
 /// all of them. It keeps moves and not places: with several panels on show, a
 /// place gone back to may be on screen already, while a move undone always
@@ -50,27 +59,55 @@ public struct PanelHistory<Place: Equatable> {
         position = moves.count
     }
 
-    /// Undoes the last move that can be undone, passing over the others.
-    /// `go` takes a panel to a place, and says whether that did anything.
+    /// Undoes the last move that can be undone, passing over the others. Those
+    /// of what is not on show stay behind, to be undone once it is.
     /// False when there was none, and then nothing has changed.
     @discardableResult
-    public mutating func goBack(_ go: (_ panel: String, _ place: Place) -> Bool) -> Bool {
-        for index in moves.indices[..<position].reversed() where go(moves[index].panel, moves[index].from) {
-            places[moves[index].panel] = moves[index].from
-            position = index
-            return true
+    public mutating func goBack(_ go: (_ panel: String, _ place: Place) -> PanelStep) -> Bool {
+        var waiting: [Move] = []
+        var ahead: [Move] = []
+        for index in moves.indices[..<position].reversed() {
+            let move = moves[index]
+            switch go(move.panel, move.from) {
+            case .notOnShow:
+                waiting.insert(move, at: 0)
+            case .gone:
+                ahead.insert(move, at: 0)
+            case .went:
+                places[move.panel] = move.from
+                moves.replaceSubrange(index..<position, with: waiting + [move] + ahead)
+                position = index + waiting.count
+                return true
+            }
         }
         return false
     }
 
     /// Makes the next move that can be made again, as `goBack` undoes one.
     @discardableResult
-    public mutating func goForward(_ go: (_ panel: String, _ place: Place) -> Bool) -> Bool {
-        for index in moves.indices[position...] where go(moves[index].panel, moves[index].to) {
-            places[moves[index].panel] = moves[index].to
-            position = index + 1
-            return true
+    public mutating func goForward(_ go: (_ panel: String, _ place: Place) -> PanelStep) -> Bool {
+        var waiting: [Move] = []
+        var behind: [Move] = []
+        for index in moves.indices[position...] {
+            let move = moves[index]
+            switch go(move.panel, move.to) {
+            case .notOnShow:
+                waiting.append(move)
+            case .gone:
+                behind.append(move)
+            case .went:
+                places[move.panel] = move.to
+                moves.replaceSubrange(position...index, with: behind + [move] + waiting)
+                position += behind.count + 1
+                return true
+            }
         }
         return false
+    }
+
+    /// Drops the moves of what will never be on show again.
+    public mutating func forget(where isGone: (Move) -> Bool) {
+        position -= moves[..<position].count(where: isGone)
+        moves.removeAll(where: isGone)
     }
 }

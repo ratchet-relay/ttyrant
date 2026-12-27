@@ -34,15 +34,15 @@ import TTYrantKit
         subject = "b"
         #expect(pages.shown == nil)
         // Nothing would be seen of a page of the other one.
-        #expect(!pages.go(to: PanelPages.Place(subject: "a", page: nil)))
+        #expect(pages.go(to: PanelPages.Place(subject: "a", page: nil)) == .notOnShow)
         #expect(!pages.isAt(PanelPages.Place(subject: "a", page: page("One"))))
         pages.close()
         subject = "a"
         #expect(pages.isAt(PanelPages.Place(subject: "a", page: page("One"))))
         pages.close()
         #expect(pages.shown == nil)
-        let went = pages.go(to: PanelPages.Place(subject: "a", page: page("One", log)))
-        #expect(went && pages.shown?.title() == "One")
+        let step = pages.go(to: PanelPages.Place(subject: "a", page: page("One", log)))
+        #expect(step == .went && pages.shown?.title() == "One")
         #expect(log.opened == ["One", "One"])
         // Going back or forward is no move of its own, nor is closing nothing.
         #expect(moves == [["a", nil, "One"], ["a", "One", nil]])
@@ -113,6 +113,8 @@ import TTYrantKit
         app.tickets.openInBrowser = { _ in Issue.record("The browser was asked to open a ticket.") }
         let controller = TerminalWindowController(app: app)
         for _ in 0..<count { controller.newTab(directory: "/tmp") }
+        // A shell at its prompt runs no agent, which would end those made up here.
+        for tab in controller.layout.allTabs { (controller.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
         let panes = controller.layout.allTabs.map(\.activePane.rawValue.uuidString)
         for pane in panes { try start(pane, in: store) }
         controller.showAgentStatus()
@@ -129,7 +131,7 @@ import TTYrantKit
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
         #expect(key(controller) == "A-1")
         #expect(controller.layout.isShowing(Self.detail))
-        #expect(app.tickets.model(for: panes[0]).shown?.listed.key == "A-1")
+        #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).shown?.listed.key == "A-1")
         #expect(controller.window?.firstResponder === responder)
         controller.goBack()
         #expect(key(controller) == nil && controller.layout.isShowing(Self.detail))
@@ -191,18 +193,11 @@ import TTYrantKit
     @Test func aDraftStaysAndTheKeyboardLeavesIt() async throws {
         let (app, controller, panes) = try open()
         defer { controller.window?.close() }
-        let model = app.tickets.model(for: panes[0])
+        let model = app.tickets.model(Self.ticket("A-1"), for: panes[0])
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
         model.draft = "Half a comment"
         // A field where the page's comment is.
-        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
-        func find(_ view: NSView) -> NSView? {
-            view is NSHostingView<AgentDetailView> ? view : view.subviews.lazy.compactMap(find).first
-        }
-        let detail = try #require(controller.window?.contentView.flatMap(find))
-        detail.addSubview(field)
-        controller.window?.makeFirstResponder(field)
-        #expect(controller.window?.firstResponder === field)
+        try type(in: controller)
         controller.goBack()
         #expect(controller.window?.firstResponder === controller.activePane?.keyView)
         controller.goForward()
@@ -211,10 +206,80 @@ import TTYrantKit
         controller.agentsModel.pages.close()
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
         app.tickets.keep { _ in false }
-        #expect(app.tickets.model(for: panes[0]).draft == "Half a comment")
+        #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).draft == "Half a comment")
         model.draft = ""
         app.tickets.keep { _ in false }
-        #expect(app.tickets.models.isEmpty)
+        #expect(app.tickets.count == 0)
+    }
+
+    /// Gives the keyboard to a field in the detail, as a page's comment has it.
+    @discardableResult
+    private func type(in controller: TerminalWindowController) throws -> NSTextView {
+        func find(_ view: NSView) -> NSView? {
+            view is NSHostingView<AgentDetailView> ? view : view.subviews.lazy.compactMap(find).first
+        }
+        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        try #require(controller.window?.contentView.flatMap(find)).addSubview(field)
+        controller.window?.makeFirstResponder(field)
+        #expect(controller.window?.firstResponder === field)
+        return field
+    }
+
+    @Test func onlyTheEndOfTheAgentOnShowTakesTheKeyboardFromItsTicket() async throws {
+        let (app, controller, panes) = try open(agents: 2)
+        defer { controller.window?.close() }
+        controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
+        controller.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let field = try type(in: controller)
+        try start(panes[0], in: app.agents, "SessionEnd")
+        controller.showAgentStatus()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(key(controller) == "B-1" && controller.window?.firstResponder === field)
+        try start(panes[1], in: app.agents, "SessionEnd")
+        controller.showAgentStatus()
+        #expect(await waitUntil {
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            return controller.window?.firstResponder === controller.activePane?.keyView
+        })
+        // Nor do their moves keep Back lit.
+        #expect(key(controller) == nil && !controller.history.canGoBack)
+    }
+
+    /// In the order they were opened, and in the other.
+    @Test(arguments: [0, 1]) func backClosesTheTicketOfEachAgentOnceItIsOnShow(_ first: Int) throws {
+        let (app, controller, panes) = try open(agents: 2)
+        defer { controller.window?.close() }
+        _ = app
+        for index in 0...1 {
+            controller.showTab(at: index)
+            controller.agentsModel.onShowTicket(panes[index], Self.ticket("T-\(index)"))
+        }
+        for index in [first, 1 - first] {
+            controller.showTab(at: index)
+            #expect(key(controller) == "T-\(index)" && !AppDelegate.isAtAnEnd(.goBack, of: controller))
+            controller.goBack()
+            #expect(key(controller) == nil)
+        }
+        #expect(!controller.history.canGoBack)
+    }
+
+    /// An agent pinned in one window, with its tab in another.
+    @Test func twoWindowsReadTwoTicketsOfOneAgent() throws {
+        let (app, controller, panes) = try open(agents: 2)
+        let target = TerminalWindowController(app: app)
+        target.newTab(directory: "/tmp")
+        defer { [controller, target].forEach { $0.window?.close() } }
+        controller.agentsModel.togglePin()
+        controller.agentsModel.onShowTicket(panes[1], Self.ticket("A-1"))
+        let (tab, moved, pages) = try #require(controller.detach(controller.layout.allTabs[1].id))
+        target.adopt(tab, panes: moved, pages: pages)
+        #expect(controller.agentsModel.detailed?.paneID == panes[1])
+        controller.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
+        #expect(key(controller) == "B-1" && key(target) == "A-1")
+        #expect(app.tickets.model(Self.ticket("A-1"), for: panes[1]).shown?.listed.key == "A-1")
+        #expect(app.tickets.model(Self.ticket("B-1"), for: panes[1]).shown?.listed.key == "B-1")
     }
 
     @Test func aTurnThatWasFoundIsNotBehindATicket() throws {

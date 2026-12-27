@@ -7,10 +7,12 @@ import Testing
     private final class Panels {
         var at: [String: String] = [:]
         var gone: Set<String> = []
-        func go(_ panel: String, _ place: String) -> Bool {
-            guard !gone.contains(place), at[panel] != place else { return false }
+        var offShow: Set<String> = []
+        func go(_ panel: String, _ place: String) -> PanelStep {
+            guard !offShow.contains(panel) else { return .notOnShow }
+            guard !gone.contains(place), at[panel] != place else { return .gone }
             at[panel] = place
-            return true
+            return .went
         }
     }
 
@@ -121,5 +123,36 @@ import Testing
         #expect(history.moves.last == .init(panel: "agent", from: "ticket", to: "detail"))
         history.move(from: "detail", to: "detail", in: "agent")
         #expect(history.moves.count == 3)
+    }
+
+    /// What is not on show keeps its moves on the side they are on.
+    @Test func movesOfWhatIsNotOnShowWait() {
+        var (history, panels) = visited([("a", "detail"), ("a", "ticket"), ("b", "detail"), ("b", "ticket")])
+        panels.offShow = ["b"]
+        history.goBack(panels.go)
+        #expect(panels.at == ["a": "detail", "b": "ticket"])
+        #expect(history.canGoBack && history.canGoForward)
+        let went = history.goBack(panels.go)
+        #expect(!went)
+        panels.offShow = ["a"]
+        history.goBack(panels.go)
+        #expect(panels.at["b"] == "detail" && !history.canGoBack)
+        // Forward too: the first one waits ahead.
+        panels.offShow = ["b"]
+        history.goForward(panels.go)
+        #expect(panels.at == ["a": "ticket", "b": "detail"])
+        #expect(history.canGoBack && history.canGoForward)
+        panels.offShow = []
+        history.goForward(panels.go)
+        #expect(panels.at["b"] == "ticket" && !history.canGoForward)
+    }
+
+    @Test func forgetsTheMovesOfWhatIsGone() {
+        var (history, panels) = visited([("a", "1"), ("a", "2"), ("b", "1"), ("b", "2"), ("a", "3")])
+        history.goBack(panels.go)
+        history.forget { $0.panel == "b" }
+        #expect(history.moves.map(\.to) == ["2", "3"] && history.position == 1)
+        history.forget { $0.panel == "a" }
+        #expect(!history.canGoBack && !history.canGoForward)
     }
 }

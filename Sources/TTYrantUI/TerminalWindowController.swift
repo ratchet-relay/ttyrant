@@ -259,8 +259,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.pages.onMove = { [weak self] in self?.history.move(from: $0, to: $1, in: Self.agentDetailPanel) }
         agentsModel.pages.onChange = { [weak self] in
             // What had the keyboard there, such as a comment, is out of sight now.
-            guard let self, let responder = self.window?.firstResponder as? NSView, responder.isDescendant(of: detailView) else { return }
-            focusActivePane()
+            guard let self, let window = self.window else { return }
+            let isInDetail = (window.firstResponder as? NSView)?.isDescendant(of: detailView) == true
+            if isInDetail || window.firstResponder === window { focusActivePane() }
         }
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         agentsModel.onOpenSubagent = { [weak self] in self?.openSubagent(of: $0, subagent: $1) }
@@ -1656,24 +1657,33 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Makes the move again that was undone last.
     func goForward() { travel { $0.goForward($1) } }
 
-    private func travel(_ step: (inout PanelHistory<AnyHashable>, (String, AnyHashable) -> Bool) -> Bool) {
+    private func travel(_ step: (inout PanelHistory<AnyHashable>, (String, AnyHashable) -> PanelStep) -> Bool) {
         // On a copy, as a panel may look at the history while it goes.
         var traveled = history
         if step(&traveled, go) { history = traveled }
     }
 
-    /// Takes a panel to a place, and shows it if it was hidden. False when
-    /// that changes nothing on screen, or the panel is turned off.
-    private func go(_ panel: String, to place: AnyHashable) -> Bool {
-        guard !absentPanels.contains(panel), let model = historyPanels[panel] else { return false }
+    /// Takes a panel to a place, and shows it if it was hidden. One that is
+    /// turned off goes nowhere.
+    private func go(_ panel: String, to place: AnyHashable) -> PanelStep {
+        guard !absentPanels.contains(panel), let model = historyPanels[panel] else { return .gone }
         let isShown = layout.isShowing(panel)
-        if isShown, model.isAt(place) { return false }
-        guard model.go(to: place) else { return false }
-        guard !isShown else { return true }
+        if isShown, model.isAt(place) { return .gone }
+        let step = model.go(to: place)
+        guard step == .went, !isShown else { return step }
         showPanel(panel)
         // The panel it took the place of may have had the keyboard.
         if window?.firstResponder === window { focusActivePane() }
-        return true
+        return .went
+    }
+
+    /// Drops the pages of agents that ended, and the moves that opened and closed them.
+    private func forgetAgents(where isGone: (String) -> Bool) {
+        agentsModel.pages.keep { !isGone($0) }
+        func isGoneMove(_ move: PanelHistory<AnyHashable>.Move) -> Bool {
+            (move.from.base as? PanelPages.Place).map { isGone($0.subject) } ?? false
+        }
+        if history.moves.contains(where: isGoneMove) { history.forget(where: isGoneMove) }
     }
 
     /// Draws the docks as the model has them, and tells the panels that
@@ -2249,7 +2259,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // An agent may have moved into another working tree.
         git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
-        if let roster = app?.agents.roster { agentsModel.pages.keep { roster[$0] != nil } }
+        if let roster = app?.agents.roster { forgetAgents { roster[$0] == nil } }
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }

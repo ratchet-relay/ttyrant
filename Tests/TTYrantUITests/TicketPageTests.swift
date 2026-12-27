@@ -226,24 +226,29 @@ import TTYrantKit
         #expect(model.shown?.listed.title == "Old title")
     }
 
-    @Test func aLateAnswerIsNotTakenForAnotherTicket() async throws {
+    /// Each ticket of each agent is by itself, with what was read of it and its comment.
+    @Test func oneTicketsAnswersAndCommentAreNotAnothers() async throws {
         let platform = Platform()
-        let model = open(platform)
-        model.show(Self.listed("A-1"))
-        try #require(await waitUntil { !platform.tickets.isEmpty && !platform.comments.isEmpty })
-        model.show(Self.listed("B-2"))
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .failure(Failure()))
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("B-2"))), .success(TicketComments()))
+        let finder = TicketFinder()
+        finder.plugins = { [platform.plugin] }
+        let tickets = AgentTickets(finder: finder)
+        let (a, b) = (Self.listed("A-1"), Self.listed("B-2"))
+        let model = tickets.model(a, for: "p")
+        model.show(a)
+        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
         await waitUntil { !model.isLoading }
-        #expect(model.shown?.ticket?.key == "B-2")
-        #expect(model.shown?.commentsProblem == nil && model.shown?.comments == [])
-        // Shown again, one that was read is there at once.
-        model.show(Self.listed("A-1"))
-        #expect(model.shown?.ticket == nil)
-        model.show(Self.listed("B-2"))
-        #expect(model.shown?.ticket?.key == "B-2")
-        await waitUntil { platform.tickets.count == 2 && platform.comments.count == 2 }
-        for _ in 0..<2 { await platform.answer(.failure(Failure()), .failure(Failure())) }
+        model.draft = "For A"
+        let other = tickets.model(b, for: "p")
+        other.show(b)
+        #expect(other.draft == "" && model.shown?.listed.key == "A-1")
+        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("B-2"))), .success(TicketComments()))
+        await waitUntil { !other.isLoading }
+        model.addComment()
+        await waitUntil { platform.added.count == 1 }
+        #expect(platform.added.first?.ticket == "A-1")
+        await answerReading(platform, model)
+        #expect(model.draft == "" && other.shown?.ticket?.key == "B-2")
+        #expect(tickets.model(a, for: "p") === model && tickets.model(a, for: "q") !== model)
     }
 
     @Test func commentsAreShownOnlyWhereThePluginReadsThem() {
@@ -688,24 +693,6 @@ import TTYrantKit
         threaded.replies = false
         model.addComment()
         #expect(model.shown?.sending == nil && threaded.added.count == 1 && model.shown?.draft == "Again")
-    }
-
-    @Test func aChangeLandsOnItsOwnTicketWhenAnotherIsShownMeanwhile() async throws {
-        let platform = Platform()
-        let model = await shown(platform)
-        model.draft = "Hello"
-        model.addComment()
-        model.show(Self.listed("B-2"))
-        #expect(model.shown?.draft == "")
-        model.draft = "For B"
-        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("B-2"))), .success(TicketComments()))
-        await waitUntil { !model.isLoading && platform.added.count == 1 }
-        #expect(platform.added.first?.ticket == "A-1")
-        #expect(model.shown?.draft == "For B" && model.shown?.sending == nil)
-        model.show(Self.listed("A-1"))
-        await waitUntil { model.shown?.sending == nil }
-        #expect(model.shown?.draft == "" && model.shown?.listed.key == "A-1")
-        await platform.answer(.failure(Failure()), .failure(Failure()))
     }
 
     @Test func theMenuListsTheMovesWithWhereTheyLead() throws {

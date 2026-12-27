@@ -77,9 +77,6 @@ final class TicketPageModel {
     private(set) var shown: Known?
     private(set) var isLoading = false
 
-    /// Those shown before, to have at once when they are shown again; the latest last.
-    @ObservationIgnored private var earlier: [Known] = []
-    private static let earlierLimit = 20
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var tried: Date?
     /// The reading of the ticket itself, until it has finished.
@@ -128,22 +125,9 @@ final class TicketPageModel {
         set { if shown != nil, shown?.sending != .comment { shown?.draft = newValue } }
     }
 
-    /// Whether a comment was begun on any of its tickets and not sent.
-    var hasDraft: Bool { !draft.isEmpty || earlier.contains { !$0.draft.isEmpty } }
-
-    /// Shows a ticket: what is known of it at once, and the rest as it arrives.
+    /// Shows the page's ticket: what is known of it at once, and the rest as it arrives.
     func show(_ ticket: AgentTicket) {
-        if shown?.listed.id != ticket.id {
-            if let shown {
-                earlier.append(shown)
-                // One with a comment not sent is kept.
-                if earlier.count > Self.earlierLimit, let index = earlier.firstIndex(where: \.draft.isEmpty) {
-                    earlier.remove(at: index)
-                }
-            }
-            let index = earlier.firstIndex { $0.listed.id == ticket.id }
-            shown = index.map { earlier.remove(at: $0) } ?? Known(listed: ticket)
-        }
+        if shown == nil { shown = Known(listed: ticket) }
         load()
     }
 
@@ -231,7 +215,7 @@ final class TicketPageModel {
         do {
             let answer = try await plugin.ticket(listed.ticket)
             let blocks = await Self.blocks(answer.ticket?.description ?? "")
-            // Canceled, another ticket may be on show.
+            // Canceled, it is being read again.
             guard !Task.isCancelled else { return }
             // The agents' lists have it as it is now too.
             finishReading(with: answer)
@@ -251,7 +235,7 @@ final class TicketPageModel {
             }
             shown?.read = Date()
             shown?.problem = nil
-            await readMoves(of: ticket, listed.id, plugin)
+            await readMoves(of: ticket, plugin)
         } catch {
             guard !Task.isCancelled else { return }
             finishReading(with: nil)
@@ -284,19 +268,9 @@ final class TicketPageModel {
 
     // MARK: Changes, each only on the user's click
 
-    /// Changes what is known of a ticket, on show or not: an answer may come after another one was shown.
-    private func update(_ id: AgentTicket.ID, _ change: (inout Known) -> Void) {
-        if shown?.listed.id == id, var known = shown {
-            change(&known)
-            shown = known
-        } else if let index = earlier.firstIndex(where: { $0.listed.id == id }) {
-            change(&earlier[index])
-        }
-    }
-
     /// Those read before stay until the answer is there.
-    private func readMoves(of ticket: Ticket, _ id: AgentTicket.ID, _ plugin: TicketPlugin) async {
-        guard movesStatus, let ask = plugin.moves, let listed = shown?.listed, listed.id == id else { return }
+    private func readMoves(of ticket: Ticket, _ plugin: TicketPlugin) async {
+        guard movesStatus, let ask = plugin.moves, let listed = shown?.listed else { return }
         var moves = Moves(from: ticket.status)
         do {
             let answer = try await ask(listed.ticket)
@@ -309,7 +283,7 @@ final class TicketPageModel {
             moves.problem = Problem(message: plugin.describe(error))
         }
         guard !Task.isCancelled else { return }
-        update(id) { if $0.ticket?.status == ticket.status { $0.moves = moves } }
+        if shown?.ticket?.status == ticket.status { shown?.moves = moves }
     }
 
     /// Makes a move of the menu. One that asks for more is made in the browser.
@@ -324,17 +298,15 @@ final class TicketPageModel {
             openInBrowser(shown.listed)
             return
         }
-        let (id, ticket) = (shown.listed.id, shown.listed.ticket)
+        let ticket = shown.listed.ticket
         self.shown?.sending = .move
         Task {
             let problem = await Self.make(move, from: from, of: ticket, plugin, send)
-            update(id) { $0.moveProblem = problem }
+            self.shown?.moveProblem = problem
             // Read again whatever came of it. Until then the status on show may be the old one, which no move is from.
-            if self.shown?.listed.id == id {
-                load()
-                await loading?.value
-            }
-            update(id) { $0.sending = nil }
+            load()
+            await loading?.value
+            self.shown?.sending = nil
         }
     }
 
@@ -375,7 +347,7 @@ final class TicketPageModel {
         guard !text.isEmpty else { return }
         // Never at the top level in place of a reply.
         if shown.replyingTo != nil, !replies { return }
-        let (id, ticket, parent) = (shown.listed.id, shown.listed.ticket, shown.replyingTo)
+        let (ticket, parent) = (shown.listed.ticket, shown.replyingTo)
         self.shown?.sending = .comment
         self.shown?.commentProblem = nil
         Task {
@@ -385,12 +357,13 @@ final class TicketPageModel {
             } catch {
                 problem = Problem(message: plugin.describe(error))
             }
-            update(id) {
-                $0.sending = nil
-                $0.commentProblem = problem
-                if problem == nil { ($0.draft, $0.replyingTo) = ("", nil) }
+            self.shown?.sending = nil
+            self.shown?.commentProblem = problem
+            if problem == nil {
+                self.shown?.draft = ""
+                self.shown?.replyingTo = nil
             }
-            if self.shown?.listed.id == id { load() }
+            load()
         }
     }
 

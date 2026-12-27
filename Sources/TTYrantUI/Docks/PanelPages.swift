@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import TTYrantKit
 
 /// A page that covers a panel until it is closed, such as a ticket over an
 /// agent. The panel draws its header; what is in it is the page's own.
@@ -48,7 +49,8 @@ final class PanelPages: HistoryPanel {
     @ObservationIgnored var subject: () -> String? = { nil }
     /// Called with where a move the user made was from, and where it went.
     @ObservationIgnored var onMove: (Place, Place) -> Void = { _, _ in }
-    /// Called whenever a page opened or closed, by a move or through the history.
+    /// Called when what covers the panel has changed under the user: a page
+    /// opened or closed, or went with its subject.
     @ObservationIgnored var onChange: () -> Void = {}
 
     /// The page over the panel now.
@@ -77,15 +79,14 @@ final class PanelPages: HistoryPanel {
         guard place.page != nil || open[place.subject] != nil else { return }
         open[place.subject] = place.page
         place.page?.onOpen()
-        onChange()
+        // The keyboard may be in the page of another subject, which stays.
+        if place.subject == subject() { onChange() }
     }
 
-    /// Drops the pages of subjects that are gone.
+    /// Drops the pages of subjects that are gone. The panel may be about
+    /// another one by now, so it is its view that says when a page has gone.
     func keep(where isThere: (String) -> Bool) {
-        let gone = open.keys.filter { !isThere($0) }
-        guard !gone.isEmpty else { return }
-        gone.forEach { open[$0] = nil }
-        onChange()
+        open.keys.filter { !isThere($0) }.forEach { open[$0] = nil }
     }
 
     // MARK: History
@@ -95,11 +96,11 @@ final class PanelPages: HistoryPanel {
         return place.subject == subject() && place.page == open[place.subject]
     }
 
-    /// False too for a subject that is not on show: nothing would be seen of it.
-    func go(to place: AnyHashable) -> Bool {
-        guard let place = place.base as? Place, place.subject == subject() else { return false }
+    func go(to place: AnyHashable) -> PanelStep {
+        guard let place = place.base as? Place else { return .gone }
+        guard place.subject == subject() else { return .notOnShow }
         put(place)
-        return true
+        return .went
     }
 }
 
@@ -113,6 +114,7 @@ struct PagedPanel<Panel: View>: View {
 
     var body: some View {
         let page = pages.shown
+        let place = page.map { PanelPages.Place(subject: pages.subject() ?? "", page: $0) }
         ZStack {
             // Not under an opaque page: the docks can be see-through.
             panel
@@ -127,10 +129,11 @@ struct PagedPanel<Panel: View>: View {
                 }
                 .font(font)
                 // Another subject may have the same page open, with a state of its own.
-                .id(PanelPages.Place(subject: pages.subject() ?? "", page: page))
+                .id(place)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: place) { old, _ in if old != nil { pages.onChange() } }
     }
 
     private func header(_ page: PanelPage) -> some View {
