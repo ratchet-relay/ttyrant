@@ -66,9 +66,11 @@ import Testing
     /// A crash closes the socket and leaves its file.
     @Test func aSocketNobodyAnswersAtIsReplaced() throws {
         let path = socketPath()
+        // Bound and never listening: nobody answers at it, as after a crash. One that
+        // listened would go on answering after it is closed here whenever a process that
+        // another test started meanwhile had inherited it, and nothing keeps a socket from
+        // such a process in the same call that makes it.
         let dead = socket(AF_UNIX, SOCK_STREAM, 0)
-        // Other tests start processes meanwhile, which would keep it open.
-        _ = fcntl(dead, F_SETFD, FD_CLOEXEC)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
@@ -78,7 +80,6 @@ import Testing
             }
         }
         #expect(bound == 0)
-        #expect(listen(dead, 1) == 0)
         close(dead)
         #expect(FileManager.default.fileExists(atPath: path))
         #expect(AgentListener.process(listeningAt: path) == nil)
