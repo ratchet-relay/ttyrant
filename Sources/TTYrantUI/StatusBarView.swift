@@ -16,6 +16,7 @@ final class StatusBarView: NSView {
     private static let trailingInset: CGFloat = 10
     private static let spacing: CGFloat = 16
     private static var textColor: NSColor { .part(.text, on: .border) }
+    private static var folderColor: NSColor { .part(.accent, on: .border) }
 
     var onOpenDirectory: (() -> Void)?
     var onShowGit: (() -> Void)?
@@ -36,10 +37,9 @@ final class StatusBarView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        // The system's own folder icon, the blue one Finder shows.
-        let folder = NSWorkspace.shared.icon(for: .folder)
-        folder.size = NSSize(width: 16, height: 16)
-        pathButton.image = folder
+        // Ours, in the theme's accent color: Finder's blue one follows no theme.
+        pathButton.image = Icon.folderSolid.image()
+        pathButton.contentTintColor = Self.folderColor
         // A long path keeps its end, the part that says where you are.
         pathButton.cell?.lineBreakMode = .byTruncatingHead
         pathButton.toolTip = "Open in Finder"
@@ -154,6 +154,7 @@ final class StatusBarView: NSView {
 
     /// Colors the text again, as a light theme turns it dark.
     func paintChrome() {
+        pathButton.contentTintColor = Self.folderColor
         branchButton.contentTintColor = Self.textColor
         agentLabel.textColor = Self.textColor
         paintCommand()
