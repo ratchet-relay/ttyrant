@@ -15,24 +15,15 @@ struct GitHubIssues: Sendable {
 
     /// One for as long as the plugin runs, so that it keeps count of what
     /// GitHub lets be asked, and knows whose the two sign-ins are. Made at the
-    /// first call, which gives the tokens as they are at each request of any call.
+    /// first call, which gives the tokens as they are at each request of any
+    /// call. A time GitHub gave is kept whoever signs in meanwhile: the
+    /// plugin cannot tell another user from a renewed token without asking.
     private static func client(_ call: PluginServer.Call) -> GitHubClient {
         shared.withLock { kept in
             if let kept { return kept }
-            let budget = GitHubBudget()
-            let last = OSAllocatedUnfairLock<String?>(initialState: nil)
             let client = GitHubClient(
-                token: {
-                    let token = call.token(for: "github")
-                    // It may be another user's, whose points count apart.
-                    let isNew = last.withLock { last in
-                        defer { last = token }
-                        return last != token
-                    }
-                    if isNew { budget.forget() }
-                    return token
-                },
-                fallback: { call.fallbackToken(for: "github") }, budget: budget,
+                token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") },
+                budget: GitHubBudget(),
                 onRefused: { if let refusal = try? JSON(encoding: $0) { call.refused("github", refusal) } })
             kept = client
             return client
@@ -90,14 +81,17 @@ struct GitHubIssues: Sendable {
         """
     }
 
-    /// Asks with the statuses, and without them once GitHub no longer knows their fields.
+    /// Asks with the statuses, and without them when GitHub does not know
+    /// their fields. That it does not is kept for a while, and only once the
+    /// question without them was answered: the trouble may be another field.
     private func withStatuses<Answer>(_ ask: (Bool) async throws -> Answer) async throws -> Answer {
-        guard memory.hasStatuses else { return try await ask(false) }
+        guard memory.hasStatuses() else { return try await ask(false) }
         do {
             return try await ask(true)
         } catch GitHubError.other(let words) where words.contains("doesn't exist on type") {
+            let answer = try await ask(false)
             memory.lostStatuses()
-            return try await ask(false)
+            return answer
         }
     }
 
@@ -243,11 +237,17 @@ struct GitHubIssues: Sendable {
     final class Memory: Sendable {
         private let issues = OSAllocatedUnfairLock(initialState: [String: Known]())
         private static let limit = 500
-        /// Whether GitHub knew the fields of the statuses when it was last asked for them.
-        private let statuses = OSAllocatedUnfairLock(initialState: true)
+        /// When GitHub last did not know the fields of the statuses.
+        private let statusesLost = OSAllocatedUnfairLock<Date?>(initialState: nil)
+        /// How long that is taken to be so still. They are a preview, which
+        /// another user may have, and which may come back.
+        static let statusesDelay: TimeInterval = 3600
 
-        fileprivate var hasStatuses: Bool { statuses.withLock { $0 } }
-        fileprivate func lostStatuses() { statuses.withLock { $0 = false } }
+        func hasStatuses(at date: Date = Date()) -> Bool {
+            statusesLost.withLock { lost in lost.map { date.timeIntervalSince($0) >= Self.statusesDelay } ?? true }
+        }
+
+        func lostStatuses(at date: Date = Date()) { statusesLost.withLock { $0 = date } }
 
         fileprivate func keep(_ issue: Issue, statuses: [Issue.Status], as ticket: String) {
             guard let id = issue.id else { return }

@@ -10,12 +10,15 @@ public struct GitHubClient: Sendable {
     private let onRefused: @Sendable (GitHubRefusal) -> Void
     /// What GitHub lets be asked; nil when nobody keeps count.
     public let budget: GitHubBudget?
+    /// The same for the other sign-in, which may be another user's: its limits are not the first's.
+    private let otherBudget: GitHubBudget?
     private let pairs = TokenPairs()
 
     /// `token` is asked at each request, as a renewed one ends the one before.
     /// `fallback` gives that of another sign-in, tried when an organization
     /// refuses the first, and only if both are the same user's. While `budget`
-    /// is used up nothing is sent, and `GitHubError.limited` is thrown.
+    /// is used up nothing is sent, and `GitHubError.limited` is thrown. It
+    /// counts the first sign-in's answers only; with it, the other's are counted apart.
     /// `onRefused` hears of each refusal of the first, also when the other got the answer.
     public init(
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
@@ -27,6 +30,7 @@ public struct GitHubClient: Sendable {
         self.token = token
         self.fallback = fallback
         self.budget = budget
+        otherBudget = budget.map { _ in GitHubBudget() }
         self.onRefused = onRefused
     }
 
@@ -101,7 +105,8 @@ public struct GitHubClient: Sendable {
         }
         guard !refused.isEmpty, let other = try await other(than: used) else { return found }
         do {
-            let again: Reply<Parts<Answer>> = try await send(try Self.body(refused.map { parts[$0] }, fragments), other)
+            let again: Reply<Parts<Answer>> = try await send(
+                try Self.body(refused.map { parts[$0] }, fragments), other, isOther: true)
             for (index, result) in zip(refused, try Self.results(of: again, count: refused.count)) {
                 // With access, that something is not there is an answer.
                 switch result {
@@ -189,7 +194,7 @@ public struct GitHubClient: Sendable {
         guard let other = try await other(than: refused) else { return nil }
         let reply: Reply<Answer>
         do {
-            reply = try await send(body, other)
+            reply = try await send(body, other, isOther: true)
         } catch is GitHubError {
             return nil
         }
@@ -202,7 +207,7 @@ public struct GitHubClient: Sendable {
         guard let other = await fallback(), other != refused else { return nil }
         if let isSame = pairs.isSameUser(refused, other) { return isSame ? other : nil }
         async let ours = user(of: refused)
-        async let theirs = user(of: other)
+        async let theirs = user(of: other, isOther: true)
         guard let one = try await ours, let two = try await theirs else { return nil }
         pairs.note(refused, other, isSameUser: one == two)
         return one == two ? other : nil
@@ -221,14 +226,14 @@ public struct GitHubClient: Sendable {
     }
 
     /// Whose token it is; nil when that cannot be found out.
-    private func user(of token: String) async throws -> String? {
+    private func user(of token: String, isOther: Bool = false) async throws -> String? {
         struct Answer: Decodable {
             struct Viewer: Decodable { var id: String }
             var viewer: Viewer
         }
         let body = try JSONEncoder().encode(Question(query: "{ viewer { id } }", texts: [:], numbers: [:]))
         do {
-            let reply: Reply<Answer> = try await send(body, token)
+            let reply: Reply<Answer> = try await send(body, token, isOther: isOther)
             return reply.answer?.viewer.id
         } catch is GitHubError {
             return nil
@@ -278,7 +283,9 @@ public struct GitHubClient: Sendable {
 
     private struct Envelope<Answer: Decodable>: Decodable { var data: Answer }
 
-    private func send<Answer: Decodable>(_ body: Data, _ token: String) async throws -> Reply<Answer> {
+    /// `isOther` says that the token is the other sign-in's.
+    private func send<Answer: Decodable>(_ body: Data, _ token: String, isOther: Bool = false) async throws -> Reply<Answer> {
+        let budget = isOther ? otherBudget : budget
         if budget?.pause() != nil { throw GitHubError.limited }
         var request = URLRequest(url: api.appending(path: "graphql"))
         request.httpMethod = "POST"

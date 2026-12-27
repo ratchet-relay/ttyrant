@@ -392,38 +392,45 @@ struct TicketFinderTests {
         platform.set("TKT-2", limited)
         let woke = now + TicketFinder.recentDelay
         finder.refreshShown(at: woke)
-        await waitUntil { platform.read.count == 2 }
+        await waitUntil { platform.read.count == 1 }
         try await Task.sleep(for: .milliseconds(50))
+        // The second was due too, and is not asked after what the first was answered.
+        #expect(platform.read.count == 1)
         #expect(finder.isWaiting("made-up", at: woke))
         #expect(!finder.isWaiting("another", at: woke))
         // Neither soon, as after another failure, nor when they are old.
         finder.refreshShown(at: woke + TicketFinder.failedReadDelay)
         finder.refreshShown(at: woke + TicketFinder.refreshDelay)
-        // What is new is kept for later too.
+        // What is new is kept for later, and so is all else when something changes.
         try prompt("do TKT-3", to: store)
-        try await Task.sleep(for: .milliseconds(50))
+        await waitUntil { store.roster["p"]?.ticketQuestions.isEmpty == false }
         finder.retry()
+        finder.retry(now: true)
         try await Task.sleep(for: .milliseconds(50))
-        #expect(platform.read.count == 2)
-        #expect(platform.asked.filter { $0.hasPrefix("TKT-3") }.count == 1)
+        #expect(platform.read.count == 1)
+        #expect(!platform.asked.contains { $0.hasPrefix("TKT-3") })
+        #expect(store.roster["p"]?.ticketQuestions.map(\.text) == ["TKT-3"])
 
         platform.set("TKT-1", Self.ticket("TKT-1", "Closed"))
         platform.set("TKT-2", Self.ticket("TKT-2", "Closed"))
         finder.refreshShown(at: Date() + 3700)
         await waitUntil { store.roster["p"]?.tickets.map(\.status) == ["Closed", "Closed"] }
-        #expect(platform.read.count == 4)
+        #expect(platform.read.count == 3)
     }
 
-    /// Another user's sign-in has limits of its own.
-    @Test func aChangeSuchAsASignInEndsTheWait() async throws {
+    /// Another user's sign-in has limits of its own. Other plugins' waits are theirs.
+    @Test func aSignInToThePluginsPlatformEndsItsWait() async throws {
         let finder = TicketFinder()
         finder.heed(TicketStanding(.unreachable, retryAfter: 600), of: "made-up")
         finder.heed(TicketStanding(.unreachable), of: "made-up")
         finder.heed(TicketStanding(.unreachable, retryAfter: -5), of: "another")
         #expect(finder.isWaiting("made-up") && !finder.isWaiting("made-up", at: Date() + 601))
         #expect(!finder.isWaiting("another"))
+        finder.heed(TicketStanding(.unreachable, retryAfter: 600), of: "another")
         finder.retry(now: true)
-        #expect(!finder.isWaiting("made-up"))
+        #expect(finder.isWaiting("made-up") && finder.isWaiting("another"))
+        finder.endWait(of: "made-up")
+        #expect(!finder.isWaiting("made-up") && finder.isWaiting("another"))
     }
 
     /// Of two readings under way, only what the later one says counts.

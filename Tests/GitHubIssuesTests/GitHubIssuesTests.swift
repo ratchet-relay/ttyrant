@@ -200,6 +200,23 @@ import Testing
         #expect(gitHub.requests.count == 1)
     }
 
+    /// The other sign-in may be another user's, whose limits are not the first's.
+    @Test func theLimitsOfTheOtherSignInAreNotTheFirsts() async throws {
+        let reset = "\(Int(Date().timeIntervalSince1970) + 900)"
+        let gitHub = FakeGitHub { request in
+            guard request.token == "gh" else { return .init(body: Self.failure("FORBIDDEN", Self.restricted)) }
+            return .init(
+                headers: ["X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset],
+                body: "{\"data\":{\"viewer\":{\"id\":\"work\"}}}")
+        }
+        let issues = GitHubIssues(client: gitHub.client(fallback: "gh", budget: GitHubBudget()))
+        for _ in 0..<2 {
+            let standing = try #require(try await issues.find("#12", in: app).standing)
+            #expect(standing.state == .notAuthorized && standing.retryAfter == nil)
+        }
+        #expect(gitHub.requests.filter { $0.token == "token" && !$0.body.contains("viewer {") }.count == 2)
+    }
+
     @Test func whatElseStandsInTheWaySaysNoTime() async throws {
         let down = GitHubIssues(client: FakeGitHub("<html>", status: 502).client(budget: GitHubBudget()))
         #expect(try await down.find("#12", in: app).standing == TicketStanding(.unreachable, message: "GitHub could not be reached."))
@@ -308,9 +325,22 @@ import Testing
         #expect(try await issues.find("#12", in: app).ticket?.status == .init(name: "Open", category: .toDo))
         #expect(gitHub.requests.count == 2)
         #expect(try await issues.moves(of: "octo/app#12").moves.map(\.id) == ["close.completed", "close.not_planned", "close.duplicate"])
-        // That they are gone is asked once.
+        // That they are gone is not asked at every read, but again after a while: another user may have them.
         #expect(try await issues.find("#12", in: app).ticket != nil)
         #expect(gitHub.requests.count == 3)
+        issues.memory.lostStatuses(at: Date() - GitHubIssues.Memory.statusesDelay)
+        #expect(try await issues.find("#12", in: app).ticket != nil)
+        #expect(gitHub.requests.count == 5)
+    }
+
+    /// The trouble was another field: the statuses are asked for the next time too.
+    @Test func theStatusesAreNotGivenUpForAnotherFieldGitHubDoesNotKnow() async throws {
+        let unknown = "{\"errors\":[{\"message\":\"Field 'issueType' doesn't exist on type 'Issue'\"}]}"
+        let gitHub = FakeGitHub(unknown)
+        let issues = GitHubIssues(client: gitHub.client())
+        await #expect(throws: PluginServer.Refusal.self) { try await issues.find("#12", in: app) }
+        #expect(gitHub.requests.count == 2)
+        #expect(issues.memory.hasStatuses())
     }
 
     // Where they have none

@@ -202,6 +202,25 @@ import TTYrantKit
         #expect(model.isLoading)
     }
 
+    /// Put back at launch and never read, as the lists were told to wait
+    /// before it came on screen: the user opened it, so it is read, and says why not.
+    @Test func aPageNeverReadIsReadThoughThePluginSaidToWait() async throws {
+        let platform = Platform()
+        let model = open(platform)
+        model.restore(Self.listed("A-1"))
+        let limited = TicketStanding(.unreachable, message: "Asked too much.", retryAfter: 3600)
+        model.finder.heed(limited, of: "made-up")
+        let panel = Task { await model.keepCurrent() }
+        defer { panel.cancel() }
+        await platform.answer(.success(TicketAnswer(standing: limited)), .success(TicketComments(standing: limited)))
+        await waitUntil { !model.isLoading }
+        #expect(model.shown?.problem?.message == "Asked too much.")
+        // Read once, it waits like any other.
+        model.refreshShown(at: Date() + TicketFinder.recentDelay)
+        model.refresh()
+        #expect(!model.isLoading)
+    }
+
     /// As when the dock moves the panel: the new task begins before the old one has ended.
     @Test func aPanelThatWasMovedIsStillKeptCurrent() async throws {
         let platform = Platform()

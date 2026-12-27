@@ -163,7 +163,8 @@ final class TicketFinder {
             guard !new.isEmpty else { return }
             // Kept until answered, so that quitting the app loses none.
             change { $0.change(ticketsOf: session, paneID: pane) { $0.ask(new) } }
-            for question in new { _ = await answer(question, session: session, pane: pane) }
+            // Those of a plugin that says to wait meanwhile stay kept, for `retry`.
+            for question in new where !isWaiting(question.plugin) { _ = await answer(question, session: session, pane: pane) }
         }
     }
 
@@ -244,13 +245,15 @@ final class TicketFinder {
     /// user asks for is asked of the plugin then.
     func isWaiting(_ plugin: String, at date: Date = Date()) -> Bool { waits[plugin].map { $0 > date } ?? false }
 
+    /// The user signed in to a plugin's platform, or out of it: what it said
+    /// of the one before does not hold for the next.
+    func endWait(of plugin: String) { waits[plugin] = nil }
+
     /// Asks again what had no answer, once its time has come, or at once when
-    /// something has changed, such as the sign-in.
+    /// something has changed, such as the sign-in. A plugin that said to wait
+    /// is left alone all the same.
     func retry(pane: String? = nil, now: Bool = false) {
-        if now {
-            nextTry = [:]
-            waits = [:]
-        }
+        if now { nextTry = [:] }
         for agent in agents() where pane == nil || agent.paneID == pane {
             let pane = agent.paneID
             for (session, held) in agent.sessionTickets {
@@ -321,6 +324,11 @@ final class TicketFinder {
         guard !due.isEmpty else { return }
         Task {
             for (ticket, plugin, reading) in due {
+                // An answer before this one may have said to wait.
+                guard !isWaiting(plugin.id, at: date) else {
+                    finish(reading, with: nil, reason: ticket.reason)
+                    continue
+                }
                 let answer = try? await plugin.ticket(ticket.ticket)
                 finish(reading, with: answer, reason: ticket.reason)
             }
