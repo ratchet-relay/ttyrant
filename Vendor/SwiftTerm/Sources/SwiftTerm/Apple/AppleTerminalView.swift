@@ -1669,6 +1669,7 @@ extension TerminalView {
     @MainActor
     func configureInputSender() {
         let owner = renderOwner
+        let signal = frameSignal
         let notifyUI: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.ensureCaretIsVisible()
@@ -1685,7 +1686,11 @@ extension TerminalView {
         }
         let mainDelivery = TerminalInputMainActorDelivery(sink: deliverOnMain)
         inputSender.configure(
-            registerInput: { bytes in owner.registerUserInput(bytes) },
+            registerInput: { bytes in
+                owner.registerUserInput(bytes)
+                // TTYrant: what comes back is drawn at once.
+                signal.noteInput()
+            },
             notifyUI: notifyUI,
             deliver: { bytes in mainDelivery.enqueue(bytes) },
             deliverOnMain: { bytes in mainDelivery.enqueue(bytes) })
@@ -1708,7 +1713,8 @@ extension TerminalView {
                     diagnostics.batches += 1
                 }
                 outputGeneration.withLock { $0 &+= 1 }
-                signal.markDirty()
+                // TTYrant: upstream marks it dirty, as before the parse.
+                signal.markOutput()
             },
             feedText: { text in
                 signal.markDirty()
@@ -1718,7 +1724,8 @@ extension TerminalView {
                     diagnostics.batches += 1
                 }
                 outputGeneration.withLock { $0 &+= 1 }
-                signal.markDirty()
+                // TTYrant: upstream marks it dirty, as before the parse.
+                signal.markOutput()
             })
     }
 

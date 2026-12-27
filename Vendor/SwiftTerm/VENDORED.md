@@ -68,6 +68,11 @@ upstream has no public API for.
   `ttyrantReportsClicks`, in `Mac/TTYrantContextMenu.swift`, with
   `SelectionService.logicalLineCells` no longer private. Upstream has no
   context menu on the Mac.
+- A typed key is drawn at once, in fast typing too: `FrameDriverSignal.markOutput`
+  in `Apple/FrameDriver.swift`, and no frame of its own for the cursor's blink at
+  each key (`MetalCursorBlinkController.resetAfterInput`). Upstream has a key
+  that follows another within some frames wait for the display's next refresh,
+  and with a blinking cursor every key.
 
 Every changed line in the sources is marked with a `TTYrant:` comment, so
 `grep -rn "TTYrant:" Sources` lists the whole patch.
