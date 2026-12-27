@@ -7,9 +7,9 @@ import TTYrantKit
 extension SharedThemeTests {
 @MainActor
 @Suite(.serialized) struct AccentControlsTests {
-    /// The color most of what the view draws is in: its text, since a button's
-    /// fill is not drawn in a window that was never on screen.
-    private func ink(of root: some View) throws -> NSColor {
+    /// The colors the view draws, the one of the most pixels first. A filled
+    /// button's fill is drawn only where the window counts as the one in use.
+    private func colors(of root: some View) throws -> [NSColor] {
         let view = NSHostingView(rootView: root.padding(10))
         // Never ordered in, so nothing shows on the screen.
         let window = NSWindow(
@@ -27,9 +27,13 @@ extension SharedThemeTests {
                 counts[[color.redComponent, color.greenComponent, color.blueComponent].map { Int($0 * 15.99) }, default: 0] += 1
             }
         }
-        let most = try #require(counts.max { $0.value < $1.value }?.key).map { CGFloat($0) / 15 }
-        return NSColor(srgbRed: most[0], green: most[1], blue: most[2], alpha: 1)
+        return counts.sorted { $0.value > $1.value }.map { entry in
+            let parts = entry.key.map { CGFloat($0) / 15 }
+            return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+        }
     }
+
+    private func ink(of root: some View) throws -> NSColor { try #require(try colors(of: root).first) }
 
     private func use(accent: String?) {
         var theme = Theme.standard
@@ -48,11 +52,21 @@ extension SharedThemeTests {
 
     @Test func aFilledButtonsLabelReadsOnTheThemesAccent() throws {
         defer { ChromeColors.shared.follow(Appearance()) }
+        // As in the window in use: one that was never on screen is not active.
+        let button = ReviewButton(reviewed: false) {}.environment(\.controlActiveState, .key)
+        // The fill, then the label on it.
         use(accent: nil)
-        #expect(try ink(of: ReviewButton(reviewed: false) {}).greenComponent > 0.9)
+        var drawn = try colors(of: button)
+        #expect(drawn.count > 1 && drawn[0].blueComponent > 0.9 && drawn[0].redComponent < 0.5, "\(drawn.prefix(2))")
+        #expect(drawn[1].greenComponent > 0.9 && drawn[1].redComponent > 0.9, "\(drawn.prefix(2))")
         // A pale accent, as Catppuccin's: white would not read on it.
         use(accent: "#ffee88")
-        #expect(try ink(of: ReviewButton(reviewed: false) {}).greenComponent < 0.1)
+        drawn = try colors(of: button)
+        #expect(drawn.count > 1 && drawn[0].redComponent > 0.9 && drawn[0].blueComponent < 0.8, "\(drawn.prefix(2))")
+        #expect(drawn[1].greenComponent < 0.1, "\(drawn.prefix(2))")
+        // In a window that is not active macOS draws the fill without the tint, and the label is its own.
+        let inactive = try ink(of: ReviewButton(reviewed: false) {}.environment(\.controlActiveState, .inactive))
+        #expect(inactive.greenComponent > 0.9 && inactive.blueComponent > 0.9)
     }
 
     @Test func linksAreInTheThemesAccent() throws {

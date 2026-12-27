@@ -277,14 +277,31 @@ public struct Appearance: Equatable, Sendable {
     /// it set as its own, so every theme looks as it did.
     public mutating func take(fromThemeFiles files: [String: Data]) {
         takesFromThemes = false
-        for (id, data) in files {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                // A later version has none of them, whatever it says.
-                object[FileFormat.versionKey] == nil || (object[FileFormat.versionKey] as? Int) == 1
-            else { continue }
-            let own = TerminalLookChanges(themeFileVersion1: object)
-            if !own.isEmpty { themeLooks[id] = own }
+        for (id, data) in files { take(fromThemeFile: data, of: id) }
+    }
+
+    /// The themes whose files could not be read when the rest were taken
+    /// from, by id: a slip while typing in one. Each is taken from once it
+    /// reads, before the file is saved again without what it set.
+    public private(set) var themesToTakeFrom: Set<String> = []
+
+    /// Takes them from one theme's file as it is on disk, or notes that it
+    /// is still to be done when the file does not read. Nil is a file that
+    /// is gone, with nothing left to take.
+    public mutating func take(fromThemeFile data: Data?, of id: String) {
+        guard let data else {
+            themesToTakeFrom.remove(id)
+            return
         }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            themesToTakeFrom.insert(id)
+            return
+        }
+        themesToTakeFrom.remove(id)
+        // A later version has none of them, whatever it says.
+        guard object[FileFormat.versionKey] == nil || (object[FileFormat.versionKey] as? Int) == 1 else { return }
+        let own = TerminalLookChanges(themeFileVersion1: object)
+        if !own.isEmpty { themeLooks[id] = own }
     }
 
     /// Entries of the file that were skipped, in plain words.
@@ -455,6 +472,7 @@ public struct Appearance: Equatable, Sendable {
             }
         }
         if object["takeFromTheme"] as? Bool == true { takesFromThemes = true }
+        if let ids = object["themesToTakeFrom"] as? [String] { themesToTakeFrom = Set(ids) }
         if let colors = object["colors"] as? [String: Any] {
             if let theme = colors["theme"] {
                 if let id = theme as? String, !id.isEmpty {
@@ -561,6 +579,7 @@ public struct Appearance: Equatable, Sendable {
         let themes = themeLooks.mapValues(\.entries)
         if !themes.isEmpty { object["themes"] = themes }
         if takesFromThemes { object["takeFromTheme"] = true }
+        if !themesToTakeFrom.isEmpty { object["themesToTakeFrom"] = themesToTakeFrom.sorted() }
         if let carriedOver { object["carriedOver"] = try? JSONSerialization.jsonObject(with: carriedOver) }
         var appFont: [String: Any] = [:]
         appFont["family"] = appFontFamily

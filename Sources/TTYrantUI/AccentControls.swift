@@ -23,11 +23,14 @@ extension Color {
 private struct AccentButtonStyle: PrimitiveButtonStyle {
     @Environment(\.surface) private var surface
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlActiveState) private var activeState
 
     func makeBody(configuration: Configuration) -> some View {
         Button(role: configuration.role, action: configuration.trigger) {
-            // A disabled one keeps the system's dimmed label.
-            if isEnabled {
+            // A disabled one keeps the system's dimmed label. So does one in a window that is
+            // not active: macOS draws its fill without the tint, and a label for the accent
+            // may not read on that.
+            if isEnabled, activeState != .inactive {
                 configuration.label.foregroundStyle(Color.over(.accent, on: surface))
             } else {
                 configuration.label

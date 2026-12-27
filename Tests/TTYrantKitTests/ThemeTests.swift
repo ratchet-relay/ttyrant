@@ -407,6 +407,24 @@ private let sixteen = "[" + Array(repeating: ##""#abcdef""##, count: 16).joined(
         #expect(appearance.terminalLook == appearance.terminalDefaults)
     }
 
+    /// A slip while typing in a theme's file, there at the first launch.
+    @Test func aThemesFileThatDoesNotReadIsTakenFromOnceItDoes() {
+        var appearance = upgraded()
+        appearance.take(fromThemeFiles: ["sea": json("{,"), "soft": json(#"{"backgroundBlur": true}"#)])
+        #expect(appearance.themesToTakeFrom == ["sea"] && Set(appearance.themeLooks.keys) == ["soft"])
+        // Still to be done after the app quits.
+        var saved = Appearance(json: appearance.encoded())
+        #expect(saved == appearance && !saved.takesFromThemes)
+        saved.take(fromThemeFile: json("{,,"), of: "sea")
+        #expect(saved.themesToTakeFrom == ["sea"])
+        saved.take(fromThemeFile: json(sea), of: "sea")
+        #expect(saved.themesToTakeFrom.isEmpty && saved.themeLooks["sea"]?.cursorShape == .bar)
+        #expect(Appearance(json: saved.encoded()) == saved)
+        // A file that is gone has nothing left to take.
+        appearance.take(fromThemeFile: nil, of: "sea")
+        #expect(appearance.themesToTakeFrom.isEmpty && appearance.themeLooks["sea"] == nil)
+    }
+
     /// A file saved since has none of them, whatever is written in it.
     @Test func aThemesFileAtALaterVersionIsNotAskedForThem() {
         var appearance = upgraded()

@@ -86,7 +86,10 @@ final class AppearanceStore {
 
     func start() {
         // The themes first: the config file names one of them.
-        let folder = ThemeFolder(url: themesURL) { [weak self] library in self?.set(library) }
+        let folder = ThemeFolder(url: themesURL) { [weak self] library in
+            self?.set(library)
+            self?.takeFromFixedThemes()
+        }
         self.folder = folder
         folder.start()
         let file = WatchedFile(url: fileURL, format: .config) { [weak self] data in
@@ -164,6 +167,8 @@ final class AppearanceStore {
     }
 
     private func add(_ theme: Theme) {
+        // Its id may have been that of a theme whose file was deleted outside the app.
+        edit { $0.dropLook(of: theme.id) }
         folder?.save(theme)
         var updated = library
         updated.set(theme)
@@ -206,7 +211,10 @@ final class AppearanceStore {
                 file?.write(updated.encoded())
             }
         }
-        if updated.takesFromThemes {
+        // Without a config file no migration has asked for it, and a theme's file may
+        // still hold them: changing a theme never made a config file.
+        if updated.takesFromThemes || data?.isEmpty ?? true {
+            let before = updated
             // As they are on disk: read here, the files have lost what is taken.
             let files = (try? FileManager.default.contentsOfDirectory(at: themesURL, includingPropertiesForKeys: nil)) ?? []
             var themes: [String: Data] = [:]
@@ -214,9 +222,21 @@ final class AppearanceStore {
                 themes[file.deletingPathExtension().lastPathComponent] = try? Data(contentsOf: file)
             }
             updated.take(fromThemeFiles: themes)
-            file?.write(updated.encoded())
+            // Nothing taken makes no config file where there was none.
+            if updated != before { file?.write(updated.encoded()) }
         }
         set(updated)
+    }
+
+    /// Takes from the themes' files that did not read when the rest were
+    /// taken from, now that the folder has changed: one may have been fixed.
+    private func takeFromFixedThemes() {
+        guard !appearance.themesToTakeFrom.isEmpty else { return }
+        edit { updated in
+            for id in updated.themesToTakeFrom {
+                updated.take(fromThemeFile: try? Data(contentsOf: themesURL.appendingPathComponent("\(id).json")), of: id)
+            }
+        }
     }
 
     private func set(_ library: ThemeLibrary) {
