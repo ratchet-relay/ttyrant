@@ -22,7 +22,7 @@ export ZERO_AR_DATE=1
 connector=3.4.12
 connector_sum=212f15c99175e4b167c765576bec69f893809099957f78fca29b4f1b921c09d7
 # The app's deployment target, as in Package.swift.
-macos=14.0
+macos=15.0
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/Vendor/mariadb"

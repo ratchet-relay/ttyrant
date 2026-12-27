@@ -1,5 +1,6 @@
 import Foundation
 import PluginKit
+import Security
 import Testing
 @testable import PluginHost
 
@@ -189,6 +190,67 @@ import Testing
         #expect(bench.problem(try bench.archive())?.contains("“program”, that was changed after") == true)
     }
 
+    /// The codes were seen for intact code when the app ran out of file handles, but for the internal error.
+    @Test(arguments: [100_024, errSecCSInternalError, errSecCSUnsigned, errSecCSSignatureFailed, errSecCSReqFailed])
+    func aCheckWithoutRoomSaysNothingOfTheProgram(_ status: OSStatus) {
+        #expect(PluginSignature.problem(status, hadRoom: false) == .unchecked)
+        #expect(throws: PluginSignature.Problem.unchecked) { try PluginSignature.isDeveloperID(status, hadRoom: false) }
+    }
+
+    @Test func tellsWhatIsWrongWithASignatureFromACheckThatFailed() throws {
+        #expect(PluginSignature.problem(errSecSuccess, hadRoom: false) == nil)
+        #expect(PluginSignature.problem(errSecCSUnsigned, hadRoom: true) == .unsigned)
+        #expect(PluginSignature.problem(errSecCSSignatureFailed, hadRoom: true) == .altered)
+        #expect(PluginSignature.problem(100_024, hadRoom: true) == .unchecked)
+        for status in [errSecCSSignatureUntrusted, errSecCSRevokedNotarization, OSStatus(CSSMERR_TP_CERT_REVOKED)] {
+            #expect(PluginSignature.problem(status, hadRoom: true) == .untrusted)
+            #expect(PluginSignature.problem(status, hadRoom: false) == .unchecked)
+        }
+
+        #expect(try PluginSignature.isDeveloperID(errSecSuccess, hadRoom: false))
+        #expect(try !PluginSignature.isDeveloperID(errSecCSReqFailed, hadRoom: true))
+        #expect(throws: PluginSignature.Problem.unchecked) { try PluginSignature.isDeveloperID(100_024, hadRoom: true) }
+
+        #expect(try PluginSignature.isNotarized(status: 0))
+        #expect(try !PluginSignature.isNotarized(status: 3))
+        // It was not started, or was stopped for taking too long.
+        for status in [nil, SIGTERM] {
+            #expect(throws: PluginSignature.Problem.unchecked) { try PluginSignature.isNotarized(status: status) }
+        }
+    }
+
+    @Test func installsNothingThatCouldNotBeChecked() throws {
+        let bench = try Bench()
+        let archive = try bench.archive()
+        func expectUnchecked() {
+            let problem = bench.problem(archive)
+            #expect(problem?.contains("could not check the signature of a file in it, “program”") == true)
+            #expect(problem?.contains("changed") == false)
+            #expect(bench.isTidy)
+        }
+        bench.installer.signer = { _ in throw PluginSignature.Problem.unchecked }
+        expectUnchecked()
+        // Not a plugin without the badge: it is Dana's, and would stay without.
+        bench.installer.signer = { _ in PluginDeveloper(name: "Dana", team: "D") }
+        bench.installer.isNotarized = { _ in throw PluginSignature.Problem.unchecked }
+        expectUnchecked()
+    }
+
+    @Test func refusesAProgramWithASignatureThatIsNotTrusted() throws {
+        let bench = try Bench()
+        bench.installer.signer = { _ in throw PluginSignature.Problem.untrusted }
+        let problem = bench.problem(try bench.archive())
+        #expect(problem?.contains("“program”, with a signature that macOS does not trust") == true)
+        #expect(bench.isTidy)
+    }
+
+    @Test func aFileThatCannotBeReadIsNotTakenForOneThatIsNoProgram() throws {
+        let bench = try Bench()
+        let program = bench.source.appendingPathComponent("program")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: program.path)
+        #expect(throws: PluginSignature.Problem.unchecked) { try PluginSignature.isNative(program) }
+    }
+
     @Test func namesTheDeveloperOnlyWhenAllOfItIsTheirsAndNotarized() throws {
         let dana = PluginDeveloper(name: "Dana", team: "D")
         let bench = try Bench()
@@ -236,9 +298,9 @@ import Testing
 
     @Test func knowsNativeProgramsByTheirContent() throws {
         let bench = try Bench()
-        #expect(PluginSignature.isNative(bench.source.appendingPathComponent("program")))
-        #expect(PluginSignature.isNative(URL(fileURLWithPath: "/usr/bin/true")))
-        #expect(!PluginSignature.isNative(bench.source.appendingPathComponent("plugin.json")))
+        #expect(try PluginSignature.isNative(bench.source.appendingPathComponent("program")))
+        #expect(try PluginSignature.isNative(URL(fileURLWithPath: "/usr/bin/true")))
+        #expect(try !PluginSignature.isNative(bench.source.appendingPathComponent("plugin.json")))
         let file = bench.source.appendingPathComponent("file")
         for (bytes, isNative) in [
             ([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2], true),
@@ -249,7 +311,7 @@ import Testing
             ([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 1], false),
         ] as [([UInt8], Bool)] {
             try Data(bytes + Array(repeating: 0, count: 32 - bytes.count)).write(to: file)
-            #expect(PluginSignature.isNative(file) == isNative)
+            #expect(try PluginSignature.isNative(file) == isNative)
         }
     }
 

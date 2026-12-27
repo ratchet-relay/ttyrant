@@ -31,7 +31,8 @@ struct TicketFinderTests {
             TicketPlugin(
                 id: "made-up",
                 matcher: TicketMatcher([
-                    .init(label: "Keys", expression: #"\bTKT-[0-9]+"#, places: [.prompt, .branch, .title, .pasted])
+                    .init(label: "Keys", expression: #"\bTKT-[0-9]+"#, places: [.prompt, .branch, .title, .pasted]),
+                    .init(label: "Links", expression: #"https://desk\.example/[^\s#]*TKT-[0-9]+"#, places: [.pasted]),
                 ]),
                 resolve: { [state] text, place, remote in
                     try state.withLock {
@@ -471,6 +472,22 @@ struct TicketFinderTests {
         // The note says why, and what was typed stays.
         let problem = await store.tickets.add(pasted: "TKT-5", pane: "p")
         #expect(problem == .init(message: "TKT-5 could not be looked up now. TTYrant will try again.", isWaiting: true))
+        #expect(store.roster["p"].flatMap(store.tickets.note) == Self.refused.standing)
+    }
+
+    /// A plugin can take a whole link, which may be long: the app's lines about it do not say it again.
+    @Test func aPastedLinkIsNotSaidAgainInWhatTheAppSaysOfIt() async throws {
+        let platform = Platform()
+        let filters = (0..<40).map { "filter=\(10_000 + $0)" }.joined(separator: "&")
+        let waits = "https://desk.example/board?\(filters)&open=TKT-5"
+        platform.set(waits, Self.refused)
+        let store = open(platform)
+        try start(store)
+        #expect(await store.tickets.add(pasted: "https://desk.example/TKT-404", pane: "p")
+            == .init(message: "There is no ticket at this link, or you cannot see it."))
+        #expect(await store.tickets.add(pasted: waits, pane: "p")
+            == .init(message: "This link could not be looked up now. TTYrant will try again.", isWaiting: true))
+        #expect(platform.asked.map { $0.split(separator: " ")[0] } == ["https://desk.example/TKT-404", Substring(waits)])
         #expect(store.roster["p"].flatMap(store.tickets.note) == Self.refused.standing)
     }
 

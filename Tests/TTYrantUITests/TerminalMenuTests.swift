@@ -37,7 +37,7 @@ import TTYrantKit
 
     /// The page is typed at a prompt, never into a running program.
     @Test func theManPageOpensInASplitWhileAProgramRuns() async throws {
-        let pane = TerminalPane(id: PaneID(), directory: nil, appearance: Appearance(), startupCommand: "sleep 60")
+        let pane = TerminalPane(id: PaneID(), directory: nil, appearance: Appearance(), startupCommand: sleepsForGood)
         defer { pane.terminate() }
         await waitUntil { pane.hasForegroundJob && pane.busyWith == "sleep" }
         try #require(pane.busyWith == "sleep", "On screen: \(pane.engine.transcript(maxLines: 40) ?? "nothing")")
@@ -63,7 +63,7 @@ import TTYrantKit
                 .write(to: home.appendingPathComponent(file))
         }
         let pane = TerminalPane(
-            id: PaneID(), directory: nil, appearance: Appearance(), startupCommand: "sleep 60",
+            id: PaneID(), directory: nil, appearance: Appearance(), startupCommand: sleepsForGood,
             extraEnvironment: ["HOME": home.path, "ZDOTDIR": home.path])
         defer { pane.terminate() }
         await waitUntil { pane.busyWith == "sleep" }

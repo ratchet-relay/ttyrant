@@ -147,6 +147,26 @@ import Testing
         #expect(panels.at["b"] == "ticket" && !history.canGoForward)
     }
 
+    @Test func aMoveNotedBehindLeavesWhatIsAhead() {
+        var (history, panels) = visited([("a", "1"), ("a", "2"), ("a", "3")])
+        history.goBack(panels.go)
+        #expect(panels.at["a"] == "2" && history.canGoForward)
+        history.noteBehind(from: "x", to: "y", in: "b")
+        panels.at["b"] = "y"
+        #expect(history.canGoForward && history.moves.count == 3)
+        // It is undone first.
+        history.goBack(panels.go)
+        #expect(panels.at == ["a": "2", "b": "x"])
+        history.goForward(panels.go)
+        history.goForward(panels.go)
+        #expect(panels.at == ["a": "3", "b": "y"] && !history.canGoForward)
+        // Nothing is noted of a move that goes nowhere, and the oldest go first.
+        history.noteBehind(from: "y", to: "y", in: "b")
+        #expect(history.moves.count == 3)
+        for index in 0..<PanelHistory<String>.limit { history.noteBehind(from: "\(index)", to: "\(index + 1)", in: "c") }
+        #expect(history.moves.count == PanelHistory<String>.limit && history.position == history.moves.count)
+    }
+
     @Test func forgetsTheMovesOfWhatIsGone() {
         var (history, panels) = visited([("a", "1"), ("a", "2"), ("b", "1"), ("b", "2"), ("a", "3")])
         history.goBack(panels.go)

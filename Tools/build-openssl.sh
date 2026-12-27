@@ -15,7 +15,7 @@ export ZERO_AR_DATE=1
 openssl=3.6.2
 openssl_sum=aaf51a1fe064384f811daeaeb4ec4dce7340ec8bd893027eee676af31e83a04f
 # The app's deployment target, as in Package.swift.
-macos=14.0
+macos=15.0
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/Vendor/openssl"

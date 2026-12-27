@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes the Sparkle update feed for one release disk image, next to it in dist/:
-# dist/appcast-silicon.xml or dist/appcast-intel.xml, with one item, this release.
+# dist/appcast-silicon.xml or dist/appcast-intel.xml, with this release and a notice that
+# only macOS 14 shows.
 # The app reads the feed of its chip from the latest release (see Updater.swift), so each
 # release attaches both feeds.
 #
@@ -48,6 +49,11 @@ if [ -n "$notes" ] && [ -s "$notes" ]; then
       <description sparkle:format=\"markdown\"><![CDATA[$text]]></description>"
 fi
 
+# The last release for macOS 14. Sparkle's daily check says nothing of a release the Mac is too
+# old for, so macOS 14 gets an item of its own: with no download, it only links to that release.
+# Its version stays 0.5.0, the first that needs macOS 15, so skipping it once is enough.
+last_for_14=0.4.2
+
 url=https://github.com/ratchet-relay/ttyrant/releases/download/$tag/$(basename "$dmg")
 out=dist/appcast-$chip.xml
 cat > "$out" <<XML
@@ -60,10 +66,18 @@ cat > "$out" <<XML
       <link>https://github.com/ratchet-relay/ttyrant/releases/tag/$tag</link>
       <sparkle:version>$version</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>$requirement
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>$requirement
       <sparkle:fullReleaseNotesLink>https://github.com/ratchet-relay/ttyrant/releases</sparkle:fullReleaseNotesLink>
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>$description
       <enclosure url="$url" type="application/octet-stream" $signature/>
+    </item>
+    <item>
+      <title>TTYrant 0.5.0 needs macOS 15</title>
+      <link>https://github.com/ratchet-relay/ttyrant/releases/tag/v$last_for_14</link>
+      <sparkle:version>0.5.0</sparkle:version>
+      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+      <sparkle:maximumSystemVersion>14.99</sparkle:maximumSystemVersion>
+      <description sparkle:format="markdown"><![CDATA[TTYrant 0.5.0 and later need macOS 15. TTYrant $last_for_14 is the last version for macOS 14.]]></description>
     </item>
   </channel>
 </rss>

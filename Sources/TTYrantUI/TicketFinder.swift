@@ -388,16 +388,26 @@ final class TicketFinder {
             switch await answer(question, session: session, pane: pane) {
             case .found: isFound = true
             case .notFound(let message):
-                problem = problem ?? AddProblem(message: message ?? "There is no ticket \(question.text), or you cannot see it.")
+                problem = problem ?? AddProblem(message: message ?? Self.missing(question.text))
             case .unknown(let standing):
                 // The note says why, also when it was dismissed before.
                 if let message = standing?.message { dismissed.remove(message) }
-                problem = problem ?? AddProblem(
-                    message: "\(question.text) could not be looked up now. TTYrant will try again.", isWaiting: true)
+                problem = problem ?? AddProblem(message: Self.waiting(question.text), isWaiting: true)
             case nil: break
             }
         }
         return isFound ? nil : problem
+    }
+
+    /// A link is not said again: the field above shows it, and it can be many lines long.
+    private static func isLink(_ text: String) -> Bool { text.contains("://") }
+
+    static func missing(_ text: String) -> String {
+        isLink(text) ? "There is no ticket at this link, or you cannot see it." : "There is no ticket \(text), or you cannot see it."
+    }
+
+    static func waiting(_ text: String) -> String {
+        (isLink(text) ? "This link" : text) + " could not be looked up now. TTYrant will try again."
     }
 
     // MARK: What stands in the way

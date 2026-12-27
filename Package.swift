@@ -10,15 +10,15 @@ let sdkVersion: String = {
     xcrun.arguments = ["--sdk", "macosx", "--show-sdk-version"]
     xcrun.standardOutput = output
     xcrun.standardError = Pipe()
-    guard (try? xcrun.run()) != nil else { return "14.0" }
+    guard (try? xcrun.run()) != nil else { return "15.0" }
     let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return version.isEmpty ? "14.0" : version
+    return version.isEmpty ? "15.0" : version
 }()
 
 let package = Package(
     name: "TTYrant",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
         // Copied into the app by the Xcode project, with its plugin.json.
@@ -88,7 +88,7 @@ let package = Package(
             // SwiftPM stamps the binary as built with the deployment target's
             // SDK, and AppKit then gives it the look of that system, not the
             // one it runs on. Say which SDK it really is, as Xcode does.
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "14.0", "-Xlinker", sdkVersion])]),
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "15.0", "-Xlinker", sdkVersion])]),
         // Stands in for GitHub's API in the tests of what asks it.
         .target(name: "FakeGitHubAPI", dependencies: ["GitHubAPI"], path: "Tests/FakeGitHubAPI"),
         .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit", "FakeGitHubAPI"]),

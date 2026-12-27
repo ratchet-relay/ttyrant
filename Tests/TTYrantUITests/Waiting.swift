@@ -1,5 +1,11 @@
 import Foundation
 
+/// A command for a shell, by the name of `sleep`, that runs until its pane is
+/// closed. One that ends by itself can start and end between two looks of
+/// `waitUntil`: on CI the tests have held the main thread for minutes, longer
+/// than `sleep 60` runs, and the test then found a shell with nothing in it.
+let sleepsForGood = "sleep 1000000"
+
 /// Waits until something is true. Whether it is, in the end.
 ///
 /// The UI tests start together and share the main thread and the threads tasks

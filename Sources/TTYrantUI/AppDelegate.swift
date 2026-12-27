@@ -820,7 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func moveTabToNewWindow(_ id: TabID, from source: TerminalWindowController, at screenPoint: NSPoint) {
         let size = source.window?.frame.size
-        guard let (tab, panes, pages) = source.detach(id) else { return }
+        guard let (tab, panes, pages, held) = source.detach(id) else { return }
         let controller = makeWindow(topLeft: TerminalWindowController.topLeft(forTabDroppedAt: screenPoint))
         if let size, let window = controller.window {
             // Keep the panes the size they were.
@@ -828,14 +828,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.setContentSize(window.contentRect(forFrameRect: NSRect(origin: .zero, size: size)).size)
             window.setFrameTopLeftPoint(topLeft)
         }
-        controller.adopt(tab, panes: panes, pages: pages)
+        controller.adopt(tab, panes: panes, pages: pages, held: held)
     }
 
     func moveTab(_ id: TabID, from source: TerminalWindowController, toWindowOf bar: TabBarView, at index: Int) {
         guard let target = controllers.first(where: { $0.tabBar === bar }), target !== source,
-            let (tab, panes, pages) = source.detach(id)
+            let (tab, panes, pages, held) = source.detach(id)
         else { return }
-        target.adopt(tab, panes: panes, pages: pages, at: index)
+        target.adopt(tab, panes: panes, pages: pages, held: held, at: index)
         target.window?.makeKeyAndOrderFront(nil)
     }
 

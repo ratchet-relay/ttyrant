@@ -43,7 +43,7 @@ import Testing
 
         // A stand-in that goes by Claude's name holds the terminal.
         await waitUntil { !pane.hasForegroundJob }
-        pane.send(text: "(exec -a claude sleep 60)\r")
+        pane.send(text: "(exec -a claude \(sleepsForGood))\r")
         await waitUntil { pane.runsClaude }
         controller.newAgent()
         #expect(try model(in: window).needsNewTab == "Claude is already running in this terminal.")

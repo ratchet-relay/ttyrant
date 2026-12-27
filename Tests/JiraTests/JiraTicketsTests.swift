@@ -116,6 +116,64 @@ import Testing
         #expect(answer.standing?.url == JiraTickets.tokenPage)
     }
 
+    // MARK: What was pasted
+
+    @Test(arguments: [
+        ("https://example.atlassian.net/browse/PROJ-7", "example.atlassian.net", "PROJ-7"),
+        ("HTTP://Example.Atlassian.net/browse/proj-7?focusedCommentId=1#x", "example.atlassian.net", "PROJ-7"),
+        ("https://jira.example.com/issues/A1_B-50", "jira.example.com", "A1_B-50"),
+        ("https://example.atlassian.net/jira/software/c/projects/PROJ/issues/PROJ-7", "example.atlassian.net", "PROJ-7"),
+        ("https://example.atlassian.net/jira/software/projects/PROJ/boards/1?a=b&selectedIssue=PROJ-7", "example.atlassian.net", "PROJ-7"),
+        ("https://example.atlassian.net/x?selectedIssue=PROJ-7&c=d", "example.atlassian.net", "PROJ-7"),
+    ])
+    func aLinkNamesItsSiteAndItsKey(_ link: String, _ host: String, _ key: String) throws {
+        let found = try #require(JiraTickets.link(link))
+        #expect(found.host == host && found.key == key)
+    }
+
+    @Test(arguments: [
+        "PROJ-7", "example.atlassian.net/browse/PROJ-7", "https://example.atlassian.net/browse/PROJ-7x",
+        "https://example.atlassian.net/jira/software/projects/PROJ/boards/1", "https://example.atlassian.net/browse/PROJ-0",
+        "see https://example.atlassian.net/browse/PROJ-7",
+    ])
+    func whatIsNoLinkToATicketIsNotTakenForOne(_ text: String) {
+        #expect(JiraTickets.link(text) == nil)
+    }
+
+    @Test func aPastedLinkToTheSiteIsLookedUpByItsKey() async throws {
+        let jira = FakeJira(.plain, Self.issues)
+        let answer = try await tickets(jira).resolve("https://EXAMPLE.atlassian.net/browse/proj-7?focusedCommentId=1")
+        #expect(answer.ticket?.key == "PROJ-7" && answer.standing == nil)
+        #expect(jira.requests.last?.path == "/rest/api/3/issue/PROJ-7")
+        #expect(try await tickets(jira).resolve("proj-7").ticket?.key == "PROJ-7")
+    }
+
+    @Test func aLinkToAnotherSiteIsNotLookedUpAndSaysWhichSiteIsTheUsers() async throws {
+        let jira = FakeJira(.plain, Self.issues)
+        let answer = try await tickets(jira).resolve("https://other.atlassian.net/browse/PROJ-7")
+        #expect(answer == TicketAnswer(standing: TicketStanding(.ready, message: "Not a link to example.atlassian.net")))
+        #expect(jira.requests.isEmpty)
+    }
+
+    @Test func whatIsNotThereSaysWhereItWasLookedFor() async throws {
+        let tickets = tickets(FakeJira())
+        let missing = TicketAnswer(standing: TicketStanding(.ready, message: "No ticket PROJ-9 at example.atlassian.net"))
+        #expect(try await tickets.resolve("proj-9") == missing)
+        #expect(try await tickets.resolve("https://example.atlassian.net/browse/PROJ-9") == missing)
+    }
+
+    /// Whichever site it is to: that is not known before the sign-in is.
+    @Test func aLinkPastedWithoutASignInWaitsForIt() async throws {
+        let jira = FakeJira()
+        for settings: JSON in [[:], ["site": "example.atlassian.net", "email": "dana@example.com"]] {
+            for link in ["https://example.atlassian.net/browse/PROJ-7", "https://other.atlassian.net/browse/PROJ-7"] {
+                let answer = try await tickets(jira, settings).resolve(link)
+                #expect(answer.ticket == nil && answer.standing?.state == .signedOut)
+            }
+        }
+        #expect(jira.requests.isEmpty)
+    }
+
     @Test func aRefusedSignInIsNotTriedAgainAtOnce() async throws {
         let now = OSAllocatedUnfairLock(initialState: Date())
         let jira = FakeJira(.bad)
