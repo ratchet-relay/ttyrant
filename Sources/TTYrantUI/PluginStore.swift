@@ -98,6 +98,8 @@ final class PluginStore {
     /// Called when there may be tickets to find that could not be before: a
     /// plugin is ready or was turned on, or an account has changed.
     @ObservationIgnored var onTicketsReady: () -> Void = {}
+    /// Called with a plugin's id when the user signed in to its own account, or out of it.
+    @ObservationIgnored var onAccountChanged: (String) -> Void = { _ in }
     @ObservationIgnored private let sources: () -> [Source]
     @ObservationIgnored private let folders: PluginFolders
     /// What is wrong with plugins that have no log of their own, as they cannot be started.
@@ -574,6 +576,7 @@ final class PluginStore {
         keepFilled(entry)
         if entry.isSignedIn { await ask(entry) }
         // What was waiting for it can be asked now.
+        onAccountChanged(entry.id)
         onTicketsReady()
     }
 

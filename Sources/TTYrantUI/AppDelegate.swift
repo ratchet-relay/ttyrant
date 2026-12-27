@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agents.tickets.onRefresh = { [weak self] ids, date in
             self?.tickets.refreshShown(among: ids, at: date)
         }
+        plugins.onAccountChanged = { [agents] in agents.tickets.endWait(of: $0) }
         plugins.onTicketsReady = { [weak self, agents] in
             agents.tickets.retry(now: true)
             self?.tickets.pluginsReady()

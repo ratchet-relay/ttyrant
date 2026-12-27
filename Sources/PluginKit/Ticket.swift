@@ -93,11 +93,15 @@ public struct TicketStanding: Codable, Equatable, Sendable {
     public var message: String?
     /// Where to do it.
     public var url: String?
+    /// For how many seconds from now the platform wants to be left alone, when
+    /// it said so. Until then the app asks for nothing the user did not ask for.
+    public var retryAfter: Double?
 
-    public init(_ state: State, message: String? = nil, url: String? = nil) {
+    public init(_ state: State, message: String? = nil, url: String? = nil, retryAfter: Double? = nil) {
         self.state = state
         self.message = message
         self.url = url
+        self.retryAfter = retryAfter
     }
 }
 

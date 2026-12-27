@@ -101,6 +101,8 @@ final class TicketFinder {
     @ObservationIgnored private var asked: Set<Asked> = []
     @ObservationIgnored private var asking: Set<Asked> = []
     @ObservationIgnored private var nextTry: [TicketQuestion: Date] = [:]
+    /// Until when each plugin, by its id, said its platform wants to be left alone.
+    @ObservationIgnored private var waits: [String: Date] = [:]
     /// When each ticket was last asked about, and whether that failed.
     @ObservationIgnored private var lastRead: [AgentTicket.ID: (date: Date, failed: Bool)] = [:]
     /// The latest reading under way of each ticket.
@@ -161,7 +163,8 @@ final class TicketFinder {
             guard !new.isEmpty else { return }
             // Kept until answered, so that quitting the app loses none.
             change { $0.change(ticketsOf: session, paneID: pane) { $0.ask(new) } }
-            for question in new { _ = await answer(question, session: session, pane: pane) }
+            // Those of a plugin that says to wait meanwhile stay kept, for `retry`.
+            for question in new where !isWaiting(question.plugin) { _ = await answer(question, session: session, pane: pane) }
         }
     }
 
@@ -211,6 +214,7 @@ final class TicketFinder {
             nextTry[question] = Date(timeIntervalSinceNow: Self.failureDelay)
             return .unknown(nil)
         }
+        heed(answer.standing, of: plugin.id)
         if answer.ticket == nil, let standing = explained(answer.standing, by: plugin.id), standing.state != .ready {
             nextTry[question] = Date(timeIntervalSinceNow: Self.retryDelay)
             if standings[question] != standing { standings[question] = standing }
@@ -231,8 +235,23 @@ final class TicketFinder {
         return TicketStanding(.signedOut, message: trouble.message)
     }
 
+    /// Notes for how long a plugin's platform wants to be left alone, when the plugin says so.
+    func heed(_ standing: TicketStanding?, of plugin: String, at date: Date = Date()) {
+        guard let seconds = standing?.retryAfter, seconds > 0 else { return }
+        waits[plugin] = date.addingTimeInterval(seconds)
+    }
+
+    /// Whether a plugin's platform wants to be left alone now. Only what the
+    /// user asks for is asked of the plugin then.
+    func isWaiting(_ plugin: String, at date: Date = Date()) -> Bool { waits[plugin].map { $0 > date } ?? false }
+
+    /// The user signed in to a plugin's platform, or out of it: what it said
+    /// of the one before does not hold for the next.
+    func endWait(of plugin: String) { waits[plugin] = nil }
+
     /// Asks again what had no answer, once its time has come, or at once when
-    /// something has changed, such as the sign-in.
+    /// something has changed, such as the sign-in. A plugin that said to wait
+    /// is left alone all the same.
     func retry(pane: String? = nil, now: Bool = false) {
         if now { nextTry = [:] }
         for agent in agents() where pane == nil || agent.paneID == pane {
@@ -252,7 +271,8 @@ final class TicketFinder {
 
     private func isDue(_ question: TicketQuestion, session: String, pane: String) -> Bool {
         let held = agents().first { $0.paneID == pane }?.sessionTickets[session]
-        return held?.questions.contains(question) == true && nextTry[question].map { $0 <= Date() } ?? true
+        guard held?.questions.contains(question) == true, !isWaiting(question.plugin) else { return false }
+        return nextTry[question].map { $0 <= Date() } ?? true
     }
 
     /// Keeps a pane's tickets current for as long as they are on screen, until its task is canceled.
@@ -303,6 +323,11 @@ final class TicketFinder {
         guard !due.isEmpty else { return }
         Task {
             for (ticket, plugin, reading) in due {
+                // An answer before this one may have said to wait.
+                guard !isWaiting(plugin.id, at: date) else {
+                    finish(reading, with: nil, reason: ticket.reason)
+                    continue
+                }
                 let answer = try? await plugin.ticket(ticket.ticket)
                 finish(reading, with: answer, reason: ticket.reason)
             }
@@ -310,7 +335,7 @@ final class TicketFinder {
     }
 
     private func isDue(_ id: AgentTicket.ID, olderThan age: TimeInterval, at date: Date) -> Bool {
-        guard readings[id] == nil else { return false }
+        guard readings[id] == nil, !isWaiting(id.plugin, at: date) else { return false }
         guard let last = lastRead[id] else { return true }
         return date.timeIntervalSince(last.date) >= (last.failed ? min(age, Self.failedReadDelay) : age)
     }
@@ -328,6 +353,7 @@ final class TicketFinder {
     /// has begun. Without an answer the ticket stays as it was last seen, and
     /// is soon due again. Finished before, this does nothing.
     func finish(_ reading: Reading, with answer: TicketAnswer?, reason: AgentTicket.Reason) {
+        heed(answer?.standing, of: reading.id.plugin)
         guard readings[reading.id] == reading.number else { return }
         readings[reading.id] = nil
         if let ticket = answer?.ticket {

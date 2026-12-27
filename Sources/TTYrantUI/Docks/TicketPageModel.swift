@@ -163,6 +163,8 @@ final class TicketPageModel {
     func refreshShown(among ids: Set<AgentTicket.ID>? = nil, at date: Date = Date()) {
         // After a change it is read again anyway.
         guard keepers > 0, let shown, !isLoading, shown.sending == nil, ids?.contains(shown.listed.id) ?? true else { return }
+        // One never read is read all the same: the user opened it, and the plugin says why not.
+        guard tried == nil || !finder.isWaiting(shown.listed.plugin, at: date) else { return }
         let failed = shown.problem != nil || shown.commentsProblem != nil
         let delay = failed ? TicketFinder.failedReadDelay : TicketFinder.recentDelay
         if tried.map({ date.timeIntervalSince($0) >= delay }) ?? true { load() }
@@ -173,7 +175,7 @@ final class TicketPageModel {
 
     /// Reads the ticket on show again, when that was a while ago or did not work.
     func refresh() {
-        guard let shown, !isLoading else { return }
+        guard let shown, !isLoading, tried == nil || !finder.isWaiting(shown.listed.plugin) else { return }
         let failed = shown.problem != nil || shown.commentsProblem != nil
         let delay = failed ? Self.retryDelay : TicketFinder.refreshDelay
         if tried.map({ -$0.timeIntervalSinceNow >= delay }) ?? true { load() }
@@ -247,6 +249,7 @@ final class TicketPageModel {
         do {
             let answer = try await read(listed.ticket)
             guard !Task.isCancelled else { return }
+            finder.heed(answer.standing, of: plugin.id)
             if let standing = finder.explained(answer.standing, by: plugin.id), standing.state != .ready {
                 shown?.commentsProblem = Self.problem(standing, otherwise: "The comments could not be read.")
                 return
