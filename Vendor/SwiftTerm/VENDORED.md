@@ -82,3 +82,9 @@ Every changed line in the sources is marked with a `TTYrant:` comment, so
 Copy the new `Sources/SwiftTerm` over this one, regenerate the two files in
 `Generated` (build upstream once and take them from its plugin output), and
 apply the marked changes again.
+
+Then time typing by hand, on a real screen and with a blinking cursor: start an
+optimized development build (`swift run -c release TTYrantDev`) and run
+`Tools/key-latency.sh TTYrantDev Terminal`. On 2026-12-26, at 120 Hz, TTYrant was
+5.0 ms faster than Terminal.app for single keys and 2.6 ms faster in bursts (an
+experimental build, just before the marked changes took their final form).
