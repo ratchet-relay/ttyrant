@@ -17,6 +17,9 @@ final class FakeJira: Sendable {
         var path: String
         var query: [String: String]
         var authorization: String?
+        var method = "GET"
+        /// What was sent with a POST.
+        var body = ""
     }
 
     /// What `/myself` takes: a token without scopes at the site, one with them at the API's address, or none.
@@ -68,6 +71,22 @@ final class FakeJira: Sendable {
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func stopLoading() {}
 
+        /// A request on its way has its body as a stream.
+        private static func body(of request: URLRequest) -> String {
+            if let data = request.httpBody { return String(decoding: data, as: UTF8.self) }
+            guard let stream = request.httpBodyStream else { return "" }
+            stream.open()
+            defer { stream.close() }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count > 0 else { break }
+                data.append(buffer, count: count)
+            }
+            return String(decoding: data, as: UTF8.self)
+        }
+
         override func startLoading() {
             guard let url = request.url, let host = url.host(), let id = request.value(forHTTPHeaderField: "X-Fake"),
                 let jira = FakeJira.all.withLock({ $0[id] })
@@ -79,7 +98,8 @@ final class FakeJira: Sendable {
             let reply = jira.reply(
                 to: Request(
                     host: host, path: url.path(), query: Dictionary(items.map { ($0.name, $0.value ?? "") }) { $1 },
-                    authorization: request.value(forHTTPHeaderField: "Authorization")))
+                    authorization: request.value(forHTTPHeaderField: "Authorization"), method: request.httpMethod ?? "GET",
+                    body: Self.body(of: request)))
             guard !reply.isOffline else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return

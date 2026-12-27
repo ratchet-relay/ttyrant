@@ -10,7 +10,7 @@
   "program": "jira",
   "provides": {
     "tickets": {
-      "capabilities": ["search", "comments.read"],
+      "capabilities": ["search", "comments.read", "comments.add", "comments.reply", "status.change"],
       "patterns": [
         {
           "label": "Link to a ticket",

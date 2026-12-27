@@ -17,6 +17,15 @@ struct JiraTickets: Sendable {
             "tickets/ticket": { params, call in try JSON(encoding: await jira(call).ticket(params["id"]?.text ?? "")) },
             "tickets/search": { params, call in try JSON(encoding: await jira(call).search(params["text"]?.text ?? "")) },
             "tickets/comments": { params, call in try JSON(encoding: await jira(call).comments(on: params["id"]?.text ?? "")) },
+            "tickets/moves": { params, call in try JSON(encoding: await jira(call).moves(of: params["id"]?.text ?? "")) },
+            "tickets/move": { params, call in
+                try JSON(encoding: await jira(call).move(params["id"]?.text ?? "", by: params["move"]?.text ?? ""))
+            },
+            "tickets/addComment": { params, call in
+                try JSON(
+                    encoding: await jira(call).addComment(
+                        params["body"]?.text ?? "", to: params["id"]?.text ?? "", under: params["parent"]?.text))
+            },
             "tickets/standing": { _, call in try JSON(encoding: await jira(call).standing()) },
             "tickets/blanks": { _, call in try JSON(encoding: await jira(call).blanks()) },
             "settings/status": { _, call in try await jira(call).status() },
@@ -158,6 +167,98 @@ struct JiraTickets: Sendable {
         return "text ~ \"\(words.joined(separator: " "))*\" ORDER BY updated DESC"
     }
 
+    // MARK: Changing
+
+    /// A move as Jira answers it.
+    private struct Transition: Decodable {
+        var id: String
+        var name: String
+        var to: Issue.Status?
+        /// Jira asks for more in a window of its own before it makes the move.
+        var hasScreen: Bool?
+        /// False for one the workflow has from here, but not now.
+        var isAvailable: Bool?
+
+        var move: TicketMove {
+            TicketMove(id: id, name: name, status: to?.ticketStatus, asksForMore: hasScreen == true ? true : nil)
+        }
+    }
+
+    private static let noSuchMove = TicketChange(.refused, message: "Jira has no such move for this ticket now.")
+    private static let gone = TicketChange(.refused, message: "This ticket is not there anymore, or you may not change it.")
+    private static let unanswered = TicketChange(.unknown, message: "Jira did not answer.")
+
+    /// The moves the workflow lets this user make from where the ticket is.
+    private func transitions(of number: String, as signIn: JiraSignIn) async throws -> [Transition] {
+        struct Answer: Decodable { var transitions: [Transition] }
+        let answer: Answer = try await client.get(["issue", number, "transitions"], as: signIn)
+        return answer.transitions.filter { $0.isAvailable != false }
+    }
+
+    func moves(of id: String) async throws -> TicketMoves {
+        guard let number = number(of: id) else { return TicketMoves() }
+        do {
+            return TicketMoves(moves: try await transitions(of: number, as: signedIn()).map(\.move))
+        } catch JiraError.notFound {
+            return TicketMoves()
+        } catch let error as JiraError {
+            return TicketMoves(standing: try Self.standing(error))
+        }
+    }
+
+    func move(_ id: String, by move: String) async throws -> TicketChange {
+        guard let number = number(of: id) else { return Self.gone }
+        return try await change { signIn in
+            // Read again: Jira would make a move with a window without asking for what the window asks.
+            guard let now = try await transitions(of: number, as: signIn).first(where: { $0.id == move }), now.hasScreen != true
+            else { return Self.noSuchMove }
+            let wasAnswered = try await client.post(
+                ["issue", number, "transitions"], ["transition": ["id": .string(move)]], as: signIn)
+            return wasAnswered ? TicketChange(.done) : Self.unanswered
+        }
+    }
+
+    /// Under `parent` when there is one. Jira's threads are one deep, so the
+    /// answer to a reply goes under the comment that the reply answers.
+    func addComment(_ body: String, to id: String, under parent: String?) async throws -> TicketChange {
+        guard let number = number(of: id) else { return Self.gone }
+        return try await change { signIn in
+            var comment: [String: JSON] = ["body": JiraMarkdown.document(body)]
+            if let parent {
+                guard let first = try await thread(of: parent, on: number, as: signIn) else {
+                    // Never at the top level in place of a reply.
+                    return TicketChange(.refused, message: "The comment to reply to is not there anymore.")
+                }
+                comment["parentId"] = .integer(first)
+            }
+            let wasAnswered = try await client.post(["issue", number, "comment"], .object(comment), as: signIn)
+            return wasAnswered ? TicketChange(.done) : Self.unanswered
+        }
+    }
+
+    /// The first comment of the thread a comment is in, among the latest
+    /// hundred, which are those the app shows; nil when it is not one of them.
+    private func thread(of comment: String, on number: String, as signIn: JiraSignIn) async throws -> Int? {
+        struct Page: Decodable { var comments: [Comment] }
+        let page: Page = try await client.get(
+            ["issue", number, "comment"], ["orderBy": "-created", "maxResults": "100"], as: signIn)
+        guard let found = page.comments.first(where: { $0.id == comment }) else { return nil }
+        return found.parentId ?? Int(found.id)
+    }
+
+    /// Why nothing was changed, of what `send` throws. Throws what the user can do nothing about.
+    private func change(_ send: (JiraSignIn) async throws -> TicketChange) async throws -> TicketChange {
+        do {
+            return try await send(signedIn())
+        } catch JiraError.notFound {
+            return Self.gone
+        } catch let error as JiraError {
+            if case .other = error { return TicketChange(.refused, message: Self.words(error)) }
+            let standing = try Self.standing(error)
+            return TicketChange(.refused, message: standing.message, standing: standing)
+        }
+    }
+
     func standing() async throws -> TicketStanding {
         do {
             try await client.check(signedIn())
@@ -285,6 +386,14 @@ struct Issue: Decodable, Sendable {
         struct Category: Decodable { var key: String }
         var name: String
         var statusCategory: Category?
+
+        var ticketStatus: Ticket.Status {
+            switch statusCategory?.key {
+            case "done": .init(name: name, category: .done)
+            case "indeterminate": .init(name: name, category: .inProgress)
+            default: .init(name: name, category: .toDo)
+            }
+        }
     }
     struct Parent: Decodable {
         struct Fields: Decodable { var summary: String? }
@@ -322,17 +431,9 @@ struct Issue: Decodable, Sendable {
         let description = fields.description.map(JiraDocument.markdown) ?? ""
         return Ticket(
             id: "\(site)/\(id)", key: key, title: fields.summary, url: "https://\(site)/browse/\(key)",
-            status: .init(name: fields.status.name, category: category), type: fields.issuetype?.name,
+            status: fields.status.ticketStatus, type: fields.issuetype?.name,
             assignee: fields.assignee.map { .init(name: $0.displayName) },
             description: description.isEmpty ? nil : description, extra: extra.isEmpty ? nil : extra,
             commentCount: fields.comment?.total)
-    }
-
-    private var category: Ticket.Status.Category {
-        switch fields.status.statusCategory?.key {
-        case "done": .done
-        case "indeterminate": .inProgress
-        default: .toDo
-        }
     }
 }

@@ -58,13 +58,37 @@ actor JiraClient {
         case 200:
             guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw JiraError.notUnderstood }
             return answer
-        case 401, 404:
-            // With a bad token Jira says that nothing is there, so that is believed only of a good one.
-            let now = try await check(signIn)
-            guard status == 401 else { throw JiraError.notFound }
-            throw now.hasScopes ? JiraError.missingScopes : .notAllowed
+        case 401, 404: throw try await refusal(status, of: signIn)
         default: throw Self.error(status, data)
         }
+    }
+
+    /// Asks for a change with a POST, once. False when no answer came, or
+    /// none that says what Jira did: the change may have been made. What is
+    /// thrown says that it was not.
+    func post(_ path: [String], _ body: JSON, as signIn: JiraSignIn) async throws -> Bool {
+        let route = try await route(for: signIn)
+        let data: Data
+        let status: Int
+        do {
+            (data, status) = try await load(Self.url(route.base, path), signIn, sending: body)
+        } catch JiraError.unreachable {
+            return false
+        }
+        switch status {
+        case 200..<300: return true
+        case 401, 404: throw try await refusal(status, of: signIn)
+        case 500...: return false
+        default: throw Self.error(status, data)
+        }
+    }
+
+    /// What a 401 or a 404 means. With a bad token Jira says that nothing is
+    /// there, so that is believed only of a good one.
+    private func refusal(_ status: Int, of signIn: JiraSignIn) async throws -> JiraError {
+        let now = try await check(signIn)
+        guard status == 401 else { return .notFound }
+        return now.hasScopes ? .missingScopes : .notAllowed
     }
 
     /// Where the sign-in works, from what is known when it is.
@@ -164,6 +188,8 @@ actor JiraClient {
         struct Problem: Decodable {
             var errorMessages: [String]?
             var message: String?
+            /// By field, which is how Jira refuses a comment or a move.
+            var errors: [String: String]?
         }
         switch status {
         case 403: return .notAllowed
@@ -171,14 +197,22 @@ actor JiraClient {
         case 500...: return .unreachable
         default:
             let problem = try? JSONDecoder().decode(Problem.self, from: data)
-            guard let words = problem?.errorMessages?.first ?? problem?.message, !words.isEmpty else { return .notUnderstood }
+            let ofField = problem?.errors?.min { $0.key < $1.key }?.value
+            guard let words = problem?.errorMessages?.first ?? problem?.message ?? ofField, !words.isEmpty else {
+                return .notUnderstood
+            }
             return .other(String(words.prefix(300)))
         }
     }
 
-    private func load(_ url: URL, _ signIn: JiraSignIn?) async throws -> (Data, Int) {
+    private func load(_ url: URL, _ signIn: JiraSignIn?, sending body: JSON? = nil) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(body)
+        }
         if let signIn { request.setValue(signIn.authorization, forHTTPHeaderField: "Authorization") }
         do {
             let (data, response) = try await session.data(for: request, delegate: StaysPut())
