@@ -11,15 +11,36 @@ struct GitHubIssues: Sendable {
 
     /// The plugin's own, for as long as it runs.
     private static let memory = Memory()
+    private static let shared = OSAllocatedUnfairLock<GitHubClient?>(initialState: nil)
+
+    /// One for as long as the plugin runs, so that it keeps count of what
+    /// GitHub lets be asked, and knows whose the two sign-ins are. Made at the
+    /// first call, which gives the tokens as they are at each request of any call.
+    private static func client(_ call: PluginServer.Call) -> GitHubClient {
+        shared.withLock { kept in
+            if let kept { return kept }
+            let budget = GitHubBudget()
+            let last = OSAllocatedUnfairLock<String?>(initialState: nil)
+            let client = GitHubClient(
+                token: {
+                    let token = call.token(for: "github")
+                    // It may be another user's, whose points count apart.
+                    let isNew = last.withLock { last in
+                        defer { last = token }
+                        return last != token
+                    }
+                    if isNew { budget.forget() }
+                    return token
+                },
+                fallback: { call.fallbackToken(for: "github") }, budget: budget,
+                onRefused: { if let refusal = try? JSON(encoding: $0) { call.refused("github", refusal) } })
+            kept = client
+            return client
+        }
+    }
 
     static var handlers: [String: PluginServer.Handler] {
-        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues {
-            GitHubIssues(
-                client: GitHubClient(
-                    token: { call.token(for: "github") }, fallback: { call.fallbackToken(for: "github") },
-                    onRefused: { if let refusal = try? JSON(encoding: $0) { call.refused("github", refusal) } }),
-                memory: memory)
-        }
+        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues { GitHubIssues(client: client(call), memory: memory) }
         @Sendable func repository(_ params: JSON) -> GitHubRepository? {
             params["remote"]?.text.flatMap(GitHubRepository.init(remote:))
         }
@@ -69,11 +90,13 @@ struct GitHubIssues: Sendable {
         """
     }
 
-    /// Asks with the statuses, and without them when GitHub no longer knows their fields.
+    /// Asks with the statuses, and without them once GitHub no longer knows their fields.
     private func withStatuses<Answer>(_ ask: (Bool) async throws -> Answer) async throws -> Answer {
+        guard memory.hasStatuses else { return try await ask(false) }
         do {
             return try await ask(true)
         } catch GitHubError.other(let words) where words.contains("doesn't exist on type") {
+            memory.lostStatuses()
             return try await ask(false)
         }
     }
@@ -120,7 +143,7 @@ struct GitHubIssues: Sendable {
         } catch GitHubError.notFound {
             return TicketAnswer()
         } catch let error as GitHubError {
-            return TicketAnswer(standing: try Self.standing(error, owner: reference.repository.owner))
+            return TicketAnswer(standing: try standing(error, owner: reference.repository.owner))
         }
     }
 
@@ -146,7 +169,7 @@ struct GitHubIssues: Sendable {
         } catch GitHubError.notFound {
             return TicketResults()
         } catch let error as GitHubError {
-            return TicketResults(standing: try Self.standing(error, owner: repository?.owner))
+            return TicketResults(standing: try standing(error, owner: repository?.owner))
         }
     }
 
@@ -195,7 +218,7 @@ struct GitHubIssues: Sendable {
         } catch GitHubError.notFound {
             return TicketComments()
         } catch let error as GitHubError {
-            return TicketComments(standing: try Self.standing(error, owner: reference.repository.owner))
+            return TicketComments(standing: try standing(error, owner: reference.repository.owner))
         }
     }
 
@@ -220,6 +243,11 @@ struct GitHubIssues: Sendable {
     final class Memory: Sendable {
         private let issues = OSAllocatedUnfairLock(initialState: [String: Known]())
         private static let limit = 500
+        /// Whether GitHub knew the fields of the statuses when it was last asked for them.
+        private let statuses = OSAllocatedUnfairLock(initialState: true)
+
+        fileprivate var hasStatuses: Bool { statuses.withLock { $0 } }
+        fileprivate func lostStatuses() { statuses.withLock { $0 = false } }
 
         fileprivate func keep(_ issue: Issue, statuses: [Issue.Status], as ticket: String) {
             guard let id = issue.id else { return }
@@ -375,19 +403,19 @@ struct GitHubIssues: Sendable {
         } catch GitHubError.unreachable {
             return TicketChange(.unknown, message: "GitHub did not answer.")
         } catch let error as GitHubError {
-            return try Self.refusal(error, owner: owner)
+            return try refusal(error, owner: owner)
         }
     }
 
     /// Why nothing was changed. Throws what the user can do nothing about.
-    private static func refusal(_ error: GitHubError, owner: String) throws -> TicketChange {
+    private func refusal(_ error: GitHubError, owner: String) throws -> TicketChange {
         switch error {
         case .notFound:
-            return gone
+            return Self.gone
         case .other(let words):
             return TicketChange(.refused, message: "GitHub answered: \(words)")
         case .signedOut, .limited, .unreachable, .refused:
-            let standing = try standing(error, owner: owner)
+            let standing = try self.standing(error, owner: owner)
             return TicketChange(.refused, message: standing.message, standing: standing)
         }
     }
@@ -407,7 +435,7 @@ struct GitHubIssues: Sendable {
             // GitHub answers, and the user is signed in.
             return TicketStanding(.ready)
         } catch let error as GitHubError {
-            return try Self.standing(error, owner: repository?.owner)
+            return try standing(error, owner: repository?.owner)
         }
     }
 
@@ -514,13 +542,16 @@ struct GitHubIssues: Sendable {
 
     // MARK: What stands in the way
 
-    /// Throws what the user can do nothing about.
-    private static func standing(_ error: GitHubError, owner: String?) throws -> TicketStanding {
+    /// Throws what the user can do nothing about. A limit says how long GitHub
+    /// is not asked, for the app to wait as long.
+    private func standing(_ error: GitHubError, owner: String?) throws -> TicketStanding {
         switch error {
         case .signedOut:
             return TicketStanding(.signedOut, message: "TTYrant is not signed in to GitHub. Sign in on the Accounts page in Settings.")
         case .limited:
-            return TicketStanding(.unreachable, message: "GitHub was asked too much in a short time. TTYrant can try again later.")
+            return TicketStanding(
+                .unreachable, message: "GitHub was asked too much in a short time. TTYrant can try again later.",
+                retryAfter: client.budget?.pause().map { max($0.timeIntervalSinceNow, 1) })
         case .unreachable:
             return TicketStanding(.unreachable, message: "GitHub could not be reached.")
         case .refused(let refusal):

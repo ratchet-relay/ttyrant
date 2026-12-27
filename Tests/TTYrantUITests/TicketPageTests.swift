@@ -179,6 +179,29 @@ import TTYrantKit
         #expect(!model.isLoading)
     }
 
+    /// The app's events read nothing while the plugin's platform wants to be
+    /// left alone. What the user opens is still asked of the plugin.
+    @Test func aPluginThatSaysToWaitIsNotAskedByThePanelBeforeThen() async throws {
+        let platform = Platform()
+        let model = open(platform)
+        model.restore(Self.listed("A-1"))
+        let panel = Task { await model.keepCurrent() }
+        defer { panel.cancel() }
+        let limited = TicketStanding(.unreachable, message: "Asked too much.", retryAfter: 600)
+        await platform.answer(.success(TicketAnswer(standing: limited)), .success(TicketComments(standing: limited)))
+        await waitUntil { !model.isLoading }
+        #expect(model.shown?.problem?.message == "Asked too much.")
+        model.refreshShown(at: Date() + TicketFinder.recentDelay)
+        model.refresh()
+        #expect(!model.isLoading)
+        model.refreshShown(at: Date() + 700)
+        #expect(model.isLoading)
+        await platform.answer(.success(TicketAnswer(ticket: Self.ticket("A-1"))), .success(TicketComments()))
+        await waitUntil { !model.isLoading }
+        model.load()
+        #expect(model.isLoading)
+    }
+
     /// As when the dock moves the panel: the new task begins before the old one has ended.
     @Test func aPanelThatWasMovedIsStillKeptCurrent() async throws {
         let platform = Platform()
