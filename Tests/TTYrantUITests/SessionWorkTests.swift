@@ -51,9 +51,11 @@ import TTYrantKit
         for work in [first, second] {
             #expect(work.pulls.map(\.pull.number) == [1])
             #expect(work.tickets.map(\.ticket.key) == ["KEY-1"])
-            #expect(work.donePulls.map(\.pull.number) == [2])
-            #expect(work.doneTickets.map(\.ticket.key) == ["KEY-2"])
         }
+        #expect(first.donePulls.map(\.pull.number) == [2] && first.doneTickets.map(\.ticket.key) == ["KEY-2"])
+        #expect(!first.hasEarlier)
+        #expect(second.earlierPulls.map(\.pull.number) == [2] && second.earlierTickets.map(\.ticket.key) == ["KEY-2"])
+        #expect(second.donePulls.isEmpty && second.doneTickets.isEmpty)
         #expect(!first.tickets[0].isEarlier && second.tickets[0].isEarlier)
 
         // Found again by its branch, it is still listed once, and so it is when only mentioned.
@@ -78,6 +80,47 @@ import TTYrantKit
         #expect(next.donePulls.count == 3 && next.doneTickets.count == 1)
     }
 
+    /// A `/clear` folds all that was done by then. What is done after it stays
+    /// with the new session, whatever is asked, until the next `/clear`.
+    @Test func aClearFoldsOnlyWhatWasDoneByThen() throws {
+        var roster = try roster(tickets: [ticket(1, .inProgress), ticket(2, .done), ticket(3, .inProgress)])
+        roster.update(ticket: ticket(1, .done).id, from: ticket(1, .done))
+        let cleared = Date() + 60
+        try apply("SessionStart", "s2", #","source":"clear""#, at: cleared, to: &roster)
+        var pulls = AgentPulls()
+        pulls.earlier = [pull(1, .closed, ended: cleared - 1), pull(2, .merged, ended: cleared + 1), pull(3, .open)]
+        let new = try work(roster, pulls)
+        #expect(new.earlierPulls.map(\.pull.number) == [1] && new.pulls.map(\.pull.number) == [2, 3])
+        #expect(new.earlierTickets.map(\.ticket.key) == ["KEY-1", "KEY-2"] && new.tickets.map(\.ticket.key) == ["KEY-3"])
+
+        try apply("UserPromptSubmit", "s2", #","prompt":"next""#, at: cleared + 2, to: &roster)
+        let asked = try work(roster, pulls)
+        #expect(asked.earlierPulls.map(\.pull.number) == [1] && asked.pulls.map(\.pull.number) == [3])
+        #expect(asked.donePulls.map(\.pull.number) == [2] && asked.donePulls.first?.isEarlier == true)
+
+        try apply("SessionStart", "s3", #","source":"clear""#, at: cleared + 3, to: &roster)
+        #expect(try work(roster, pulls).earlierPulls.map(\.pull.number) == [1, 2])
+    }
+
+    /// One only mentioned goes to the fold with a `/clear`, done or not, and back when it is mentioned again.
+    @Test func aClearFoldsWhatWasOnlyMentioned() throws {
+        var roster = try roster(tickets: [ticket(1, .toDo, reason: .prompt), ticket(2, .done, reason: .prompt)])
+        #expect(try work(roster).mentioned.count == 2 && !work(roster).hasEarlier)
+        try apply("SessionStart", "s2", #","source":"clear""#, at: then + 1, to: &roster)
+        func earlier() throws -> [String] { try work(roster).earlierTickets.map(\.ticket.key) }
+        #expect(try earlier() == ["KEY-1", "KEY-2"] && work(roster).mentioned.isEmpty && work(roster).tickets.isEmpty)
+
+        roster.clearDone(pullRequests: [], tickets: [ticket(1, .toDo).id, ticket(2, .done).id], paneID: "p")
+        #expect(try earlier() == [] && roster["p"]?.clearedDone.tickets.count == 2)
+        roster.undoClearingDone(paneID: "p")
+        #expect(try earlier() == ["KEY-1", "KEY-2"])
+
+        roster.change(ticketsOf: "s2", paneID: "p") { $0.add(ticket(1, .toDo, reason: .prompt)) }
+        #expect(try earlier() == ["KEY-2"] && work(roster).mentioned.map(\.key) == ["KEY-1"])
+        roster.remove(ticket: ticket(2, .done).id, earlier: true, paneID: "p")
+        #expect(try earlier() == [])
+    }
+
     /// Cleared, one does not turn up as the branch's, but is back when it is open again.
     @Test func whatIsClearedStaysAwayWhileItIsDone() throws {
         var roster = try roster(tickets: [ticket(1, .done)])
@@ -86,7 +129,7 @@ import TTYrantKit
         roster.clearDone(pullRequests: [merged.url], tickets: [ticket(1, .done).id], paneID: "p")
         var pulls = AgentPulls()
         pulls.session = [merged]
-        #expect(try !work(roster, pulls).hasDone)
+        #expect(try work(roster, pulls).donePulls.isEmpty && work(roster, pulls).doneTickets.isEmpty)
         pulls = AgentPulls()
         pulls.branch = merged
         #expect(try work(roster, pulls).branch == nil)
@@ -113,6 +156,7 @@ import TTYrantKit
         var roster = try roster(tickets: [
             ticket(521, .done, "Rename the Jira and GitHub plugins"), ticket(524, .done, "Free the memory of cleared lines"),
             ticket(523, .inProgress, "Keep the history of open terminal tabs when the app quits and reopens"),
+            ticket(532, .toDo, "Say when a plugin's own secret could not be read from the Keychain", reason: .prompt),
         ])
         for turn in 0..<60 {
             try apply("UserPromptSubmit", "s1", #","prompt":"scrolled ask \#(turn)""#, at: then + Double(turn), to: &roster)
@@ -162,7 +206,19 @@ import TTYrantKit
         }
     }
 
-    @Test func theDoneLineIsOneLineUntilItIsOpened() throws {
+    /// A few rows are listed as they are; more take one line.
+    @Test func onlyManyRowsAreFolded() {
+        func height(_ count: Int) -> CGFloat {
+            let rows = FewOrFolded(items: (0..<count).map { ticket($0, .done, "One") }, word: "done", isOpen: .constant(false)) { ticket in
+                TicketRow(ticket: ticket, mark: nil, show: {}, remove: {})
+            }
+            return NSHostingView(rootView: VStack(alignment: .leading, spacing: 4) { rows }.frame(width: 420)).fittingSize.height
+        }
+        #expect(height(1) < height(2) && height(2) < height(3))
+        #expect(height(4) < height(1))
+    }
+
+    @Test func theEarlierLineIsOneLineUntilItIsOpened() throws {
         var roster = try roster(tickets: [ticket(1, .done, "One")])
         try apply("SessionStart", "s2", #","source":"clear""#, at: then + 1, to: &roster)
         var pulls = AgentPulls()
@@ -171,15 +227,15 @@ import TTYrantKit
         let work = try work(roster, pulls)
         let checks = PullRequestChecks()
         func view(open: Bool) -> some View {
-            DoneBlock(
+            EarlierBlock(
                 work: work, clearedPulls: 0, clearedTickets: 0,
                 pullMark: { PullRequestMark(url: $0, checks: checks, trouble: .init()) }, ticketMark: { _ in nil },
-                show: { _ in }, removePull: { _, _ in }, removeTicket: { _, _ in }, clear: {}, undo: {}, isOpen: open)
+                show: { _ in }, removePull: { _ in }, removeTicket: { _ in }, clear: {}, undo: {}, isOpen: .constant(open))
                 .font(.system(size: 13)).padding(10).frame(width: 420).background(Color(white: 0.1)).environment(\.colorScheme, .dark)
         }
         func height(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.height }
         #expect(height(view(open: false)) < 50)
-        #expect(height(view(open: true)) > 120)
+        #expect(height(view(open: true)) > 80)
         guard let folder = ProcessInfo.processInfo.environment["AGENT_DETAIL"] else { return }
         let hosted = NSHostingView(rootView: view(open: true))
         hosted.frame = NSRect(origin: .zero, size: hosted.fittingSize)

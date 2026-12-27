@@ -732,7 +732,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
         var tickets: Set<AgentTicket.ID> = []
         for (session, ids) in clearedTickets {
             guard let held = sessionTickets[session] else { continue }
-            tickets.formUnion(ids.intersection(held.hidden).intersection(held.linked.map(\.id)))
+            tickets.formUnion(ids.intersection(held.hidden).intersection(clearable(in: session)))
         }
         return (pulls, tickets)
     }
@@ -756,7 +756,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
             sessionDetails[session] = details
         }
         for (session, held) in sessionTickets {
-            let shown = tickets.intersection(held.linked.map(\.id)).subtracting(held.hidden)
+            let shown = tickets.intersection(clearable(in: session)).subtracting(held.hidden)
             guard !shown.isEmpty else { continue }
             clearedTickets[session] = shown
             sessionTickets[session]?.hidden.formUnion(shown)

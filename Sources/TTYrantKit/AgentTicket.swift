@@ -214,6 +214,21 @@ extension Agent {
         }.filter { seen.insert($0.id).inserted }
     }
 
+    /// Those only mentioned before a `/clear`, without any that is listed otherwise.
+    public var earlierMentionedTickets: [AgentTicket] {
+        var seen = Set((tickets + mentionedTickets + earlierTickets).map(\.id))
+        return earlierSessions(of: sessionTickets.keys).flatMap { session in
+            sessionTickets[session].map { held in held.mentioned.filter { !held.hidden.contains($0.id) } } ?? []
+        }.filter { seen.insert($0.id).inserted }
+    }
+
+    /// Those of a session that clearing the list takes off it: of the current
+    /// one, not those only mentioned, which its own list keeps.
+    func clearable(in session: String) -> Set<AgentTicket.ID> {
+        guard let held = sessionTickets[session] else { return [] }
+        return Set((session == sessionID ?? "" ? held.linked : held.linked + held.mentioned).map(\.id))
+    }
+
     /// Whether the user has cleared one of the current session's from the list.
     public func hides(ticket id: AgentTicket.ID) -> Bool { sessionTickets[sessionID ?? ""]?.hidden.contains(id) == true }
 
@@ -222,8 +237,7 @@ extension Agent {
     mutating func remove(ticket id: AgentTicket.ID, earlier: Bool) {
         let current = sessionID ?? ""
         for (session, held) in sessionTickets where (session != current) == earlier {
-            // One only mentioned before the `/clear` is not on show there.
-            guard !earlier || held.linked.contains(where: { $0.id == id }) && !held.hidden.contains(id) else { continue }
+            guard !earlier || !held.hidden.contains(id) else { continue }
             sessionTickets[session]?.remove(id)
         }
     }

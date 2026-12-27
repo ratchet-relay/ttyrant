@@ -264,7 +264,9 @@ final class TicketFinder {
         while !Task.isCancelled {
             retry(pane: pane)
             if let agent = agents().first(where: { $0.paneID == pane }) {
-                refresh(agent.tickets + agent.mentionedTickets + agent.earlierTickets, olderThan: Self.refreshDelay, at: Date())
+                refresh(
+                    agent.tickets + agent.mentionedTickets + agent.earlierTickets + agent.earlierMentionedTickets,
+                    olderThan: Self.refreshDelay, at: Date())
             }
             try? await Task.sleep(for: .seconds(60))
         }
@@ -276,7 +278,8 @@ final class TicketFinder {
         let agent = pane.flatMap { pane in agents().first { $0.paneID == pane } }
         // The panels first, as they read more: the lists are given their answers.
         if pane == nil || agent != nil {
-            onRefresh(agent.map { Set(($0.tickets + $0.mentionedTickets + $0.earlierTickets).map(\.id)) }, date)
+            onRefresh(
+                agent.map { Set(($0.tickets + $0.mentionedTickets + $0.earlierTickets + $0.earlierMentionedTickets).map(\.id)) }, date)
         }
         for shown in onScreen.keys where pane == nil || shown == pane { refreshListed(pane: shown, at: date) }
     }

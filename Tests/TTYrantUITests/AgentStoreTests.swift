@@ -696,8 +696,8 @@ import TTYrantKit
         #expect(second.roster["p"]?.listedPullRequests == [other])
     }
 
-    /// One that merges while it is listed goes from the rows to the fold.
-    @Test func aPullRequestThatMergesIsFolded() async throws {
+    /// One that merges stays with its session, and is folded and can be cleared after a `/clear`.
+    @Test func aPullRequestThatMergesIsFoldedAfterAClear() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-fold-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -714,20 +714,52 @@ import TTYrantKit
         func work() throws -> SessionWork {
             let agent = try #require(store.roster["p"])
             return SessionWork(
-                agent: agent, pulls: AgentPulls(session: agent.listedPullRequests, earlier: [], branch: nil, known: store.pulls))
+                agent: agent,
+                pulls: AgentPulls(
+                    session: agent.listedPullRequests, earlier: agent.earlierPullRequests, branch: nil, known: store.pulls))
         }
         try await wait { (try? work().pulls.count) == 1 }
         #expect(try work().donePulls.isEmpty)
         state.withLock { $0 = "MERGED" }
         store.loadPulls(pane: "p", now: true)
         try await wait { (try? work().donePulls.count) == 1 }
-        #expect(try work().pulls.isEmpty)
+        #expect(try work().pulls.isEmpty && !work().hasEarlier)
         store.clearDone(try work(), paneID: "p")
-        #expect(try !work().hasDone)
-        store.undoClearingDone(paneID: "p")
         #expect(try work().donePulls.count == 1)
-        store.remove(pullRequest: url, earlier: false, paneID: "p")
-        #expect(try work().donePulls.isEmpty)
+        start.sessionID = "s2"
+        start.reason = "clear"
+        store.apply(start)
+        #expect(try work().donePulls.isEmpty && work().earlierPulls.count == 1)
+        store.clearDone(try work(), paneID: "p")
+        #expect(try !work().hasEarlier)
+        store.undoClearingDone(paneID: "p")
+        #expect(try work().earlierPulls.count == 1)
+        store.remove(pullRequest: url, earlier: true, paneID: "p")
+        #expect(try !work().hasEarlier)
+    }
+
+    /// What was opened in one agent's detail is still open after a look at another's, until a `/clear`.
+    @Test func openedRowsStayOpenUntilAClear() throws {
+        let store = AgentStore()
+        func start(_ session: String, _ pane: String, _ reason: String) {
+            var event = event("SessionStart", pane: pane)
+            event.sessionID = session
+            event.reason = reason
+            store.apply(event)
+        }
+        func isOpen(_ pane: String, _ rows: DetailFold.Rows = .earlier) throws -> Bool {
+            store.isOpen(rows, of: try #require(store.roster[pane])).wrappedValue
+        }
+        start("s1", "p", "startup")
+        start("s2", "q", "startup")
+        store.isOpen(.earlier, of: try #require(store.roster["p"])).wrappedValue = true
+        store.isOpen(.mentioned, of: try #require(store.roster["q"])).wrappedValue = true
+        #expect(try isOpen("p") && isOpen("q", .mentioned))
+        #expect(try !isOpen("p", .mentioned) && !isOpen("q"))
+        store.isOpen(.mentioned, of: try #require(store.roster["q"])).wrappedValue = false
+        #expect(try isOpen("p") && !isOpen("q", .mentioned))
+        start("s3", "p", "clear")
+        #expect(try !isOpen("p"))
     }
 
     /// With no event of its agent, and nothing of it on screen.
