@@ -120,6 +120,9 @@ import Testing
 
     @Test(arguments: [
         ("https://example.atlassian.net/browse/PROJ-7", "example.atlassian.net", "PROJ-7"),
+        // As Jira Cloud writes the address of a ticket that is opened by itself.
+        ("https://example.atlassian.net/jira/browse/PROJ-7", "example.atlassian.net", "PROJ-7"),
+        ("https://example.atlassian.net/jira/issues/proj-7?filter=1", "example.atlassian.net", "PROJ-7"),
         ("HTTP://Example.Atlassian.net/browse/proj-7?focusedCommentId=1#x", "example.atlassian.net", "PROJ-7"),
         ("https://jira.example.com/issues/A1_B-50", "jira.example.com", "A1_B-50"),
         ("https://example.atlassian.net/jira/software/c/projects/PROJ/issues/PROJ-7", "example.atlassian.net", "PROJ-7"),

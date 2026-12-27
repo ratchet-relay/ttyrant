@@ -10,11 +10,11 @@
   "program": "jira",
   "provides": {
     "tickets": {
-      "capabilities": ["search", "comments.read"],
+      "capabilities": ["search", "comments.read", "comments.add", "comments.reply", "status.change"],
       "patterns": [
         {
           "label": "Link to a ticket",
-          "match": "(?i)https?://{site}/(?:browse|issues|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
+          "match": "(?i)https?://{site}/(?:(?:jira/)?(?:browse|issues)|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/(?<ticket>[a-z][a-z0-9_]+-[1-9][0-9]{0,8})(?![0-9a-z_-])",
           "in": ["prompt", "title", "pasted"]
         },
         {
@@ -24,7 +24,7 @@
         },
         {
           "label": "Link to a ticket",
-          "match": "(?i)https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)+/(?:browse|issues|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/[a-z][a-z0-9_]+-[1-9][0-9]{0,8}(?![0-9a-z_-])",
+          "match": "(?i)https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)+/(?:(?:jira/)?(?:browse|issues)|jira/[a-z]+/(?:c/)?projects/[a-z0-9_]+/issues)/[a-z][a-z0-9_]+-[1-9][0-9]{0,8}(?![0-9a-z_-])",
           "in": ["pasted"]
         },
         {
