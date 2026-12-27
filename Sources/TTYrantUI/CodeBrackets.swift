@@ -10,9 +10,6 @@ struct CodePair {
         case bracket
         /// Goes around a selection, and nothing more.
         case quote
-        /// Words that open and close a block, such as `do` and `done`.
-        /// Nothing is typed, stepped over or deleted for them.
-        case block
     }
 
     var open: String
@@ -32,10 +29,10 @@ struct CodePair {
 /// comment comes from the tokens: where those are not read yet, a key does
 /// what it does without any of this.
 extension CodeTextView {
-    private var brackets: [CodePair] { language?.pairs.filter { $0.kind == .bracket } ?? [] }
-    private var actsOnPairs: Bool { selectedRanges.count == 1 && !hasMarkedText() }
+    var brackets: [CodePair] { language?.pairs.filter { $0.kind == .bracket } ?? [] }
+    var actsOnPairs: Bool { selectedRanges.count == 1 && !hasMarkedText() }
 
-    private func holds(_ text: String, at location: Int) -> Bool {
+    func holds(_ text: String, at location: Int) -> Bool {
         let all = string as NSString
         let length = text.utf16.count
         return location >= 0 && location + length <= all.length
@@ -49,7 +46,7 @@ extension CodeTextView {
         guard let pairs = language?.pairs, !pairs.isEmpty, typed.count == 1, actsOnPairs else { return false }
         let selected = selectedRange()
         if selected.length > 0 {
-            guard let pair = pairs.first(where: { $0.kind != .block && $0.open == typed }) else { return false }
+            guard let pair = pairs.first(where: { $0.open == typed }) else { return false }
             return wrap(selected, in: pair)
         }
         if let pair = brackets.first(where: { $0.close == typed }), stepOver(pair, at: selected.location) { return true }
@@ -70,7 +67,6 @@ extension CodeTextView {
                 case .bracket: pair.close.utf16.first == next
                 // The quote that ends the string the cursor is in, as in bash's `"a $(…)"`.
                 case .quote: pair.close.utf16.first == next && coloring.document.endsText(at: cursor) == true
-                case .block: false
                 }
             }
             guard isFree || closes == true else { return false }
@@ -165,8 +161,9 @@ extension CodeTextView {
     }
 
     /// Return between the brackets of an empty pair: the closing one goes on
-    /// a line of its own, and the cursor between them, one indent further in.
-    /// False anywhere else, with nothing done.
+    /// a line of its own, and the cursor between them, one indent further in,
+    /// as the language's setting writes one. False anywhere else, with
+    /// nothing done.
     func splitEmptyPair() -> Bool {
         let selected = selectedRange()
         let cursor = selected.location
@@ -179,12 +176,11 @@ extension CodeTextView {
         var end = start
         while end < cursor, [32, 9].contains(text.character(at: end)) { end += 1 }
         let indentation = text.substring(with: NSRange(location: start, length: end - start))
-        // A tab, unless the line says spaces. The language's setting is to say.
-        let isSpaces = !indentation.isEmpty && !indentation.contains("\t")
-        let inner = "\n" + indentation + (isSpaces ? String(repeating: " ", count: Self.indentWidth) : "\t")
+        let inner = "\n" + indentation + indent.text
         return change(
             NSRange(location: cursor, length: 0), to: inner + "\n" + indentation,
-            selecting: NSRange(location: cursor + inner.utf16.count, length: 0))
+            selecting: NSRange(location: cursor + inner.utf16.count, length: 0)
+        ) { indented = NSRange(location: cursor + 1, length: inner.utf16.count - 1) }
     }
 
     /// After a completion that left out a closing bracket because one was

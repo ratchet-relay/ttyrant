@@ -44,6 +44,16 @@ package enum SQLTokenizer {
         return scanner.tokens
     }
 
+    /// Whether a read of `units` ends in the code of a function, a procedure
+    /// or a `DO` block: in a dollar-quoted string that is opened as code and
+    /// has no closing delimiter yet. With nothing after it to name a
+    /// language, such a string is read as the dialect's first.
+    package static func endsInBody(_ units: [UInt16], dialect: SQLDialect) -> Bool {
+        var scanner = Scanner(units: units, within: 0..<units.count, words: Words(dialect), opensBodies: true)
+        scanner.run()
+        return scanner.unclosed == .body
+    }
+
     /// What the scanner asks of a word.
     private struct Word: OptionSet {
         let rawValue: UInt16
@@ -157,6 +167,12 @@ package enum SQLTokenizer {
         var tokens: [SQLToken] = []
         /// Whether to go no further than the end of the statement.
         var stopsAtSemicolon = false
+        /// The dollar-quoted string the text ends in, if it ends in one.
+        private(set) var unclosed: Unclosed?
+
+        /// A dollar-quoted string with no closing delimiter: a plain one, or
+        /// one opened as code. Inside code, what the code ends in counts.
+        enum Unclosed { case string, body }
         /// What was passed, comments left out: enough to tell where a type goes.
         private var marks: [Mark] = []
         private var dialect: SQLDialect { words.dialect }
@@ -406,6 +422,7 @@ package enum SQLTokenizer {
             let bodyEnd = index
             index = min(index + delimiter.count, end)
             guard opensBodies, let language = bodyLanguage(closedAt: index) else {
+                if index == bodyEnd { unclosed = .string }
                 add(.string, from: start)
                 return
             }
@@ -416,6 +433,8 @@ package enum SQLTokenizer {
             // Still being typed, it has no closing delimiter.
             if index > bodyEnd {
                 tokens.append(SQLToken(kind: .string, range: NSRange(location: bodyEnd, length: index - bodyEnd)))
+            } else {
+                unclosed = scanner.unclosed ?? .body
             }
             marks.append(.string(NSRange(location: start, length: index - start)))
         }

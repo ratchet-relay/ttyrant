@@ -1,5 +1,6 @@
 import AppKit
 import DatabaseDriver
+import MySQLDriver
 import PostgresDriver
 import Testing
 import TTYrantKit
@@ -125,7 +126,7 @@ import TTYrantKit
         }
 
         /// The end of a key's event, which ends what is undone as one.
-        func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.001)) }
 
         /// What the text is with `text` written for the word being completed.
         func written(_ text: String) -> String? {
@@ -187,13 +188,16 @@ import TTYrantKit
 
         /// A key for each character, each an event of its own, with the
         /// text read before the next: a grammar reads in slices.
-        func typed(_ text: String, in marked: String? = nil) -> String {
+        /// `apart` gives each key an event of its own, as undo tells them apart: a turn of the run loop for each
+        /// is most of what a test here takes, so only a test of undo asks for it.
+        func typed(_ text: String, in marked: String? = nil, apart: Bool = false) -> String {
             if let marked { put(marked) }
             for character in text {
                 view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
                 view.finishReading()
-                nextEvent()
+                if apart { nextEvent() }
             }
+            if !apart { nextEvent() }
             return shown
         }
 
@@ -588,7 +592,7 @@ import TTYrantKit
     @Test(arguments: Editor.bracketed)
     func aPairIsUndoneInOneStep(_ kind: Editor) {
         let editor = Shown(kind)
-        #expect(editor.typed("foo(bar);x", in: "¦") == "foo(bar);x¦")
+        #expect(editor.typed("foo(bar);x", in: "¦", apart: true) == "foo(bar);x¦")
         // What was typed after the pair, the pair, and what was typed before it.
         #expect(editor.undo() == "foo(bar)")
         #expect(editor.undo() == "foo()")
@@ -733,18 +737,18 @@ import TTYrantKit
             #expect(editor.pressed(Self.newline, in: "x \(open)¦\(close)") == "x \(open)\n\t¦\n\(close)")
             editor.nextEvent()
             #expect(editor.undo() == "x \(open)\(close)")
-            // One indent further in than its line: a tab, or four spaces where the line has spaces only.
+            // One indent further in than its line, as the setting writes one: a tab, whatever the line has.
             #expect(editor.pressed(Self.newline, in: "a\n\t\tx \(open)¦\(close);") == "a\n\t\tx \(open)\n\t\t\t¦\n\t\t\(close);")
-            #expect(editor.pressed(Self.newline, in: "  x \(open)¦\(close)") == "  x \(open)\n      ¦\n  \(close)")
+            #expect(editor.pressed(Self.newline, in: "  x \(open)¦\(close)") == "  x \(open)\n  \t¦\n  \(close)")
             #expect(editor.pressed(Self.newline, in: " \tx \(open)¦\(close)") == " \tx \(open)\n \t\t¦\n \t\(close)")
             // One that was typed.
             #expect(editor.typed(open, in: "\tx ¦") == "\tx \(open)¦\(close)")
             #expect(editor.pressed(Self.newline) == "\tx \(open)\n\t\t¦\n\t\(close)")
-            // With something between them, or with another pair's, it is a new line.
-            #expect(editor.pressed(Self.newline, in: "x \(open)¦1\(close)") == "x \(open)\n¦1\(close)")
+            // With something between them, or with another pair's, it is a new line, one indent in after the opening one.
+            #expect(editor.pressed(Self.newline, in: "x \(open)¦1\(close)") == "x \(open)\n\t¦1\(close)")
             #expect(editor.pressed(Self.newline, in: "x \(open)1¦\(close)") == "x \(open)1\n¦\(close)")
         }
-        #expect(editor.pressed(Self.newline, in: "x (¦]") == "x (\n¦]")
+        #expect(editor.pressed(Self.newline, in: "x (¦]") == "x (\n\t¦]")
     }
 
     @Test(arguments: Editor.quoting)
@@ -864,9 +868,10 @@ import TTYrantKit
 
     /// Words that open and close a block are the language's to give, for
     /// indentation. Nothing is typed, stepped over or deleted for them.
-    @Test func aPairOfWordsGetsNothing() {
+    @Test func wordsThatOpenAndCloseABlockAreNotTypedSteppedOverOrDeleted() {
         let editor = Shown(.words)
-        editor.view.language?.pairs = [CodePair(open: "do", close: "done", kind: .block)]
+        editor.view.language?.pairs = []
+        editor.view.language?.blocks = CodeBlocks(words: [.init(text: "do", opens: true), .init(text: "done", closes: true)])
         #expect(editor.typed("do", in: "x ¦") == "x do¦")
         #expect(editor.typed(" y done") == "x do y done¦")
         #expect(editor.typed("e", in: "x do y don¦e") == "x do y done¦e")
@@ -956,5 +961,549 @@ import TTYrantKit
         editor.put("echo {$ho¦")
         editor.press(Self.tab)
         #expect(editor.shown == "echo {$host}¦")
+    }
+
+    // MARK: Indentation by the language's blocks
+
+    /// Tabs, which is the standard, and spaces of another width than four.
+    private nonisolated static let indents = [CodeIndent.standard, CodeIndent(usesSpaces: true, width: 2)]
+
+    /// An editor whose language indents as `indent` says, given as the
+    /// registry gives it, without changing a registry that others share.
+    private func shown(_ kind: Editor, _ indent: CodeIndent) -> Shown {
+        let editor = Shown(kind)
+        editor.view.language?.indent = { indent }
+        return editor
+    }
+
+    private func mysql(_ indent: CodeIndent) -> (Shown, SQLEditing) {
+        let editor = Shown(.sql)
+        let sql = editor.language as! SQLEditing
+        sql.dialect = MySQLDriver().dialect
+        editor.view.language?.indent = { indent }
+        return (editor, sql)
+    }
+
+    @Test(arguments: Editor.bracketed, indents)
+    func returnAddsOneIndentAfterAnOpeningBracket(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        let i = indent.text
+        for (open, close) in Self.brackets {
+            #expect(editor.pressed(Self.newline, in: "\(i)x \(open)¦") == "\(i)x \(open)\n\(i)\(i)¦")
+            editor.nextEvent()
+            #expect(editor.undo() == "\(i)x \(open)")
+            // With its closing one on the next line, as after deleting the line between them.
+            #expect(editor.pressed(Self.newline, in: "\(i)x \(open)¦\n\(i)\(close)") == "\(i)x \(open)\n\(i)\(i)¦\n\(i)\(close)")
+            // Spaces after it are passed over, and what follows the cursor goes along.
+            #expect(editor.pressed(Self.newline, in: "x \(open)  ¦") == "x \(open)  \n\(i)¦")
+            #expect(editor.pressed(Self.newline, in: "f\(open)¦a, b\(close)") == "f\(open)\n\(i)¦a, b\(close)")
+            // Only as the last code before the cursor.
+            #expect(editor.pressed(Self.newline, in: "\(i)x \(open)1,¦") == "\(i)x \(open)1,\n\(i)¦")
+            #expect(editor.pressed(Self.newline, in: "x \(open)1\(close)¦") == "x \(open)1\(close)\n¦")
+        }
+    }
+
+    @Test(arguments: Editor.quoting, indents)
+    func returnPassesOverACommentAndABracketInTextOpensNothing(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        let i = indent.text
+        #expect(editor.pressed(Self.newline, in: "x ( \(kind.comment)c¦") == "x ( \(kind.comment)c\n\(i)¦")
+        #expect(editor.pressed(Self.newline, in: "\(kind.comment)x (¦") == "\(kind.comment)x (\n¦")
+        #expect(editor.pressed(Self.newline, in: "\(i)x \(kind.quote)a (¦\(kind.quote)") == "\(i)x \(kind.quote)a (\n\(i)¦\(kind.quote)")
+    }
+
+    /// A grammar reads a long text in slices: until a line is read, Return
+    /// there does what it does with no language.
+    @Test func returnInALineThatIsNotReadYetOnlyKeepsTheIndentation() {
+        let editor = Shown(.c)
+        let text = String(repeating: "int a[] = { 1, 2, 3 }; /* b */ char *s = \"c\";\n", count: 20_000) + "\tx {"
+        editor.view.string = text
+        editor.view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        #expect(!editor.view.coloring.document.isUpToDate)
+        editor.view.doCommand(by: Self.newline)
+        #expect(editor.view.string == text + "\n\t")
+        editor.view.finishReading()
+        editor.view.doCommand(by: Self.backspace)
+        editor.view.doCommand(by: Self.backspace)
+        editor.view.finishReading()
+        editor.view.doCommand(by: Self.newline)
+        #expect(editor.view.string == text + "\n\t\t")
+    }
+
+    @Test(arguments: Editor.bracketed, indents)
+    func aClosingBracketFirstInALineReturnIndentedTakesOneIndentOff(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        let i = indent.text
+        for (open, close) in Self.brackets {
+            let start = "\(i)x \(open)"
+            _ = editor.pressed(Self.newline, in: start + "¦")
+            #expect(editor.typed(close) == "\(start)\n\(i)\(close)¦")
+            // Undone in one step, and typed again nothing is taken off.
+            #expect(editor.undo() == "\(start)\n\(i)\(i)")
+            editor.cursor(editor.view.string.utf16.count)
+            #expect(editor.typed(close) == "\(start)\n\(i)\(i)\(close)¦")
+            // Once in a line.
+            _ = editor.pressed(Self.newline, in: start + "¦")
+            #expect(editor.typed(close + close) == "\(start)\n\(i)\(close)\(close)¦")
+            // Not when it is not the first thing in the line.
+            _ = editor.pressed(Self.newline, in: start + "¦")
+            #expect(editor.typed("1" + close) == "\(start)\n\(i)\(i)1\(close)¦")
+            // Not when something was added to the indentation, or it was changed.
+            _ = editor.pressed(Self.newline, in: start + "¦")
+            #expect(editor.typed(" " + close) == "\(start)\n\(i)\(i) \(close)¦")
+            _ = editor.pressed(Self.newline, in: start + "¦")
+            let end = editor.view.selectedRange().location
+            editor.cursor(end - 1)
+            _ = editor.typed(" ")
+            editor.cursor(end + 1)
+            #expect(editor.typed(close) == "\(start)\n\(i)\(i.dropLast()) \(i.suffix(1))\(close)¦")
+            // Return among the spaces of a line leaves some after the cursor: the bracket would not be first.
+            _ = editor.pressed(Self.newline, in: "\(i)¦\(i)x")
+            #expect(editor.typed(close) == "\(i)\n\(i)\(close)¦\(i)x")
+            // In a file indented another way, the indent Return added is the one that goes.
+            let other = indent.usesSpaces ? "\t" : "  "
+            _ = editor.pressed(Self.newline, in: "\(other)x \(open)¦")
+            #expect(editor.typed(close) == "\(other)x \(open)\n\(other)\(close)¦")
+            // Not in a line whose indentation Return did not make.
+            #expect(editor.typed(close, in: "\(start)\n\(i)\(i)¦") == "\(start)\n\(i)\(i)\(close)¦")
+            // Nor after Return in a line with no indentation: there is none to take off.
+            _ = editor.pressed(Self.newline, in: "x 1¦")
+            #expect(editor.typed(close) == "x 1\n\(close)¦")
+        }
+    }
+
+    /// In a string that goes on over the line, a bracket closes nothing.
+    @Test(arguments: [Editor.sql, .bash], indents)
+    func aClosingBracketInAStringTakesNothingOff(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        let i = indent.text
+        _ = editor.pressed(Self.newline, in: "\(i)x 'a¦")
+        #expect(editor.typed(")") == "\(i)x 'a\n\(i))¦")
+    }
+
+    @Test(arguments: Editor.bracketed, indents)
+    func returnBetweenAnEmptyPairIndentsAsTheSettingSays(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        let i = indent.text
+        for (open, close) in Self.brackets {
+            #expect(editor.pressed(Self.newline, in: "\(i)x \(open)¦\(close)") == "\(i)x \(open)\n\(i)\(i)¦\n\(i)\(close)")
+            editor.nextEvent()
+            #expect(editor.undo() == "\(i)x \(open)\(close)")
+            // Whatever its line is indented with: nothing is guessed from the text.
+            #expect(editor.pressed(Self.newline, in: "    x \(open)¦\(close)") == "    x \(open)\n    \(i)¦\n    \(close)")
+            #expect(editor.pressed(Self.newline, in: "\tx \(open)¦\(close)") == "\tx \(open)\n\t\(i)¦\n\t\(close)")
+        }
+    }
+
+    /// Where Tab types, which is where it neither writes nor asks for a
+    /// completion. The test language lists its words wherever it is asked.
+    @Test(arguments: [Editor.sql, .bash, .c, .plain])
+    func tabTypesATabOrTheSpacesUpToWhereOneWouldEnd(_ kind: Editor) {
+        let tabs = shown(kind, CodeIndent(usesSpaces: false, width: 2))
+        for before in ["¦", "1 ¦", "\t1 ¦", "  ¦1"] {
+            #expect(tabs.pressed(Self.tab, in: before) == before.replacingOccurrences(of: "¦", with: "\t¦"))
+        }
+        #expect(tabs.pressed(Self.tab, in: "1 «ab» 2") == "1 \t¦ 2")
+        guard kind != .plain else { return }
+        let two = shown(kind, CodeIndent(usesSpaces: true, width: 2))
+        for (before, after) in [
+            ("¦", "  ¦"), ("1 ¦", "1   ¦"), ("12 ¦", "12  ¦"), ("\t¦", "\t  ¦"), ("\t1¦ 2", "\t1 ¦ 2"), ("  ¦1", "    ¦1"), (" ¦1", "  ¦1"),
+            // A selection inside one line is replaced.
+            ("1 «ab» 2", "1   ¦ 2"), ("12 «ab\tc»", "12  ¦"),
+        ] { #expect(two.pressed(Self.tab, in: before) == after, "\(before)") }
+        let three = shown(kind, CodeIndent(usesSpaces: true, width: 3))
+        for (before, after) in [("¦", "   ¦"), ("1 ¦", "1  ¦"), ("12 ¦", "12    ¦"), ("\t¦", "\t   ¦")] {
+            #expect(three.pressed(Self.tab, in: before) == after, "\(before)")
+        }
+        // One step to undo.
+        _ = three.pressed(Self.tab, in: "1 ¦")
+        #expect(three.undo() == "1 ")
+    }
+
+    @Test(arguments: Editor.allCases, indents)
+    func tabWithLinesSelectedAddsOneIndentToEach(_ kind: Editor, _ indent: CodeIndent) {
+        let editor = shown(kind, indent)
+        // With no language it is a tab.
+        let i = kind == .plain ? "\t" : indent.text
+        for (before, after) in [
+            ("«a\nb»\nc", "\(i)«a\n\(i)b»\nc"),
+            // A line with nothing in it gets none, nor one the selection only reaches the start of.
+            ("a«b\n\n  c\n»d", "\(i)a«b\n\n\(i)  c\n»d"), ("\ta«\n»b", "\(i)\ta«\n»b"),
+            ("1\n«\n\n»2", "1\n«\n\n»2"),
+        ] {
+            #expect(editor.pressed(Self.tab, in: before) == after, "\(before)")
+            guard before != after else { continue }
+            // Shift-Tab takes off what Tab added, and each is one step to undo.
+            #expect(editor.pressed(Self.backtab) == before, "\(before)")
+            #expect(editor.undo() == after.filter { !"«»".contains($0) })
+            #expect(editor.undo() == before.filter { !"«»".contains($0) })
+        }
+        #expect(!editor.list.isOpen)
+    }
+
+    /// As bash does, the test language asks at Tab.
+    @Test func tabWithLinesSelectedAsksALanguageThatCompletesAtTabForNothing() {
+        let languages = EditorLanguages()
+        let completer = WordsCompleter()
+        languages.register(.words) { .words($0) }
+        let editor = Shown(.words)
+        editor.view.language = languages.language(.words, completer)
+        #expect(editor.pressed(Self.tab, in: "«ord\nord»") == "\t«ord\n\tord»")
+        #expect(completer.asked == 0 && !editor.list.isOpen)
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func shiftTabTakesOffOneIndentOfTheSettingsWidth(_ kind: Editor) {
+        for usesSpaces in [false, true] {
+            let two = shown(kind, CodeIndent(usesSpaces: usesSpaces, width: 2))
+            for (before, after) in [
+                ("      b|", "    b|"), ("\t\tb|", "\tb|"), (" \tb|", "b|"), ("  \tb|", "\tb|"), ("   b|", " b|"), (" b|", "b|"),
+                ("[    a\n\tb\n  c]\n  d", "[  a\nb\nc]\n  d"),
+            ] { #expect(two.press(Self.backtab, in: before) == after, "\(before)") }
+            let eight = shown(kind, CodeIndent(usesSpaces: usesSpaces, width: 8))
+            for (before, after) in [("         b|", " b|"), ("    b|", "b|"), ("      \tb|", "b|")] {
+                #expect(eight.press(Self.backtab, in: before) == after, "\(before)")
+            }
+        }
+    }
+
+    /// The keys of an editor with no language are today's, whatever is set.
+    @Test func withNoLanguageReturnAndTabAreAsTheyWere() {
+        let editor = Shown(.plain)
+        #expect(editor.view.language == nil && editor.view.indent == .standard)
+        for (before, after) in [
+            ("x {¦", "x {\n¦"), ("\tx (¦", "\tx (\n\t¦"), ("  x [¦\n  ]", "  x [\n  ¦\n  ]"), ("\tx {¦}", "\tx {\n\t¦}"),
+            ("if x; then¦", "if x; then\n¦"),
+        ] { #expect(editor.pressed(Self.newline, in: before) == after, "\(before)") }
+        _ = editor.pressed(Self.newline, in: "\tx {¦")
+        #expect(editor.typed("}") == "\tx {\n\t}¦")
+        _ = editor.pressed(Self.newline, in: "\tif x; then¦")
+        #expect(editor.typed("fi ") == "\tif x; then\n\tfi ¦")
+        #expect(editor.pressed(Self.tab, in: "x¦") == "x\t¦" && editor.pressed(Self.tab, in: "  ¦x") == "  \t¦x")
+        #expect(editor.pressed(Self.tab, in: "x «ab» y") == "x \t¦ y")
+    }
+
+    // MARK: The setting, in an editor that is open
+
+    private func tabInterval(_ view: CodeTextView) -> CGFloat? {
+        (view.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.defaultTabInterval
+    }
+
+    @Test func anOpenEditorFollowsAChangeOfItsRegistrysSettings() throws {
+        let languages = EditorLanguages()
+        languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
+        languages.register(EditorLanguage(id: "others", syntax: .byLine(NumbersSyntax())))
+        let editor = Shown(.c)
+        editor.view.language = try #require(languages.language("numbers"))
+        let colors = EditorColors(Appearance())
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        editor.view.look = .init(font: font, text: colors.text, colors: colors)
+        let space = (" " as NSString).size(withAttributes: [.font: font]).width
+        editor.put("\t1 ¦")
+        // A tab is as wide as four spaces of the font, with no stops that end.
+        #expect(editor.view.tabWidth == 4 && tabInterval(editor.view) == 4 * space)
+        let style = try #require(editor.view.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.tabStops.isEmpty && !(style is NSMutableParagraphStyle))
+        #expect(editor.view.typingAttributes[.paragraphStyle] as? NSParagraphStyle == style)
+        #expect(editor.pressed(Self.tab) == "\t1 \t¦")
+
+        // Another language's setting is not its own.
+        languages.indents = ["others": CodeIndent(usesSpaces: true, width: 8)]
+        #expect(editor.view.tabWidth == 4 && editor.pressed(Self.tab, in: "\t1 ¦") == "\t1 \t¦")
+        // Its own: what Tab writes, and how wide the tabs that are there look.
+        languages.indents = ["numbers": CodeIndent(usesSpaces: true, width: 2), "others": CodeIndent(usesSpaces: true, width: 8)]
+        #expect(editor.view.tabWidth == 2 && tabInterval(editor.view) == 2 * space)
+        #expect(editor.pressed(Self.tab, in: "\t1 ¦") == "\t1   ¦")
+        #expect(editor.pressed(Self.newline, in: "  x {¦}") == "  x {\n    ¦\n  }")
+        // What is typed from now on has the same.
+        #expect(tabInterval(editor.view) == 2 * space)
+        var whole = NSRange()
+        _ = editor.view.textStorage?.attribute(.paragraphStyle, at: 0, longestEffectiveRange: &whole, in: NSRange(location: 0, length: editor.view.string.utf16.count))
+        #expect(whole.length == editor.view.string.utf16.count)
+        languages.indents = [:]
+        #expect(editor.view.tabWidth == 4 && tabInterval(editor.view) == 4 * space && editor.pressed(Self.tab, in: "1 ¦") == "1 \t¦")
+        // Another font: the tabs follow its spaces.
+        let larger = NSFont.monospacedSystemFont(ofSize: 18, weight: .regular)
+        editor.view.look = .init(font: larger, text: colors.text, colors: colors)
+        #expect(tabInterval(editor.view) == 4 * (" " as NSString).size(withAttributes: [.font: larger]).width)
+        // And another language.
+        languages.indents = ["others": CodeIndent(usesSpaces: false, width: 8)]
+        editor.view.language = try #require(languages.language("others"))
+        #expect(editor.view.tabWidth == 8)
+    }
+
+    /// Today a tab is 28 points, with twelve stops and none after them.
+    @Test func manyTabsStayInOneRow() throws {
+        let editor = Shown(.plain, completes: true)
+        editor.put(String(repeating: "\t", count: 20) + "x¦")
+        let layout = try #require(editor.view.layoutManager)
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: 21))
+        let first = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let last = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: 20), effectiveRange: nil)
+        #expect(first.minY == last.minY)
+        let font = try #require(editor.view.look?.font)
+        let space = (" " as NSString).size(withAttributes: [.font: font]).width
+        // Twenty tabs of four columns, from where the first one starts.
+        #expect(abs(layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: 20)).x - layout.location(forGlyphAt: 0).x - 80 * space) < 0.01)
+    }
+
+    // MARK: Bash's words
+
+    @Test(arguments: indents)
+    func inBashAWordOpensAndClosesABlockOnlyWhereACommandGoes(_ indent: CodeIndent) {
+        let editor = shown(.bash, indent)
+        let i = indent.text
+        for opener in ["if x; then", "for f in 1 2; do", "while x; do", "case $x in", "f() {", "if x; then\n\(i)y\nelse", "elif y; then"] {
+            let last = opener.components(separatedBy: "\n").last!
+            let own = String(last.prefix { $0 == " " || $0 == "\t" })
+            #expect(editor.pressed(Self.newline, in: "\(opener)¦") == "\(opener)\n\(own)\(i)¦", "\(opener)")
+            #expect(editor.pressed(Self.newline, in: "\(opener) # why¦") == "\(opener) # why\n\(own)\(i)¦", "\(opener)")
+        }
+        // Not as what a command is given, in a string or in a comment.
+        for other in ["echo then", "echo do", "x=do", "echo 'if x; then", "# then", "cat <<E\nthen"] {
+            #expect(editor.pressed(Self.newline, in: "\(other)¦") == "\(other)\n¦", "\(other)")
+        }
+        // A word that closes, once a key follows that cannot go on with it.
+        for (closer, key) in [("fi", " "), ("fi", ";"), ("done", " "), ("done", ";"), ("esac", " "), ("elif", " "), ("else", " ")] {
+            _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+            #expect(editor.typed(closer) == "\(i)if x; then\n\(i)\(i)\(closer)¦")
+            #expect(editor.typed(key) == "\(i)if x; then\n\(i)\(closer)\(key)¦", "\(closer)")
+        }
+        // Return finishes it too, and after `else` the next line is one further in.
+        _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+        _ = editor.typed("fi")
+        #expect(editor.pressed(Self.newline) == "\(i)if x; then\n\(i)fi\n\(i)¦")
+        _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+        _ = editor.typed("else")
+        #expect(editor.pressed(Self.newline) == "\(i)if x; then\n\(i)else\n\(i)\(i)¦")
+        // `file` is not `fi`, and `then` at the start of a line takes nothing off.
+        _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+        #expect(editor.typed("file ") == "\(i)if x; then\n\(i)\(i)file ¦")
+        _ = editor.pressed(Self.newline, in: "\(i)\(i)if x¦")
+        _ = editor.typed("then")
+        #expect(editor.pressed(Self.newline) == "\(i)\(i)if x\n\(i)\(i)then\n\(i)\(i)\(i)¦")
+        // Not where no command goes, and not as the second thing in the line.
+        _ = editor.pressed(Self.newline, in: "\(i)for f in 1; do¦")
+        #expect(editor.typed("echo done ") == "\(i)for f in 1; do\n\(i)\(i)echo done ¦")
+        _ = editor.pressed(Self.newline, in: "\(i)for f in 1; do¦")
+        #expect(editor.typed("x; done ") == "\(i)for f in 1; do\n\(i)\(i)x; done ¦")
+        _ = editor.pressed(Self.newline, in: "\(i)echo 'a¦")
+        #expect(editor.typed("fi ") == "\(i)echo 'a\n\(i)fi ¦")
+    }
+
+    @Test(arguments: indents)
+    func aClosingWordIsUndoneInOneStepAndNotTakenOffAgain(_ indent: CodeIndent) {
+        let editor = shown(.bash, indent)
+        let i = indent.text
+        _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+        #expect(editor.typed("fi ", apart: true) == "\(i)if x; then\n\(i)fi ¦")
+        // The key and the indent it took off are one step, as they were one key.
+        #expect(editor.undo() == "\(i)if x; then\n\(i)\(i)fi")
+        editor.cursor(editor.view.string.utf16.count)
+        #expect(editor.typed(" ", apart: true) == "\(i)if x; then\n\(i)\(i)fi ¦")
+        // Not when the indentation was added to.
+        _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
+        #expect(editor.typed(" fi ", apart: true) == "\(i)if x; then\n\(i)\(i) fi ¦")
+        // Not in a line Return did not indent.
+        #expect(editor.typed("fi ", in: "\(i)if x; then\n\(i)\(i)¦", apart: true) == "\(i)if x; then\n\(i)\(i)fi ¦")
+    }
+
+    /// Tab cannot go on with a word either, whichever it writes.
+    @Test(arguments: indents)
+    func tabFinishesAClosingWord(_ indent: CodeIndent) {
+        let editor = shown(.sql, indent)
+        let i = indent.text
+        _ = editor.pressed(Self.newline, in: "\(i)if x then¦")
+        _ = editor.typed("end")
+        #expect(editor.pressed(Self.tab) == "\(i)if x then\n\(i)end\(indent.usesSpaces ? " " : "\t")¦")
+    }
+
+    /// A language that only gives its words, and whose tokens say where they
+    /// are keywords, has all of it with no code of its own.
+    @Test(arguments: indents)
+    func aNewLanguageIndentsByTheWordsItGives(_ indent: CodeIndent) throws {
+        struct Keywords: LineSyntax {
+            func read(_ line: String, after state: Int?) -> (tokens: [CodeToken], end: Int) {
+                let text = line as NSString
+                var tokens: [CodeToken] = []
+                for word in ["begin", "finish"] {
+                    var from = 0
+                    while case let found = text.range(of: word, range: NSRange(location: from, length: text.length - from)), found.length > 0 {
+                        tokens.append(CodeToken(kind: .keyword, range: found))
+                        from = NSMaxRange(found)
+                    }
+                }
+                return (tokens, 0)
+            }
+        }
+        let languages = EditorLanguages()
+        languages.register(EditorLanguage(
+            id: "blocks", syntax: .byLine(Keywords()),
+            blocks: CodeBlocks(words: [.init(text: "begin", opens: true), .init(text: "finish", closes: true)])))
+        let editor = Shown(.c)
+        var language = try #require(languages.language("blocks"))
+        language.indent = { indent }
+        editor.view.language = language
+        let i = indent.text
+        #expect(editor.pressed(Self.newline, in: "\(i)x begin¦") == "\(i)x begin\n\(i)\(i)¦")
+        #expect(editor.typed("y") == "\(i)x begin\n\(i)\(i)y¦")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("finish ") == "\(i)x begin\n\(i)\(i)y\n\(i)finish ¦")
+        // In another case it is another word.
+        #expect(editor.pressed(Self.newline, in: "x BEGIN¦") == "x BEGIN\n¦")
+        // And brackets, with nothing said.
+        #expect(editor.pressed(Self.newline, in: "x (¦") == "x (\n\(i)¦")
+        #expect(editor.typed(")") == "x (\n)¦")
+    }
+
+    // MARK: SQL's words
+
+    @Test(arguments: indents)
+    func inSQLABeginOpensABlockOnlyInARoutinesCode(_ indent: CodeIndent) {
+        let editor = shown(.sql, indent)
+        let i = indent.text
+        // It starts a transaction.
+        for text in ["begin", "BEGIN", "select 1;\nbegin", "\(i)begin"] {
+            let own = text.hasPrefix(i) ? i : ""
+            #expect(editor.pressed(Self.newline, in: "\(text)¦") == "\(text)\n\(own)¦", "\(text)")
+        }
+        // In a function's body, a procedure's and a block's, in either case.
+        for start in [
+            "create function f() returns int language plpgsql as $$\nbegin", "create function f() returns int as $$\nBEGIN",
+            "create procedure p() language plpgsql as $body$\nBegin", "do $$ begin", "do $$\ndeclare x int;\nbegin",
+        ] {
+            #expect(editor.pressed(Self.newline, in: "\(start)¦") == "\(start)\n\(i)¦", "\(start)")
+            // And one inside it, and what closes them.
+            #expect(editor.typed("begin") == "\(start)\n\(i)begin¦")
+            #expect(editor.pressed(Self.newline) == "\(start)\n\(i)begin\n\(i)\(i)¦")
+            _ = editor.typed("x := 1;")
+            _ = editor.pressed(Self.newline)
+            #expect(editor.typed("end;") == "\(start)\n\(i)begin\n\(i)\(i)x := 1;\n\(i)end;¦")
+            _ = editor.pressed(Self.newline)
+            #expect(editor.typed("END ") == "\(start)\n\(i)begin\n\(i)\(i)x := 1;\n\(i)end;\nEND ¦")
+        }
+        // After the body it is a transaction's again.
+        let after = "create function f() returns int language plpgsql as $$\nbegin\n\(i)return 1;\nend $$;\nbegin"
+        #expect(editor.pressed(Self.newline, in: "\(after)¦") == "\(after)\n¦")
+    }
+
+    @Test(arguments: indents)
+    func inMySQLABeginOpensABlockInARoutineWrittenWithoutQuotes(_ indent: CodeIndent) {
+        let (editor, sql) = mysql(indent)
+        let i = indent.text
+        #expect(sql.dialect != nil)
+        #expect(editor.pressed(Self.newline, in: "begin¦") == "begin\n¦")
+        let start = "create procedure p()\nbegin"
+        #expect(editor.pressed(Self.newline, in: "\(start)¦") == "\(start)\n\(i)¦")
+        _ = editor.typed("declare x int;")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("begin") == "\(start)\n\(i)declare x int;\n\(i)begin¦")
+        #expect(editor.pressed(Self.newline) == "\(start)\n\(i)declare x int;\n\(i)begin\n\(i)\(i)¦")
+        // `END` is a keyword there, so it closes.
+        #expect(editor.typed("end;") == "\(start)\n\(i)declare x int;\n\(i)begin\n\(i)end;¦")
+        #expect(editor.pressed(Self.newline, in: "create trigger t before insert on a for each row\nbegin¦").hasSuffix("begin\n\(i)¦"))
+        // Its own word for another branch.
+        _ = editor.pressed(Self.newline, in: "\(start)\n\(i)if x then¦")
+        #expect(editor.typed("elseif ") == "\(start)\n\(i)if x then\n\(i)elseif ¦")
+    }
+
+    @Test(arguments: indents)
+    func aClosingWordKeepsItsIndentBeforeAKeyThatGoesOnWithTheWord(_ indent: CodeIndent) {
+        let i = indent.text
+        let bash = shown(.bash, indent)
+        let loop = "for x in 1; do"
+        for word in ["done=1", "done+=1", "fi.sh", "done-ness", "else/x", "done_1", "done\"x\""] {
+            _ = bash.pressed(Self.newline, in: "\(loop)¦")
+            #expect(bash.typed(word) == "\(loop)\n\(i)\(word)¦", "\(word)")
+        }
+        // What ends a word in bash still closes.
+        for end in [";", " ", "&", "|", ">", "<", ")"] {
+            _ = bash.pressed(Self.newline, in: "\(loop)¦")
+            #expect(bash.typed("done" + end).hasPrefix("\(loop)\ndone\(end)"), "\(end)")
+        }
+        // A column named `end`, first in a line of a select list.
+        let (editor, _) = mysql(indent)
+        for key in [",", " ", ";"] {
+            _ = editor.pressed(Self.newline, in: "select\n\(i)a,¦")
+            #expect(editor.typed("end" + key) == "select\n\(i)a,\n\(i)end\(key)¦", "\(key)")
+        }
+        let start = "create procedure p()\nbegin"
+        for key in [",", ".", "=", "("] {
+            _ = editor.pressed(Self.newline, in: "\(start)¦")
+            #expect(editor.typed("end" + key).hasPrefix("\(start)\n\(i)end\(key)"), "\(key)")
+        }
+    }
+
+    @Test(arguments: indents)
+    func inMySQLEndLandsUnderTheWordThatOpenedItsBlock(_ indent: CodeIndent) {
+        let (editor, _) = mysql(indent)
+        let i = indent.text
+        let start = "create procedure p()\nbegin"
+        for (opener, closer) in [("while n < 3 do", "end while;"), ("repeat", "end repeat;"), ("WHILE n < 3 DO", "END WHILE;")] {
+            let top = "\(start)\n\(i)\(opener)"
+            #expect(editor.pressed(Self.newline, in: "\(top)¦") == "\(top)\n\(i)\(i)¦", "\(opener)")
+            _ = editor.typed("set n = n + 1;")
+            _ = editor.pressed(Self.newline)
+            #expect(editor.typed(closer) == "\(top)\n\(i)\(i)set n = n + 1;\n\(i)\(closer)¦", "\(opener)")
+        }
+        // Under a line that opened nothing, `END` stays: the `CASE` of a list of values.
+        let list = "select a,\n\(i)case when b then 1"
+        _ = editor.pressed(Self.newline, in: "\(list)¦")
+        #expect(editor.typed("end ") == "\(list)\n\(i)end ¦")
+        // Outside of a routine `DO` is a statement, and `repeat` a function.
+        #expect(editor.pressed(Self.newline, in: "do¦") == "do\n¦")
+        #expect(editor.pressed(Self.newline, in: "select repeat¦") == "select repeat\n¦")
+        // In PostgreSQL a line may end in the `DO` of a block.
+        let postgres = shown(.sql, indent)
+        #expect(postgres.pressed(Self.newline, in: "do¦") == "do\n¦")
+    }
+
+    @Test(arguments: indents)
+    func inSQLTheOtherWordsOpenAndCloseInEitherCase(_ indent: CodeIndent) {
+        let editor = shown(.sql, indent)
+        let i = indent.text
+        for opener in ["if x then", "IF x THEN", "select case", "select CASE", "\(i)else", "when a then -- why"] {
+            let own = opener.hasPrefix(i) ? i : ""
+            #expect(editor.pressed(Self.newline, in: "\(opener)¦") == "\(opener)\n\(own)\(i)¦", "\(opener)")
+        }
+        // `LOOP` is a word of a function's code.
+        let body = "do $$ begin\n\(i)loop"
+        #expect(editor.pressed(Self.newline, in: "\(body)¦") == "\(body)\n\(i)\(i)¦")
+        #expect(editor.typed("end loop;") == "\(body)\n\(i)end loop;¦")
+        // Not as a name in quotes, in a string or in a comment.
+        for other in ["select \"then\"", "select 'case", "-- then"] {
+            #expect(editor.pressed(Self.newline, in: "\(other)¦") == "\(other)\n¦", "\(other)")
+        }
+        // A branch's word closes under a line that ends in `THEN`.
+        _ = editor.pressed(Self.newline, in: "\(i)if x then¦")
+        _ = editor.typed("y;")
+        _ = editor.pressed(Self.newline)
+        _ = editor.typed("else")
+        #expect(editor.pressed(Self.newline) == "\(i)if x then\n\(i)\(i)y;\n\(i)else\n\(i)\(i)¦")
+        _ = editor.typed("z;")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("end if;") == "\(i)if x then\n\(i)\(i)y;\n\(i)else\n\(i)\(i)z;\n\(i)end if;¦")
+        for word in ["when", "WHEN", "else"] {
+            _ = editor.pressed(Self.newline, in: "\(i)when a then¦")
+            #expect(editor.typed(word + " ") == "\(i)when a then\n\(i)\(word) ¦", "\(word)")
+        }
+        // `ELSIF` is a word of a function's code.
+        for word in ["elsif", "ELSIF"] {
+            _ = editor.pressed(Self.newline, in: "do $$ begin\n\(i)if x then¦")
+            #expect(editor.typed(word + " ") == "do $$ begin\n\(i)if x then\n\(i)\(word) ¦", "\(word)")
+        }
+        // In a `CASE` with a branch to a line, `ELSE` stays where it is, and `END` goes back.
+        _ = editor.pressed(Self.newline, in: "select case¦")
+        _ = editor.typed("when a then 1")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("else 2") == "select case\n\(i)when a then 1\n\(i)else 2¦")
+        _ = editor.pressed(Self.newline)
+        #expect(editor.typed("end ") == "select case\n\(i)when a then 1\n\(i)else 2\nend ¦")
+    }
+
+    @Test func sqlWithNoDialectHasNoWords() {
+        let editor = Shown(.sql, hasDialect: false)
+        #expect(editor.pressed(Self.newline, in: "\tif x then¦") == "\tif x then\n\t¦")
+        #expect(editor.typed("end;") == "\tif x then\n\tend;¦")
     }
 }

@@ -239,4 +239,40 @@ private struct SeededNumbers: RandomNumberGenerator {
         finish(bash)
         #expect([9, 18, 26].map(bash.endsText(at:)) == [true, true, false])
     }
+
+    // MARK: For indentation
+
+    @Test func theLastCodeOfALineIsBeforeItsSpacesAndComments() {
+        let text = "a {  \nb ( /* c */ \n/* d\ne */\n\"f {\"\n\n  "
+        let document = CodeDocument(text, syntax: .byLine(ToySyntax()))
+        finish(document)
+        let ns = text as NSString
+        func end(ofLine line: Int) -> Int { NSMaxRange(document.range(of: line)) }
+        #expect(document.lastCode(before: end(ofLine: 0)) == .at(2))
+        // Up to the place, and no further.
+        #expect(document.lastCode(before: 2) == .at(0) && document.lastCode(before: 0) == .nothing)
+        #expect(document.lastCode(before: end(ofLine: 1)) == .at(ns.range(of: "(").location))
+        // A comment that goes on, and the line it ends in.
+        #expect(document.lastCode(before: end(ofLine: 2)) == .nothing && document.lastCode(before: end(ofLine: 3)) == .nothing)
+        // A string is not passed over: what it ends in is asked of it.
+        #expect(document.lastCode(before: end(ofLine: 4)) == .at(end(ofLine: 4) - 1))
+        #expect(document.place(at: end(ofLine: 4) - 2) == .text)
+        #expect(document.lastCode(before: end(ofLine: 5)) == .nothing && document.lastCode(before: end(ofLine: 6)) == .nothing)
+        // A line that is still to be read.
+        document.edit(NSRange(location: 0, length: 0), with: "x")
+        #expect(document.lastCode(before: 3) == .unknown && document.isKeyword(at: 0) == nil)
+    }
+
+    @Test func aKeywordIsOneByTheTopmostToken() {
+        let text = "if x; then echo \"fi\"; fi # fi"
+        let document = CodeDocument(text, syntax: .byText(BashSyntax()))
+        #expect(document.isKeyword(at: 0) == nil)
+        finish(document)
+        let ns = text as NSString
+        #expect(document.isKeyword(at: 0) == true && document.isKeyword(at: ns.range(of: "then").location) == true)
+        #expect(document.isKeyword(at: ns.range(of: "echo").location) == false && document.isKeyword(at: 3) == false)
+        #expect(document.isKeyword(at: ns.range(of: "\"fi").location + 1) == false)
+        #expect(document.isKeyword(at: ns.range(of: "; fi").location + 2) == true)
+        #expect(document.isKeyword(at: ns.length - 1) == false)
+    }
 }

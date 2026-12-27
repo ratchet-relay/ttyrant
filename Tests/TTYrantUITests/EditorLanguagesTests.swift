@@ -45,6 +45,43 @@ import TTYrantKit
         #expect(languages.language(LanguageKey<BashContext>("words"), BashContext()) == nil)
     }
 
+    @Test func theLanguagesAreListedByNameInTheOrderTheyWereRegistered() {
+        #expect(EditorLanguages.standard.listed == [.init(id: "sql", name: "SQL"), .init(id: "bash", name: "Bash")])
+        let languages = EditorLanguages()
+        languages.register(.words, name: "Words") { .words($0) }
+        languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
+        #expect(languages.listed == [.init(id: "words", name: "Words"), .init(id: "numbers", name: "numbers")])
+        // Registered again, it is listed once, as what it is now.
+        languages.register(.words, name: "Other words") { .words($0) }
+        #expect(languages.listed == [.init(id: "numbers", name: "numbers"), .init(id: "words", name: "Other words")])
+    }
+
+    @Test func aLanguageIndentsAsItsRegistrySaysWheneverItIsAsked() throws {
+        let languages = EditorLanguages()
+        languages.register(.words) { .words($0) }
+        languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
+        let words = try #require(languages.language(.words, WordsCompleter()))
+        let numbers = try #require(languages.language("numbers"))
+        #expect(words.indent() == .standard && numbers.indent() == .standard)
+        // One that was not made by a registry has the standard.
+        #expect(EditorLanguage.words(WordsCompleter()).indent() == .standard)
+
+        var posted = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: EditorLanguages.indentsChanged, object: languages, queue: nil
+        ) { _ in posted += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let spaces = CodeIndent(usesSpaces: true, width: 2)
+        languages.indents = ["words": spaces]
+        // The languages made before follow, each with its own.
+        #expect(words.indent() == spaces && numbers.indent() == .standard && languages.indent(of: "words") == spaces)
+        #expect(posted == 1)
+        languages.indents = ["words": spaces]
+        #expect(posted == 1)
+        languages.indents = [:]
+        #expect(words.indent() == .standard && posted == 2)
+    }
+
     /// As a plugin with only a grammar would: it colors, and nothing more.
     @Test func aLanguageThatOnlyColorsRegistersWithNothingToBeGiven() throws {
         let languages = EditorLanguages()
@@ -418,6 +455,48 @@ import TTYrantKit
             bash.editor.doCommand(by: newline)
             keys("echo ${files[0]}", in: bash.editor)
             try shot("script-brackets\(name)", bash.editor)
+
+            // Indentation, each key typed and Return pressed for each line: the indents are the editor's.
+            func lines(_ text: String, in view: CodeTextView) {
+                for (index, line) in text.components(separatedBy: "\n").enumerated() {
+                    if index > 0 {
+                        view.doCommand(by: newline)
+                        view.finishReading()
+                    }
+                    keys(line, in: view)
+                }
+            }
+            let routine = SQLEditing()
+            routine.dialect = sql.dialect
+            place(routine.editor, appearance)
+            lines(
+                "begin;\nupdate orders set state = 'paid';\ncommit;\ncreate function owed(who int) returns numeric language plpgsql as $$\nbegin\nif who is null then\nreturn 0;\nelse\nreturn (select case\nwhen sum(total) > 0 then sum(total)\nelse 0\nend from orders where customer = who);\nend if;\nend\n$$;",
+                in: routine.editor)
+            try shot("sql-indent\(name)", routine.editor)
+
+            // Spaces, two wide.
+            let loop = BashEditing()
+            loop.editor.language?.indent = { CodeIndent(usesSpaces: true, width: 2) }
+            place(loop.editor, appearance)
+            lines(
+                "for region in us eu; do\nif [[ -d $region ]]; then\necho done with $region\nelse\ncase $region in\nus) echo west ;;\nesac\nfi\ndone\nfile=1",
+                in: loop.editor)
+            try shot("script-indent\(name)", loop.editor)
+
+            // Tabs that look eight wide, and a closing bracket typed on its own line.
+            let wide = CodeTextView()
+            var c8 = EditorLanguages.withC.language("c")
+            c8?.indent = { CodeIndent(usesSpaces: false, width: 8) }
+            wide.language = c8
+            place(wide, appearance)
+            lines("int main(void)\n{\nfor (int i = 0; i < 3; i++) {\nputs(\"x\");", in: wide)
+            wide.setSelectedRange(NSRange(location: wide.string.utf16.count, length: 0))
+            lines("\nint a[] = {\n1, 2,\n", in: wide)
+            keys("};", in: wide)
+            try shot("c-indent\(name)", wide)
+            try (routine.editor.string + "\n=====\n" + loop.editor.string + "\n=====\n" + wide.string)
+                .replacingOccurrences(of: "\t", with: "→")
+                .write(to: folder.appendingPathComponent("indent\(name).txt"), atomically: true, encoding: .utf8)
         }
     }
 }

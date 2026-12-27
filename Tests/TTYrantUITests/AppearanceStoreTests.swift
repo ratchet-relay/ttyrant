@@ -164,6 +164,28 @@ import TTYrantKit
     }
 
     /// The app's border, the panels and the terminals each have a color of their own.
+    /// The restart: another store on the same file reads what this one saved.
+    @Test func eachLanguagesIndentIsThereAfterARestart() throws {
+        let (store, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        store.edit {
+            $0.setEditorIndent(CodeIndent(usesSpaces: true, width: 2), of: "sql")
+            $0.setEditorIndent(CodeIndent(usesSpaces: false, width: 8), of: "bash")
+        }
+        store.flush()
+        let again = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
+        again.start()
+        #expect(again.appearance.editorIndent(of: "sql") == CodeIndent(usesSpaces: true, width: 2))
+        #expect(again.appearance.editorIndent(of: "bash") == CodeIndent(usesSpaces: false, width: 8))
+        #expect(again.appearance.problems.isEmpty)
+
+        again.edit { $0 = $0.withDefaultCodeEditor }
+        again.flush()
+        let third = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
+        third.start()
+        #expect(third.appearance.editorIndents.isEmpty)
+    }
+
     @Test func theWindowsColorsChangeApart() {
         let chrome = ChromeColors()
         var appearance = Appearance()

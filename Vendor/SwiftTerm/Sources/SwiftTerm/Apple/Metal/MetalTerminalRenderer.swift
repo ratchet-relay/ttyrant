@@ -1064,8 +1064,16 @@ final class MetalCursorBlinkController {
         guard redrawState.cursorBlinkWanted else { return }
         timer?.invalidate()
         timer = nil
+        // TTYrant: upstream asks for a frame here, at every key. It was drawn
+        // before the key's echo came, which then waited for the next one. The
+        // frame with the echo shows the cursor too; one of its own is only for
+        // a hidden cursor and a program that shows nothing for the key.
+        let wasHidden = !redrawState.cursorBlinkOn
         redrawState.resetCursorBlink()
-        redrawState.requestRedraw()
+        if wasHidden {
+            let redrawState = redrawState
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { redrawState.requestRedraw() }
+        }
         apply(shouldBlink: true)
     }
 }

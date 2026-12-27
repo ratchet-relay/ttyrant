@@ -10,6 +10,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
     case git
     case agents
     case databases
+    case codeEditor
     case plugins
     case keybindings
 
@@ -27,6 +28,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: "Git"
         case .agents: "Agents"
         case .databases: "Databases"
+        case .codeEditor: "Code Editor"
         case .plugins: "Plugins"
         case .keybindings: "Keyboard Shortcuts"
         }
@@ -48,6 +50,8 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
             "Choose what the Agents panel shows of each agent, and when to mark one due a /clear."
         case .databases:
             "Choose how query tabs use their connections and what the Connections panel lists."
+        case .codeEditor:
+            "Choose tabs or spaces for each language, and how wide an indent is."
         case .plugins:
             "Plugins add to TTYrant. Each runs as a program of its own, so one that fails takes nothing else with it."
         case .keybindings:
@@ -64,6 +68,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: .branch
         case .agents: .sparkleFilled
         case .databases: .databaseFilled
+        case .codeEditor: .braces
         case .plugins: .plug
         case .keybindings: .keyboardFilled
         }
@@ -78,6 +83,7 @@ enum SettingsSection: Hashable, CaseIterable, SidebarItem {
         case .git: .orange
         case .agents: .teal
         case .databases: .green
+        case .codeEditor: .indigo
         case .plugins: .pink
         case .keybindings: .gray
         }
@@ -271,6 +277,7 @@ struct SettingsView: View {
                 case .git: GitPane(store: appearance, openFile: openFile)
                 case .agents: AgentsPane(store: appearance, openFile: openFile)
                 case .databases: DatabasesPane(store: appearance, openFile: openFile)
+                case .codeEditor: CodeEditorPane(store: appearance, openFile: openFile)
                 case .plugins:
                     PluginsPane(
                         store: plugins, accounts: accounts, agents: agents, showAccounts: { section = .accounts },
