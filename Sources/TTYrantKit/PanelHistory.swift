@@ -51,6 +51,19 @@ public struct PanelHistory<Place: Equatable> {
         }
     }
 
+    /// Notes a move that was not the user's, such as a page put back after a
+    /// launch. It is the last one behind, so going back undoes it first, and
+    /// what was ahead stays ahead.
+    public mutating func noteBehind(from: Place, to: Place, in panel: String) {
+        guard from != to else { return }
+        moves.insert(Move(panel: panel, from: from, to: to), at: position)
+        position += 1
+        if moves.count > Self.limit {
+            moves.removeFirst()
+            position -= 1
+        }
+    }
+
     private mutating func add(_ move: Move) {
         guard move.from != move.to else { return }
         moves.removeSubrange(position...)

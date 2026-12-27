@@ -1308,11 +1308,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let found = integration.claudeSession(inPane: id.rawValue.uuidString)
         let session = running ? found : nil
         let name = id.rawValue.uuidString
-        let ticket = app?.tickets.ticket(on: agentsModel.pages.page(over: name), for: name)
+        // One held since the launch is saved as it was: a quit or a crash
+        // before Claude is back must not lose it.
+        let held = heldTickets[name]
+        let ticket = held?.ticket ?? app?.tickets.ticket(on: agentsModel.pages.page(over: name), for: name)
         // A pane just restored has not got its Claude back yet. Until
         // it has, or has had the time to, it is saved as it was: a
         // crash right after a launch must not lose the sessions.
-        let ticketSession = ticket.flatMap { _ in app?.agents.roster[name]?.sessionID }
+        let ticketSession = held?.session ?? ticket.flatMap { _ in app?.agents.roster[name]?.sessionID }
         if var was = resuming[id] {
             if session == nil, Date() < resumeDeadline {
                 // But for its ticket, which the user may have closed since.
@@ -1331,9 +1334,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             settings: pane?.savedSettings, ticket: ticket, ticketSession: ticketSession)
     }
 
-    /// The tickets that were open at the quit, by pane, each with the session
-    /// it was open over. They are no pages until Claude is back there.
-    private var heldTickets: [String: (ticket: AgentTicket, session: String)] = [:]
+    /// A ticket that was open at the quit, until Claude is back in its pane.
+    struct HeldTicket {
+        var ticket: AgentTicket
+        /// The session it was open over.
+        var session: String
+        /// Until when Claude is waited for.
+        var deadline: Date
+    }
+
+    /// The tickets held since the launch, by pane. They are no pages yet.
+    private var heldTickets: [String: HeldTicket] = [:]
 
     /// Puts back the tickets held since the launch whose agent is there
     /// again. One comes back only over the session it was open over: a
@@ -1344,14 +1355,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard !heldTickets.isEmpty, let app else { return }
         for (pane, held) in heldTickets {
             guard let agent = app.agents.roster[pane] else {
-                if date >= resumeDeadline { heldTickets[pane] = nil }
+                if date >= held.deadline { heldTickets[pane] = nil }
                 continue
             }
             heldTickets[pane] = nil
             guard agent.sessionID == held.session else { continue }
             let page = app.tickets.restore(held.ticket, for: pane)
             agentsModel.pages.restore(page, over: pane)
-            history.move(
+            // Not the user's move: what they went back from stays ahead.
+            history.noteBehind(
                 from: PanelPages.Place(subject: pane, page: nil), to: PanelPages.Place(subject: pane, page: page),
                 in: Self.agentDetailPanel)
         }
@@ -1473,7 +1485,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
             if let ticket = was?.ticket, let session = was?.ticketSession {
-                heldTickets[id.rawValue.uuidString] = (ticket, session)
+                heldTickets[id.rawValue.uuidString] = HeldTicket(ticket: ticket, session: session, deadline: resumeDeadline)
             }
         }
         giveHiddenTabsTheirSize()
@@ -2047,8 +2059,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
-    /// The pages open over its agents go with it.
-    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place])? {
+    /// The pages open over its agents go with it, and the tickets held for them.
+    func detach(
+        _ id: TabID
+    ) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place], held: [String: HeldTicket])? {
         guard let tab = layout.remove(id) else { return nil }
         // A tab moved to another window leaves its broadcast bar behind.
         broadcasts[id] = nil
@@ -2063,21 +2077,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pages = tab.panes.map(\.rawValue.uuidString).compactMap { pane in
             agentsModel.pages.take(from: pane).map { PanelPages.Place(subject: pane, page: $0) }
         }
+        var held: [String: HeldTicket] = [:]
+        for pane in tab.panes.map(\.rawValue.uuidString) { held[pane] = heldTickets.removeValue(forKey: pane) }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
         if layout.allTabs.isEmpty {
             window?.close()
         } else {
             refresh()
         }
-        return (tab, moved, pages)
+        return (tab, moved, pages, held)
     }
 
-    func adopt(_ tab: Tab, panes moved: [PaneID: any Pane], pages: [PanelPages.Place] = [], at index: Int? = nil) {
+    func adopt(
+        _ tab: Tab, panes moved: [PaneID: any Pane], pages: [PanelPages.Place] = [], held: [String: HeldTicket] = [:],
+        at index: Int? = nil
+    ) {
         for (id, pane) in moved {
             panes[id] = pane
             wire(pane, id)
         }
         pages.forEach(agentsModel.pages.put)
+        heldTickets.merge(held) { $1 }
         layout.insert(tab, at: index)
         refresh()
     }

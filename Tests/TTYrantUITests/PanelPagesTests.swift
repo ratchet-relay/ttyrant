@@ -273,7 +273,7 @@ import TTYrantKit
         defer { [controller, target].forEach { $0.window?.close() } }
         controller.agentsModel.togglePin()
         controller.agentsModel.onShowTicket(panes[1], Self.ticket("A-1"))
-        let (tab, moved, pages) = try #require(controller.detach(controller.layout.allTabs[1].id))
+        let (tab, moved, pages, _) = try #require(controller.detach(controller.layout.allTabs[1].id))
         target.adopt(tab, panes: moved, pages: pages)
         #expect(controller.agentsModel.detailed?.paneID == panes[1])
         controller.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
@@ -297,7 +297,7 @@ import TTYrantKit
         target.newTab(directory: "/tmp")
         defer { [controller, target].forEach { $0.window?.close() } }
         controller.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
-        let (tab, moved, pages) = try #require(controller.detach(controller.layout.allTabs[1].id))
+        let (tab, moved, pages, _) = try #require(controller.detach(controller.layout.allTabs[1].id))
         target.adopt(tab, panes: moved, pages: pages)
         #expect(key(target) == "B-1" && key(controller) == nil)
         // It was opened in the other window.
@@ -358,9 +358,10 @@ import TTYrantKit
         defer { copy.window?.close() }
         #expect(copy.restore(window))
         for tab in copy.layout.allTabs { (copy.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
-        // Claude is not back yet, and the tickets wait for it.
+        // Claude is not back yet, and the tickets wait for it. A quit now does not lose them.
         copy.showAgentStatus()
         #expect(key(copy) == nil && app.tickets.count == 0)
+        #expect(try saved(copy).panes == window.panes)
         for pane in panes { try start(pane, in: app.agents) }
         copy.showAgentStatus()
 
@@ -426,6 +427,65 @@ import TTYrantKit
         #expect(model.shown?.problem?.message == "The plugin this ticket is from is off.")
         // It is still the one saved.
         #expect(try saved(copy).panes.map(\.ticket) == [Self.ticket("A-1")])
+    }
+
+    /// Its tab is in another window by the time Claude is back.
+    @Test func aHeldTicketGoesWithItsTab() throws {
+        let (first, source, panes) = try open(agents: 2)
+        defer { source.window?.close() }
+        _ = first
+        source.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
+        let window = try saved(source)
+
+        let app = relaunched(with: [Asked().plugin])
+        let copy = TerminalWindowController(app: app)
+        let target = TerminalWindowController(app: app)
+        target.newTab(directory: "/tmp")
+        defer { [copy, target].forEach { $0.window?.close() } }
+        #expect(copy.restore(window))
+        let (tab, moved, pages, held) = try #require(copy.detach(copy.layout.allTabs[1].id))
+        target.adopt(tab, panes: moved, pages: pages, held: held)
+        for tab in copy.layout.allTabs + target.layout.allTabs {
+            ((copy.pane(tab.activePane) ?? target.pane(tab.activePane)) as? TerminalPane)?.onPromptStarted = {}
+        }
+        #expect(try saved(target).panes.map(\.ticket?.key).contains("B-1"))
+        #expect(try saved(copy).panes.map(\.ticket?.key) == [nil])
+        for pane in panes { try start(pane, in: app.agents) }
+        [copy, target].forEach { $0.showAgentStatus() }
+        #expect(key(target) == "B-1" && target.history.canGoBack)
+        #expect(copy.agentsModel.pages.page(over: panes[1]) == nil && !copy.history.canGoBack)
+    }
+
+    /// The user went back while Claude was on its way: what they left is still ahead.
+    @Test func aTicketPutBackLeavesWhatIsAhead() throws {
+        let (first, source, panes) = try open(agents: 2)
+        defer { source.window?.close() }
+        _ = first
+        source.showTab(at: 0)
+        source.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
+        source.showTab(at: 1)
+        let window = try saved(source)
+
+        let app = relaunched(with: [Asked().plugin])
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(window))
+        for tab in copy.layout.allTabs { (copy.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
+        // The agent on show is back first; the user opens a ticket over it and goes back.
+        try start(panes[1], in: app.agents)
+        copy.showAgentStatus()
+        copy.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
+        copy.goBack()
+        #expect(key(copy) == nil && copy.history.canGoForward)
+        try start(panes[0], in: app.agents)
+        copy.showAgentStatus()
+        #expect(copy.history.canGoForward)
+        copy.goForward()
+        #expect(key(copy) == "B-1")
+        copy.showTab(at: 0)
+        #expect(key(copy) == "A-1")
+        copy.goBack()
+        #expect(key(copy) == nil)
     }
 
     /// Claude could not be resumed and was started afresh, or was late.
