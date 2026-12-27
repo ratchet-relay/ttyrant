@@ -17,7 +17,7 @@ export ZERO_AR_DATE=1
 postgres=18.4
 postgres_sum=81a81ec695fb0c7901407defaa1d2f7973617154cf27ba74e3a7ab8e64436094
 # The app's deployment target, as in Package.swift.
-macos=14.0
+macos=15.0
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/Vendor/libpq"

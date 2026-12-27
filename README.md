@@ -90,7 +90,7 @@ before you say so.
 
 Download the disk image for your Mac's chip (Apple silicon or Intel) from
 [Releases](https://github.com/ratchet-relay/ttyrant/releases) and drag TTYrant to
-Applications. Requires macOS 14 or later.
+Applications. Requires macOS 15 or later.
 
 If a release says it is unsigned, macOS refuses to open it the first time. Go to
 System Settings, Privacy & Security, and click "Open Anyway", or run:
