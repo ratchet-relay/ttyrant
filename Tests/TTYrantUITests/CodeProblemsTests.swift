@@ -1,4 +1,5 @@
 import AppKit
+import PostgresDriver
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -114,6 +115,42 @@ import TTYrantKit
         #expect(view.problems.shown.count == 1 && underline(at: 8) == .systemRed)
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         #expect(view.problems.message(at: point(at: 8)) == "No column nme")
+    }
+
+    /// A theme can underline a kind of code, with the attribute the marks use.
+    @Test func theyAndAThemesUnderlinesLeaveEachOtherAlone() {
+        func style(at location: Int) -> Int? { view.drawn(.underlineStyle, at: location) as? Int }
+        let (thin, thick) = (NSUnderlineStyle.single.rawValue, NSUnderlineStyle.thick.rawValue)
+        let sql = SQLEditing()
+        sql.dialect = PostgresDriver().dialect
+        view.language = sql.editor.language
+        var colors = EditorColors(Appearance())
+        colors.styles = [.keyword: .underline]
+        view.look = .init(font: .monospacedSystemFont(ofSize: 12, weight: .regular), text: colors.text, colors: colors)
+        view.finishReading()
+        let (from, whereAt) = ((text as NSString).range(of: "from").location, (text as NSString).range(of: "where").location)
+        #expect(style(at: 0) == thin && style(at: from) == thin && style(at: 8) == nil)
+
+        // Showing a problem takes no keyword's underline off.
+        var marked = problem("nme", "No column nme")
+        marked.movesWithText = true
+        view.setProblems([marked], from: "check")
+        #expect(style(at: 0) == thin && style(at: from) == thin && style(at: whereAt) == thin)
+        #expect(style(at: 8) == thick && underline(at: 8) == .systemRed)
+
+        // Typing on its line colors the line again, which takes no mark off.
+        view.insertText(",", replacementRange: NSRange(location: 14, length: 0))
+        view.finishReading()
+        #expect(style(at: 8) == thick && underline(at: 8) == .systemRed)
+        #expect(style(at: 0) == thin && style(at: from + 1) == thin)
+
+        // With the problem gone its place has what the theme gives it.
+        view.setProblems([], from: "check")
+        #expect(style(at: 8) == nil && style(at: 0) == thin && style(at: whereAt + 1) == thin)
+        view.setProblems([problem("select", "Not allowed")], from: "check")
+        #expect(style(at: 0) == thick)
+        view.setProblems([], from: "check")
+        #expect(style(at: 0) == thin)
     }
 
     @Test func aWarningIsYellowAndAnErrorIsOverIt() {

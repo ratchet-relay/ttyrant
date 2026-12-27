@@ -140,6 +140,26 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(colors.codeColor(of: .quotedName) == colors.palette[6])
     }
 
+    /// A keyword's color from `keyword` and italics for `storage.modifier` are a
+    /// common pair: `static` is in italics there, and `if` is not.
+    @Test func aStyleOfAnotherScopeIsNotTheKinds() throws {
+        let theme = try theme(##"""
+            {"colors": {"editor.background": "#000000", "editor.foreground": "#ffffff"}, "tokenColors": [
+             {"scope": "keyword", "settings": {"foreground": "#ca9ee6"}},
+             {"scope": "storage.modifier", "settings": {"fontStyle": "italic"}},
+             {"scope": "entity.name.type", "settings": {"foreground": "#e5c890"}},
+             {"scope": "storage.type", "settings": {"foreground": "#111111", "fontStyle": "italic"}},
+             {"scope": "comment.line", "settings": {"fontStyle": "italic"}},
+             {"scope": "support.function", "settings": {"foreground": "#8caaee", "fontStyle": "bold"}}]}
+            """##)
+        let colors = theme.dark
+        #expect(colors.code[.keyword] == "#ca9ee6" && colors.codeStyles[.keyword] == nil)
+        #expect(colors.code[.typeName] == "#e5c890" && colors.codeStyles[.typeName] == nil)
+        // A later scope of the kind is asked only when the theme has nothing for those before it.
+        #expect(colors.code[.comment] == nil && colors.codeStyles[.comment] == .italic)
+        #expect(colors.code[.command] == "#8caaee" && colors.codeStyles[.command] == .bold)
+    }
+
     @Test func anIncludedFilesRulesForCodeAreUnderTheThemesOwn() throws {
         let files = ["base.json": ##"""
             {"tokenColors": [{"scope": "comment", "settings": {"foreground": "#111111", "fontStyle": "italic"}},

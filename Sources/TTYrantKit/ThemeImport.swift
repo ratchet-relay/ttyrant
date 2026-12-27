@@ -159,12 +159,15 @@ enum VSCodeTheme {
             colors.parts[.accent] = accent.rgb.hex
         }
         for (kind, scopes) in codeScopes {
-            if let color = scopes.lazy.compactMap({ value(\.foreground, of: $0, in: rules) }).first {
-                colors.code[kind] = color.over(background).hex
-            }
-            // One that says "no style" settles it too.
-            if let style = scopes.lazy.compactMap({ value(\.style, of: $0, in: rules) }).first, !style.isEmpty {
-                colors.codeStyles[kind] = style
+            // The color and the style of one scope: a style from another is
+            // for other code, such as the italics of `static` beside a plain `if`.
+            for scope in scopes {
+                let (color, style) = (value(\.foreground, of: scope, in: rules), value(\.style, of: scope, in: rules))
+                // "No style" alone gives the kind nothing to be drawn with.
+                guard color != nil || style?.isEmpty == false else { continue }
+                if let color { colors.code[kind] = color.over(background).hex }
+                if let style, !style.isEmpty { colors.codeStyles[kind] = style }
+                break
             }
         }
         return Theme(name: own.isEmpty ? name : own, colors: colors)
@@ -195,8 +198,8 @@ enum VSCodeTheme {
         var style: CodeStyle?
     }
 
-    /// The scopes that stand for each kind of code, the first that the theme
-    /// has anything for. A name in quotes has none: grammars call it a string,
+    /// The scopes that stand for each kind of code: the first that the theme
+    /// has anything for gives both the color and the style. A name in quotes has none: grammars call it a string,
     /// and here it is told apart from one.
     private static let codeScopes: [(CodeToken.Kind, [String])] = [
         (.keyword, ["keyword", "keyword.control", "storage.modifier"]),
