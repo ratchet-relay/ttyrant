@@ -2890,6 +2890,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             card = .agent(agent, title: title, place: place)
         } else if let pane = pane as? SubagentPane {
             card = .subagent(pane.model.subagent, now: Date())
+        } else if let pane = pane as? QueryPane {
+            card = pane.card
         } else if let pane = pane as? TerminalPane {
             card = .terminal(title: title, place: place, command: pane.command.phase, program: pane.busyWith, now: Date())
         } else {

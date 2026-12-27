@@ -120,6 +120,26 @@ extension TabCard {
         return card
     }
 
+    /// A query tab's card: where it runs, and what it waits on and for how
+    /// long, or what its last run came to. `place` is nil when the title
+    /// already says where; `waiting` is the label of the line under the
+    /// grid, such as `Running…`.
+    static func query(
+        title: String, kind: String, place: String?, waiting: (label: String, elapsed: Duration)?,
+        lastRun: (text: String, failed: Bool)?
+    ) -> TabCard {
+        var card = TabCard(title: title, detail: place.flatMap { $0.isEmpty || $0 == title ? nil : $0 } ?? kind)
+        if let waiting {
+            card.state = waiting.label.trimmingCharacters(in: CharacterSet(charactersIn: "….")).trimmingCharacters(in: .whitespaces)
+            if waiting.elapsed >= .seconds(1) { card.lines = [QueryText.waited(waiting.elapsed)] }
+        } else if let lastRun {
+            card.state = lastRun.failed ? "Failed" : "Finished"
+            card.tone = lastRun.failed ? .failure : .success
+            card.lines = [line(lastRun.text)].compactMap { $0 }
+        }
+        return card
+    }
+
     /// A subagent's card: what it is, whether it still runs, for how long,
     /// and the call it made last.
     static func subagent(_ subagent: Agent.Subagent, now: Date) -> TabCard {

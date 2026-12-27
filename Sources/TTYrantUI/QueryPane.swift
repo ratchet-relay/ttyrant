@@ -72,6 +72,9 @@ final class QueryPane: NSObject, Pane {
     private var querying = false
     private var results: [QueryResult] = []
     private var elapsed: Duration = .zero
+    /// What the last run came to, as the line under the grid said it, for
+    /// the card under the tab.
+    private var lastRun: (text: String, failed: Bool)?
     /// The SQL whose results are shown, for an export to run again.
     private var shownSQL: String?
     /// The schema unqualified names landed in when it ran, if known.
@@ -173,6 +176,15 @@ final class QueryPane: NSObject, Pane {
         set { padded.showsFocus = newValue }
     }
     var currentDirectory: String? { nil }
+    /// What the card under its tab says: where it runs, and what it waits
+    /// on or what its last run came to.
+    var card: TabCard {
+        let saved = savedConnectionID.flatMap { connections?.saved.connection($0) }
+        let place = [saved?.name ?? (usesURL ? source : nil), knownDatabase].compactMap { $0 }.joined(separator: " · ")
+        return .query(
+            title: title, kind: viewTab == nil ? "Query" : "View", place: place,
+            waiting: waiting.map { ($0.label, ContinuousClock.now - $0.since) }, lastRun: lastRun)
+    }
     var isBusy: Bool { running != nil }
     var busyWith: String? { running != nil ? "a query" : nil }
     var savedKind: String? { Self.kind }
@@ -755,14 +767,17 @@ final class QueryPane: NSObject, Pane {
         guard results.indices.contains(index) else {
             grid.show(nil)
             say("Nothing came back · \(QueryText.time(elapsed))")
+            lastRun = (footer.stringValue, false)
             return
         }
         let result = results[index]
         grid.show(result.columns.isEmpty ? nil : result)
         say(QueryText.footer(result, cap: shownCap, elapsed: elapsed))
+        lastRun = (footer.stringValue, false)
     }
 
     private func show(_ error: any Error, sql: String, after before: String) {
+        defer { lastRun = (footer.stringValue, true) }
         guard let error = error as? DatabaseError else {
             say(String(describing: error))
             return

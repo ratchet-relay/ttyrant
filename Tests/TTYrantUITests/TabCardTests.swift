@@ -79,6 +79,33 @@ import Testing
         #expect(card.state == "Done" && card.tone == .done && card.lines == ["1m 0s · 14 tool calls", "Grep: TabBar"])
     }
 
+    @Test func aQueryTabsCardTellsWhereItRunsAndWhatCameBack() {
+        func card(
+            title: String = "orders.sql", place: String? = "Localhost · shop", waiting: (label: String, elapsed: Duration)? = nil,
+            lastRun: (text: String, failed: Bool)? = nil
+        ) -> TabCard {
+            .query(title: title, kind: "Query", place: place, waiting: waiting, lastRun: lastRun)
+        }
+        // Before any run there is only where it runs.
+        #expect(card() == TabCard(title: "orders.sql", detail: "Localhost · shop"))
+        // A title that says where already is not said twice.
+        #expect(card(title: "Localhost · shop").detail == "Query" && card(place: "").detail == "Query")
+
+        var running = card(waiting: ("Running…", .milliseconds(200)), lastRun: ("3 rows · 12 ms", false))
+        #expect(running.state == "Running" && running.tone == .quiet && running.lines.isEmpty)
+        running = card(waiting: ("Connecting…", .seconds(65)))
+        #expect(running.state == "Connecting" && running.lines == ["1 min 5 s"])
+
+        let done = card(lastRun: ("3 rows · 12 ms", false))
+        #expect(done.state == "Finished" && done.tone == .success && done.lines == ["3 rows · 12 ms"])
+        let failed = card(lastRun: ("ERROR: relation \"order\" does not exist\nLINE 1", true))
+        #expect(failed.state == "Failed" && failed.tone == .failure)
+        #expect(failed.lines == ["ERROR: relation \"order\" does not exist LINE 1"])
+
+        let pane = QueryPane(settings: ["driver": "mysql", "url": "", "text": ""], appearance: Appearance())
+        #expect(pane.card == TabCard(title: pane.title, detail: "Query"))
+    }
+
     @Test func whereATabWorksIsItsDirectoryFromHomeAndItsBranch() {
         #expect(TabCard.place(directory: "/Users/me/work", branch: "main", home: "/Users/me") == "~/work · main")
         #expect(TabCard.place(directory: "/Users/me/work", branch: nil, home: "/Users/me") == "~/work")
