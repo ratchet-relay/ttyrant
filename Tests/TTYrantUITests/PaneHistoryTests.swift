@@ -30,7 +30,13 @@ private final class NoSecrets: SecretStore {
         left.length = 411
         left.upperShare = 0.3
         let controller = Window(app: app, docks: [.left: left])
-        for _ in 0..<count { controller.newTab(directory: "/tmp") }
+        // As after a launch: opening the tabs one by one would be moves.
+        var layout = WindowLayout()
+        for _ in 0..<count { layout.insert(Tab(pane: PaneID())) }
+        controller.restore(
+            SavedState.Window(
+                frame: .init(x: 0, y: 0, width: 900, height: 600), layout: layout,
+                panes: layout.panes.map { SavedState.Pane(id: $0, directory: "/tmp") }))
         return (app, controller, controller.layout.allTabs.map(\.activePane))
     }
 
@@ -44,7 +50,6 @@ private final class NoSecrets: SecretStore {
         let first = controller.layout.selectedWorkspace
         controller.newWorkspace(directory: "/tmp")
         let other = try #require(active(controller))
-        #expect(!controller.history.canGoBack)
         controller.workspacesModel.onSelect(first)
         controller.workspacesModel.onSelectTab(controller.layout.tabs[0].id)
         #expect(controller.reveal(pane: panes[1].rawValue.uuidString))
@@ -56,14 +61,14 @@ private final class NoSecrets: SecretStore {
             seen.append(active(controller))
             #expect(controller.window?.firstResponder === controller.activePane?.keyView)
         }
-        #expect(seen == [panes[1], panes[0], panes[2], other])
+        #expect(seen == [panes[1], panes[0], panes[2], other, panes[2]])
         #expect(!controller.tabBar.backButton.isEnabled && controller.tabBar.forwardButton.isEnabled)
         seen = []
         while controller.history.canGoForward {
             controller.goForward()
             seen.append(active(controller))
         }
-        #expect(seen == [panes[2], panes[0], panes[1], panes[2]])
+        #expect(seen == [other, panes[2], panes[0], panes[1], panes[2]])
     }
 
     @Test func steppingIsNoMoveButIsGoneBackTo() {
@@ -107,6 +112,56 @@ private final class NoSecrets: SecretStore {
         #expect(active(controller) == split)
         controller.goBack()
         #expect(active(controller) == panes[1])
+    }
+
+    /// Each way to open a tab: what was ahead goes, and Back leaves the tab.
+    @Test(arguments: ["tab", "workspace", "query", "review", "reopened"]) func openingATabIsAMove(_ kind: String) throws {
+        let (app, controller, panes) = open(tabs: 3)
+        defer { controller.window?.close() }
+        for tab in controller.layout.allTabs { (controller.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
+        let agent = panes[0].rawValue.uuidString
+        for (event, more) in [("SessionStart", ""), ("UserPromptSubmit", #","prompt":"Do it""#), ("Stop", "")] {
+            let json = #"{"hook_event_name":"\#(event)","session_id":"s"\#(more)}"#
+            app.agents.apply(try #require(AgentEvent(paneID: agent, payload: Data(json.utf8))))
+        }
+        controller.showAgentStatus()
+        controller.showTab(at: 0)
+        controller.showTab(at: 1)
+        controller.goBack()
+        #expect(active(controller) == panes[0] && controller.history.canGoForward)
+        func openTab() throws {
+            switch kind {
+            case "tab": controller.newTab(directory: "/tmp")
+            case "workspace": controller.newWorkspace(directory: "/tmp")
+            case "query": _ = controller.newQueryTabHere()
+            case "review":
+                let turn = try #require(app.agents.roster[agent]?.turns.last)
+                controller.agentsModel.onReview(agent, turn.id, nil)
+            default:
+                let tab = Tab(pane: PaneID())
+                controller.reopen(
+                    ClosedTab(
+                        tab: tab, panes: [SavedState.Pane(id: tab.activePane, directory: "/tmp")],
+                        workspace: controller.layout.selectedWorkspace, index: 0, transcripts: [:]))
+            }
+        }
+        try openTab()
+        let opened = try #require(active(controller))
+        #expect(!panes.contains(opened) && !controller.history.canGoForward)
+        controller.hidePanel(Window.agentsPanel)
+        controller.goBack()
+        #expect(active(controller) == panes[0] && shown(controller) == [Window.agentsPanel, Window.connectionsPanel])
+        controller.goForward()
+        #expect(active(controller) == opened && shown(controller) == [Window.connectionsPanel])
+        guard kind == "review" else { return }
+        // Open already, it comes forward, which is a move too.
+        controller.goBack()
+        controller.goBack()
+        controller.goForward()
+        try openTab()
+        #expect(active(controller) == opened && !controller.history.canGoForward)
+        controller.goBack()
+        #expect(active(controller) == panes[0])
     }
 
     @Test func aClosedPaneIsPassedOver() {

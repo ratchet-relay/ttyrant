@@ -466,8 +466,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
         if runs { pane.runAll() }
         return pane
     }
@@ -577,9 +576,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Brings a pane of this window forward, and the window with it.
     private func reveal(_ id: PaneID) -> Bool {
         guard let tab = layout.tab(containing: id) else { return false }
-        layout.select(tab.id)
-        layout.update(tab.id) { $0.activate(id) }
-        refresh()
+        jump { select(id, in: tab) }
         window?.makeKeyAndOrderFront(nil)
         return true
     }
@@ -765,8 +762,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = TableDesignPane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// Opens a function or a procedure in an editor tab, or brings forward the
@@ -783,8 +779,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = RoutinePane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// Brings forward the tab a function is edited in, if this window has it.
@@ -839,7 +834,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane: ReviewPane
         if let (paneID, found) = existing.map({ ($0.key, $0.value as! ReviewPane) }), let tab = layout.tab(containing: paneID) {
             pane = found
-            layout.select(tab.id)
+            jump { layout.select(tab.id) }
         } else {
             guard let agent = app?.agents.roster[agentPane], let turn = agent.turns.first(where: { $0.id == id }) else { return }
             let paneID = PaneID()
@@ -848,12 +843,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 appearance: app?.appearance ?? Appearance())
             panes[paneID] = pane
             wire(pane, paneID)
-            layout.insert(Tab(pane: paneID))
+            jump { layout.insert(Tab(pane: paneID)) }
         }
         if let file, let part = pane.model.turn.parts.first(where: { $0.files?.contains { $0.path == file } == true }) {
             pane.model.show(ReviewModel.key(root: part.root, path: file))
         }
-        refresh()
     }
 
     /// Opens a subagent of an agent's in a tab of its own, beside the
@@ -861,7 +855,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func openSubagent(of agentPane: String, subagent id: String) {
         let existing = panes.first { ($0.value as? SubagentPane).map { $0.model.agentPane == agentPane && $0.model.subagent.id == id } == true }
         if let tab = existing.flatMap({ layout.tab(containing: $0.key) }) {
-            layout.select(tab.id)
+            jump { layout.select(tab.id) }
         } else {
             guard let agent = app?.agents.roster[agentPane], let subagent = agent.subagent(id) else { return }
             let paneID = PaneID()
@@ -872,9 +866,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 appearance: app?.appearance ?? Appearance())
             panes[paneID] = pane
             wire(pane, paneID)
-            layout.insert(Tab(pane: paneID))
+            jump { layout.insert(Tab(pane: paneID)) }
         }
-        refresh()
     }
 
     /// The statements that make a table, a view or a function, in a new query
@@ -908,8 +901,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             name: object.name, ddl: ddl, driver: driver, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// A table from the Connections panel: its first rows, in a new query tab.
@@ -940,8 +932,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let id = PaneID()
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     private func wire(_ pane: any Pane, _ id: PaneID) {
@@ -1240,11 +1231,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func newTab(
         directory: String?, startupCommand: String? = nil, runs: Bool = true, extraEnvironment: [String: String] = [:]
     ) {
-        layout.insert(
-            Tab(
-                pane: makePane(
-                    directory: directory, startupCommand: startupCommand, runs: runs, extraEnvironment: extraEnvironment)))
-        refresh()
+        let pane = makePane(
+            directory: directory, startupCommand: startupCommand, runs: runs, extraEnvironment: extraEnvironment)
+        jump { layout.insert(Tab(pane: pane)) }
     }
 
     func selectTab(offset: Int) {
@@ -1398,9 +1387,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// pane in its directory and Claude resumed.
     func reopen(_ closed: ClosedTab) {
         let ownWorkspace = layout.workspaces.contains { $0.id == closed.workspace }
-        if ownWorkspace { layout.selectWorkspace(closed.workspace) }
-        layout.insert(closed.tab, at: ownWorkspace ? min(closed.index, layout.tabs.count) : nil)
-        layout.select(closed.tab.id)
         for id in closed.tab.panes {
             let was = closed.pane(id)
             ShellIntegration.standard.log(
@@ -1412,7 +1398,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if let was, was.claudeSession != nil { resuming[id] = was }
         }
         resumeDeadline = max(resumeDeadline, Date().addingTimeInterval(60))
-        refresh()
+        jump {
+            if ownWorkspace { layout.selectWorkspace(closed.workspace) }
+            layout.insert(closed.tab, at: ownWorkspace ? min(closed.index, layout.tabs.count) : nil)
+            layout.select(closed.tab.id)
+        }
     }
 
     /// A pane made again from how it was saved.
@@ -1507,8 +1497,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Adds a workspace with one tab and shows it.
     func newWorkspace(directory: String?) {
-        layout.addWorkspace()
-        newTab(directory: directory)
+        let pane = makePane(directory: directory)
+        jump {
+            layout.addWorkspace()
+            layout.insert(Tab(pane: pane))
+        }
     }
 
     func selectWorkspace(_ id: WorkspaceID) {
@@ -1709,7 +1702,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: History
 
-    /// Goes to another pane, as a move in the history.
+    /// Goes to another pane, in a new tab or in one that is there, as a move
+    /// in the history.
     private func jump(_ change: () -> Void) {
         let from = layout.selected?.activePane
         let shown = layout.shownPanels
@@ -1727,8 +1721,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Notes a pane that is about to be left, or in which something else is
-    /// about to move. It may have been reached by no move: stepped to, or
-    /// opened. Going between the splits of a tab is none either way.
+    /// about to move. It may have been reached by no move, such as a step.
+    /// Going between the splits of a tab is none either way.
     private func note(pane: PaneID, showing shown: [DockPlace: String]?) {
         if isInKnownTab(pane) {
             history.settle(at: pane, in: Self.panesInHistory)
@@ -2182,8 +2176,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         pages.forEach(agentsModel.pages.put)
         heldTickets.merge(held) { $1 }
-        layout.insert(tab, at: index)
-        refresh()
+        jump { layout.insert(tab, at: index) }
     }
 
     // MARK: Drawing the layout
@@ -2871,9 +2864,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         if let id = there.first, let tab = layout.tab(containing: id) {
-            layout.select(tab.id)
-            layout.update(tab.id) { $0.activate(id) }
-            refresh()
+            jump { select(id, in: tab) }
             return
         }
         var isDirectory: ObjCBool = false

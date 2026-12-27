@@ -112,7 +112,13 @@ import TTYrantKit
         let app = AppDelegate(connections: ConnectionStore(fileURL: nil), panels: PanelStore(), agents: store)
         app.tickets.openInBrowser = { _ in Issue.record("The browser was asked to open a ticket.") }
         let controller = TerminalWindowController(app: app)
-        for _ in 0..<count { controller.newTab(directory: "/tmp") }
+        // As after a launch: opening the tabs one by one would be moves.
+        var layout = WindowLayout()
+        for _ in 0..<count { layout.insert(Tab(pane: PaneID())) }
+        controller.restore(
+            SavedState.Window(
+                frame: .init(x: 0, y: 0, width: 900, height: 600), layout: layout,
+                panes: layout.panes.map { SavedState.Pane(id: $0, directory: "/tmp") }))
         // A shell at its prompt runs no agent, which would end those made up here.
         for tab in controller.layout.allTabs { (controller.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
         let panes = controller.layout.allTabs.map(\.activePane.rawValue.uuidString)
@@ -303,8 +309,12 @@ import TTYrantKit
         let (tab, moved, pages, _) = try #require(controller.detach(controller.layout.allTabs[1].id))
         target.adopt(tab, panes: moved, pages: pages)
         #expect(key(target) == "B-1" && key(controller) == nil)
-        // It was opened in the other window.
-        #expect(!target.history.canGoBack)
+        // It was opened in the other window: here Back only leaves the tab.
+        #expect(target.history.moves.count == 1)
+        target.goBack()
+        #expect(target.agentsModel.pages.page(over: panes[1])?.title() == "B-1" && !target.history.canGoBack)
+        target.goForward()
+        #expect(key(target) == "B-1")
         // Another agent in the same pane starts with its own detail.
         try start(panes[1], in: app.agents, "SessionEnd")
         target.showAgentStatus()
