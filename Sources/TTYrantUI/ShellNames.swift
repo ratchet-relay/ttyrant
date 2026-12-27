@@ -47,16 +47,16 @@ final class ShellNames {
         waiting[ObjectIdentifier(owner)] = isAsking || isReading ? then : nil
     }
 
-    /// Where the user's shell finds a program. Nil when it has none by that
-    /// name, and when the shell does not say what its `PATH` is.
-    func program(_ name: String) async -> String? {
+    /// Where the user's shell finds a program, the one it runs first. Empty
+    /// when it has none by that name, and when it does not say what its `PATH` is.
+    func places(of name: String) async -> [String] {
         refresh()
         if !hasAnswered, isAsking { await withCheckedContinuation { waitingForShell.append($0) } }
-        guard hasAnswered else { return nil }
+        guard hasAnswered else { return [] }
         let path = shell.path
         // A folder may be on a network.
         return await Task.detached {
-            path.lazy.map { $0 + "/" + name }.first {
+            path.map { $0 + "/" + name }.filter {
                 var isFolder: ObjCBool = false
                 return FileManager.default.isExecutableFile(atPath: $0)
                     && FileManager.default.fileExists(atPath: $0, isDirectory: &isFolder) && !isFolder.boolValue

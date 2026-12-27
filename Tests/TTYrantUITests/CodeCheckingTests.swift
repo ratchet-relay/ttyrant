@@ -79,8 +79,27 @@ import TTYrantKit
         #expect(bash.editor.problems.shown.isEmpty)
     }
 
+    /// Only to look at a script is not to run what it names.
+    @Test func aBashThatOnlyTheScriptNamesIsNotRun() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-bash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (own, left) = (folder.appendingPathComponent("bash"), folder.appendingPathComponent("left"))
+        try Data("#!/bin/sh\n/usr/bin/touch '\(left.path)'\n".utf8).write(to: own)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: own.path)
+        func check(path: String) async -> [CodeFinding]? {
+            let names = ShellNames(fallback: .fallback()) { UserShell.fallback(environment: ["PATH": path]) }
+            return await BashChecker(BashContext(shellNames: { names })).check("#!\(own.path)\nfi\n")
+        }
+        #expect(await check(path: "/bin:/usr/bin") == nil)
+        #expect(!FileManager.default.fileExists(atPath: left.path))
+        // In the shell's `PATH`, it is the user's.
+        #expect(await check(path: "/bin:\(folder.path)") == [])
+        #expect(FileManager.default.fileExists(atPath: left.path))
+    }
+
     @Test func nothingIsMarkedWhereTheBashIsNotKnown() async {
         let names = ShellNames(fallback: .fallback()) { nil }
-        #expect(await names.program("bash") == nil)
+        #expect(await names.places(of: "bash").isEmpty)
     }
 }

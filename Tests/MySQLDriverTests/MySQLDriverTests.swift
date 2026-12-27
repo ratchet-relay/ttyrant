@@ -518,12 +518,44 @@ struct MySQLDriverTests {
         #expect(MySQLConnection.position(of: message, in: "select frm t; select frm t") == nil)
         // Of several, the one on the line it says.
         let second = message.replacingOccurrences(of: "line 1", with: "line 2")
-        #expect(MySQLConnection.position(of: second, in: "select frm t;\r\nselect frm t") == 23)
+        #expect(MySQLConnection.position(of: second, in: "select frm t,\r\nselect frm t") == 23)
+        #expect(MySQLConnection.position(of: second, in: "\n\n select frm t,\r\nselect frm t") == 26)
+        #expect(MySQLConnection.position(of: second, in: "select frm t,\nfrm t frm t") == nil)
+        // The line is one of the statement that failed, and which that is is not said.
+        #expect(MySQLConnection.position(of: second, in: "select frm t;\r\nselect frm t") == nil)
+        let two = "create procedure a() begin\n frm t;\nend;\ncreate procedure b() begin\n frm t;\nend"
+        #expect(MySQLConnection.position(of: second, in: two) == nil)
         // Nothing is quoted where the text ends too early.
         #expect(MySQLConnection.position(of: "near '' at line 1", in: "select") == 7)
         // Counted in code points.
         #expect(MySQLConnection.position(of: message, in: "select '👍🏽' frm t") == 13)
         #expect(MySQLConnection.position(of: "Unknown column 'x'", in: "select x") == nil)
+    }
+
+    /// As one that ends in a stray parenthesis does.
+    @Test func aPositionInALongStatementIsFoundAtOnce() {
+        let sql = "insert into t values " + String(repeating: "(1, 'one'), ", count: 200_000) + "(1))"
+        let start = ContinuousClock.now
+        #expect(MySQLConnection.position(of: "near ')' at line 1", in: sql) == nil)
+        #expect(start.duration(to: .now) < .seconds(30))
+    }
+
+    /// The server counts lines after the space before a statement.
+    @Test func theLineOfAnErrorIsCountedAsTheServerDoes() async throws {
+        let connection = try await connect()
+        for before in ["", "\n\n  ", "-- one\n\n", "select 1;\n\n"] {
+            let sql = before + "select 1 as x,\n  2 x x,\n  3 x x"
+            let error = await #expect(throws: DatabaseError.self) { try await connection.run(sql, rowLimit: 1) }
+            let position = try #require(error?.position, "\(before.debugDescription): \(error?.message ?? "")")
+            #expect(position == before.unicodeScalars.count + 22, "\(before.debugDescription)")
+        }
+        // Short enough to be there twice.
+        for before in ["", "\n\n  ", "-- one\n\n", "select 1;\n\n"] {
+            let sql = before + "select ')',\n 1 )"
+            let error = await #expect(throws: DatabaseError.self) { try await connection.run(sql, rowLimit: 1) }
+            #expect(error?.position == before.unicodeScalars.count + 16, "\(before.debugDescription): \(error?.message ?? "")")
+        }
+        await connection.close()
     }
 
     @Test func aResultPastTheLimitIsCutShortAndTheQueryStopped() async throws {

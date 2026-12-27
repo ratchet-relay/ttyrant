@@ -75,18 +75,22 @@ final class BashChecker: CodeChecker {
     init(_ context: BashContext) { self.context = context }
 
     func check(_ text: String) async -> [CodeFinding]? {
-        let bash: String
-        switch BashCheck.interpreter(of: text) {
-        case nil: return nil
-        case .at(let path): bash = path
-        case .inPath:
-            guard let found = await context.shellNames()?.program("bash") else { return nil }
-            bash = found
-        }
+        guard let bash = await bash(for: text) else { return nil }
         let found = await withCheckedContinuation { said in
             DispatchQueue.global(qos: .userInitiated).async { said.resume(returning: BashCheck.problems(in: text, bash: bash)) }
         }
         return found?.map { CodeFinding(range: $0.range, message: $0.message, severity: $0.isWarning ? .warning : .error) }
+    }
+
+    /// The bash that runs a script, where it is one to trust. A script can
+    /// name any file, and may be someone else's: looking at it is not to run that.
+    private func bash(for script: String) async -> String? {
+        switch BashCheck.interpreter(of: script) {
+        case nil: return nil
+        case .at("/bin/bash"): return "/bin/bash"
+        case .at(let path): return await context.shellNames()?.places(of: "bash").first { $0 == path }
+        case .inPath: return await context.shellNames()?.places(of: "bash").first
+        }
     }
 }
 

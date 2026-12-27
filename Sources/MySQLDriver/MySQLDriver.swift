@@ -643,16 +643,21 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
+    /// How the session reads strings now.
+    private static func dialect(of mysql: UnsafeMutablePointer<MYSQL>) -> SQLDialect {
+        var dialect = SQLDialect.mysql
+        if mysql.pointee.server_status & UInt32(SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0 {
+            dialect.stringsUseBackslashEscapes = false
+        }
+        return dialect
+    }
+
     /// Runs what was typed, a statement at a time: stopping one at the row
     /// limit stops all that was sent with it. What ran before stands, in an
     /// open transaction too.
     private func runScript(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
         let mysql = try open()
-        var dialect = SQLDialect.mysql
-        if mysql.pointee.server_status & UInt32(SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0 {
-            dialect.stringsUseBackslashEscapes = false
-        }
-        let statements = SQLScript.statements(in: sql, dialect: dialect)
+        let statements = SQLScript.statements(in: sql, dialect: Self.dialect(of: mysql))
         guard statements.count > 1 else {
             var results = try runBlocking(sql, rowLimit: rowLimit)
             if let statement = statements.first { Self.markSkipped(&results, statement) }
@@ -871,7 +876,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         if mysql_errno(mysql) == Self.queryInterrupted, lock.withLock({ userCanceled }) {
             error = DatabaseError(kind: .canceled, message: "The query was stopped.")
         } else {
-            error.position = Self.position(of: error.message, in: sql)
+            error.position = Self.position(of: error.message, in: sql, dialect: Self.dialect(of: mysql))
         }
         error.resultsBefore = before
         drainResults(mysql)
@@ -890,25 +895,46 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     /// MySQL points at a syntax error by quoting the text from there on:
     /// `... near 'frm t' at line 1`. Where that text is in what ran, when
-    /// it is there once, or once on that line.
-    static func position(of message: String, in sql: String) -> Int? {
+    /// it is there once, or once on that line of a single statement.
+    static func position(of message: String, in sql: String, dialect: SQLDialect = .mysql) -> Int? {
         guard let near = message.range(of: "near '"), let end = message.range(of: "' at line ", options: .backwards),
             near.upperBound <= end.lowerBound
         else { return nil }
         let quoted = String(message[near.upperBound..<end.lowerBound])
         // It read to the end, and something is still missing.
         if quoted.isEmpty { return sql.unicodeScalars.count + 1 }
-        var places: [String.Index] = []
-        var from = sql.startIndex
-        while let found = sql.range(of: quoted, options: .literal, range: from..<sql.endIndex) {
-            places.append(found.lowerBound)
-            from = sql.unicodeScalars.index(after: found.lowerBound)
+        /// The first place from `start` on that begins before `end`, when it is the only one.
+        func only(from start: String.Index, before end: String.Index) -> (place: String.Index?, isTwice: Bool) {
+            guard let first = sql.range(of: quoted, options: .literal, range: start..<sql.endIndex)?.lowerBound, first < end
+            else { return (nil, false) }
+            let next = sql.unicodeScalars.index(after: first)
+            let second = sql.range(of: quoted, options: .literal, range: next..<sql.endIndex)?.lowerBound
+            return second.map { $0 < end } == true ? (nil, true) : (first, false)
         }
-        if places.count > 1, let line = Int(message[end.upperBound...].prefix(while: \.isNumber)) {
-            places = places.filter { sql.utf8[..<$0].reduce(1) { $1 == 10 ? $0 + 1 : $0 } == line }
+        var found = only(from: sql.startIndex, before: sql.endIndex)
+        if found.isTwice, let number = Int(message[end.upperBound...].prefix(while: \.isNumber)),
+            isOneStatement(sql, dialect), let line = line(number, of: sql) {
+            found = only(from: line.lowerBound, before: line.upperBound)
         }
-        guard places.count == 1 else { return nil }
-        return sql.unicodeScalars.distance(from: sql.startIndex, to: places[0]) + 1
+        return found.place.map { sql.unicodeScalars.distance(from: sql.startIndex, to: $0) + 1 }
+    }
+
+    /// Whether what was sent is known to be one statement. The server counts
+    /// lines from the start of the one that failed, and does not say which that is.
+    private static func isOneStatement(_ sql: String, _ dialect: SQLDialect) -> Bool {
+        let statements = SQLScript.statements(in: sql, dialect: dialect)
+        return statements.count == 1 && (!statements[0].isRest || statements[0].isOneRoutine)
+    }
+
+    /// A line as the server counts them: from 1, after the space a statement starts with.
+    private static func line(_ number: Int, of sql: String) -> Range<String.Index>? {
+        let bytes = sql.utf8
+        guard var start = bytes.firstIndex(where: { $0 != 32 && !(9...13).contains($0) }) else { return nil }
+        for _ in 1..<max(number, 1) {
+            guard let end = bytes[start...].firstIndex(of: 10) else { return nil }
+            start = bytes.index(after: end)
+        }
+        return start..<(bytes[start...].firstIndex(of: 10) ?? sql.endIndex)
     }
 
     private static func isBinary(_ field: MYSQL_FIELD) -> Bool {
