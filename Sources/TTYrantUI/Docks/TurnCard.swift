@@ -60,6 +60,9 @@ struct TurnCard: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Clear of the review mark in the corner.
                 .padding(.trailing, marksWidth)
+                // The card's click, which VoiceOver has no other way to.
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { review(nil) }
             standing
             if turn.isRunning, let call = turn.tools.last {
                 // The latest call, kept until the next: steady, where the

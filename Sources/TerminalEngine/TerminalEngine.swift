@@ -137,6 +137,14 @@ public struct TerminalCursor: Equatable, Sendable {
     }
 }
 
+/// A view that types, and may have Option as Meta.
+@MainActor
+public protocol OptionTyping {
+    /// Whether Option and a key type the character the keyboard layout has
+    /// there, rather than Meta and the key.
+    var optionTypesCharacters: Bool { get }
+}
+
 @MainActor
 public protocol TerminalEngineDelegate: AnyObject {
     /// Bytes to send to the program: keystrokes, pastes and terminal replies.

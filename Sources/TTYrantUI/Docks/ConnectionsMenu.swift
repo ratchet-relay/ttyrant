@@ -11,6 +11,8 @@ struct ConnectionsMenuItem {
     enum Shortcut: Character {
         case edit = "e"
         case refresh = "r"
+        /// Command-Delete, as in every panel.
+        case delete = "\u{8}"
     }
 
     enum Action {
@@ -75,7 +77,7 @@ extension ConnectionsPanelModel {
                         .init("Rename") { self.beginRenaming(query) },
                         .init("Duplicate") { self.onDuplicateSavedQuery(query) },
                     ],
-                    [.init("Delete…") { self.onDeleteSavedQuery(query) }],
+                    [.init("Delete…", .delete) { self.onDeleteSavedQuery(query) }],
                     [copyName(row)] + queryInFinder(query),
                     [refresh(row)],
                 ]
@@ -116,7 +118,7 @@ extension ConnectionsPanelModel {
                         ? .init("Connect") { self.connect(id) } : .init("Disconnect") { self.onDisconnect(id, nil) },
                     .init("Refresh", .refresh, isEnabled: isConnected) { self.store.refresh(id) },
                 ] : [],
-            [.init("Remove Connection…") { self.onRemove(id) }],
+            [.init("Remove Connection…", .delete) { self.onRemove(id) }],
         ]
     }
 
@@ -173,7 +175,11 @@ extension ConnectionsPanelModel {
         return [
             first,
             isTable && canChange ? [.init("Rename") { self.beginRenaming(row, object) }] : [],
-            changes.map { change in .init(change.title(for: object.kind)) { self.onChangeTable(id, database, object, change) } },
+            changes.map { change in
+                .init(change.title(for: object.kind), change == .drop ? .delete : nil) {
+                    self.onChangeTable(id, database, object, change)
+                }
+            },
             duplicate(row, object) + (object.kind.isRoutine ? [] : [export(row, object, isTable: isTable)])
                 + (isTable && canChange ? maintain(row, object) : []),
             [copy(row, ddlOf: object), .init("View DDL") { self.onViewDDL(id, database, object) }],

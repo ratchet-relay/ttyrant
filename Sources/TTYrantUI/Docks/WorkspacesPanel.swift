@@ -66,14 +66,33 @@ final class WorkspacesPanelModel {
     @ObservationIgnored var onSetCollapsed: (WorkspaceID, Bool) -> Void = { _, _ in }
     /// Called by the header's button that puts the panel away.
     @ObservationIgnored var onHide: () -> Void = {}
-    /// Called when a title field lets go of the keyboard.
-    @ObservationIgnored var onEndEditing: () -> Void = {}
+    /// Called when a title is done with. True when the user went elsewhere with
+    /// the keyboard, which is then not to be taken from there.
+    @ObservationIgnored var onEndEditing: (Bool) -> Void = { _ in }
 
-    func finishEditing(_ id: WorkspaceID, title: String?) {
+    func finishEditing(_ id: WorkspaceID, title: String?, isLeaving: Bool = false) {
         guard editing == id else { return }
         editing = nil
         if let title { onRename(id, title) }
-        onEndEditing()
+        onEndEditing(isLeaving)
+    }
+
+    /// A row of the list, to scroll to.
+    enum Row: Hashable {
+        case workspace(WorkspaceID), tab(TabID)
+    }
+
+    /// The row of the tab on show: its workspace's when that is folded.
+    var shownRow: Row? {
+        guard let item = items.first(where: { $0.id == selected }) else { return nil }
+        guard !item.isCollapsed, let tab = item.tabs.first(where: \.isSelected) else { return .workspace(item.id) }
+        return .tab(tab.id)
+    }
+
+    /// Folds the workspace on show, or unfolds it.
+    func fold(_ folds: Bool) {
+        guard let item = items.first(where: { $0.id == selected }), !item.tabs.isEmpty, item.isCollapsed != folds else { return }
+        onSetCollapsed(item.id, folds)
     }
 
     /// The workspace whose part of the panel holds a point.
@@ -155,6 +174,7 @@ struct WorkspacesPanelView: View {
     static func hosted(_ model: WorkspacesPanelModel) -> PanelHostingView<WorkspacesPanelView> {
         let view = PanelHostingView(rootView: WorkspacesPanelView(model: model))
         view.sizingOptions = []
+        view.onFold = { [weak model] in model?.fold($0) }
         return view
     }
 
@@ -172,14 +192,17 @@ struct WorkspacesPanelView: View {
             .padding(.trailing, 8)
             .frame(height: 40)
 
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(model.items) { item in
-                        WorkspaceSection(model: model, item: item)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(model.items) { item in
+                            WorkspaceSection(model: model, item: item)
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                .onChange(of: model.shownRow) { if let row = model.shownRow { proxy.scrollTo(row) } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -246,9 +269,11 @@ private struct WorkspaceSection: View {
     var body: some View {
         VStack(spacing: 1) {
             WorkspaceHeader(model: model, item: item)
+                .id(WorkspacesPanelModel.Row.workspace(item.id))
             if !item.isCollapsed {
                 ForEach(item.tabs) { tab in
                     TabRowView(model: model, workspace: item, tab: tab)
+                        .id(WorkspacesPanelModel.Row.tab(tab.id))
                 }
             }
         }
@@ -353,14 +378,20 @@ private struct WorkspaceHeader: View {
     /// How long a click on the shown workspace waits for a second one.
     private static let foldWait: TimeInterval = 0.25
 
+    /// What VoiceOver's press does: what a click does, without its wait for a second one.
+    private func press() {
+        guard !isEditing else { return }
+        if isSelected, !item.tabs.isEmpty { toggleFold() } else { model.onSelect(item.id) }
+    }
+
+    private func toggleFold() { model.onSetCollapsed(item.id, !item.isCollapsed) }
+
     private var isEditing: Bool { model.editing == item.id }
     private var tint: Color { item.color.map { Color(nsColor: $0.nsColor) } ?? Color.part(.accent) }
 
     var body: some View {
         HStack(spacing: 8) {
-            Button {
-                model.onSetCollapsed(item.id, !item.isCollapsed)
-            } label: {
+            Button(action: toggleFold) {
                 FoldArrow(isOpen: !item.isCollapsed)
                     .frame(width: 10, height: 20)
                     .contentShape(Rectangle())
@@ -384,7 +415,7 @@ private struct WorkspaceHeader: View {
                             fieldHasFocus = true
                         }
                         .onChange(of: fieldHasFocus) { _, focused in
-                            if !focused { model.finishEditing(item.id, title: draft) }
+                            if !focused { model.finishEditing(item.id, title: draft, isLeaving: true) }
                         }
                 } else {
                     Text(item.title)
@@ -427,9 +458,14 @@ private struct WorkspaceHeader: View {
         .onTapGesture { click() }
         .gesture(moving, including: isEditing ? .subviews : .all)
         .contextMenu { WorkspaceMenu(model: model, item: item) }
-        .accessibilityElement(children: .combine)
+        // The title's field stays one of its own.
+        .accessibilityElement(children: isEditing ? .contain : .combine)
         .foldState(isOpen: item.tabs.isEmpty ? nil : !item.isCollapsed)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { press() }
+        .accessibilityActions {
+            if !item.tabs.isEmpty { Button(item.isCollapsed ? "Show Tabs" : "Hide Tabs", action: toggleFold) }
+        }
     }
 
     /// Dragging the header moves the workspace up or down the list.
@@ -571,6 +607,7 @@ private struct TabRowView: View {
                 Circle()
                     .fill(Color(nsColor: dot))
                     .frame(width: 6, height: 6)
+                    .accessibilityLabel(TabBarItem(id: tab.id, title: "", attention: tab.attention, command: tab.command).dotMeaning ?? "")
             }
         }
         .font(.system(size: max(model.font.pointSize - 1, 9)))
@@ -604,6 +641,9 @@ private struct TabRowView: View {
             .disabled(model.items.count < 2)
         }
         .help(tab.title)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isShown ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { model.onSelectTab(tab.id) }
     }
 
     /// Dragging a tab onto another workspace moves it there.
