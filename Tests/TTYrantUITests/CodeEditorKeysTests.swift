@@ -767,6 +767,46 @@ import TTYrantKit
         #expect(editor.view.string == (kind.returnAccepts ? written : "(" + kind.some + "\n)"))
     }
 
+    /// As any typing does: the cursor may be below what is shown, or get there.
+    @Test(arguments: Editor.bracketed)
+    func aKeyOfBracketsScrollsToTheCursor(_ kind: Editor) throws {
+        let editor = Shown(kind)
+        let layout = try #require(editor.view.layoutManager)
+        let container = try #require(editor.view.textContainer)
+        let above = String(repeating: "x\n", count: 80)
+        func isCursorShown() -> Bool {
+            let glyphs = layout.glyphRange(forCharacterRange: editor.view.selectedRange(), actualCharacterRange: nil)
+            let row = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: 0, dy: editor.view.textContainerOrigin.y)
+            return editor.view.visibleRect.minY <= row.minY && row.maxY <= editor.view.visibleRect.maxY
+        }
+        func fromTheTop(_ marked: String) {
+            editor.put(above + marked)
+            editor.view.scroll(.zero)
+            #expect(!isCursorShown())
+        }
+        fromTheTop("x ¦\ny")
+        #expect(editor.typed("(") == above + "x (¦)\ny" && isCursorShown())
+        // Stepping over the closing one moves the cursor too.
+        editor.view.scroll(.zero)
+        #expect(!isCursorShown())
+        #expect(editor.typed(")") == above + "x ()¦\ny" && isCursorShown())
+        fromTheTop("x {¦}\ny")
+        #expect(editor.pressed(Self.newline) == above + "x {\n\t¦\n}\ny" && isCursorShown())
+        fromTheTop("x «abc» y\nz")
+        #expect(editor.typed("[") == above + "x [«abc»] y\nz" && isCursorShown())
+        fromTheTop("x (¦1)\ny")
+        #expect(editor.typed("[", in: nil) == above + "x ([¦1)\ny" && isCursorShown())
+        // Return on the last line that is shown: the cursor's new line is below it.
+        editor.put("x {}\n" + above)
+        editor.view.scroll(NSPoint(x: 0, y: 0))
+        let rows = Int(editor.view.visibleRect.height / layout.defaultLineHeight(for: editor.view.font ?? .systemFont(ofSize: 12)))
+        editor.put(String(repeating: "x\n", count: rows - 1) + "x {¦}\n" + above)
+        editor.view.scroll(.zero)
+        #expect(isCursorShown())
+        _ = editor.pressed(Self.newline)
+        #expect(isCursorShown())
+    }
+
     @Test(arguments: Editor.bracketed)
     func afterUndoAndRedoAPairIsNoLongerOneThatWasAdded(_ kind: Editor) {
         let editor = Shown(kind)

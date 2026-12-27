@@ -112,6 +112,7 @@ extension CodeTextView {
         // The letters before it are undone without what comes after.
         breakUndoCoalescing()
         setSelectedRange(NSRange(location: cursor + pair.close.utf16.count, length: 0))
+        scrollRangeToVisible(selectedRange())
         return true
     }
 
@@ -193,5 +194,6 @@ extension CodeTextView {
         guard cursor + length <= (string as NSString).length else { return }
         added.pass(closingAt: cursor)
         setSelectedRange(NSRange(location: cursor + length, length: 0))
+        scrollRangeToVisible(selectedRange())
     }
 }

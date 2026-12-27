@@ -186,9 +186,9 @@ final class CodeTextView: NSTextView {
     /// Writes `text` in place of `range` as one change that is undone by
     /// itself, the way a key does: the cursor is set while the change is
     /// made, so that the list of completions stays by its word and the hint
-    /// is worked out once. `key` is the character that was typed, if one
-    /// was. `remember` runs once the text is another. False when the text
-    /// may not change.
+    /// is worked out once, and the view scrolls to it. `key` is the
+    /// character that was typed, if one was. `remember` runs once the text
+    /// is another. False when the text may not change.
     @discardableResult
     func change(
         _ range: NSRange, to text: String, selecting selection: NSRange, typed key: Character? = nil, remember: () -> Void = {}
@@ -201,7 +201,8 @@ final class CodeTextView: NSTextView {
         setSelectedRange(selection)
         didChangeText()
         (typed, isInserting) = (nil, false)
-        // The change may have scrolled.
+        // As typing does, which this stands in for: the cursor may be out of sight.
+        scrollRangeToVisible(selection)
         keepByItsWord(completions)
         updateHint()
         breakUndoCoalescing()
