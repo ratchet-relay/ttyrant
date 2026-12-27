@@ -7,8 +7,7 @@ import TTYrantKit
 @MainActor
 @Observable
 final class MacroStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/macros.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("macros.json")
 
     private(set) var saved = SavedMacros()
     @ObservationIgnored private let fileURL: URL?

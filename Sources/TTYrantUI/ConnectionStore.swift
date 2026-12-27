@@ -98,8 +98,7 @@ final class KeychainSecrets: SecretStore {
 @MainActor
 @Observable
 final class ConnectionStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/connections.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("connections.json")
 
     enum State: Equatable {
         case disconnected

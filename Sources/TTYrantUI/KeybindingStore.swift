@@ -7,8 +7,7 @@ import TTYrantKit
 @MainActor
 @Observable
 final class KeybindingStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/keybindings.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("keybindings.json")
 
     private(set) var keybindings = Keybindings()
     @ObservationIgnored var onChange: (() -> Void)?
@@ -47,8 +46,7 @@ final class KeybindingStore {
 @MainActor
 @Observable
 final class AppearanceStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/config.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("config.json")
 
     private(set) var appearance = Appearance()
     private(set) var library = ThemeLibrary()

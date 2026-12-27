@@ -29,6 +29,14 @@ public struct ShellIntegration: Sendable {
         root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             isInstalledApp ? ".local/share/ttyrant" : ".local/share/ttyrant-dev"))
 
+    /// Where the running app keeps the user's settings: the config file, the
+    /// themes, the keybindings, the macros, the connections and the plugins'
+    /// own. A development build has a folder of its own here too: a build
+    /// that changes a file's shape saves it at a version the installed app
+    /// will not save over.
+    public static let configFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+        isInstalledApp ? ".config/ttyrant" : ".config/ttyrant-dev")
+
     /// Holds the `claude` stand-in; first on each pane's `PATH`.
     public var shimDirectory: URL { root.appendingPathComponent("bin") }
     /// What zsh is given as `ZDOTDIR` so that it reads our `.zshenv` first.
