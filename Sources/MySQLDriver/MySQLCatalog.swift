@@ -129,7 +129,7 @@ extension MySQLConnection {
             _ = try await run(sql, rowLimit: 1)
         } catch {
             _ = try? await run(drop, rowLimit: 1)
-            throw error
+            throw (error as? DatabaseError)?.moved(from: sql, to: definition) ?? error
         }
         _ = try await run(drop, rowLimit: 1)
     }

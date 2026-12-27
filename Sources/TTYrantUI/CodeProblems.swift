@@ -14,6 +14,9 @@ struct CodeProblem: Equatable {
     /// For a text that has changed since, it is not shown: where it points
     /// is no longer known.
     var version: Int
+    /// Whether it stays where it is in the text while that changes, until its
+    /// source says otherwise.
+    var movesWithText = false
 }
 
 /// The problems of an editor's text, from every source that reports some,
@@ -28,6 +31,8 @@ final class CodeProblems: NSObject, NSViewToolTipOwner, @preconcurrency NSAccess
     private(set) var shown: [CodeProblem] = []
     /// What VoiceOver was last asked to say.
     private(set) var announced: String?
+    /// Where they are once the change being made is, for those that move with it.
+    private var moved: [String: [CodeProblem]]?
     private var areTipsPlaced = false
     private lazy var rotor = NSAccessibilityCustomRotor(label: "Problems", itemSearchDelegate: self)
 
@@ -42,17 +47,43 @@ final class CodeProblems: NSObject, NSViewToolTipOwner, @preconcurrency NSAccess
         let had = bySource[source] ?? []
         bySource[source] = current.isEmpty ? nil : current
         show()
-        let new = current.filter { !had.contains($0) }
+        // One that moved with the text was said when it was found.
+        let new = current.filter { problem in
+            !had.contains { $0 == problem || (problem.movesWithText && $0.message == problem.message) }
+        }
         if let first = new.first { announce(new.count == 1 ? first.message : "\(new.count) problems. \(first.message)") }
     }
 
+    /// `range` of the text is about to be `length` long.
+    func move(through range: NSRange, to length: Int) {
+        guard !bySource.isEmpty else { return }
+        moved = (moved ?? bySource).mapValues { problems in
+            problems.filter(\.movesWithText).map { problem in
+                var problem = problem
+                var (start, end) = (problem.range.location, NSMaxRange(problem.range))
+                let delta = length - range.length
+                if start >= NSMaxRange(range) { start += delta } else if start > range.location { start = range.location + length }
+                // What is written right after it is not in it.
+                if end > range.location { end = end >= NSMaxRange(range) ? end + delta : range.location }
+                problem.range = NSRange(location: start, length: max(0, end - start))
+                return problem
+            }
+        }
+    }
+
     /// The text is another: the problems of the one before go, as nothing
-    /// says yet where they are now.
+    /// says yet where they are now, but for those that move with it.
     func textChanged() {
+        let moved = moved ?? [:]
+        self.moved = nil
         guard !bySource.isEmpty, let view else { return }
-        bySource = bySource.compactMapValues { problems in
-            let current = problems.filter { $0.version == view.version }
-            return current.isEmpty ? nil : current
+        for (source, problems) in bySource {
+            var current = problems.filter { $0.version == view.version }
+            if current.isEmpty {
+                current = (moved[source] ?? []).filter { $0.range.length > 0 && NSMaxRange($0.range) <= view.string.utf16.count }
+                for index in current.indices { current[index].version = view.version }
+            }
+            bySource[source] = current.isEmpty ? nil : current
         }
         show()
     }

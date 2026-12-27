@@ -144,7 +144,10 @@ final class CodeTextView: NSTextView {
         if isEditing, let replacementStrings, replacementStrings.count == ranges.count {
             // From the last, as each is where the text has it now.
             let changes = zip(ranges.map(\.rangeValue), replacementStrings).sorted { $0.0.location > $1.0.location }
-            for (range, text) in changes { added.move(through: range, by: text.utf16.count - range.length) }
+            for (range, text) in changes {
+                added.move(through: range, by: text.utf16.count - range.length)
+                problems.move(through: range, to: text.utf16.count)
+            }
         }
         return isEditing
     }
@@ -181,6 +184,7 @@ final class CodeTextView: NSTextView {
         coloring.update()
         lineNumbers?.textChanged()
         placeholderMayHaveChanged()
+        checking.update()
     }
 
     /// Writes `text` in place of `range` as one change that is undone by
@@ -577,12 +581,14 @@ final class CodeTextView: NSTextView {
 
     /// What is wrong in the text, from whoever reports it.
     private(set) lazy var problems = CodeProblems(self)
+    /// Has the language look for some.
+    private(set) lazy var checking = CodeChecking(self)
     /// It goes up with every change to the text. A problem says which one it was found in.
     var version: Int { coloring.document.version }
 
     /// What `source` finds wrong with the text now, in place of what it
     /// found before: nothing takes its marks off. Those of other sources
-    /// stay. All of them go when the text changes, and one for a text that
+    /// stay. When the text changes, those go that do not move with it, and one for a text that
     /// has changed already is not marked at all. The cursor and the
     /// selection stay where they are.
     func setProblems(_ found: [CodeProblem], from source: String) {

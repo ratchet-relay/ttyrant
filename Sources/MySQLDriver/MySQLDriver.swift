@@ -890,16 +890,25 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     /// MySQL points at a syntax error by quoting the text from there on:
     /// `... near 'frm t' at line 1`. Where that text is in what ran, when
-    /// it is there once.
+    /// it is there once, or once on that line.
     static func position(of message: String, in sql: String) -> Int? {
         guard let near = message.range(of: "near '"), let end = message.range(of: "' at line ", options: .backwards),
-            near.upperBound < end.lowerBound
+            near.upperBound <= end.lowerBound
         else { return nil }
         let quoted = String(message[near.upperBound..<end.lowerBound])
-        guard !quoted.isEmpty, let found = sql.range(of: quoted),
-            sql.range(of: quoted, range: sql.index(after: found.lowerBound)..<sql.endIndex) == nil
-        else { return nil }
-        return sql.distance(from: sql.startIndex, to: found.lowerBound) + 1
+        // It read to the end, and something is still missing.
+        if quoted.isEmpty { return sql.unicodeScalars.count + 1 }
+        var places: [String.Index] = []
+        var from = sql.startIndex
+        while let found = sql.range(of: quoted, options: .literal, range: from..<sql.endIndex) {
+            places.append(found.lowerBound)
+            from = sql.unicodeScalars.index(after: found.lowerBound)
+        }
+        if places.count > 1, let line = Int(message[end.upperBound...].prefix(while: \.isNumber)) {
+            places = places.filter { sql.utf8[..<$0].reduce(1) { $1 == 10 ? $0 + 1 : $0 } == line }
+        }
+        guard places.count == 1 else { return nil }
+        return sql.unicodeScalars.distance(from: sql.startIndex, to: places[0]) + 1
     }
 
     private static func isBinary(_ field: MYSQL_FIELD) -> Bool {

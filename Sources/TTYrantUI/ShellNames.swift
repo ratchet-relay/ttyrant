@@ -22,6 +22,10 @@ final class ShellNames {
     private var read: ContinuousClock.Instant?
     private var isAsking = false
     private var isReading = false
+    /// Whether `shell` is what the shell itself said.
+    private var hasAnswered = false
+    /// Who waits for the shell alone.
+    private var waitingForShell: [CheckedContinuation<Void, Never>] = []
     /// Who waits for what is being read. Only the last request of each counts.
     private var waiting: [ObjectIdentifier: @MainActor () -> Void] = [:]
 
@@ -43,6 +47,23 @@ final class ShellNames {
         waiting[ObjectIdentifier(owner)] = isAsking || isReading ? then : nil
     }
 
+    /// Where the user's shell finds a program. Nil when it has none by that
+    /// name, and when the shell does not say what its `PATH` is.
+    func program(_ name: String) async -> String? {
+        refresh()
+        if !hasAnswered, isAsking { await withCheckedContinuation { waitingForShell.append($0) } }
+        guard hasAnswered else { return nil }
+        let path = shell.path
+        // A folder may be on a network.
+        return await Task.detached {
+            path.lazy.map { $0 + "/" + name }.first {
+                var isFolder: ObjCBool = false
+                return FileManager.default.isExecutableFile(atPath: $0)
+                    && FileManager.default.fileExists(atPath: $0, isDirectory: &isFolder) && !isFolder.boolValue
+            }
+        }.value
+    }
+
     private func isOld(_ instant: ContinuousClock.Instant?, _ lifetime: Duration) -> Bool {
         instant.map { $0.duration(to: .now) >= lifetime } ?? true
     }
@@ -54,6 +75,7 @@ final class ShellNames {
             DispatchQueue.main.async { [self] in
                 isAsking = false
                 asked = .now
+                if found != nil { hasAnswered = true }
                 // One that fails now may have answered before.
                 if let found, found != shell {
                     let isElsewhere = found.path != shell.path
@@ -61,6 +83,9 @@ final class ShellNames {
                     if isElsewhere, !isReading { readPrograms() }
                 }
                 tell()
+                let waited = waitingForShell
+                waitingForShell = []
+                for one in waited { one.resume() }
             }
         }
     }

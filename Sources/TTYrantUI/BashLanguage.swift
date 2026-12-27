@@ -23,8 +23,8 @@ extension EditorLanguage {
     /// Tab asks for them and writes the only one, and Return is always a new line.
     static func bash(_ context: BashContext) -> EditorLanguage {
         EditorLanguage(
-            id: LanguageKey.bash.id, syntax: .byText(BashSyntax()), completer: BashCompleter(context), tabAsks: true,
-            fillsInOnlyOne: true)
+            id: LanguageKey.bash.id, syntax: .byText(BashSyntax()), completer: BashCompleter(context),
+            checker: BashChecker(context), tabAsks: true, fillsInOnlyOne: true)
     }
 }
 
@@ -63,6 +63,30 @@ extension CodeEditor.Language {
                 return bash
             },
             update: { ($0 as? BashEditing)?.arguments = arguments })
+    }
+}
+
+/// Marks what the bash that will run the script does not take. Where that one
+/// is not known, nothing is: another version takes other scripts.
+@MainActor
+final class BashChecker: CodeChecker {
+    private let context: BashContext
+
+    init(_ context: BashContext) { self.context = context }
+
+    func check(_ text: String) async -> [CodeFinding]? {
+        let bash: String
+        switch BashCheck.interpreter(of: text) {
+        case nil: return nil
+        case .at(let path): bash = path
+        case .inPath:
+            guard let found = await context.shellNames()?.program("bash") else { return nil }
+            bash = found
+        }
+        let found = await withCheckedContinuation { said in
+            DispatchQueue.global(qos: .userInitiated).async { said.resume(returning: BashCheck.problems(in: text, bash: bash)) }
+        }
+        return found?.map { CodeFinding(range: $0.range, message: $0.message, severity: $0.isWarning ? .warning : .error) }
     }
 }
 

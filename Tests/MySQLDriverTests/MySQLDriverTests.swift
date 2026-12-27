@@ -516,7 +516,13 @@ struct MySQLDriverTests {
         let message = "You have an error in your SQL syntax; check the manual ... near 'frm t' at line 1"
         #expect(MySQLConnection.position(of: message, in: "select * frm t") == 10)
         #expect(MySQLConnection.position(of: message, in: "select frm t; select frm t") == nil)
-        #expect(MySQLConnection.position(of: "near '' at line 1", in: "select") == nil)
+        // Of several, the one on the line it says.
+        let second = message.replacingOccurrences(of: "line 1", with: "line 2")
+        #expect(MySQLConnection.position(of: second, in: "select frm t;\r\nselect frm t") == 23)
+        // Nothing is quoted where the text ends too early.
+        #expect(MySQLConnection.position(of: "near '' at line 1", in: "select") == 7)
+        // Counted in code points.
+        #expect(MySQLConnection.position(of: message, in: "select '👍🏽' frm t") == 13)
         #expect(MySQLConnection.position(of: "Unknown column 'x'", in: "select x") == nil)
     }
 
@@ -1160,6 +1166,15 @@ struct MySQLDriverTests {
                     changing: function, from: changed,
                     to: changed.sql.replacingOccurrences(of: "return a * 3;", with: bad))
             }
+        }
+        // It points into the definition, and not into the one with the other name.
+        for (bad, at) in [("return a 1;", "1;"), ("return a; end loop x;", "loop x")] {
+            let text = changed.sql.replacingOccurrences(of: "return a * 3;", with: bad)
+            let error = await #expect(throws: DatabaseError.self) {
+                try await connection.prepare(changing: function, from: changed, to: text)
+            }
+            let position = try #require(error?.position)
+            #expect(String(String.UnicodeScalarView(text.unicodeScalars.dropFirst(position - 1))).hasPrefix(at))
         }
         #expect(try await connection.routine(function) == changed)
         let names = try await connection.catalog().map { "\($0.kind) \($0.name)" }

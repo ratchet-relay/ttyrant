@@ -86,6 +86,17 @@ enum QueryText {
         return NSRange(location: start, length: end - start)
     }
 
+    /// What to mark in `text` for an error of `statement`, which is all of it
+    /// but for what is around it. One past the end, where something is
+    /// missing, marks the last there is.
+    static func mark(_ position: Int, of statement: String, in text: String) -> NSRange? {
+        guard let found = text.range(of: statement) else { return nil }
+        let end = statement.unicodeScalars.lastIndex { !$0.properties.isWhitespace }
+            .map { statement.unicodeScalars.distance(from: statement.unicodeScalars.startIndex, to: $0) + 1 } ?? 0
+        return errorRange(position: min(position, end), in: statement, offset: found.lowerBound.utf16Offset(in: text))
+            .map { errorMark($0, in: text) }
+    }
+
     /// The line under the grid for one result.
     static func footer(_ result: QueryResult, cap: RowCap, elapsed: Duration) -> String {
         var parts: [String] = []

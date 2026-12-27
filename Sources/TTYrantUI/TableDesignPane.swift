@@ -71,6 +71,9 @@ final class TableDesignModel {
     private var functionsSetAside: [TableDesign.Trigger.ID: String] = [:]
     /// What the functions of new triggers started from.
     @ObservationIgnored private var functionTemplates: [TableDesign.Trigger.ID: String] = [:]
+    /// Where the database points in the statement of a trigger, or of its
+    /// function, that was last saved.
+    private(set) var mark: CodeEditor.Mark?
     /// The one trigger picked, whose statement shows under the grid.
     var pickedTrigger: TableDesign.Trigger? {
         pickedTriggers.count == 1 ? design.triggers.first { pickedTriggers.contains($0.id) } : nil
@@ -1033,6 +1036,7 @@ final class TableDesignModel {
     /// says so there.
     func review() {
         guard canReview, let driver, let store else { return NSSound.beep() }
+        mark = nil
         let script: TableScript
         do {
             script = try driver.script(for: draft())
@@ -1061,7 +1065,25 @@ final class TableDesignModel {
             self?.load(afterApplying: done)
         }
         review.onHalfApplied = { [weak self] in self?.isHalfApplied = true }
+        review.onFailed = { [weak self] in self?.show($0, of: script) }
         onReview(review)
+    }
+
+    /// Marks where the database points, and shows the trigger it is in.
+    /// Other statements are made from fields, with no text to mark.
+    private func show(_ error: DatabaseError, of script: TableScript) {
+        guard let place = error.position.flatMap(script.statement) else { return }
+        let statement = script.statements[place.index]
+        for trigger in design.triggers where !trigger.isDropped {
+            // As the scripts send them.
+            guard let text = [trigger.value.definition, trigger.value.function].first(where: {
+                $0.withoutLastSemicolon.trimmingCharacters(in: .whitespacesAndNewlines) == statement
+            }), let range = QueryText.mark(place.position, of: statement, in: text) else { continue }
+            page = .triggers
+            pickedTriggers = [trigger.id]
+            mark = .init(text: text, range: range, message: error.message)
+            return
+        }
     }
 }
 

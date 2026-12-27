@@ -301,6 +301,73 @@ private final class FieldWindow: NSWindow {
         #expect(!model.isHalfApplied && !model.isEdited && model.notice?.isWarning == false)
     }
 
+    @Test(arguments: [true, false]) func aFailedSaveIsMarkedOnceTheSheetIsClosed(isAtomic: Bool) async throws {
+        let driver = ServerDriver(isAtomic: isAtomic)
+        let model = await loaded(driver)
+        let text = "CREATE FUNCTION shop.sum(a int) retrun é;\n"
+        model.text = text
+        var review = try review(model)
+        let error = DatabaseError(kind: .query, message: "bad", position: 33)
+        let script = review.script
+        driver.state.withLock {
+            // Before anything is sent, it is one in the definition.
+            if isAtomic { $0.failure = error } else { $0.refusal = error }
+            if isAtomic { $0.failure?.position = script.position(33, inStatement: script.statements.count - 1) }
+        }
+        review.run()
+        await waitFor { review.failure == "bad" }
+        #expect(model.mark == nil)
+        review.cancel()
+        #expect(model.mark == .init(text: text, range: NSRange(location: 32, length: 6), message: "bad"))
+        // Where something is missing at the end, the last there is.
+        review = try self.review(model)
+        #expect(model.mark == nil)
+        driver.state.withLock {
+            $0.failure?.position = script.position(41, inStatement: script.statements.count - 1)
+            $0.refusal?.position = 41
+        }
+        review.run()
+        await waitFor { review.failure == "bad" }
+        review.cancel()
+        #expect(model.mark?.range == NSRange(location: 39, length: 1))
+        // An error that points nowhere marks nothing.
+        review = try self.review(model)
+        driver.state.withLock {
+            $0.failure?.position = nil
+            $0.refusal?.position = nil
+        }
+        review.run()
+        await waitFor { review.failure == "bad" }
+        review.cancel()
+        #expect(model.mark == nil)
+    }
+
+    @Test func theMarkOfAFailedSaveShowsInTheEditorUntilTheTextChanges() async throws {
+        let driver = ServerDriver(isAtomic: false)
+        let pane = RoutinePane(place: Self.place, connections: store(driver), appearance: Appearance())
+        let window = FieldWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 760), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane.view
+        defer { window.close() }
+        pane.viewDidAttach()
+        await waitFor { editor(in: pane.view)?.string.hasSuffix("one") == true }
+        let editor = try #require(editor(in: pane.view))
+        editor.insertText(" retrun", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        let at = (editor.string as NSString).range(of: "retrun")
+        driver.state.withLock { $0.refusal = DatabaseError(kind: .query, message: "bad", position: at.location + 1) }
+        let review = try review(pane.model)
+        review.run()
+        await waitFor { review.failure == "bad" }
+        #expect(editor.problems.shown.isEmpty)
+        review.cancel()
+        await waitFor { editor.problems.shown.map(\.range) == [at] }
+        #expect(editor.problems.shown.first?.message == "bad")
+        editor.insertText(";", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        #expect(editor.problems.shown.isEmpty)
+    }
+
     @Test func aWindowKeepsOneTabForAFunction() throws {
         let app = AppDelegate()
         let controller = TerminalWindowController(app: app)
