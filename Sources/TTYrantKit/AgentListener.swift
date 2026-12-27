@@ -47,11 +47,14 @@ public final class AgentReply: @unchecked Sendable {
 public final class AgentListener: @unchecked Sendable {
     public enum Failure: LocalizedError {
         case pathTooLong
+        /// Another copy of the app, with this process id, listens there.
+        case inUse(pid_t)
         case system(String, Int32)
 
         public var errorDescription: String? {
             switch self {
             case .pathTooLong: "The path of its socket is too long."
+            case .inUse(let process): "Another copy of TTYrant (process \(process)) is listening."
             case .system(let call, let code): "\(String(cString: strerror(code))) (\(call))."
             }
         }
@@ -67,18 +70,14 @@ public final class AgentListener: @unchecked Sendable {
     private static let limit = 16 << 20
 
     /// Starts listening at `path`, replacing a socket an earlier run left.
+    /// Throws `Failure.inUse` when another listener still answers there:
+    /// taking the path would leave that one deaf.
     /// `onEvent` is called off the main thread, with the way to answer when
     /// the hook waits for an answer.
     public init(path: String, onEvent: @escaping @Sendable (AgentEvent, AgentReply?) -> Void) throws {
         self.path = path
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        let capacity = MemoryLayout.size(ofValue: address.sun_path)
-        guard bytes.count < capacity else { throw Failure.pathTooLong }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            buffer.copyBytes(from: bytes)
-        }
+        guard var address = Self.address(of: path) else { throw Failure.pathTooLong }
+        if let process = Self.process(listeningAt: path) { throw Failure.inUse(process) }
 
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw Failure.system("socket", errno) }
@@ -132,6 +131,45 @@ public final class AgentListener: @unchecked Sendable {
             if let identity, Self.identity(at: path) == identity { unlink(path) }
         }
         source.resume()
+    }
+
+    private static func address(of path: String) -> sockaddr_un? {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        return address
+    }
+
+    /// The process that answers at the socket at `path`; nil when none does,
+    /// also when a crash left the file there. One that answers is given
+    /// `patience` seconds to go away, as it may be quitting.
+    public static func process(listeningAt path: String, patience: TimeInterval = 0) -> pid_t? {
+        let deadline = Date(timeIntervalSinceNow: patience)
+        while let process = answer(at: path) {
+            guard Date() < deadline else { return process }
+            usleep(100_000)
+        }
+        return nil
+    }
+
+    private static func answer(at path: String) -> pid_t? {
+        guard var address = address(of: path) else { return nil }
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { return nil }
+        // Somebody answered, so this is not nil even when the system does not say who.
+        var process: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERPID, &process, &size)
+        return process
     }
 
     /// A file's device and inode, which tell one socket file from another at the same path.

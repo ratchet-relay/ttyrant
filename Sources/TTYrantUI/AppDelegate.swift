@@ -11,10 +11,25 @@ public enum TTYrantApp {
     public static func run() {
         OpenFileLimit.raise()
         let app = NSApplication.shared
+        yieldToRunningCopy()
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    /// Brings the copy that already runs on this state folder to the front
+    /// and ends this one. Before anything is read or written: the two would
+    /// overwrite each other's windows and Claude sessions.
+    @MainActor
+    private static func yieldToRunningCopy() {
+        let integration = ShellIntegration.standard
+        guard let process = AgentListener.process(listeningAt: integration.agentSocket.path, patience: 2) else { return }
+        integration.log("launch given up, process \(process) is running")
+        // For a build started from a terminal, where nothing else would show.
+        FileHandle.standardError.write(Data("TTYrant is already running (process \(process)).\n".utf8))
+        NSRunningApplication(processIdentifier: process)?.activate(options: .activateAllWindows)
+        exit(0)
     }
 }
 
