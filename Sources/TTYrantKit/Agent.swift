@@ -711,6 +711,16 @@ public struct Agent: Equatable, Identifiable, Sendable {
         return cleared
     }
 
+    /// The sessions a `/clear` has ended since this Claude started. What
+    /// their commands opened can be known only later. Not saved.
+    var sessionsBeforeClear: Set<String> = []
+
+    /// Undo is over: every finished turn is one to clear again.
+    mutating func forgetClearedTurns() {
+        clearedTurns = []
+        ranThroughClearing = []
+    }
+
     /// The pull requests the user cleared last, by session, to bring back. Not saved.
     var clearedPullRequests: [String: Set<String>] = [:]
     /// When the user last asked something. What is done since is still news.
@@ -1150,6 +1160,7 @@ public struct AgentRoster: Equatable, Sendable {
         // The pane may have another Claude by now, whose turns have the same numbers.
         let known = agents[agent]
         guard known.sessionID == session || known.sessionPullRequests[session] != nil
+            || known.sessionsBeforeClear.contains(session)
             || (known.turns + known.clearedTurns).contains(where: { $0.sessionID == session })
         else { return }
         for url in urls {
@@ -1413,6 +1424,7 @@ public struct AgentRoster: Equatable, Sendable {
         defer { agents[index] = agent }
 
         let worktrees = agent.worktrees
+        let previousSession = agent.sessionID
         agent.sessionID = event.sessionID ?? agent.sessionID
         agent.directory = event.directory ?? agent.directory
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
@@ -1453,6 +1465,8 @@ public struct AgentRoster: Equatable, Sendable {
             }
             if event.reason == "clear" {
                 agent.pullRequests = []
+                agent.forgetClearedTurns()
+                if let previousSession { agent.sessionsBeforeClear.insert(previousSession) }
                 // Often cleared partway through a task: it is still at work there.
                 if !worktrees.isEmpty, agent.worktrees.isEmpty {
                     agent.sessionDetails[agent.sessionID ?? "", default: .init()].worktrees = worktrees
@@ -1470,7 +1484,8 @@ public struct AgentRoster: Equatable, Sendable {
             // A new Claude process starts the list over; a `/clear` keeps it.
             if event.reason == "startup" {
                 agent.turns = []
-                agent.clearedTurns = []
+                agent.forgetClearedTurns()
+                agent.sessionsBeforeClear = []
                 agent.clearedPullRequests = [:]
                 agent.sessionPullRequests = [:]
                 agent.sessionTickets = [:]
