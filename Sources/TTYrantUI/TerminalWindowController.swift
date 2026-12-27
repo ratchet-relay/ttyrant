@@ -33,9 +33,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The Workspaces panel, to find which workspace a tab dragged off the
     /// tab bar is over.
     private let workspacesView: NSView
-    /// The pages open over the panels: diffs and tickets, one for each tab's
-    /// agent. A tab with no agent has its page over its first pane, whichever
-    /// of them is active.
+    /// The pages open over the panels: diffs and tickets, one for each tab,
+    /// whichever of its panes is active and whatever runs in them.
     let viewer = PanelPages()
     /// To know when the viewer has the keyboard.
     private let viewerView: NSView
@@ -45,7 +44,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// the terminals change size only once.
     private var holdsDocks = false
     let gitModel = GitPanelModel()
-    let diffs = PaneDiffs()
+    let diffs = TabDiffs()
     let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
     let macrosModel: MacrosPanelModel
@@ -174,12 +173,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         area.onResize = { [weak self] edge, length in
             guard let self else { return }
             layout.docks[edge]?.length = length
-            area.show(layout.docks(without: absentPanels))
+            showDocks()
         }
         area.onResizeShare = { [weak self] edge, share in
             guard let self else { return }
             layout.docks[edge]?.upperShare = share
-            area.show(layout.docks(without: absentPanels))
+            showDocks()
         }
         content.addSubview(area)
         content.addSubview(statusBar)
@@ -285,10 +284,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         diffs.status = { [weak self] in self?.gitModel.status }
         diffs.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         agentsModel.onShowTicket = { [weak self] in self?.show($1, over: $0) }
-        viewer.subject = { [weak self] in
-            guard let model = self?.agentsModel else { return nil }
-            return model.tabAgent?.paneID ?? model.tabPanes.first ?? model.activePane
-        }
+        viewer.subject = { [weak self] in self?.agentsModel.tab }
         viewer.onMove = { [weak self] in
             guard let self else { return }
             notePane()
@@ -1314,7 +1310,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // One held since the launch is saved as it was: a quit or a crash
         // before Claude is back must not lose it.
         let held = heldTickets[name]
-        let ticket = held?.ticket ?? app?.tickets.ticket(on: viewer.page(over: name), for: name)
+        let ticket = held?.ticket ?? savedTicket(of: name)
         // A pane just restored has not got its Claude back yet. Until
         // it has, or has had the time to, it is saved as it was: a
         // crash right after a launch must not lose the sessions.
@@ -1335,6 +1331,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return SavedState.Pane(
             id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind,
             settings: pane?.savedSettings, ticket: ticket, ticketSession: ticketSession)
+    }
+
+    /// What the viewer calls a tab.
+    private static func subject(_ tab: TabID) -> String { tab.rawValue.uuidString }
+
+    /// What the viewer calls the tab of a pane, by the pane's name.
+    private func subject(ofPane name: String) -> String? {
+        layout.allTabs.first { $0.panes.contains { $0.rawValue.uuidString == name } }.map { Self.subject($0.id) }
+    }
+
+    /// The ticket open for the agent in a pane: in its own tab, or else in
+    /// another, such as that of a review.
+    private func savedTicket(of pane: String) -> AgentTicket? {
+        guard let tickets = app?.tickets else { return nil }
+        let tabs = [subject(ofPane: pane)].compactMap { $0 } + layout.allTabs.map { Self.subject($0.id) }
+        return tabs.lazy.compactMap { tickets.ticket(on: self.viewer.page(over: $0), for: pane) }.first
     }
 
     /// A ticket that was open at the quit, until Claude is back in its pane.
@@ -1362,13 +1374,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 continue
             }
             heldTickets[pane] = nil
-            // Nor does it take the place of a diff opened since.
-            guard agent.sessionID == held.session, viewer.page(over: pane) == nil else { continue }
+            // Nor does it take the place of what was opened in its tab since.
+            guard agent.sessionID == held.session, let tab = subject(ofPane: pane), viewer.page(over: tab) == nil
+            else { continue }
             let page = app.tickets.restore(held.ticket, for: pane)
-            viewer.restore(page, over: pane)
+            viewer.restore(page, over: tab)
             // Not the user's move: what they went back from stays ahead.
             history.noteBehind(
-                from: PanelPages.Place(subject: pane, page: nil), to: PanelPages.Place(subject: pane, page: page),
+                from: PanelPages.Place(subject: tab, page: nil), to: PanelPages.Place(subject: tab, page: page),
                 in: Self.viewerPanel)
         }
     }
@@ -1734,6 +1747,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Moves a panel to another place, as dragging its button does.
     func movePanel(_ panel: String, to place: DockPlace, at index: Int) {
+        // On show under the viewer it would be out of sight.
+        if viewer.shown != nil, place == Self.viewerPlace, layout.isShowing(panel), layout.place(of: panel) != place { uncover() }
         layout.movePanel(panel, to: place, at: index, without: absentPanels)
         showDocks()
     }
@@ -1805,7 +1820,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // On a copy, as a panel may look at the history while it goes.
         var traveled = history
         traveled.leave(showing: layout.shownPanels)
-        if step(&traveled, go) { history = traveled }
+        var reached: String?
+        let went = step(&traveled) { panel, place, shown in
+            let step = self.go(panel, to: place, showing: shown)
+            if step == .went { reached = panel }
+            return step
+        }
+        guard went else { return }
+        history = traveled
+        // A panel gone to is to be seen. That closes the page over it, which
+        // is not the user's move: Back opens it again, and what is ahead stays.
+        guard let reached, layout.isShowing(reached), isCovered(reached), let tab = viewer.subject(), let page = viewer.shown
+        else { return }
+        let (from, to) = (PanelPages.Place(subject: tab, page: page), PanelPages.Place(subject: tab, page: nil))
+        viewer.put(to)
+        history.noteBehind(from: from, to: to, in: Self.viewerPanel)
     }
 
     /// Takes a panel, or the panes, to a place, with the panels on show that
@@ -1855,18 +1884,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         if window?.firstResponder === window { focusActivePane() }
     }
 
-    /// Drops the tickets of agents that ended and all pages of panes that
+    /// Drops the tickets of agents that ended and all pages of tabs that
     /// closed, and the moves that opened and closed them.
     private func forgetPages(_ roster: AgentRoster) {
-        let panes = Set(layout.panes.map(\.rawValue.uuidString))
-        // A pane of another window can have a page here, over its agent.
-        func isPaneGone(_ pane: String) -> Bool { roster[pane] == nil && !panes.contains(pane) }
-        func isGone(_ page: PanelPage?, over pane: String) -> Bool {
+        let tabs = Set(layout.allTabs.map { Self.subject($0.id) })
+        func isGone(_ page: PanelPage?, over tab: String) -> Bool {
             guard let page else { return false }
-            return isPaneGone(pane) || (page.id.base as? TicketPlace).map { roster[$0.pane] == nil } ?? false
+            return !tabs.contains(tab) || (page.id.base as? TicketPlace).map { roster[$0.pane] == nil } ?? false
         }
         viewer.keep { !isGone($1, over: $0) }
-        diffs.keep { !isPaneGone($0) }
+        diffs.keep(where: tabs.contains)
         func isGoneMove(_ move: PanelHistory<AnyHashable>.Move) -> Bool {
             [move.from, move.to].contains { ($0.base as? PanelPages.Place).map { isGone($0.page, over: $0.subject) } ?? false }
         }
@@ -1894,12 +1921,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// working tree. A step from one diff to the next, as with
     /// the arrow keys, is no move in the history.
     func showDiff(of file: GitFile, staged: Bool, isStep: Bool = false) {
-        guard let root = git.status?.root, let pane = viewer.subject() else { return }
-        let page = diffs.page(DiffPlace(root: root, file: file, staged: staged), for: pane)
-        if isStep, viewer.page(over: pane)?.id.base is DiffPlace {
-            viewer.put(PanelPages.Place(subject: pane, page: page))
+        guard let root = git.status?.root, let tab = viewer.subject() else { return }
+        let page = diffs.page(DiffPlace(root: root, file: file, staged: staged), for: tab)
+        if isStep, viewer.page(over: tab)?.id.base is DiffPlace {
+            viewer.put(PanelPages.Place(subject: tab, page: page))
         } else {
-            viewer.show(page, over: pane)
+            viewer.show(page, over: tab)
         }
     }
 
@@ -2167,7 +2194,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
-    /// The pages open over its agents go with it, and the tickets held for them.
+    /// The page open in it goes with it, and the tickets held for them.
     func detach(
         _ id: TabID
     ) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place], held: [String: HeldTicket])? {
@@ -2182,8 +2209,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
-        let pages = tab.panes.map(\.rawValue.uuidString).compactMap { pane in
-            viewer.take(from: pane).map { PanelPages.Place(subject: pane, page: $0) }
+        let subject = Self.subject(id)
+        let pages = [viewer.take(from: subject)].compactMap { $0 }.map { page in
+            // The change on show may not be the one it was opened with.
+            let now = page.id.base is DiffPlace ? diffs.model(for: subject).subject : nil
+            return PanelPages.Place(
+                subject: subject,
+                page: now.map { diffs.page(DiffPlace(root: $0.root, file: $0.file, staged: $0.staged), for: subject) } ?? page)
         }
         var held: [String: HeldTicket] = [:]
         for pane in tab.panes.map(\.rawValue.uuidString) { held[pane] = heldTickets.removeValue(forKey: pane) }
@@ -2421,6 +2453,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         statusBar.show(directory: directory)
         showCommandStatus()
         agentsModel.activePane = activePaneName
+        agentsModel.tab = layout.selected.map { Self.subject($0.id) }
         agentsModel.tabPanes = layout.selected?.panes.map(\.rawValue.uuidString) ?? []
         agentsModel.subjectPane = (activePane as? ReviewPane)?.model.agentPane ?? (activePane as? SubagentPane)?.model.agentPane
         showAgentStatus()
@@ -2795,15 +2828,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         guard tickets.canRead(ticket) else { return tickets.openInBrowser(ticket) }
         // The detail may be pinned to an agent of another tab: its ticket is read in this one.
         let isDetailed = agentsModel.detailed?.paneID == pane
-        viewer.show(tickets.page(ticket, for: pane), over: isDetailed ? viewer.subject() ?? pane : pane)
+        guard let tab = isDetailed ? viewer.subject() : subject(ofPane: pane) else { return }
+        viewer.show(tickets.page(ticket, for: pane), over: tab)
     }
 
     /// Shows what the search found of an agent's session in the detail
     /// panel. Claude scrolls its own history, which the terminal never has,
     /// so the pane cannot be taken there.
     func show(_ found: FoundTurn) {
-        // The turn is in the detail, not on a page over it.
-        if layout.place(of: Self.agentDetailPanel) == Self.viewerPlace { viewer.show(nil, over: found.pane) }
+        // Closes what is over the detail, too.
         showPanel(Self.agentDetailPanel)
         agentsModel.show(found)
     }

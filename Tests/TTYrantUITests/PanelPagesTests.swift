@@ -317,7 +317,7 @@ import TTYrantKit
         // It was opened in the other window: here Back only leaves the tab.
         #expect(target.history.moves.count == 1)
         target.goBack()
-        #expect(target.viewer.page(over: panes[1])?.title() == "B-1" && !target.history.canGoBack)
+        #expect(target.viewer.page(over: tab.id.rawValue.uuidString)?.title() == "B-1" && !target.history.canGoBack)
         target.goForward()
         #expect(key(target) == "B-1")
         // Another agent in the same pane starts with its own detail.
@@ -471,7 +471,7 @@ import TTYrantKit
         for pane in panes { try start(pane, in: app.agents) }
         [copy, target].forEach { $0.showAgentStatus() }
         #expect(key(target) == "B-1" && target.history.canGoBack)
-        #expect(copy.viewer.page(over: panes[1]) == nil && !copy.history.canGoBack)
+        #expect(copy.viewer.page(over: tab.id.rawValue.uuidString) == nil && !copy.history.canGoBack)
     }
 
     /// The user went back while Claude was on its way: what they left is still ahead.

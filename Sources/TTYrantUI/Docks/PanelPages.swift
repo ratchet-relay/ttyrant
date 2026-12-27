@@ -41,8 +41,8 @@ struct PanelPage: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// The pages open in a window's viewer: one for each subject, which is the
-/// pane of a tab's agent, and only the page of the one on show is seen.
+/// The pages open in a window's viewer: one for each subject, which is a
+/// tab, and only the page of the one on show is seen.
 @MainActor
 @Observable
 final class PanelPages: HistoryPanel {

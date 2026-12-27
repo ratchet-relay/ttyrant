@@ -22,6 +22,8 @@ final class AgentsPanelModel {
     @ObservationIgnored private var lastAgentPane: String?
     /// The panes of the tab on show, the active one with them.
     var tabPanes: [String] = []
+    /// The tab on show, as the viewer calls it.
+    var tab: String?
     /// The pane of the agent that the active pane is about, when it is a review or a subagent's tab.
     var subjectPane: String?
     /// The turn the search led to, unfolded in the detail with the words
@@ -78,13 +80,8 @@ final class AgentsPanelModel {
     /// was searched for. Nil when the tab has none, rather than one of another tab.
     var detailed: Agent? {
         let roster = store.roster
-        return [found?.pane, pinnedPane].lazy.compactMap { $0.flatMap { roster[$0] } }.first ?? tabAgent
-    }
-
-    /// The agent of the tab on show, whichever one the detail is about.
-    var tabAgent: Agent? {
-        let roster = store.roster
-        return ([subjectPane, activePane].compactMap { $0 } + tabPanes).lazy.compactMap { roster[$0] }.first
+        let panes = [found?.pane, pinnedPane, subjectPane, activePane].compactMap { $0 } + tabPanes
+        return panes.lazy.compactMap { roster[$0] }.first
     }
 
     /// The agent a step through the list goes to. From a pane with no agent,

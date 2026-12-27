@@ -18,7 +18,7 @@ struct DiffPlace: Hashable {
     }
 }
 
-/// The diff a pane's page shows: one file's change, in the index or in the
+/// The diff a tab's page shows: one file's change, in the index or in the
 /// working tree.
 @MainActor
 @Observable
@@ -41,6 +41,7 @@ final class DiffPageModel {
 
     private(set) var subject: Subject? {
         didSet {
+            if let subject { sides[DiffPlace(root: subject.root, file: subject.file, staged: subject.staged)] = subject.staged }
             if subject?.file.path != oldValue?.file.path { highlight() }
         }
     }
@@ -58,6 +59,9 @@ final class DiffPageModel {
     /// known, and the lines are drawn plain.
     private(set) var tokens: [Int: [CodeToken]] = [:]
 
+    /// Which change of each file was on show last. Both are one place, and
+    /// Back and Forward show the one that was read.
+    @ObservationIgnored private var sides: [DiffPlace: Bool] = [:]
     /// How many views show it. Moved to another dock, the page may have a new
     /// one before the old one is gone.
     @ObservationIgnored private var views = 0
@@ -65,8 +69,11 @@ final class DiffPageModel {
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var isLoading = false
 
-    func show(_ new: Subject, in status: GitStatus?) {
-        var new = new
+    /// Notes which of a file's changes the user asked for, to be shown next.
+    func choose(_ place: DiffPlace) { sides[place] = place.staged }
+
+    func show(_ place: DiffPlace, in status: GitStatus?) {
+        var new = Subject(root: place.root, file: place.file, staged: sides[place] ?? place.staged)
         if let status { new.follow(status) }
         if subject?.root != new.root || subject?.file.path != new.file.path || subject?.staged != new.staged { diff = nil }
         subject = new
@@ -139,9 +146,9 @@ extension DiffLook {
     }
 }
 
-/// The diffs read over a window's panes, one for each.
+/// The diffs read in a window's viewer, one for each tab.
 @MainActor
-final class PaneDiffs {
+final class TabDiffs {
     private var models: [String: DiffPageModel] = [:]
     private var look = DiffLook()
     /// The repository the Git panel shows. Read from observable state.
@@ -152,30 +159,31 @@ final class PaneDiffs {
     /// How many diffs are kept, on show or not.
     var count: Int { models.count }
 
-    func model(for pane: String) -> DiffPageModel {
-        if let model = models[pane] { return model }
+    func model(for tab: String) -> DiffPageModel {
+        if let model = models[tab] { return model }
         let model = DiffPageModel()
         model.look = look
-        models[pane] = model
+        models[tab] = model
         return model
     }
 
-    func page(_ place: DiffPlace, for pane: String) -> PanelPage {
-        let subject = DiffPageModel.Subject(root: place.root, file: place.file, staged: place.staged)
+    /// The page of a file's change, to be opened now.
+    func page(_ place: DiffPlace, for tab: String) -> PanelPage {
+        model(for: tab).choose(place)
         // The model is looked up each time: it may have been dropped since.
         return PanelPage(
             id: place, title: { (place.file.path as NSString).lastPathComponent }, help: place.file.path,
             isThere: { [weak self] in self?.hasChange(at: place) ?? false },
             onOpen: { [weak self] in
                 guard let self else { return }
-                model(for: pane).show(subject, in: status())
+                model(for: tab).show(place, in: status())
             }
         ) {
             IconView(.plusMinus)
         } buttons: { [weak self] in
-            if let self { DiffButtons(diffs: self, model: self.model(for: pane)) }
+            if let self { DiffButtons(diffs: self, model: self.model(for: tab)) }
         } content: { [weak self] in
-            if let self { DiffPageView(model: self.model(for: pane)) }
+            if let self { DiffPageView(model: self.model(for: tab)) }
         }
     }
 
@@ -186,9 +194,9 @@ final class PaneDiffs {
         return status.files.contains { $0.path == place.file.path }
     }
 
-    /// The file a page over a pane shows, and which of its changes.
-    func shown(on page: PanelPage?, over pane: String?) -> (path: String, staged: Bool)? {
-        guard page?.id.base is DiffPlace, let pane, let subject = models[pane]?.subject, subject.root == status()?.root
+    /// The file a tab's page shows, and which of its changes.
+    func shown(on page: PanelPage?, over tab: String?) -> (path: String, staged: Bool)? {
+        guard page?.id.base is DiffPlace, let tab, let subject = models[tab]?.subject, subject.root == status()?.root
         else { return nil }
         return (subject.file.path, subject.staged)
     }
@@ -200,7 +208,7 @@ final class PaneDiffs {
 
     func follow(_ status: GitStatus) { models.values.forEach { $0.follow(status) } }
 
-    /// Drops the diffs of panes that are gone.
+    /// Drops the diffs of tabs that are gone.
     func keep(where isThere: (String) -> Bool) { models = models.filter { isThere($0.key) } }
 }
 
@@ -251,7 +259,7 @@ struct CodeColors: Equatable {
 
 /// Beside the file's name: whether its change is staged, its size, and the button that stages it.
 struct DiffButtons: View {
-    let diffs: PaneDiffs
+    let diffs: TabDiffs
     let model: DiffPageModel
 
     var body: some View {
