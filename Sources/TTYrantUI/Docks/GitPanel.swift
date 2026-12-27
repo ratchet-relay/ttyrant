@@ -457,29 +457,11 @@ private struct GitCommitBox: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            TextEditor(text: Binding(get: { model.message }, set: { model.message = $0 }))
-                .font(font)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 5)
+            MessageBox(
+                text: Binding(get: { model.message }, set: { model.message = $0 }), placeholder: "Commit message", font: font,
+                onSubmit: commit)
                 .frame(height: 72)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.part(.card)))
-                .overlay(alignment: .topLeading) {
-                    if model.message.isEmpty {
-                        Text("Commit message")
-                            .font(font)
-                            .foregroundStyle(Color.part(.faintText))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .allowsHitTesting(false)
-                    }
-                }
                 .disabled(model.isCommitting)
-                .onKeyPress(keys: [.return]) { press in
-                    guard press.modifiers.contains(.command) else { return .ignored }
-                    commit()
-                    return .handled
-                }
                 // Back to the terminal; the message stays for later.
                 .onKeyPress(.escape) {
                     model.onReturnKeyboard()
