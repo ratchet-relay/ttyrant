@@ -136,6 +136,8 @@ struct TerminalSettingsPane: View {
                 Text(scrollbackNote)
             }
 
+            TerminalLookSections(store: store, forTheme: false)
+
             Section {
                 Toggle("Save the history of open terminals", isOn: store.setting(\.savesScrollback))
             } footer: {

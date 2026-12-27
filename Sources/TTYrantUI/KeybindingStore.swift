@@ -7,8 +7,7 @@ import TTYrantKit
 @MainActor
 @Observable
 final class KeybindingStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/keybindings.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("keybindings.json")
 
     private(set) var keybindings = Keybindings()
     @ObservationIgnored var onChange: (() -> Void)?
@@ -47,8 +46,7 @@ final class KeybindingStore {
 @MainActor
 @Observable
 final class AppearanceStore {
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/ttyrant/config.json")
+    static let fileURL = ShellIntegration.configFolder.appendingPathComponent("config.json")
 
     private(set) var appearance = Appearance()
     private(set) var library = ThemeLibrary()
@@ -88,7 +86,10 @@ final class AppearanceStore {
 
     func start() {
         // The themes first: the config file names one of them.
-        let folder = ThemeFolder(url: themesURL) { [weak self] library in self?.set(library) }
+        let folder = ThemeFolder(url: themesURL) { [weak self] library in
+            self?.set(library)
+            self?.takeFromFixedThemes()
+        }
         self.folder = folder
         folder.start()
         let file = WatchedFile(url: fileURL, format: .config) { [weak self] data in
@@ -144,7 +145,13 @@ final class AppearanceStore {
     }
 
     /// Adds a copy of the theme in use, and uses it.
-    func duplicateTheme() { add(library.duplicate(of: appearance.theme)) }
+    func duplicateTheme() {
+        let original = appearance.theme.id
+        let copy = library.duplicate(of: appearance.theme)
+        add(copy)
+        // Its font, cursor and background too, which are not in a theme.
+        edit { $0.copyLook(of: original, to: copy.id) }
+    }
 
     /// Adds a theme that starts as the standard one, and uses it.
     func newTheme() { add(library.newTheme()) }
@@ -160,6 +167,8 @@ final class AppearanceStore {
     }
 
     private func add(_ theme: Theme) {
+        // Its id may have been that of a theme whose file was deleted outside the app.
+        edit { $0.dropLook(of: theme.id) }
         folder?.save(theme)
         var updated = library
         updated.set(theme)
@@ -185,6 +194,8 @@ final class AppearanceStore {
         updated.remove(id)
         if updated.theme(id) == nil, appearance.themeID == id { use(updated.theme(Theme.standard.id) ?? .standard) }
         set(updated)
+        // A built-in theme is still there, as shipped, and keeps what it had of its own.
+        if updated.theme(id) == nil { edit { $0.dropLook(of: id) } }
     }
 
     private func read(_ data: Data?) {
@@ -200,7 +211,32 @@ final class AppearanceStore {
                 file?.write(updated.encoded())
             }
         }
+        // Without a config file no migration has asked for it, and a theme's file may
+        // still hold them: changing a theme never made a config file.
+        if updated.takesFromThemes || data?.isEmpty ?? true {
+            let before = updated
+            // As they are on disk: read here, the files have lost what is taken.
+            let files = (try? FileManager.default.contentsOfDirectory(at: themesURL, includingPropertiesForKeys: nil)) ?? []
+            var themes: [String: Data] = [:]
+            for file in files where file.pathExtension == "json" && !file.lastPathComponent.hasPrefix(".") {
+                themes[file.deletingPathExtension().lastPathComponent] = try? Data(contentsOf: file)
+            }
+            updated.take(fromThemeFiles: themes)
+            // Nothing taken makes no config file where there was none.
+            if updated != before { file?.write(updated.encoded()) }
+        }
         set(updated)
+    }
+
+    /// Takes from the themes' files that did not read when the rest were
+    /// taken from, now that the folder has changed: one may have been fixed.
+    private func takeFromFixedThemes() {
+        guard !appearance.themesToTakeFrom.isEmpty else { return }
+        edit { updated in
+            for id in updated.themesToTakeFrom {
+                updated.take(fromThemeFile: try? Data(contentsOf: themesURL.appendingPathComponent("\(id).json")), of: id)
+            }
+        }
     }
 
     private func set(_ library: ThemeLibrary) {

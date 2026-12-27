@@ -5,7 +5,8 @@ import Foundation
 /// font (monospaced for terminals).
 ///
 /// The file is JSON:
-/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "diff": {"font": {"family": "Monaco", "size": 12}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "colors": {"theme": "nord"}}`
+/// `{"app": {"font": {"family": "Helvetica Neue", "size": 13}}, "diff": {"font": {"family": "Monaco", "size": 12}}, "font": {"family": "Menlo", "size": 13, "bold": false}, "background": {"opacity": 0.9, "blur": true}, "cursor": {"shape": "bar", "blink": false}, "themes": {"nord": {"font": {"size": 15}, "background": {"blur": false}}}, "colors": {"theme": "nord"}}`
+/// `font`, `background` and `cursor` are for every theme; `themes` has what one theme has of its own.
 /// and every key is optional.
 public struct Appearance: Equatable, Sendable {
     public static let defaultFontSize = 13.0
@@ -144,10 +145,46 @@ public struct Appearance: Equatable, Sendable {
         editorIndents[language] = indent == .standard ? nil : indent
     }
 
-    /// The terminals' font with a theme that names none.
-    public var defaultFont = Theme.Font()
-    /// The terminals' font.
-    public var terminalFont: Theme.Font { theme.font ?? defaultFont }
+    /// How the terminals look apart from their colors, with every theme
+    /// that has nothing of its own in `themeLooks`.
+    public var terminalDefaults = TerminalLook()
+    /// What the user set for one theme only, by the theme's id. Kept here and
+    /// not in the theme's file: a theme is colors, and goes to other people.
+    public private(set) var themeLooks: [String: TerminalLookChanges] = [:]
+    /// How the terminals look with the theme in use.
+    public var terminalLook: TerminalLook { (themeLooks[theme.id] ?? TerminalLookChanges()).applied(to: terminalDefaults) }
+    public var terminalFont: TerminalFont { terminalLook.font }
+    public var backgroundOpacity: Double { terminalLook.backgroundOpacity }
+    public var backgroundBlur: Bool { terminalLook.backgroundBlur }
+    public var cursorShape: CursorShape { terminalLook.cursorShape }
+    public var cursorBlinks: Bool { terminalLook.cursorBlinks }
+
+    /// Whether the theme in use has its own of a setting: one that differs
+    /// from what every theme has. One that is the same is not there to reset.
+    public func themeHasOwn<Value>(_ setting: TerminalSetting<Value>) -> Bool {
+        guard let own = themeLooks[theme.id]?[keyPath: setting.own] else { return false }
+        return own != terminalDefaults[keyPath: setting.look]
+    }
+
+    /// Gives the theme in use its own of a setting. Set to what every theme
+    /// has, it follows that again.
+    public mutating func setOwn<Value>(_ setting: TerminalSetting<Value>, _ value: Value) {
+        guard value != terminalDefaults[keyPath: setting.look] else { return resetOwn(setting) }
+        themeLooks[theme.id, default: TerminalLookChanges()][keyPath: setting.own] = value
+    }
+
+    /// The theme in use follows the setting for every theme again.
+    public mutating func resetOwn<Value>(_ setting: TerminalSetting<Value>) {
+        guard var own = themeLooks[theme.id] else { return }
+        own[keyPath: setting.own] = nil
+        themeLooks[theme.id] = own.isEmpty ? nil : own
+    }
+
+    /// Forgets what a theme that is gone had of its own.
+    public mutating func dropLook(of id: String) { themeLooks[id] = nil }
+
+    /// A copy of a theme starts with what the theme had of its own.
+    public mutating func copyLook(of id: String, to other: String) { themeLooks[other] = themeLooks[id] }
     /// Whether text selected in the terminal goes to the clipboard as soon
     /// as the selection is made.
     public var copyOnSelect = false
@@ -198,7 +235,7 @@ public struct Appearance: Equatable, Sendable {
     }
     public var ansiHexes: [String] { colors.palette }
     /// True when the window has to let something show through.
-    public var isTranslucent: Bool { theme.backgroundOpacity < 1 }
+    public var isTranslucent: Bool { backgroundOpacity < 1 }
 
     /// Shows a theme, whole.
     public mutating func use(_ theme: Theme) {
@@ -229,6 +266,43 @@ public struct Appearance: Equatable, Sendable {
 
     /// Forgets what was carried over, once it is in the theme's own file.
     public mutating func dropCarriedOver() { carriedOver = nil }
+
+    /// Whether the font, the cursor and the background's opacity and blur are
+    /// still to be taken from the themes' files: themes held them until
+    /// version 3 of the config file.
+    public private(set) var takesFromThemes = false
+
+    /// Takes them from the themes' files as they are on disk, by id, written
+    /// before themes were colors only, and asks no more. Each theme keeps what
+    /// it set as its own, so every theme looks as it did.
+    public mutating func take(fromThemeFiles files: [String: Data]) {
+        takesFromThemes = false
+        for (id, data) in files { take(fromThemeFile: data, of: id) }
+    }
+
+    /// The themes whose files could not be read when the rest were taken
+    /// from, by id: a slip while typing in one. Each is taken from once it
+    /// reads, before the file is saved again without what it set.
+    public private(set) var themesToTakeFrom: Set<String> = []
+
+    /// Takes them from one theme's file as it is on disk, or notes that it
+    /// is still to be done when the file does not read. Nil is a file that
+    /// is gone, with nothing left to take.
+    public mutating func take(fromThemeFile data: Data?, of id: String) {
+        guard let data else {
+            themesToTakeFrom.remove(id)
+            return
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            themesToTakeFrom.insert(id)
+            return
+        }
+        themesToTakeFrom.remove(id)
+        // A later version has none of them, whatever it says.
+        guard object[FileFormat.versionKey] == nil || (object[FileFormat.versionKey] as? Int) == 1 else { return }
+        let own = TerminalLookChanges(themeFileVersion1: object)
+        if !own.isEmpty { themeLooks[id] = own }
+    }
 
     /// Entries of the file that were skipped, in plain words.
     public private(set) var problems: [String] = []
@@ -382,7 +456,23 @@ public struct Appearance: Equatable, Sendable {
             if let system = connections["systemSchemas"] as? Bool { connectionsShowSystemSchemas = system }
             if let open = connections["openCurrentDatabase"] as? Bool { connectionsOpenCurrentDatabase = open }
         }
-        if let font = object["font"] as? [String: Any] { defaultFont = Theme.Font(font, problems: &problems) }
+        terminalDefaults = TerminalLookChanges(object, at: "", problems: &problems).applied(to: TerminalLook())
+        if let themes = object["themes"] {
+            if let themes = themes as? [String: Any] {
+                for (id, entry) in themes.sorted(by: { $0.key < $1.key }) {
+                    guard let entry = entry as? [String: Any] else {
+                        problems.append("themes.\(id) must be an object.")
+                        continue
+                    }
+                    let own = TerminalLookChanges(entry, at: "themes.\(id).", problems: &problems)
+                    if !own.isEmpty { themeLooks[id] = own }
+                }
+            } else {
+                problems.append("themes must be an object, with what each theme has of its own by the theme's name.")
+            }
+        }
+        if object["takeFromTheme"] as? Bool == true { takesFromThemes = true }
+        if let ids = object["themesToTakeFrom"] as? [String] { themesToTakeFrom = Set(ids) }
         if let colors = object["colors"] as? [String: Any] {
             if let theme = colors["theme"] {
                 if let id = theme as? String, !id.isEmpty {
@@ -419,6 +509,7 @@ public struct Appearance: Equatable, Sendable {
         copy.scrollbackLines = defaults.scrollbackLines
         copy.scrollbackIsUnlimited = defaults.scrollbackIsUnlimited
         copy.savesScrollback = defaults.savesScrollback
+        copy.terminalDefaults = defaults.terminalDefaults
         return copy
     }
 
@@ -484,7 +575,11 @@ public struct Appearance: Equatable, Sendable {
     public func encoded() -> Data {
         var colors: [String: Any] = [:]
         if themeID != Theme.standard.id { colors["theme"] = themeID }
-        var object: [String: Any] = ["font": defaultFont.entries]
+        var object = terminalDefaults.entries
+        let themes = themeLooks.mapValues(\.entries)
+        if !themes.isEmpty { object["themes"] = themes }
+        if takesFromThemes { object["takeFromTheme"] = true }
+        if !themesToTakeFrom.isEmpty { object["themesToTakeFrom"] = themesToTakeFrom.sorted() }
         if let carriedOver { object["carriedOver"] = try? JSONSerialization.jsonObject(with: carriedOver) }
         var appFont: [String: Any] = [:]
         appFont["family"] = appFontFamily
@@ -567,6 +662,205 @@ public struct Appearance: Equatable, Sendable {
 }
 
 /// The cursor's shape, named as the config file names it.
+/// The font of the terminals.
+public struct TerminalFont: Equatable, Sendable {
+    /// Nil is the system's monospaced font.
+    public var family: String?
+    public var size: Double
+    /// Whether text a program marks as bold is drawn in a heavier font.
+    public var bold: Bool
+
+    public init(family: String? = nil, size: Double = Appearance.defaultFontSize, bold: Bool = false) {
+        self.family = family
+        self.size = size
+        self.bold = bold
+    }
+}
+
+/// How a terminal looks apart from its colors.
+public struct TerminalLook: Equatable, Sendable {
+    public var font = TerminalFont()
+    /// How solid the background is, from 1, solid, down: what is behind the
+    /// window shows through it. Text stays as it is.
+    public var backgroundOpacity = 1.0
+    /// Whether what shows through the background is blurred.
+    public var backgroundBlur = false
+    public var cursorShape = CursorShape.block
+    /// Whether the cursor blinks or stays solid. A program can still ask
+    /// for its own cursor; this is what it gets otherwise.
+    public var cursorBlinks = true
+
+    public init() {}
+
+    /// As the config file has it. The font's size is always there.
+    var entries: [String: Any] {
+        var object: [String: Any] = ["font": font.entries]
+        var background: [String: Any] = [:]
+        if backgroundOpacity != 1 { background["opacity"] = (backgroundOpacity * 100).rounded() / 100 }
+        if backgroundBlur { background["blur"] = true }
+        if !background.isEmpty { object["background"] = background }
+        var cursor: [String: Any] = [:]
+        if !cursorBlinks { cursor["blink"] = false }
+        if cursorShape != .block { cursor["shape"] = cursorShape.rawValue }
+        if !cursor.isEmpty { object["cursor"] = cursor }
+        return object
+    }
+}
+
+/// The parts of a terminal's look that were set: in the config file for
+/// every theme, or for one theme as its own. Nil is not set.
+public struct TerminalLookChanges: Equatable, Sendable {
+    /// Set to nil is the system's monospaced font.
+    public var fontFamily: String??
+    public var fontSize: Double?
+    public var fontBold: Bool?
+    public var backgroundOpacity: Double?
+    public var backgroundBlur: Bool?
+    public var cursorShape: CursorShape?
+    public var cursorBlinks: Bool?
+
+    public init() {}
+
+    public var isEmpty: Bool { self == TerminalLookChanges() }
+
+    public func applied(to look: TerminalLook) -> TerminalLook {
+        var look = look
+        if let fontFamily { look.font.family = fontFamily }
+        if let fontSize { look.font.size = fontSize }
+        if let fontBold { look.font.bold = fontBold }
+        if let backgroundOpacity { look.backgroundOpacity = backgroundOpacity }
+        if let backgroundBlur { look.backgroundBlur = backgroundBlur }
+        if let cursorShape { look.cursorShape = cursorShape }
+        if let cursorBlinks { look.cursorBlinks = cursorBlinks }
+        return look
+    }
+
+    /// Reads `{"font": {"family": "Menlo", "size": 13, "bold": false}, "background": {"opacity": 0.9, "blur": true}, "cursor": {"shape": "bar", "blink": false}}`,
+    /// every key optional. A family of `null` is the system's monospaced font.
+    /// `path` is where the object is in the file, for the problems.
+    init(_ object: [String: Any], at path: String, problems: inout [String]) {
+        if let font = object["font"] {
+            if let font = font as? [String: Any] {
+                if let family = font["family"] as? String, !family.isEmpty {
+                    fontFamily = .some(family)
+                } else if font["family"] is NSNull {
+                    fontFamily = .some(nil)
+                }
+                if let size = font["size"] {
+                    if let size = size as? Double, Appearance.fontSizeRange.contains(size) {
+                        fontSize = size
+                    } else {
+                        problems.append("\(path)font.size must be between 6 and 72.")
+                    }
+                }
+                if let bold = font["bold"] as? Bool { fontBold = bold }
+            } else {
+                problems.append("\(path)font must be an object.")
+            }
+        }
+        if let background = object["background"] {
+            if let background = background as? [String: Any] {
+                if let opacity = background["opacity"] {
+                    if let opacity = opacity as? Double, Appearance.backgroundOpacityRange.contains(opacity) {
+                        backgroundOpacity = opacity
+                    } else {
+                        problems.append("\(path)background.opacity must be between 0.3 and 1.")
+                    }
+                }
+                if let blur = background["blur"] {
+                    if let blur = blur as? Bool { backgroundBlur = blur } else { problems.append("\(path)background.blur must be true or false.") }
+                }
+            } else {
+                problems.append("\(path)background must be an object with opacity and blur.")
+            }
+        }
+        if let cursor = object["cursor"] {
+            if let cursor = cursor as? [String: Any] {
+                if let blink = cursor["blink"] {
+                    if let blink = blink as? Bool { cursorBlinks = blink } else { problems.append("\(path)cursor.blink must be true or false.") }
+                }
+                if let shape = cursor["shape"] {
+                    if let known = (shape as? String).flatMap(CursorShape.init(rawValue:)) {
+                        cursorShape = known
+                    } else {
+                        let names = CursorShape.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
+                        problems.append("\(path)cursor.shape must be one of \(names).")
+                    }
+                }
+            } else {
+                problems.append("\(path)cursor must be an object with a shape and blink; its color is the theme's.")
+            }
+        }
+    }
+
+    /// What version 1 of a theme's file set besides its colors:
+    /// `backgroundOpacity`, `backgroundBlur`, `font` and `cursor`. A font
+    /// there was a whole one: what it left out was the default, not another
+    /// font's. What is wrong is skipped, as it was then.
+    init(themeFileVersion1 object: [String: Any]) {
+        var background: [String: Any] = [:]
+        background["opacity"] = object["backgroundOpacity"]
+        background["blur"] = object["backgroundBlur"]
+        var shaped: [String: Any] = ["background": background]
+        shaped["cursor"] = object["cursor"] as? [String: Any]
+        let font = object["font"] as? [String: Any]
+        shaped["font"] = font
+        var skipped: [String] = []
+        self.init(shaped, at: "", problems: &skipped)
+        if font != nil {
+            let whole = TerminalFont()
+            fontFamily = .some(fontFamily ?? whole.family)
+            fontSize = fontSize ?? whole.size
+            fontBold = fontBold ?? whole.bold
+        }
+    }
+
+    /// As the config file has it: only what is set.
+    var entries: [String: Any] {
+        var object: [String: Any] = [:]
+        var font: [String: Any] = [:]
+        if let fontFamily { font["family"] = fontFamily ?? NSNull() }
+        font["size"] = fontSize
+        font["bold"] = fontBold
+        if !font.isEmpty { object["font"] = font }
+        var background: [String: Any] = [:]
+        background["opacity"] = backgroundOpacity.map { ($0 * 100).rounded() / 100 }
+        background["blur"] = backgroundBlur
+        if !background.isEmpty { object["background"] = background }
+        var cursor: [String: Any] = [:]
+        cursor["blink"] = cursorBlinks
+        cursor["shape"] = cursorShape?.rawValue
+        if !cursor.isEmpty { object["cursor"] = cursor }
+        return object
+    }
+}
+
+/// One part of a terminal's look: where it is in the look, and in what a
+/// theme has of its own.
+public struct TerminalSetting<Value: Equatable & Sendable>: Sendable {
+    public let look: WritableKeyPath<TerminalLook, Value> & Sendable
+    let own: WritableKeyPath<TerminalLookChanges, Value?> & Sendable
+}
+
+extension TerminalSetting where Value == String? {
+    public static var fontFamily: Self { Self(look: \.font.family, own: \.fontFamily) }
+}
+
+extension TerminalSetting where Value == Double {
+    public static var fontSize: Self { Self(look: \.font.size, own: \.fontSize) }
+    public static var backgroundOpacity: Self { Self(look: \.backgroundOpacity, own: \.backgroundOpacity) }
+}
+
+extension TerminalSetting where Value == Bool {
+    public static var fontBold: Self { Self(look: \.font.bold, own: \.fontBold) }
+    public static var backgroundBlur: Self { Self(look: \.backgroundBlur, own: \.backgroundBlur) }
+    public static var cursorBlinks: Self { Self(look: \.cursorBlinks, own: \.cursorBlinks) }
+}
+
+extension TerminalSetting where Value == CursorShape {
+    public static var cursorShape: Self { Self(look: \.cursorShape, own: \.cursorShape) }
+}
+
 public enum CursorShape: String, CaseIterable, Sendable {
     case block
     /// The outline of a block.

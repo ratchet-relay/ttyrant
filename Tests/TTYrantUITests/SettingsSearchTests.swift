@@ -16,7 +16,10 @@ import TTYrantKit
     @Test func findsSettingsOnEveryPage() {
         #expect(titles("scrollback", on: .terminal) == ["Unlimited", "Lines to keep", "Save the history of open terminals"])
         #expect(titles("font", on: .git) == ["Font"])
-        #expect(titles("FONT", on: .appearance).count == 5)
+        // The terminals' font on both pages, a theme's own and the default; the app's on its own page.
+        #expect(titles("FONT", on: .appearance) == ["Font", "Size", "Draw bold text in a bold font"])
+        #expect(titles("FONT", on: .terminal) == ["Font", "Size", "Draw bold text in a bold font"])
+        #expect(titles("FONT", on: .general) == ["Font", "Size"])
         #expect(titles("untracked", on: .git) == ["List untracked files"])
         #expect(titles("limit", on: .databases).count == 2)
         #expect(titles("failure", on: .appearance) == ["Failure"])
@@ -85,14 +88,16 @@ import TTYrantKit
         let folder = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/TTYrantUI/Settings")
+        // The terminals' background, font and cursor are on two pages, from one file.
         let pages: [(String, SettingsSection)] = [
-            ("GeneralPane", .general), ("AccountsPane", .accounts), ("ThemesPane", .appearance),
-            ("AppearancePane", .terminal), ("GitPane", .git), ("AgentsPane", .agents), ("DatabasesPane", .databases),
+            ("GeneralPane", .general), ("AccountsPane", .accounts), ("ThemesPane+TerminalLookSections", .appearance),
+            ("AppearancePane+TerminalLookSections", .terminal), ("GitPane", .git), ("AgentsPane", .agents), ("DatabasesPane", .databases),
             ("CodeEditorPane", .codeEditor),
         ]
         let control = #/(?:Toggle|Picker|LabeledContent|CountField|SettingRow|\brow)\(\s*(?:title: )?"([^"\\]+)"/#
         for (file, section) in pages {
-            let code = try String(contentsOf: folder.appendingPathComponent("\(file).swift"), encoding: .utf8)
+            let code = try file.split(separator: "+")
+                .map { try String(contentsOf: folder.appendingPathComponent("\($0).swift"), encoding: .utf8) }.joined()
             let named = Set(code.matches(of: control).map { String($0.output.1) })
             let indexed = Set(SettingsIndex.fixed.filter { $0.section == section }.map(\.title))
             #expect(!named.isEmpty, "\(file)")

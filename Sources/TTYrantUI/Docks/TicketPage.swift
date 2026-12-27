@@ -118,7 +118,7 @@ private struct TicketBody: View {
                 if let comments = shown.comments {
                     if shown.omitted > 0 {
                         Button("\(shown.omitted) more in the browser") { shown.listed.openInBrowser() }
-                            .buttonStyle(.link)
+                            .accentLink()
                     } else if comments.isEmpty {
                         Text("No comments").foregroundStyle(Color.part(.faintText))
                     }
@@ -270,7 +270,7 @@ private struct CommentField: View {
                 if isSending { ProgressView().controlSize(.small) }
                 if isReply { Button("Cancel") { model.reply(to: nil) }.disabled(isSending) }
                 Button(isReply ? "Reply" : "Comment", action: model.addComment)
-                    .buttonStyle(.borderedProminent)
+                    .accentButton()
                     .disabled(!canSend)
                     .help("Command-Return")
             }
@@ -299,7 +299,7 @@ private struct CommentView: View {
                         .help(created.formatted(date: .long, time: .shortened))
                 }
                 Spacer(minLength: 0)
-                if let reply { Button("Reply", action: reply).buttonStyle(.link).textSelection(.disabled) }
+                if let reply { Button("Reply", action: reply).accentLink().textSelection(.disabled) }
             }
             .lineLimit(1)
             ParsedMarkdownView(blocks: comment.blocks, font: font, codeFont: codeFont)

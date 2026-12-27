@@ -1,7 +1,7 @@
 import SwiftUI
 import TTYrantKit
 
-/// Settings for the app as a whole: its updates, and how its tabs work.
+/// Settings for the app as a whole: its updates, how its tabs work, and the font of its own text.
 struct GeneralPane: View {
     let store: AppearanceStore
     var updater = Updater.shared
@@ -59,6 +59,21 @@ struct GeneralPane: View {
             } footer: {
                 Text(
                     "It may be in another workspace of the same window. When this is off, closing a tab goes back to the one it was opened from, or to the tab beside it if you have switched tabs since.")
+            }
+            Section {
+                SettingRow(title: "Font") {
+                    FontFamilyPicker(system: "System", families: { Appearance.allFamilies }, family: store.setting(\.appFontFamily))
+                        .fixedSize()
+                        .accessibilityLabel("Font")
+                }
+                SettingRow(title: "Size") {
+                    Stepper("Size", value: store.setting(\.appFontSize), in: Appearance.appFontSizeRange, step: 1).labelsHidden()
+                    Text("\(store.appearance.appFontSize.formatted()) pt").monospacedDigit()
+                }
+            } header: {
+                Text("App font")
+            } footer: {
+                Text("For tab titles, panels and the status bar. The terminals' font is on the Terminal page.")
             }
         }
     }

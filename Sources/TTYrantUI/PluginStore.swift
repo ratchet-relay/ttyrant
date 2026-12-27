@@ -116,8 +116,7 @@ final class PluginStore {
     init(
         sources: @escaping () -> [Source] = { bundled + added },
         folders: PluginFolders = PluginFolders(root: ShellIntegration.standard.root.appendingPathComponent("plugins")),
-        settingsFolder: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/ttyrant/plugins"),
+        settingsFolder: URL = ShellIntegration.configFolder.appendingPathComponent("plugins"),
         patience: PluginSupervisor.Patience = .init(),
         secrets: SecretStore = KeychainSecrets(service: KeychainSecrets.pluginService)
     ) {

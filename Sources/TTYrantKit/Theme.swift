@@ -45,21 +45,6 @@ public struct Theme: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// The font of the terminals.
-    public struct Font: Equatable, Sendable {
-        /// Nil is the system's monospaced font.
-        public var family: String?
-        public var size: Double
-        /// Whether text a program marks as bold is drawn in a heavier font.
-        public var bold: Bool
-
-        public init(family: String? = nil, size: Double = Appearance.defaultFontSize, bold: Bool = false) {
-            self.family = family
-            self.size = size
-            self.bold = bold
-        }
-    }
-
     /// The name the config file uses, and the name of the theme's own file.
     public private(set) var id: String
     /// The name the settings window shows.
@@ -78,17 +63,6 @@ public struct Theme: Equatable, Identifiable, Sendable {
         get { ownLight ?? ownDark! }
         set { if ownLight == nil { ownDark = newValue } else { ownLight = newValue } }
     }
-    /// How solid the terminals' background is, from 1, solid, down: what is
-    /// behind the window shows through it. Text stays as it is.
-    public var backgroundOpacity = 1.0
-    /// Whether what shows through the background is blurred.
-    public var backgroundBlur = false
-    /// Nil uses the config file's.
-    public var font: Font?
-    public var cursorShape = CursorShape.block
-    /// Whether the cursor blinks or stays solid. A program can still ask
-    /// for its own cursor; this is what it gets otherwise.
-    public var cursorBlinks = true
 
     public init(id: String, name: String, dark: Colors, light: Colors) {
         self.id = id

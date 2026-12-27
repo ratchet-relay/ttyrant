@@ -27,16 +27,16 @@ import TTYrantKit
         defer { try? FileManager.default.removeItem(at: folder) }
         let nordFile = store.themesURL.appendingPathComponent("nord.json")
         store.use(Theme.builtIn("nord")!)
-        store.editTheme {
-            $0.dark.foreground = "#ffffff"
-            $0.backgroundOpacity = 0.8
-        }
+        store.editTheme { $0.dark.foreground = "#ffffff" }
+        store.edit { $0.setOwn(.backgroundOpacity, 0.8) }
         store.use(Theme.builtIn("dracula")!)
         #expect(store.appearance.theme == Theme.builtIn("dracula"))
         store.use(store.library.theme("nord")!)
         #expect(store.appearance.textHex == "#ffffff")
         store.flush()
-        #expect(object(nordFile)?["version"] as? Int == 1)
+        #expect(object(nordFile)?["version"] as? Int == 2)
+        // Nord's own, and not in the theme's file.
+        #expect(object(nordFile)?["backgroundOpacity"] == nil && store.appearance.backgroundOpacity == 0.8)
 
         let again = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
         again.start()
@@ -120,12 +120,118 @@ import TTYrantKit
         defer { try? FileManager.default.removeItem(at: folder) }
         store.flush()
         #expect(store.appearance.textHex == "#ffffff")
-        #expect(store.appearance.theme.cursorShape == .bar)
+        #expect(store.appearance.cursorShape == .bar)
         #expect(object(store.themesURL.appendingPathComponent("nord.json"))?["dark"] as? [String: String] == ["foreground": "#ffffff"])
         let config = object(folder.appendingPathComponent("config.json"))
-        #expect(config?["version"] as? Int == 2)
-        #expect(config?["carriedOver"] == nil)
+        #expect(config?["version"] as? Int == 3)
+        #expect(config?["carriedOver"] == nil && config?["takeFromTheme"] == nil)
+        #expect((config?["cursor"] as? [String: String]) == ["shape": "bar"])
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.json.v1.bak").path))
+    }
+
+    /// Version 2 of the config file: each theme held its font, cursor and opacity.
+    @Test func whatEachThemeSetMovesToTheConfigFileAsItsOwn() throws {
+        let nord = ##"{"dark": {"foreground": "#111111"}, "backgroundOpacity": 0.8, "font": {"family": "Menlo", "size": 15}, "cursor": {"blink": false}}"##
+        let (store, folder) = try store(
+            config: #"{"version": 2, "colors": {"theme": "nord"}, "font": {"size": 12}}"#,
+            themes: ["nord": nord, "dracula": #"{"backgroundOpacity": 0.5}"#])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.terminalFont == TerminalFont(family: "Menlo", size: 15))
+        #expect(store.appearance.backgroundOpacity == 0.8 && !store.appearance.cursorBlinks)
+        #expect(store.appearance.textHex == "#111111")
+        store.flush()
+        let configURL = folder.appendingPathComponent("config.json")
+        let config = object(configURL)
+        #expect(config?["version"] as? Int == 3 && config?["takeFromTheme"] == nil)
+        #expect((config?["themes"] as? [String: Any]).map { Set($0.keys) } == ["nord", "dracula"])
+        #expect((config?["font"] as? [String: Double]) == ["size": 12])
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.json.v2.bak").path))
+
+        // Each theme looks as it did, and a change to a theme leaves them out of its file.
+        store.use(store.library.theme("dracula")!)
+        #expect(store.appearance.backgroundOpacity == 0.5 && store.appearance.terminalFont == TerminalFont(size: 12))
+        store.use(Theme.builtIn("gruvbox")!)
+        #expect(store.appearance.terminalLook == store.appearance.terminalDefaults)
+        store.use(store.library.theme("nord")!)
+        store.editTheme { $0.dark.foreground = "#222222" }
+        store.flush()
+        let saved = object(store.themesURL.appendingPathComponent("nord.json"))
+        #expect(saved.map { Set($0.keys) } == ["dark", "version"])
+        let again = AppearanceStore(fileURL: configURL, isDark: { true })
+        again.start()
+        #expect(again.appearance.terminalFont == TerminalFont(family: "Menlo", size: 15) && again.appearance.backgroundOpacity == 0.8)
+    }
+
+    /// Changing a theme never made a config file, so there is no version to upgrade from.
+    @Test func withoutAConfigFileWhatAThemeSetIsStillTaken() throws {
+        let (store, folder) = try store(themes: ["soft": ##"{"dark": {"foreground": "#111111"}, "backgroundOpacity": 0.7, "font": {"size": 15}}"##])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.terminalFont.size == 15 && store.appearance.backgroundOpacity == 0.7)
+        store.editTheme { $0.dark.foreground = "#222222" }
+        store.flush()
+        let configURL = folder.appendingPathComponent("config.json")
+        #expect(object(configURL)?["version"] as? Int == 3)
+        #expect(object(store.themesURL.appendingPathComponent("soft.json")).map { Set($0.keys) } == ["dark", "version"])
+        let again = AppearanceStore(fileURL: configURL, isDark: { true })
+        again.start()
+        #expect(again.appearance.terminalFont.size == 15 && again.appearance.backgroundOpacity == 0.7)
+        #expect(again.appearance.textHex == "#222222")
+
+        // With nothing to take, no config file is made.
+        let (bare, other) = try self.store(themes: ["nord": ##"{"dark": {"foreground": "#111111"}}"##])
+        defer { try? FileManager.default.removeItem(at: other) }
+        bare.flush()
+        #expect(!FileManager.default.fileExists(atPath: other.appendingPathComponent("config.json").path))
+    }
+
+    /// A theme's file with a slip in it at the first launch, fixed while the app runs.
+    @Test func aThemesFileThatDidNotReadIsTakenFromOnceItIsFixed() async throws {
+        let (store, folder) = try store(
+            config: #"{"version": 2, "colors": {"theme": "nord"}}"#,
+            themes: ["nord": ##"{"dark": {"foreground": "#111111"}, "cursor": {"shape": "bar"}"##])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(store.appearance.themesToTakeFrom == ["nord"] && store.appearance.cursorShape == .block)
+        store.flush()
+        #expect(object(folder.appendingPathComponent("config.json"))?["themesToTakeFrom"] as? [String] == ["nord"])
+
+        let file = store.themesURL.appendingPathComponent("nord.json")
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(##"{"dark": {"foreground": "#111111"}, "cursor": {"shape": "bar"}}"##.utf8))
+        try handle.close()
+        for _ in 0..<200 where store.appearance.cursorShape != .bar { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(store.appearance.cursorShape == .bar && store.appearance.themesToTakeFrom.isEmpty)
+        #expect(store.appearance.textHex == "#111111")
+        store.flush()
+        #expect(object(folder.appendingPathComponent("config.json"))?["themesToTakeFrom"] == nil)
+    }
+
+    /// Its file was deleted outside the app, and what it had of its own stayed in the config file.
+    @Test func aNewThemeDoesNotStartWithWhatADeletedOneOfItsNameHad() throws {
+        let (store, folder) = try store(config: #"{"version": 3, "themes": {"new-theme": {"font": {"size": 20}}}}"#)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        store.newTheme()
+        #expect(store.appearance.theme.id == "new-theme")
+        #expect(store.appearance.terminalFont.size == 13 && store.appearance.themeLooks.isEmpty)
+    }
+
+    @Test func aCopyOfAThemeStartsWithItsOwnAndADeletedThemesAreForgotten() throws {
+        let (store, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        store.use(Theme.builtIn("nord")!)
+        store.edit { $0.setOwn(.fontSize, 17) }
+        store.duplicateTheme()
+        let copy = store.appearance.theme.id
+        #expect(copy == "nord-copy" && store.appearance.terminalFont.size == 17)
+        store.edit { $0.setOwn(.fontSize, 9) }
+        store.use(Theme.builtIn("nord")!)
+        #expect(store.appearance.terminalFont.size == 17)
+
+        store.removeTheme(copy)
+        #expect(store.appearance.themeLooks[copy] == nil)
+        // Restoring a built-in theme takes back its colors only.
+        store.removeTheme("nord")
+        #expect(store.appearance.themeLooks["nord"]?.fontSize == 17)
     }
 
     @Test func anEditToAThemesFileShowsAndAMistakeInItIsKept() async throws {

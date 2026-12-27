@@ -703,7 +703,7 @@ struct ApprovalList: View {
                         .foregroundStyle(Color.part(.text))
                     HStack(spacing: 6) {
                         Button("Allow") { answer(approval.id, true) }
-                            .buttonStyle(.borderedProminent)
+                            .accentButton()
                         Button("Deny") { answer(approval.id, false) }
                             .buttonStyle(.bordered)
                         if more > 0, approval.id == approvals.last?.id {

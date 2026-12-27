@@ -94,7 +94,7 @@ extension AppearanceStore {
     fileprivate func askToRestore(_ theme: Theme) {
         let detail =
             canChangeTheme
-            ? "Your changes to its dark and light colors, opacity, font and cursor will be lost. This cannot be undone. To keep them, duplicate the theme first."
+            ? "Your changes to its dark and light colors will be lost. This cannot be undone. To keep them, duplicate the theme first."
             : "Its file, \(theme.id).json, is deleted with everything you wrote in it. This cannot be undone."
         guard Confirm.ask("Restore “\(theme.name)” to its default?", detail: detail, button: "Restore Default")
         else { return }
@@ -176,7 +176,9 @@ struct ThemePicture: View {
     }
 }
 
-/// What the theme in use sets, open to change, and the app's own font.
+/// The colors the theme in use sets, open to change, then what the user
+/// gave this theme of its own on top of the Terminal page's settings: the
+/// terminals' background, font and cursor.
 struct ThemeDetails: View {
     let store: AppearanceStore
     let openFile: (URL) -> Void
@@ -186,28 +188,6 @@ struct ThemeDetails: View {
 
     private var appearance: Appearance { store.appearance }
     private var theme: Theme { appearance.theme }
-
-    private func setting<Value>(_ path: WritableKeyPath<Theme, Value>) -> Binding<Value> {
-        Binding(get: { theme[keyPath: path] }, set: { value in store.editTheme { $0[keyPath: path] = value } })
-    }
-
-    private var opacity: Binding<Double> {
-        Binding(
-            get: { theme.backgroundOpacity },
-            set: { opacity in store.editTheme { $0.backgroundOpacity = (opacity * 100).rounded() / 100 } })
-    }
-
-    /// The terminals' font. A theme that named none gets the one in use, changed.
-    private func font<Value>(_ path: WritableKeyPath<Theme.Font, Value>) -> Binding<Value> {
-        Binding(
-            get: { appearance.terminalFont[keyPath: path] },
-            set: { value in
-                var font = appearance.terminalFont
-                font[keyPath: path] = value
-                guard font != appearance.terminalFont else { return }
-                store.editTheme { $0.font = font }
-            })
-    }
 
     private var half: WritableKeyPath<Theme, Theme.Colors> { appearance.systemIsDark ? \.dark : \.light }
 
@@ -255,16 +235,8 @@ struct ThemeDetails: View {
                     .disabled(!store.canChangeTheme)
                     // Its groups open even when the theme cannot be changed.
                     if isWhole { appColors }
-                    Group {
-                        if isWhole {
-                            background
-                            terminalFont
-                            cursor
-                        }
-                    }
-                    .disabled(!store.canChangeTheme)
                     if isWhole {
-                        appFont
+                        TerminalLookSections(store: store, forTheme: true)
                         AppearanceFileButtons(store: store, openFile: openFile)
                     }
                 }
@@ -354,77 +326,6 @@ struct ThemeDetails: View {
         let names = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
         return names + names.map { "Bright \($0.lowercased())" }
     }()
-
-    private var background: some View {
-        Section {
-            LabeledContent("Opacity") {
-                HStack {
-                    Slider(value: opacity, in: Appearance.backgroundOpacityRange)
-                    Text("\(Int((theme.backgroundOpacity * 100).rounded()))%")
-                        .monospacedDigit()
-                        .frame(width: 44, alignment: .trailing)
-                }
-            }
-            Toggle("Blur what shows through", isOn: setting(\.backgroundBlur))
-                .disabled(!appearance.isTranslucent)
-        } header: {
-            Text("Terminal background")
-        } footer: {
-            Text("Below 100% the desktop and the windows behind show through the terminals.")
-        }
-    }
-
-    private var terminalFont: some View {
-        Section("Terminal font") {
-            SettingRow(title: "Font") {
-                FontFamilyPicker(
-                    system: "System Monospaced", families: { Appearance.monospacedFamilies }, family: font(\.family))
-            }
-            LabeledContent("Size") {
-                Stepper(value: font(\.size), in: Appearance.fontSizeRange, step: 1) {
-                    Text("\(appearance.terminalFont.size.formatted()) pt").monospacedDigit()
-                }
-            }
-            Toggle("Draw bold text in a bold font", isOn: font(\.bold))
-        }
-    }
-
-    private var cursor: some View {
-        Section {
-            Picker("Shape", selection: setting(\.cursorShape)) {
-                Text("Block").tag(CursorShape.block)
-                Text("Bordered Box").tag(CursorShape.box)
-                Text("Bar").tag(CursorShape.bar)
-                Text("Underline").tag(CursorShape.underline)
-            }
-            Picker("Style", selection: setting(\.cursorBlinks)) {
-                Text("Blinking").tag(true)
-                Text("Solid").tag(false)
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("Cursor")
-        } footer: {
-            Text("A program can still set its own cursor.")
-        }
-    }
-
-    private var appFont: some View {
-        Section {
-            SettingRow(title: "Font") {
-                FontFamilyPicker(system: "System", families: { Appearance.allFamilies }, family: store.setting(\.appFontFamily))
-            }
-            LabeledContent("Size") {
-                Stepper(value: store.setting(\.appFontSize), in: Appearance.appFontSizeRange, step: 1) {
-                    Text("\(appearance.appFontSize.formatted()) pt").monospacedDigit()
-                }
-            }
-        } header: {
-            Text("App font")
-        } footer: {
-            Text("For tab titles, panels and the status bar, with every theme.")
-        }
-    }
 }
 
 /// A group of the app's colors, folded until it is asked for: there are too
@@ -604,7 +505,7 @@ extension ThemePart {
 
 /// A name with a control of AppKit's beside it, in line with its middle:
 /// `LabeledContent` puts the name too high, as such a control has no baseline.
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     let title: String
     @ViewBuilder let control: Control
 

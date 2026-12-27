@@ -123,10 +123,14 @@ swift run TTYrantDev         # run a development build
 Tools/install.sh             # build the Release app and install it to /Applications
 ```
 
-A development build keeps its state in `~/.local/share/ttyrant-dev`, apart from
-the installed app's `~/.local/share/ttyrant`, so both can run at once. They share
-`~/.config/ttyrant`, but not the passwords of saved database connections or the
-secrets of plugins: enter those again in a development build.
+A development build keeps its state in `~/.local/share/ttyrant-dev` and its
+settings in `~/.config/ttyrant-dev`, apart from the installed app's
+`~/.local/share/ttyrant` and `~/.config/ttyrant`, so both can run at once and a
+build that changes the shape of a settings file does not save over the installed
+app's. To start a development build from your own settings, copy the folder once:
+`cp -a ~/.config/ttyrant ~/.config/ttyrant-dev`. The passwords of saved database
+connections and the secrets of plugins are not shared either: enter those again
+in a development build.
 
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
