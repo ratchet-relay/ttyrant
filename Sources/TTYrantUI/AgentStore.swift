@@ -286,6 +286,17 @@ final class AgentStore {
         change { $0.paneOrder = groups.flatMap(\.panes) }
     }
 
+    /// The rows of the agents' details that the user has opened, so that they
+    /// are as they were once their tab is on show again. Not saved.
+    private(set) var openFolds: Set<DetailFold> = []
+
+    /// Opens rows or folds them, and forgets those of sessions that are over.
+    func set(_ fold: DetailFold, isOpen: Bool) {
+        var open = openFolds.filter { roster[$0.pane].map(\.sessionID) == $0.session }
+        if isOpen { open.insert(fold) } else { open.remove(fold) }
+        openFolds = open
+    }
+
     /// Whether the grouped Agents panels hide a workspace's agents; nil is
     /// the group of those in no workspace.
     func isFolded(_ group: WorkspaceID?) -> Bool { foldedGroups.contains(Self.foldKey(group)) }
@@ -1156,7 +1167,7 @@ final class AgentStore {
         let titles = pulls.mapValues(\.title)
         change {
             $0.clearDone(
-                pullRequests: Set(work.donePulls.map(\.id)), tickets: Set(work.doneTickets.map(\.id)), titles: titles,
+                pullRequests: Set(work.earlierPulls.map(\.id)), tickets: Set(work.earlierTickets.map(\.id)), titles: titles,
                 paneID: paneID)
         }
     }

@@ -3,8 +3,9 @@ import PluginKit
 import SwiftUI
 import TTYrantKit
 
-/// An agent's tickets in its detail: those still worked on, and those only
-/// mentioned in its prompts. `DoneBlock` has the others.
+/// An agent's tickets in its detail: those worked on, with what is done last,
+/// and those only mentioned in its prompts. `EarlierBlock` has those done
+/// before a `/clear`.
 struct TicketsBlock: View {
     let agent: Agent
     let work: SessionWork
@@ -17,7 +18,7 @@ struct TicketsBlock: View {
 
     /// Whether there is anything to show, or a ticket could be added.
     static func isShown(for agent: Agent, work: SessionWork, finder: TicketFinder) -> Bool {
-        agent.sessionID != nil && finder.isAvailable || !work.tickets.isEmpty || !work.mentioned.isEmpty
+        agent.sessionID != nil && finder.isAvailable || !work.tickets.isEmpty || !work.doneTickets.isEmpty || !work.mentioned.isEmpty
     }
 
     var body: some View {
@@ -37,20 +38,32 @@ struct TicketsBlock: View {
                 // Why it was not added, where the user is looking.
                 note
             }
-            ForEach(work.tickets) { item in
-                TicketRow(
-                    ticket: item.ticket, mark: finder.mark(item.ticket.plugin), show: { show(item.ticket) },
-                    remove: { remove(item.ticket, earlier: item.isEarlier) })
-            }
+            ForEach(work.tickets) { row($0) }
+            FewOrFolded(items: work.doneTickets, word: "done", isOpen: store.isOpen(.doneTickets, of: agent)) { row($0) }
             if !work.mentioned.isEmpty {
-                MentionedTickets(
-                    tickets: work.mentioned, finder: finder, show: show, link: { store.link(ticket: $0.id, paneID: agent.paneID) },
-                    remove: { remove($0, earlier: false) })
+                // The fold's line says it when there is one.
+                if work.mentioned.count <= FewOrFolded<AgentTicket, TicketRow>.few {
+                    Text("Mentioned")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.part(.faintText))
+                        .padding(.top, work.tickets.isEmpty && work.doneTickets.isEmpty ? 0 : 4)
+                }
+                FewOrFolded(items: work.mentioned, word: "mentioned", isOpen: store.isOpen(.mentioned, of: agent)) { ticket in
+                    TicketRow(
+                        ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) },
+                        link: { store.link(ticket: ticket.id, paneID: agent.paneID) }, remove: { remove(ticket, earlier: false) })
+                }
             }
             if !isAdding { note }
         }
         // Kept current while it is on screen.
         .task(id: agent.paneID) { await finder.keepCurrent(pane: agent.paneID) }
+    }
+
+    private func row(_ item: SessionWork.Ticket) -> TicketRow {
+        TicketRow(
+            ticket: item.ticket, mark: finder.mark(item.ticket.plugin), show: { show(item.ticket) },
+            remove: { remove(item.ticket, earlier: item.isEarlier) })
     }
 
     @ViewBuilder private var note: some View {
@@ -159,39 +172,6 @@ struct TicketMark: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-/// The tickets only mentioned, in one line until it is opened.
-private struct MentionedTickets: View {
-    let tickets: [AgentTicket]
-    let finder: TicketFinder
-    let show: (AgentTicket) -> Void
-    let link: (AgentTicket) -> Void
-    let remove: (AgentTicket) -> Void
-    @State private var isOpen = false
-    @State private var isHovered = false
-
-    var body: some View {
-        Button { isOpen.toggle() } label: {
-            HStack(spacing: 4) {
-                FoldArrow(isOpen: isOpen, isLit: isHovered)
-                Text("\(tickets.count) mentioned").monospacedDigit()
-            }
-            .foregroundStyle(Color.part(isHovered ? .text : .faintText))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .textSelection(.disabled)
-        .onHover { isHovered = $0 }
-        .help(isOpen ? "Collapse" : "Expand")
-        .foldState(isOpen: isOpen)
-        if isOpen {
-            ForEach(tickets) { ticket in
-                TicketRow(ticket: ticket, mark: finder.mark(ticket.plugin), show: { show(ticket) }, link: { link(ticket) }, remove: { remove(ticket) })
-            }
-            .padding(.leading, 16)
-        }
     }
 }
 

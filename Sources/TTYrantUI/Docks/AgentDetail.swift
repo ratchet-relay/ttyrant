@@ -404,7 +404,7 @@ struct AgentDetailBody: View {
                 }
             }
             let work = SessionWork(agent: agent, pulls: pulls)
-            let showsPulls = !work.shownPulls.isEmpty || gitHubNote != nil || !gitHubRefusals.isEmpty
+            let showsPulls = !work.shownPulls.isEmpty || !work.donePulls.isEmpty || gitHubNote != nil || !gitHubRefusals.isEmpty
             let trouble = PullRequestTrouble(isSignedOut: gitHubNote != nil, refusals: gitHubRefusals.map(\.refusal))
             let mark = { PullRequestMark(url: $0, checks: store.checks, trouble: trouble) }
             if showsPulls {
@@ -415,12 +415,15 @@ struct AgentDetailBody: View {
                     ForEach(work.pulls) { item in
                         PullRequestRow(pull: item.pull, mark: mark(item.id)) { removePull(item.id, item.isEarlier) }
                     }
+                    FewOrFolded(items: work.donePulls, word: "done", isOpen: store.isOpen(.donePulls, of: agent)) { item in
+                        PullRequestRow(pull: item.pull, mark: mark(item.id)) { removePull(item.id, item.isEarlier) }
+                    }
                     if let pull = work.branch {
                         Text("On this branch, not from this session")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Color.part(.faintText))
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, work.pulls.isEmpty ? 0 : 4)
+                            .padding(.top, work.pulls.isEmpty && work.donePulls.isEmpty ? 0 : 4)
                         PullRequestRow(pull: pull, mark: mark(pull.url))
                     }
                     if gitHubNote != nil, let trouble = store.signInTrouble() {
@@ -440,19 +443,19 @@ struct AgentDetailBody: View {
                 .task(id: agent.paneID) { refreshPulls() }
             }
             if TicketsBlock.isShown(for: agent, work: work, finder: store.tickets) {
-                // Folded anew for each session.
+                // Each session starts without the field to add one.
                 TicketsBlock(agent: agent, work: work, store: store, show: showTicket)
                     .id("tickets \(agent.paneID) \(agent.sessionID ?? "")")
             }
             let cleared = agent.clearedDone
-            if work.hasDone || !cleared.pullRequests.isEmpty || !cleared.tickets.isEmpty {
-                DoneBlock(
+            if work.hasEarlier || !cleared.pullRequests.isEmpty || !cleared.tickets.isEmpty {
+                EarlierBlock(
                     work: work, clearedPulls: cleared.pullRequests.count, clearedTickets: cleared.tickets.count,
-                    pullMark: mark, ticketMark: store.tickets.mark, show: showTicket, removePull: removePull,
-                    removeTicket: { store.remove(ticket: $0, earlier: $1, paneID: agent.paneID) },
+                    pullMark: mark, ticketMark: store.tickets.mark, show: showTicket,
+                    removePull: { removePull($0, true) },
+                    removeTicket: { store.remove(ticket: $0, earlier: true, paneID: agent.paneID) },
                     clear: { store.clearDone(work, paneID: agent.paneID) },
-                    undo: { store.undoClearingDone(paneID: agent.paneID) })
-                    .id("done \(agent.paneID) \(agent.sessionID ?? "")")
+                    undo: { store.undoClearingDone(paneID: agent.paneID) }, isOpen: store.isOpen(.earlier, of: agent))
                     // Otherwise the pull requests' own block asks.
                     .task(id: "\(agent.paneID) \(showsPulls)") { if !showsPulls { refreshPulls() } }
             }
