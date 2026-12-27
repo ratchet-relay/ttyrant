@@ -99,8 +99,8 @@ extension CodeTextView {
             coloring.document.place(of: pair.close, at: selected.location) == .code
         else { return false }
         let text = string as NSString
-        let first = indent.firstIndent(of: made, in: text)
-        let rest = text.substring(with: NSRange(location: made.location + first, length: made.length - first)) + pair.close
+        let last = indent.lastIndent(of: made, in: text)
+        let rest = text.substring(with: NSRange(location: made.location, length: made.length - last)) + pair.close
         return change(
             made, to: rest, selecting: NSRange(location: made.location + rest.utf16.count, length: 0), typed: pair.close.first)
     }
@@ -122,10 +122,10 @@ extension CodeTextView {
             word.closes, coloring.document.isKeyword(at: start) == true, word.counts?(string, start) ?? true,
             word.after.map({ isBelowLine(endingIn: $0, lineAt: made.location, blocks: blocks) }) ?? true
         else { return }
-        let first = indent.firstIndent(of: made, in: string as NSString)
+        let last = indent.lastIndent(of: made, in: string as NSString)
         change(
-            NSRange(location: made.location, length: first), to: "",
-            selecting: NSRange(location: selected.location - first, length: 0), quiet: true)
+            NSRange(location: start - last, length: last), to: "",
+            selecting: NSRange(location: selected.location - last, length: 0), quiet: true)
     }
 
     /// Whether the nearest line above the one at `start` that is indented

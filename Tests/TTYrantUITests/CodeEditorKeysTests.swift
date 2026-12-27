@@ -1057,6 +1057,10 @@ import TTYrantKit
             // Return among the spaces of a line leaves some after the cursor: the bracket would not be first.
             _ = editor.pressed(Self.newline, in: "\(i)¦\(i)x")
             #expect(editor.typed(close) == "\(i)\n\(i)\(close)¦\(i)x")
+            // In a file indented another way, the indent Return added is the one that goes.
+            let other = indent.usesSpaces ? "\t" : "  "
+            _ = editor.pressed(Self.newline, in: "\(other)x \(open)¦")
+            #expect(editor.typed(close) == "\(other)x \(open)\n\(other)\(close)¦")
             // Not in a line whose indentation Return did not make.
             #expect(editor.typed(close, in: "\(start)\n\(i)\(i)¦") == "\(start)\n\(i)\(i)\(close)¦")
             // Nor after Return in a line with no indentation: there is none to take off.

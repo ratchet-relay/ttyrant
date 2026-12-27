@@ -49,4 +49,22 @@ import Testing
         let text = "a\n  \tb" as NSString
         #expect(CodeIndent.standard.firstIndent(of: NSRange(location: 2, length: 4), in: text) == 3)
     }
+
+    @Test func theLastIndentIsTheOneReturnAddsAtTheEnd() {
+        let tabs = CodeIndent(usesSpaces: false, width: 4)
+        let spaces = CodeIndent(usesSpaces: true, width: 4)
+        let cases: [(CodeIndent, String, Int)] = [
+            (tabs, "\t\t", 1), (tabs, "  \t", 1), (tabs, "", 0),
+            // Spaces in a file with the setting on tabs: back to where a tab would have started.
+            (tabs, "    ", 4), (tabs, "      ", 2), (tabs, "\t  ", 2),
+            (spaces, "        ", 4), (spaces, "      ", 4), (spaces, "  ", 2), (spaces, "\t", 1), (spaces, "\t    ", 4),
+        ]
+        for (indent, written, length) in cases {
+            let text = written as NSString
+            #expect(indent.lastIndent(of: NSRange(location: 0, length: text.length), in: text) == length, "\(written.debugDescription)")
+        }
+        // In a later line.
+        let text = "x\n  \ty" as NSString
+        #expect(tabs.lastIndent(of: NSRange(location: 2, length: 3), in: text) == 1)
+    }
 }

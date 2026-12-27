@@ -51,4 +51,22 @@ public struct CodeIndent: Equatable, Sendable {
         }
         return length
     }
+
+    /// How long the last indent of a line's indentation is, the one Return
+    /// adds at its end: what is written here when it ends in that, else a
+    /// tab, or the spaces back to where a tab would have started.
+    public func lastIndent(of indentation: NSRange, in text: NSString) -> Int {
+        let end = NSMaxRange(indentation)
+        let one = self.text as NSString
+        if indentation.length >= one.length,
+            text.substring(with: NSRange(location: end - one.length, length: one.length)) == one as String
+        {
+            return one.length
+        }
+        guard indentation.length > 0 else { return 0 }
+        if text.character(at: end - 1) == 9 { return 1 }
+        var spaces = 0
+        while spaces < indentation.length, text.character(at: end - 1 - spaces) == 32 { spaces += 1 }
+        return min(spaces, (column(of: end, in: text) - 1) % width + 1)
+    }
 }

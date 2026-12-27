@@ -87,8 +87,11 @@ final class CodeTextView: NSTextView {
         let stops = NSMutableParagraphStyle()
         stops.tabStops = []
         stops.defaultTabInterval = CGFloat(width) * (" " as NSString).size(withAttributes: [.font: look.font]).width
-        // One that cannot change: with a mutable one in the text and in what
-        // is typed, AppKit takes twice as long for a key in a long file.
+        // To come back to: with a paragraph style in the text, a space or a
+        // semicolon in a file of 14,000 lines takes 1.4 ms against 0.65, until
+        // the first Return at that place. Accepted on 2026-12-26. Not tried: a
+        // layout manager delegate that gives a tab its width, with nothing
+        // in the text.
         let style = stops.copy() as? NSParagraphStyle ?? stops
         defaultParagraphStyle = style
         coloring.setBase([.font: look.font, .foregroundColor: look.text, .paragraphStyle: style])
