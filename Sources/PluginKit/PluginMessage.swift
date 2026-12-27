@@ -10,12 +10,20 @@ public enum PluginAPI {
 
 /// One JSON-RPC 2.0 message. Each is a line of its own.
 ///
-/// The app asks and the plugin answers, in any order. Five messages
-/// have no answer: from the plugin `stream`, with part of a result, and
-/// `refused`, when an `account` was kept out of something, with the
-/// `refusal`; and from the app `cancel`, `settings` with all of the plugin's settings
-/// when one was changed, and `accounts` with all of its accounts when a
-/// token was renewed or the user signed in or out. A canceled call is still answered, with
+/// The app asks and the plugin answers, in any order. Some messages have no
+/// answer. From the plugin:
+/// - `stream`, with part of a result
+/// - `update`, with news of a `role` it has: see `PluginUpdate`
+/// - `refused`, when an `account` was kept out of something, with the `refusal`
+///
+/// And from the app:
+/// - `cancel`
+/// - `settings`, with all of the plugin's settings when one was changed
+/// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out
+/// - `event`, when something happened that its manifest lists: see `PluginEvent`
+/// - `context`, to those that list events, after the greeting and when it changed: see `PluginContext`
+///
+/// A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a
 /// plugin to stop.
 public struct PluginMessage: Codable, Equatable, Sendable {
@@ -35,6 +43,9 @@ public struct PluginMessage: Codable, Equatable, Sendable {
     public static let settings = "settings"
     public static let accounts = "accounts"
     public static let refused = "refused"
+    public static let event = "event"
+    public static let context = "context"
+    public static let update = "update"
 
     public static let methodNotFoundCode = -32601
     public static let internalErrorCode = -32603

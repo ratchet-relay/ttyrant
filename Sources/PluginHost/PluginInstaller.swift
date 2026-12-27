@@ -11,6 +11,8 @@ public struct PluginPackage: Identifiable, Sendable {
     public let refusals: [Int: TicketMatcher.Refusal]
     /// The one with its id that is there now, which it would replace.
     public let installed: Installed?
+    /// What that one says of itself; nil when it cannot be read.
+    public let formerManifest: PluginManifest?
     /// Holds the unpacked archive, and nothing else.
     let staging: URL
 
@@ -71,7 +73,8 @@ public struct PluginInstaller: Sendable {
                 ? nil : try plugin.command(interpreters: interpreters).last.map(URL.init(fileURLWithPath:))
             return PluginPackage(
                 plugin: plugin, developer: try check(folder, program: program, isScript: plugin.manifest.interpreter != nil),
-                refusals: TicketMatcher(plugin.manifest.ticketPatterns).refusals, installed: installed(id), staging: staging)
+                refusals: TicketMatcher(plugin.manifest.ticketPatterns).refusals, installed: installed(id),
+                formerManifest: manifest(id), staging: staging)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -226,7 +229,11 @@ public struct PluginInstaller: Sendable {
     private func installed(_ id: String) -> PluginPackage.Installed? {
         let folder = folders.installed.appendingPathComponent(id)
         guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
-        return .init(version: (try? Plugin(folder: folder))?.manifest.version, developer: Self.developer(of: folder))
+        return .init(version: manifest(id)?.version, developer: Self.developer(of: folder))
+    }
+
+    private func manifest(_ id: String) -> PluginManifest? {
+        (try? Plugin(folder: folders.installed.appendingPathComponent(id)))?.manifest
     }
 
     /// The verified developer of an installed plugin, as found when it was installed.

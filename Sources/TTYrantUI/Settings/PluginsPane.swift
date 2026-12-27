@@ -134,7 +134,7 @@ struct PluginInstallSheet: View {
             if manifest.program == nil {
                 Text(PluginManifest.runsNothing)
             } else {
-                ScrollView { AbilityList(abilities: manifest.abilities(refusals: package.refusals)).padding(12) }
+                ScrollView { AbilityList(abilities: manifest.abilities(refusals: package.refusals), former: former).padding(12) }
                     .scrollIndicatorsFlash(onAppear: true)
                     .frame(maxHeight: 200)
                     .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8, style: .continuous))
@@ -153,6 +153,9 @@ struct PluginInstallSheet: View {
         // Closed only by its buttons, so that what was unpacked is always seen to.
         .interactiveDismissDisabled()
     }
+
+    /// What the installed version can do; nil when there is none, or its manifest cannot be read.
+    private var former: [String]? { package.formerManifest?.abilities() }
 
     private func warning(_ text: String) -> some View {
         Label {
@@ -388,6 +391,8 @@ extension PluginManifest {
 
 private struct AbilityList: View {
     let abilities: [String]
+    /// Those of the version it replaces. What is not among them is marked.
+    var former: [String]?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -396,6 +401,7 @@ private struct AbilityList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("•").foregroundStyle(.secondary)
                     Text(ability)
+                    if let former, !former.contains(ability) { Text("New").font(.caption.bold()).foregroundStyle(.orange) }
                 }
             }
         }

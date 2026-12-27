@@ -74,14 +74,20 @@ struct PluginSettingsRows: View {
         (field.kind == .secret ? entry.secrets : entry.values)[field.id] ?? ""
     }
 
+    /// The value, or what stands for one that is not set.
+    private func shown(_ field: SettingField) -> String {
+        let value = value(field)
+        return value.isEmpty ? field.standard : value
+    }
+
     @ViewBuilder private func fieldRow(_ field: SettingField) -> some View {
         switch field.kind {
         case .toggle:
             Toggle(
                 field.label,
-                isOn: Binding(get: { value(field) == "true" }, set: { store.set($0 ? "true" : "false", for: field, of: entry) }))
+                isOn: Binding(get: { shown(field) == "true" }, set: { store.set($0 ? "true" : "false", for: field, of: entry) }))
         case .choice(let choices):
-            let chosen = choices.first { $0.value == value(field) } ?? choices.first
+            let chosen = choices.first { $0.value == shown(field) } ?? choices.first
             Picker(selection: Binding(get: { chosen?.value ?? "" }, set: { store.set($0, for: field, of: entry) })) {
                 ForEach(choices, id: \.value) { Text($0.label).tag($0.value) }
             } label: {
@@ -182,13 +188,14 @@ private struct TypedSettingRow: View {
     private var prompt: Text? { placeholder.isEmpty ? nil : Text(placeholder) }
 
     private var placeholder: String {
-        if field.placeholder.isEmpty, case .combo(let choices) = field.kind { return choices.first?.label ?? "" }
-        return field.placeholder
+        guard case .combo(let choices) = field.kind else { return field.placeholder }
+        return field.placeholder.isEmpty ? choices.first?.label ?? "" : field.shown(field.placeholder)
     }
 
     /// What the choice that is set means.
     private var note: String? {
         guard case .combo(let choices) = field.kind else { return nil }
+        let value = value.isEmpty ? field.standard : value
         return (value.isEmpty ? choices.first : choices.first { $0.value == value })?.note
     }
 

@@ -51,6 +51,11 @@ public struct AgentEvent: Equatable, Sendable {
     /// such as `git push`, on `PostToolUse`.
     public var changesPullRequests = false
 
+    /// The shell command that is over, whole, on `PostToolUse` and `PostToolUseFailure`.
+    public var command: String?
+    /// What it printed, its errors after the rest; why it failed when it did.
+    public var output: String?
+
     /// The name given to a call that is no report: a hook that stays on the
     /// line after a turn's end, for news to wake Claude with.
     public static let newsWait = "TTYrantNewsWait"
@@ -113,6 +118,12 @@ public struct AgentEvent: Equatable, Sendable {
                 if let status = task["status"] as? String, Self.finishedStatuses.contains(status) { return nil }
                 return Agent.BackgroundTask(id: id, kind: task["type"] as? String, description: task["description"] as? String)
             }
+        }
+        if toolName == "Bash", name == "PostToolUse" || name == "PostToolUseFailure" {
+            command = (json["tool_input"] as? [String: Any])?["command"] as? String
+            let response = json["tool_response"] as? [String: Any]
+            let printed = [response?["stdout"], response?["stderr"], json["error"]].compactMap { $0 as? String }
+            output = printed.filter { !$0.isEmpty }.joined(separator: "\n")
         }
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String

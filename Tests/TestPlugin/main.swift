@@ -19,8 +19,10 @@ func strike(_ number: Int32) -> Never {
 }
 
 /// Adds a line to a file in the plugin's data folder, which the tests read.
-func record(_ line: String, in call: PluginServer.Call) {
-    let path = call.dataFolder + "/record"
+func record(_ line: String, in call: PluginServer.Call) { record(line, in: call.app) }
+
+func record(_ line: String, in app: PluginServer.App) {
+    let path = app.dataFolder + "/record"
     let file = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
     guard file >= 0 else { return }
     defer { close(file) }
@@ -38,6 +40,10 @@ PluginServer(
         "test/token": { _, call in call.token(for: "github").map(JSON.string) ?? .null },
         "test/refused": { params, call in
             call.refused(params["account"]?.text ?? "", params["refusal"] ?? .null)
+            return .null
+        },
+        "test/update": { params, call in
+            call.app.send(PluginUpdate(role: params["role"]?.text ?? "", cause: "e1", content: params["content"] ?? .null))
             return .null
         },
         // Its token, and again each time it is another one.
@@ -112,5 +118,14 @@ PluginServer(
             try child.run()
             return .integer(Int(child.processIdentifier))
         },
-    ]
+    ],
+    onEvent: { event, app in
+        // Out of order, if they were not taken one at a time.
+        if event.name == .sessionStarted { try? await Task.sleep(for: .milliseconds(50)) }
+        record("event \(event.name.rawValue) \(event.command ?? "")", in: app)
+        if event.name == .systemWoke { strike(SIGKILL) }
+    },
+    onContext: { context, app in
+        record("context \(context.isInFront) \(context.agents.map(\.id).joined(separator: ","))", in: app)
+    }
 ).run()

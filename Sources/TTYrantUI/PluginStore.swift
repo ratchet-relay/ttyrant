@@ -95,6 +95,10 @@ final class PluginStore {
     @ObservationIgnored var tokens: (PluginAccount) async -> AccountStore.Tokens? = { _ in nil }
     /// A plugin says that an account was kept out of something.
     @ObservationIgnored var onRefused: (PluginAccount, JSON) -> Void = { _, _ in }
+    /// A plugin, by its id, has news of a role it has.
+    @ObservationIgnored var onUpdate: (String, PluginUpdate) -> Void = { _, _ in }
+    /// How things stand in the app, for the plugins that list events.
+    @ObservationIgnored private var context = PluginContext()
     /// Called when there may be tickets to find that could not be before: a
     /// plugin is ready or was turned on, or an account has changed.
     @ObservationIgnored var onTicketsReady: () -> Void = {}
@@ -382,10 +386,12 @@ final class PluginStore {
                 objection: source.objection, settings: { await owner.settings() },
                 accounts: { await owner.accounts() },
                 onRefused: { account, refusal in Task { @MainActor in owner.store?.onRefused(account, refusal) } },
+                onUpdate: { update in Task { @MainActor in owner.updated(update) } },
                 onChange: { Task { @MainActor in owner.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
             owner.store = self
+            supervisor.update(context)
             return entry
         } catch {
             let id = source.folder.lastPathComponent
@@ -409,6 +415,12 @@ final class PluginStore {
                 entry.wasWaiting = false
                 store?.recovered(entry)
             }
+        }
+
+        func updated(_ update: PluginUpdate) {
+            // One turned off meanwhile has nothing to say.
+            guard let entry, entry.isOn else { return }
+            store?.onUpdate(entry.id, update)
         }
 
         func settings() async -> [String: JSON] {
@@ -436,6 +448,19 @@ final class PluginStore {
         entry.show(isOn: on)
         keepFilled(entry)
         if on { onTicketsReady() }
+    }
+
+    // MARK: Events
+
+    /// Tells the plugins that list this event.
+    func send(_ event: PluginEvent) {
+        for entry in entries where entry.isOn { entry.supervisor?.send(event) }
+    }
+
+    /// Tells the plugins that list events how things stand.
+    func update(_ context: PluginContext) {
+        self.context = context
+        for entry in entries { entry.supervisor?.update(context) }
     }
 
     /// Whether a plugin is on and its ticket patterns are still being prepared.
@@ -780,7 +805,7 @@ extension PluginManifest {
     func abilities(refusals: [Int: TicketMatcher.Refusal] = [:]) -> [String] {
         guard program != nil else { return [] }
         // True of every program, whatever the plugin declares: nothing holds it back.
-        var abilities = ["Read and change your files, and use the network"]
+        var abilities = ["Read and change your files, and use the network"] + eventAbilities
         guard declares(nil, for: "tickets") else { return abilities }
         let places = ticketPatterns.enumerated().filter { refusals[$0.offset] == nil }
             .reduce(into: Set<TicketPattern.Place>()) { $0.formUnion($1.element.places) }
@@ -798,6 +823,22 @@ extension PluginManifest {
             abilities.append(ability)
         }
         return abilities
+    }
+}
+
+extension PluginManifest {
+    /// What it hears of, by the events it lists.
+    private var eventAbilities: [String] {
+        guard !events.isEmpty else { return [] }
+        let abilities: [(Set<PluginEvent.Name>, String)] = [
+            ([.promptSent], "See your messages to Claude"),
+            ([.commandFinished], "See the commands your agents run, and their output"),
+            ([.appActivated, .appDeactivated], "Know when you switch to TTYrant and away from it"),
+            ([.systemWoke], "Know when your Mac wakes"),
+        ]
+        // The context, which every one of them gets.
+        return ["See what your agents are doing, and the folders and branches they work in"]
+            + abilities.filter { !$0.0.isDisjoint(with: events) }.map(\.1)
     }
 }
 

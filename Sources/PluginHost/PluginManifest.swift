@@ -72,6 +72,10 @@ public struct PluginManifest: Equatable, Sendable {
     public var interpreter: String?
     /// The capabilities it has, by the role they belong to, such as `tickets`.
     public var provides: [String: Set<String>]
+    /// What it wants to hear of as it happens. With any, it gets the context too.
+    public var events: Set<PluginEvent.Name>
+    /// Those it lists that this version of the app does not have.
+    public var unknownEvents: [String]
     /// What its tickets look like, for a plugin that provides them.
     public var ticketPatterns: [TicketPattern]
     /// The app's accounts it needs. Only for the plugins that come with the app.
@@ -107,6 +111,8 @@ public struct PluginManifest: Equatable, Sendable {
         // Before the rest is looked at, which may be right for a newer version.
         if program == nil { try Self.checkRolesWithoutProgram(fields.provides ?? [:]) }
         interpreter = fields.interpreter
+        events = Set((fields.events ?? []).compactMap(PluginEvent.Name.init))
+        unknownEvents = (fields.events ?? []).filter { PluginEvent.Name(rawValue: $0) == nil }
         provides = (fields.provides ?? [:]).mapValues { role in
             guard case .array(let names) = role["capabilities"] else { return [] }
             return Set(names.compactMap(\.text))
@@ -156,6 +162,7 @@ public struct PluginManifest: Equatable, Sendable {
         var interpreter: String?
         var provides: [String: JSON]?
         var accounts: [String]?
+        var events: [String]?
         var settings: JSON?
     }
 
@@ -186,6 +193,9 @@ public struct PluginManifest: Equatable, Sendable {
             }
             guard interpreter == nil else { throw Problem("It names an interpreter, but no program.") }
             guard accounts.isEmpty else { throw Problem("It asks for an account, but names no program to use it.") }
+            guard events.isEmpty, unknownEvents.isEmpty else {
+                throw Problem("It lists events, but names no program to send them to.")
+            }
         }
         if let interpreter, interpreter.isEmpty || interpreter.contains("/") {
             throw Problem("Its interpreter has to be a name, such as node, not a path.")
