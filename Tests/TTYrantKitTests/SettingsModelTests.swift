@@ -543,6 +543,81 @@ import Testing
     }
 }
 
+@Suite struct CodeEditorSettingTests {
+    private func read(_ json: String) -> Appearance { Appearance(json: Data(json.utf8)) }
+
+    @Test func eachLanguagesIndentIsReadAndWrittenOnlyWhereItDiffers() {
+        #expect(Appearance().editorIndents.isEmpty && Appearance().editorIndent(of: "sql") == .standard)
+        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("editor"))
+        let appearance = read(
+            #"{"editor": {"languages": {"sql": {"indent": "spaces", "width": 2}, "bash": {"width": 8}, "c": {"indent": "spaces"}}}}"#)
+        #expect(appearance.problems.isEmpty)
+        #expect(appearance.editorIndent(of: "sql") == CodeIndent(usesSpaces: true, width: 2))
+        #expect(appearance.editorIndent(of: "bash") == CodeIndent(usesSpaces: false, width: 8))
+        #expect(appearance.editorIndent(of: "c") == CodeIndent(usesSpaces: true, width: 4))
+        let again = Appearance(json: appearance.encoded())
+        #expect(again == appearance && again.problems.isEmpty)
+        let written = try? JSONSerialization.jsonObject(with: appearance.encoded()) as? [String: Any]
+        let languages = (written?["editor"] as? [String: Any])?["languages"] as? [String: [String: Any]]
+        #expect(languages?["sql"]?["indent"] as? String == "spaces" && languages?["sql"]?["width"] as? Int == 2)
+        #expect(languages?["bash"]?.keys.sorted() == ["width"] && languages?["c"]?.keys.sorted() == ["indent"])
+    }
+
+    @Test func aLanguageSetBackToTheStandardIsNoLongerWritten() {
+        var appearance = Appearance()
+        appearance.setEditorIndent(CodeIndent(usesSpaces: true, width: 2), of: "sql")
+        appearance.setEditorIndent(CodeIndent(usesSpaces: false, width: 3), of: "bash")
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        appearance.setEditorIndent(.standard, of: "sql")
+        #expect(appearance.editorIndents == ["bash": CodeIndent(usesSpaces: false, width: 3)])
+        #expect(Appearance(json: appearance.encoded()) == appearance)
+        appearance.setEditorIndent(.standard, of: "bash")
+        #expect(appearance == Appearance())
+    }
+
+    /// A plugin's language that is not installed now keeps its values.
+    @Test func aLanguageTheAppDoesNotKnowIsKeptAndWrittenBack() {
+        let appearance = read(#"{"editor": {"languages": {"cobol-from-a-plugin": {"indent": "spaces", "width": 7}}}}"#)
+        #expect(appearance.problems.isEmpty)
+        #expect(appearance.editorIndents == ["cobol-from-a-plugin": CodeIndent(usesSpaces: true, width: 7)])
+        var changed = appearance
+        changed.setEditorIndent(CodeIndent(usesSpaces: true, width: 2), of: "sql")
+        #expect(Appearance(json: changed.encoded()).editorIndent(of: "cobol-from-a-plugin") == CodeIndent(usesSpaces: true, width: 7))
+    }
+
+    @Test(arguments: [
+        (#"{"indent": "spaces", "width": 0}"#, CodeIndent(usesSpaces: true, width: 4)),
+        (#"{"indent": "spaces", "width": 17}"#, CodeIndent(usesSpaces: true, width: 4)),
+        (#"{"width": 2.5}"#, CodeIndent.standard), (#"{"width": "2"}"#, CodeIndent.standard),
+        (#"{"indent": "both", "width": 2}"#, CodeIndent(usesSpaces: false, width: 2)),
+        (#"{"indent": true}"#, CodeIndent.standard),
+    ])
+    func aValueThatCannotBeUsedIsSkippedWithAProblemAndTheOtherKept(entry: String, indent: CodeIndent) {
+        let appearance = read(#"{"editor": {"languages": {"sql": \#(entry), "bash": {"width": 2}}}}"#)
+        #expect(appearance.problems.count == 1 && appearance.problems.first?.hasPrefix("editor.languages.sql.") == true)
+        #expect(appearance.editorIndent(of: "sql") == indent)
+        #expect(appearance.editorIndent(of: "bash") == CodeIndent(usesSpaces: false, width: 2))
+    }
+
+    @Test func whatIsNotAnObjectIsLeftOut() {
+        for json in [#"{"editor": 3}"#, #"{"editor": {"languages": []}}"#, #"{"editor": {"languages": {"sql": "spaces"}}}"#] {
+            #expect(read(json) == Appearance())
+        }
+    }
+
+    @Test func thePageRestoresItsOwnDefaultsAndNoOtherPageDoes() {
+        var changed = Appearance()
+        changed.setEditorIndent(CodeIndent(usesSpaces: true, width: 2), of: "sql")
+        changed.setEditorIndent(CodeIndent(usesSpaces: true, width: 8), of: "bash")
+        changed.databaseHintsParameters = false
+        #expect(changed.withDefaultCodeEditor.editorIndents.isEmpty)
+        #expect(!changed.withDefaultCodeEditor.databaseHintsParameters)
+        for other in [changed.withDefaultDatabases, changed.withDefaultTerminal, changed.withDefaultGit, changed.withDefaultAgents] {
+            #expect(other.editorIndents == changed.editorIndents)
+        }
+    }
+}
+
 @Suite struct DatabaseRowSettingTests {
     @Test func theRowLimitsAreReadCheckedAndWrittenOnlyWhenChanged() {
         #expect(Appearance().databaseRowLimit == 1_000 && Appearance().databaseMaxRows == 100_000)

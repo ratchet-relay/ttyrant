@@ -133,6 +133,17 @@ public struct Appearance: Equatable, Sendable {
     /// Whether it shows what a call takes while one is written.
     public var databaseHintsParameters = true
 
+    /// How the editors of code indent, by the id of the language, for each
+    /// one that does not have the standard. An id the app does not know is
+    /// kept: its language may come back with a plugin.
+    public private(set) var editorIndents: [String: CodeIndent] = [:]
+
+    public func editorIndent(of language: String) -> CodeIndent { editorIndents[language] ?? .standard }
+
+    public mutating func setEditorIndent(_ indent: CodeIndent, of language: String) {
+        editorIndents[language] = indent == .standard ? nil : indent
+    }
+
     /// The terminals' font with a theme that names none.
     public var defaultFont = Theme.Font()
     /// The terminals' font.
@@ -307,6 +318,23 @@ public struct Appearance: Equatable, Sendable {
             if let objects = database["autocompleteObjects"] as? Bool { databaseCompletesObjects = objects }
             if let hints = database["parameterHints"] as? Bool { databaseHintsParameters = hints }
         }
+        if let editor = object["editor"] as? [String: Any], let languages = editor["languages"] as? [String: Any] {
+            for (id, entry) in languages.sorted(by: { $0.key < $1.key }) {
+                guard let entry = entry as? [String: Any] else { continue }
+                var indent = CodeIndent.standard
+                if let written = entry["indent"] {
+                    switch written as? String {
+                    case "tabs": indent.usesSpaces = false
+                    case "spaces": indent.usesSpaces = true
+                    default: problems.append("editor.languages.\(id).indent must be \"tabs\" or \"spaces\".")
+                    }
+                }
+                if let width = number("width", in: entry, within: CodeIndent.widths, at: "editor.languages.\(id).width") {
+                    indent.width = width
+                }
+                setEditorIndent(indent, of: id)
+            }
+        }
         if let selection = object["selection"] as? [String: Any], let copy = selection["copy"] as? Bool {
             copyOnSelect = copy
         }
@@ -445,6 +473,14 @@ public struct Appearance: Equatable, Sendable {
         return copy
     }
 
+    /// These settings with the Code Editor page's part put back to the
+    /// defaults, for every language.
+    public var withDefaultCodeEditor: Appearance {
+        var copy = self
+        copy.editorIndents = [:]
+        return copy
+    }
+
     public func encoded() -> Data {
         var colors: [String: Any] = [:]
         if themeID != Theme.standard.id { colors["theme"] = themeID }
@@ -509,6 +545,14 @@ public struct Appearance: Equatable, Sendable {
         }
         if databaseHintsParameters != defaults.databaseHintsParameters { database["parameterHints"] = databaseHintsParameters }
         if !database.isEmpty { object["database"] = database }
+        var languages: [String: Any] = [:]
+        for (id, indent) in editorIndents {
+            var entry: [String: Any] = [:]
+            if indent.usesSpaces != CodeIndent.standard.usesSpaces { entry["indent"] = indent.usesSpaces ? "spaces" : "tabs" }
+            if indent.width != CodeIndent.standard.width { entry["width"] = indent.width }
+            if !entry.isEmpty { languages[id] = entry }
+        }
+        if !languages.isEmpty { object["editor"] = ["languages": languages] }
         if copyOnSelect { object["selection"] = ["copy": true] }
         var scrollback: [String: Any] = [:]
         if scrollbackLines != Self.defaultScrollbackLines { scrollback["lines"] = scrollbackLines }

@@ -45,6 +45,43 @@ import TTYrantKit
         #expect(languages.language(LanguageKey<BashContext>("words"), BashContext()) == nil)
     }
 
+    @Test func theLanguagesAreListedByNameInTheOrderTheyWereRegistered() {
+        #expect(EditorLanguages.standard.listed == [.init(id: "sql", name: "SQL"), .init(id: "bash", name: "Bash")])
+        let languages = EditorLanguages()
+        languages.register(.words, name: "Words") { .words($0) }
+        languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
+        #expect(languages.listed == [.init(id: "words", name: "Words"), .init(id: "numbers", name: "numbers")])
+        // Registered again, it is listed once, as what it is now.
+        languages.register(.words, name: "Other words") { .words($0) }
+        #expect(languages.listed == [.init(id: "numbers", name: "numbers"), .init(id: "words", name: "Other words")])
+    }
+
+    @Test func aLanguageIndentsAsItsRegistrySaysWheneverItIsAsked() throws {
+        let languages = EditorLanguages()
+        languages.register(.words) { .words($0) }
+        languages.register(EditorLanguage(id: "numbers", syntax: .byLine(NumbersSyntax())))
+        let words = try #require(languages.language(.words, WordsCompleter()))
+        let numbers = try #require(languages.language("numbers"))
+        #expect(words.indent() == .standard && numbers.indent() == .standard)
+        // One that was not made by a registry has the standard.
+        #expect(EditorLanguage.words(WordsCompleter()).indent() == .standard)
+
+        var posted = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: EditorLanguages.indentsChanged, object: languages, queue: nil
+        ) { _ in posted += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let spaces = CodeIndent(usesSpaces: true, width: 2)
+        languages.indents = ["words": spaces]
+        // The languages made before follow, each with its own.
+        #expect(words.indent() == spaces && numbers.indent() == .standard && languages.indent(of: "words") == spaces)
+        #expect(posted == 1)
+        languages.indents = ["words": spaces]
+        #expect(posted == 1)
+        languages.indents = [:]
+        #expect(words.indent() == .standard && posted == 2)
+    }
+
     /// As a plugin with only a grammar would: it colors, and nothing more.
     @Test func aLanguageThatOnlyColorsRegistersWithNothingToBeGiven() throws {
         let languages = EditorLanguages()
