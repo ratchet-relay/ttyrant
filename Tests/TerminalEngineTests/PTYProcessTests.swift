@@ -179,6 +179,41 @@ import Testing
         #expect(output.text.contains("got-hello"))
     }
 
+    /// Closing a pane hangs up its shell and lets go of the process in one
+    /// step, and the reader ends while the shell is still on its way out. The
+    /// shell is waited for all the same, and does not stay behind defunct.
+    @Test func aShellHungUpAndLetGoOfAtOnceIsStillWaitedFor() async throws {
+        let launch = PTYProcess.Launch(
+            executable: "/bin/zsh", arguments: ["-f", "-i"],
+            environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
+        var shells: [pid_t] = []
+        for _ in 0..<5 {
+            var process: PTYProcess? = try PTYProcess(
+                launch, callbackQueue: DispatchQueue(label: "pty-test"), onOutput: { _ in }, onExit: { _ in })
+            if let process { shells.append(process.pid) }
+            // Time to reach its prompt, where a hangup ends it.
+            try await Task.sleep(for: .milliseconds(300))
+            process?.terminate()
+            process = nil
+        }
+        // Waited for, a child is no longer ours to ask about.
+        func isWaitedFor(_ pid: pid_t) -> Bool {
+            var ended = siginfo_t()
+            return waitid(P_PID, id_t(pid), &ended, WEXITED | WNOHANG | WNOWAIT) != 0
+        }
+        for _ in 0..<200 where !shells.allSatisfy(isWaitedFor) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let defunct = shells.filter { !isWaitedFor($0) }
+        #expect(defunct.isEmpty, "\(defunct.count) of \(shells.count) shells were never waited for")
+        // Not left behind by a run that fails.
+        for pid in defunct {
+            kill(pid, SIGKILL)
+            var status: Int32 = 0
+            waitpid(pid, &status, 0)
+        }
+    }
+
     @Test func aMissingProgramThrows() {
         let launch = PTYProcess.Launch(executable: "/nonexistent/shell", arguments: ["x"], environment: [:])
         #expect(throws: PTYProcess.LaunchError.self) {
