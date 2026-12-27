@@ -34,7 +34,9 @@ extension EditorLanguage {
         CodeBlocks(
             words: ["then", "do", "in"].map { .init(text: $0, opens: true) }
                 + [.init(text: "else", opens: true, closes: true)]
-                + ["fi", "done", "esac", "elif"].map { .init(text: $0, closes: true) })
+                + ["fi", "done", "esac", "elif"].map { .init(text: $0, closes: true) },
+            // As `BashText.ends` has it: `done=1` and `fi.sh` are words of their own.
+            ends: " \t;&|<>()")
     }
 }
 

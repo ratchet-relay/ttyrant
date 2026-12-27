@@ -22,6 +22,9 @@ struct CodeBlocks {
 
     var words: [Word] = []
     var ignoresCase = false
+    /// The keys that end a word in the language: before any other, a word
+    /// that closes may still become something else, and keeps its indent.
+    var ends = " \t;"
 
     func word(_ text: String) -> Word? {
         words.first { ignoresCase ? $0.text.caseInsensitiveCompare(text) == .orderedSame : $0.text == text }
@@ -108,14 +111,15 @@ extension CodeTextView {
     /// A key follows that cannot go on with a word. When the word before the
     /// cursor closes a block and is the first thing in a line Return
     /// indented, the line loses one indent, as a change of its own. `key` is
-    /// what is typed, or nil for a key that types nothing of a word.
+    /// what is typed, or nil for Return and Tab.
     func finishClosingWord(before key: String? = nil) {
-        guard let made = indented else { return }
-        if let key, key.utf16.count != 1 || key.utf16.first.map(Self.isOfWord) == true { return }
+        guard let made = indented, let blocks = language?.blocks else { return }
+        // Return and Tab end a word in any language.
+        if let key, key.count != 1 || !blocks.ends.contains(key) { return }
         let selected = selectedRange()
         let start = NSMaxRange(made)
         // Further on than any word is long, there is nothing to look at: most keys end here.
-        guard let blocks = language?.blocks, selected.length == 0, selected.location > start,
+        guard selected.length == 0, selected.location > start,
             selected.location - start <= blocks.longestClosing, actsOnPairs, isStillIndentation(made),
             word(endingAt: selected.location) == NSRange(location: start, length: selected.location - start),
             let word = blocks.word((string as NSString).substring(with: NSRange(location: start, length: selected.location - start))),

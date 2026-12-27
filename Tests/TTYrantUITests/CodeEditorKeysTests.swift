@@ -1405,6 +1405,57 @@ import TTYrantKit
     }
 
     @Test(arguments: indents)
+    func aClosingWordKeepsItsIndentBeforeAKeyThatGoesOnWithTheWord(_ indent: CodeIndent) {
+        let i = indent.text
+        let bash = shown(.bash, indent)
+        let loop = "for x in 1; do"
+        for word in ["done=1", "done+=1", "fi.sh", "done-ness", "else/x", "done_1", "done\"x\""] {
+            _ = bash.pressed(Self.newline, in: "\(loop)¦")
+            #expect(bash.typed(word) == "\(loop)\n\(i)\(word)¦", "\(word)")
+        }
+        // What ends a word in bash still closes.
+        for end in [";", " ", "&", "|", ">", "<", ")"] {
+            _ = bash.pressed(Self.newline, in: "\(loop)¦")
+            #expect(bash.typed("done" + end).hasPrefix("\(loop)\ndone\(end)"), "\(end)")
+        }
+        // A column named `end`, first in a line of a select list.
+        let (editor, _) = mysql(indent)
+        for key in [",", " ", ";"] {
+            _ = editor.pressed(Self.newline, in: "select\n\(i)a,¦")
+            #expect(editor.typed("end" + key) == "select\n\(i)a,\n\(i)end\(key)¦", "\(key)")
+        }
+        let start = "create procedure p()\nbegin"
+        for key in [",", ".", "=", "("] {
+            _ = editor.pressed(Self.newline, in: "\(start)¦")
+            #expect(editor.typed("end" + key).hasPrefix("\(start)\n\(i)end\(key)"), "\(key)")
+        }
+    }
+
+    @Test(arguments: indents)
+    func inMySQLEndLandsUnderTheWordThatOpenedItsBlock(_ indent: CodeIndent) {
+        let (editor, _) = mysql(indent)
+        let i = indent.text
+        let start = "create procedure p()\nbegin"
+        for (opener, closer) in [("while n < 3 do", "end while;"), ("repeat", "end repeat;"), ("WHILE n < 3 DO", "END WHILE;")] {
+            let top = "\(start)\n\(i)\(opener)"
+            #expect(editor.pressed(Self.newline, in: "\(top)¦") == "\(top)\n\(i)\(i)¦", "\(opener)")
+            _ = editor.typed("set n = n + 1;")
+            _ = editor.pressed(Self.newline)
+            #expect(editor.typed(closer) == "\(top)\n\(i)\(i)set n = n + 1;\n\(i)\(closer)¦", "\(opener)")
+        }
+        // Under a line that opened nothing, `END` stays: the `CASE` of a list of values.
+        let list = "select a,\n\(i)case when b then 1"
+        _ = editor.pressed(Self.newline, in: "\(list)¦")
+        #expect(editor.typed("end ") == "\(list)\n\(i)end ¦")
+        // Outside of a routine `DO` is a statement, and `repeat` a function.
+        #expect(editor.pressed(Self.newline, in: "do¦") == "do\n¦")
+        #expect(editor.pressed(Self.newline, in: "select repeat¦") == "select repeat\n¦")
+        // In PostgreSQL a line may end in the `DO` of a block.
+        let postgres = shown(.sql, indent)
+        #expect(postgres.pressed(Self.newline, in: "do¦") == "do\n¦")
+    }
+
+    @Test(arguments: indents)
     func inSQLTheOtherWordsOpenAndCloseInEitherCase(_ indent: CodeIndent) {
         let editor = shown(.sql, indent)
         let i = indent.text
