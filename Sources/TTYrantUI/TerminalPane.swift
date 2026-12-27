@@ -224,10 +224,12 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         do {
             // Output is parsed on its own queue: on the main one a flood (a
             // big `cat`, a busy agent) stalled typing and drawing in every pane.
+            let outputQueue = DispatchQueue(label: "ttyrant.pty.output", qos: .userInitiated)
+            let hold = OutputHold(queue: outputQueue) { [engine] bytes in engine.feed(bytes) }
             process = try PTYProcess(
                 launch,
-                outputQueue: DispatchQueue(label: "ttyrant.pty.output", qos: .userInitiated),
-                onOutput: { [engine] bytes in engine.feed(bytes) },
+                outputQueue: outputQueue,
+                onOutput: { bytes in hold.feed(bytes) },
                 onExit: { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
