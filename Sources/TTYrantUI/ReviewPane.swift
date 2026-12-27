@@ -2227,18 +2227,13 @@ private struct CommentCard: View {
 /// The box a comment is written in: Command-Return keeps it, Escape drops it.
 private struct CommentComposer: View {
     @Bindable var model: ReviewModel
-    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            TextEditor(text: $model.draftText)
-                .font(Font(model.font as CTFont))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 54, maxHeight: 160)
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.part(.card, on: .center)))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.part(.accent, on: .center).opacity(focused ? 0.7 : 0.3)))
-                .focused($focused)
+            MessageBox(
+                text: $model.draftText, placeholder: "Add a comment", font: Font(model.font as CTFont), surface: .center,
+                takesFocus: true)
+                .frame(minHeight: 64, maxHeight: 170)
             HStack(spacing: 10) {
                 Button("Cancel") { model.cancelDraft() }
                     .keyboardShortcut(.cancelAction)
@@ -2248,7 +2243,6 @@ private struct CommentComposer: View {
             }
             .controlSize(.small)
         }
-        .onAppear { focused = true }
     }
 }
 

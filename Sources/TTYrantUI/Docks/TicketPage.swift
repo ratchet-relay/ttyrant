@@ -252,34 +252,27 @@ private struct CommentField: View {
 
     private var isReply: Bool { shown.replyingTo != nil }
     private var isSending: Bool { shown.sending == .comment }
+    private var canSend: Bool {
+        shown.sending == nil && !shown.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var font: Font { Font(model.font as CTFont) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextEditor(text: Binding(get: { model.draft }, set: { model.draft = $0 }))
-                .font(font)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 5)
+            MessageBox(
+                text: Binding(get: { model.draft }, set: { model.draft = $0 }),
+                placeholder: isReply ? "Reply" : "Add a comment", font: font, onSubmit: model.addComment)
                 .frame(height: 72)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.part(.card)))
-                .overlay(alignment: .topLeading) {
-                    if shown.draft.isEmpty {
-                        Text(isReply ? "Reply" : "Add a comment")
-                            .foregroundStyle(Color.part(.faintText))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .allowsHitTesting(false)
-                    }
-                }
                 .disabled(isSending)
             if let problem = shown.commentProblem { ProblemNote(problem: problem) }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 if isSending { ProgressView().controlSize(.small) }
                 if isReply { Button("Cancel") { model.reply(to: nil) }.disabled(isSending) }
-                Button(isReply ? "Reply" : "Comment") { model.addComment() }
-                    .disabled(shown.sending != nil || shown.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(isReply ? "Reply" : "Comment", action: model.addComment)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSend)
+                    .help("Command-Return")
             }
         }
         .textSelection(.disabled)
