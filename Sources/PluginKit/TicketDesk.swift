@@ -38,6 +38,8 @@ public actor TicketDesk {
         var isWanted = false
         /// How many of the user's questions about it are under way.
         var questions = 0
+        /// The comments in the last update, while every page of it must have them.
+        var sentComments: TicketComments?
     }
 
     private let pace: Pace
@@ -118,7 +120,10 @@ public actor TicketDesk {
     /// A ticket was found in a text, and so was read.
     public func found(_ answer: TicketAnswer, asked: Date) {
         note(answer.standing)
-        if let id = answer.ticket?.id { entries[id, default: Entry()].asked = asked }
+        if let id = answer.ticket?.id {
+            entries[id, default: Entry()].asked = asked
+            entries[id]?.sentComments = nil
+        }
         schedule()
     }
 
@@ -129,6 +134,8 @@ public actor TicketDesk {
         entries[id, default: Entry()].questions += 1
         defer {
             entries[id]?.questions -= 1
+            // The answer goes to one page, and the app may have dropped an update for it.
+            entries[id]?.sentComments = nil
             schedule()
         }
         let answer = try await ask(reader())
@@ -191,8 +198,16 @@ public actor TicketDesk {
     private func readDue() async {
         guard !isReading else { return }
         isReading = true
-        // This runs in the alarm's task: canceled by what comes meanwhile, the reading would be too.
+        // Another may have been planned while this was on its way here.
+        alarm?.cancel()
         (alarm, alarmDate) = (nil, nil)
+        // In a task of its own: the alarm's may be canceled already, and the reading would be too.
+        await Task { await readAllDue() }.value
+        isReading = false
+        schedule()
+    }
+
+    private func readAllDue() async {
         let ids = shown.compactMap { id in due(id).map { (id: id, date: $0) } }.filter { $0.date <= Date() }
             .sorted { (open.contains($0.id) ? 0 : 1, $0.date, $0.id) < (open.contains($1.id) ? 0 : 1, $1.date, $1.id) }
         for (id, _) in ids {
@@ -200,12 +215,10 @@ public actor TicketDesk {
             guard shown.contains(id), let date = due(id), date <= Date(), pause.map({ $0.until <= Date() }) ?? true else { continue }
             await read(id)
         }
-        isReading = false
-        schedule()
     }
 
     private func read(_ id: String) async {
-        let (began, reader, isOpen) = (Date(), reader(), open.contains(id))
+        let (began, reader, isOpen, before) = (Date(), reader(), open.contains(id), entries[id])
         entries[id, default: Entry()].asked = began
         entries[id]?.isWanted = false
         entries[id]?.isComplete = isOpen
@@ -214,6 +227,11 @@ public actor TicketDesk {
         do {
             reading.answer = try await reader.ticket(id)
             isReached = note(reading.answer.standing)
+        } catch is CancellationError {
+            // Nobody has said anything of the ticket.
+            entries[id]?.asked = before?.asked
+            entries[id]?.isWanted = true
+            return
         } catch {
             reading.answer.standing = Self.standing(error)
         }
@@ -234,6 +252,13 @@ public actor TicketDesk {
             }
         }
         if !isReached { entries[id]?.asked = nil }
+        // They can be large, and the app ends a plugin that sends far too much unasked.
+        if let comments = reading.comments {
+            if comments.standing == nil, comments == entries[id]?.sentComments { reading.comments = nil }
+            entries[id]?.sentComments = comments.standing == nil ? comments : nil
+        } else {
+            entries[id]?.sentComments = nil
+        }
         // Also when nothing is new: the app may show trouble that is over.
         guard let content = try? JSON(encoding: TicketUpdate(tickets: [reading])) else { return }
         send(PluginUpdate(role: "tickets", content: content))

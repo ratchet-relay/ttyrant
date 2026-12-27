@@ -8,7 +8,8 @@ public struct TicketReading: Codable, Equatable, Sendable {
     /// changed since is not in it.
     public var asked: Double
     public var answer: TicketAnswer
-    /// Only of a ticket that is open to be read, as are its moves.
+    /// Only of a ticket that is open to be read, as are its moves. Left out
+    /// when they are those of the last update, as they can be large.
     public var comments: TicketComments?
     public var moves: TicketMoves?
 
@@ -24,6 +25,10 @@ public struct TicketReading: Codable, Equatable, Sendable {
 }
 
 /// What a plugin that provides `tickets` tells unasked: the content of its `PluginUpdate`.
+///
+/// The app reads a ticket only when the user opens or changes it. To keep
+/// those on screen up to date is the plugin's part: one that sends no updates
+/// has them stay as they were found. In Swift, `TicketDesk` does all of it.
 public struct TicketUpdate: Codable, Equatable, Sendable {
     public var tickets: [TicketReading]
 

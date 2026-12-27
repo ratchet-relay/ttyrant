@@ -11,6 +11,7 @@ import Testing
             var standing: TicketStanding?
             var error: PluginServer.Refusal?
             var delay = Duration.zero
+            var comments = [TicketComment(id: "1", body: "One")]
         }
         let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -29,7 +30,10 @@ import Testing
             return TicketAnswer(ticket: Ticket(
                 id: id, key: id, title: "T", url: "https://example.com", status: .init(name: "Open", category: .toDo)))
         }
-        func comments(on id: String) async throws -> TicketComments { TicketComments(standing: try await ask("\(id) comments")) }
+        func comments(on id: String) async throws -> TicketComments { 
+            let standing = try await ask("\(id) comments")
+            return TicketComments(comments: standing == nil ? state.withLock { $0.comments } : [], standing: standing)
+        }
         func moves(of id: String) async throws -> TicketMoves { TicketMoves(standing: try await ask("\(id) moves")) }
     }
 
@@ -211,5 +215,51 @@ import Testing
         #expect(readings[0].answer.standing?.message == "It said no.")
         try await settle()
         #expect(asked.count == 1)
+    }
+
+    /// What happens in the app just as a reading begins does not cancel it.
+    @Test func aReadingIsNotCutShortByWhatHappensMeanwhile() async throws {
+        let desk = desk { ($0.shown, $0.gathering) = (0.001, 0.001) }
+        platform.state.withLock { $0.delay = .milliseconds(1) }
+        let (shown, end) = (context(shown: ["a", "b"]), Date() + 2)
+        await withTaskGroup { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    while Date() < end { await desk.take(shown) }
+                }
+            }
+        }
+        await desk.take(context(shown: []))
+        #expect(readings.count > 20)
+        #expect(readings.filter { $0.answer.ticket == nil }.isEmpty)
+    }
+
+    /// They can be large, and the app ends a plugin that sends far too much unasked.
+    @Test func commentsAreSentOnlyWhenTheAppMayNotHaveThem() async throws {
+        let desk = desk()
+        let open = { (isInFront: Bool) in self.context(isInFront: isInFront, open: ["a"]) }
+        /// Has it read once more, and gives what it sent of the comments.
+        func next() async throws -> [String]? {
+            let count = readings.count
+            await desk.take(open(false))
+            await desk.take(open(true))
+            try await wait { readings.count > count }
+            return readings.last?.comments?.comments.map(\.id)
+        }
+        await desk.take(open(true))
+        try await wait { readings.count == 1 }
+        #expect(readings[0].comments?.comments.count == 1)
+        #expect(try await next() == nil)
+        platform.state.withLock { $0.comments.append(TicketComment(id: "2", body: "Two")) }
+        #expect(try await next() == ["1", "2"])
+        #expect(try await next() == nil)
+        // One page has them from its own question, and another of the same ticket may not.
+        _ = try await desk.comments(on: "a")
+        #expect(try await next() == ["1", "2"])
+        // Trouble is shown, so that it is over has to be told.
+        platform.state.withLock { $0.standing = TicketStanding(.notAuthorized) }
+        _ = try await next()
+        platform.state.withLock { $0.standing = nil }
+        #expect(try await next() == ["1", "2"])
     }
 }

@@ -13,7 +13,8 @@ public enum PluginAPI {
 /// The app asks and the plugin answers, in any order. Some messages have no
 /// answer. From the plugin:
 /// - `stream`, with part of a result
-/// - `update`, with news of a `role` it has: see `PluginUpdate`
+/// - `update`, with news of a `role` it has: see `PluginUpdate`. A plugin with `tickets` has to send these
+///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`
 /// - `refused`, when an `account` was kept out of something, with the `refusal`
 /// - `accounts`, to be told of its accounts as they are now: a token may have run out
 ///
