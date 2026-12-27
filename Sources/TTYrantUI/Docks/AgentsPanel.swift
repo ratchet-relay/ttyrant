@@ -155,6 +155,14 @@ final class AgentsPanelModel {
 
     // MARK: Workspaces and moving
 
+    /// Folds the workspace of the active pane's agent, or unfolds it.
+    func fold(_ folds: Bool) {
+        guard groupsByWorkspace, let section = sections.first(where: { $0.agents.contains { $0.paneID == activePane } }),
+            store.isFolded(section.id) != folds
+        else { return }
+        store.toggleFolded(section.id)
+    }
+
     /// Whether the agents are listed under their workspaces.
     var groupsByWorkspace: Bool { store.groupsByWorkspace }
 
@@ -310,6 +318,7 @@ struct AgentsPanelView: View {
     static func hosted(_ model: AgentsPanelModel) -> PanelHostingView<AgentsPanelView> {
         let view = PanelHostingView(rootView: AgentsPanelView(model: model))
         view.sizingOptions = []
+        view.onFold = { [weak model] in model?.fold($0) }
         return view
     }
 
@@ -354,24 +363,27 @@ struct AgentsPanelView: View {
                     .foregroundStyle(Color.part(.faintText))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: AgentsPanelModel.rowSpacing) {
-                        if model.groupsByWorkspace {
-                            let sections = model.sections
-                            ForEach(sections) { section in
-                                AgentSectionView(
-                                    model: model, section: section, isFirst: section.id == sections.first?.id
-                                ) {
-                                    row($0)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: AgentsPanelModel.rowSpacing) {
+                            if model.groupsByWorkspace {
+                                let sections = model.sections
+                                ForEach(sections) { section in
+                                    AgentSectionView(
+                                        model: model, section: section, isFirst: section.id == sections.first?.id
+                                    ) {
+                                        row($0)
+                                    }
                                 }
+                            } else {
+                                ForEach(agents) { row($0) }
                             }
-                        } else {
-                            ForEach(agents) { row($0) }
                         }
+                        .font(font)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 8)
                     }
-                    .font(font)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 8)
+                    .onChange(of: model.activePane) { if let pane = model.activePane { proxy.scrollTo(pane) } }
                 }
             }
         }
@@ -834,60 +846,65 @@ private struct AgentRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                StateDot(state: agent.state, color: agent.stateColor, size: 8)
-                Text(agent.title)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(Color.part(.text))
-                Spacer(minLength: 4)
-                if let dueClear { ClearBadge(due: dueClear) }
-                // The bar shows it when it is on.
-                if meter == nil, let percent = agent.contextPercent {
-                    Text("\(Int(percent.rounded()))%")
-                        .monospacedDigit()
-                        .fixedSize()
-                        .foregroundStyle(dueClear?.threshold != nil ? Color.part(.warning) : Color.part(.faintText))
-                        .help("Context used")
-                }
-                // Says which agent it is, and dances while it works.
-                switch agent.kind {
-                case .claude:
-                    ClaudeMark(isDancing: agent.state == .working)
-                        .frame(width: 22, height: 14)
-                        .help(agent.state == .working ? "Claude, thinking" : "Claude")
-                }
-            }
-            HStack(spacing: 4) {
-                Text(agent.stateLabel)
-                    .foregroundStyle(agent.stateTextColor)
-                    .help(agent.stateHelp)
-                ElapsedTime(since: agent.since)
-                    .foregroundStyle(Color.part(.faintText))
-                let toReview = agent.toReview
-                if showsReviewCount, toReview > 0 {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    StateDot(state: agent.state, color: agent.stateColor, size: 8)
+                    Text(agent.title)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(Color.part(.text))
                     Spacer(minLength: 4)
-                    Text("\(toReview) to review")
-                        .monospacedDigit()
-                        .foregroundStyle(Color.part(.review))
-                        .help("Turns that changed files and are not yet reviewed")
+                    if let dueClear { ClearBadge(due: dueClear) }
+                    // The bar shows it when it is on.
+                    if meter == nil, let percent = agent.contextPercent {
+                        Text("\(Int(percent.rounded()))%")
+                            .monospacedDigit()
+                            .fixedSize()
+                            .foregroundStyle(dueClear?.threshold != nil ? Color.part(.warning) : Color.part(.faintText))
+                            .help("Context used")
+                    }
+                    // Says which agent it is, and dances while it works.
+                    switch agent.kind {
+                    case .claude:
+                        ClaudeMark(isDancing: agent.state == .working)
+                            .frame(width: 22, height: 14)
+                            .help(agent.state == .working ? "Claude, thinking" : "Claude")
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text(agent.stateLabel)
+                        .foregroundStyle(agent.stateTextColor)
+                        .help(agent.stateHelp)
+                    ElapsedTime(since: agent.since)
+                        .foregroundStyle(Color.part(.faintText))
+                    let toReview = agent.toReview
+                    if showsReviewCount, toReview > 0 {
+                        Spacer(minLength: 4)
+                        Text("\(toReview) to review")
+                            .monospacedDigit()
+                            .foregroundStyle(Color.part(.review))
+                            .help("Turns that changed files and are not yet reviewed")
+                    }
+                }
+                .lineLimit(1)
+                .padding(.leading, 14)
+                // Every row keeps room for all it can show, so rows do not
+                // grow and shrink under the pointer as the agents work.
+                Reserved(lines: 1) {
+                    if let git { AgentGitLine(git: git) }
+                }
+                .padding(.leading, 14)
+                if let meter {
+                    meter
+                        .padding(.leading, 14)
+                        .padding(.top, 2)
+                        .padding(.bottom, 4)
                 }
             }
-            .lineLimit(1)
-            .padding(.leading, 14)
-            // Every row keeps room for all it can show, so rows do not
-            // grow and shrink under the pointer as the agents work.
-            Reserved(lines: 1) {
-                if let git { AgentGitLine(git: git) }
-            }
-            .padding(.leading, 14)
-            if let meter {
-                meter
-                    .padding(.leading, 14)
-                    .padding(.top, 2)
-                    .padding(.bottom, 4)
-            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { select() }
             // A denial takes the last of the lines.
             Reserved(lines: activityLines) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -941,6 +958,8 @@ private struct AgentRow: View {
             }
         }
         .help([agent.directory, agent.model].compactMap { $0 }.joined(separator: "\n"))
+        // All one element, but for the answers it waits for, which are buttons.
+        .accessibilityElement(children: agent.approvals.isEmpty ? .combine : .contain)
     }
 }
 

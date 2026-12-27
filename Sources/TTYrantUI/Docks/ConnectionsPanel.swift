@@ -376,9 +376,8 @@ private struct Chevron: View {
         .opacity(row.canOpen ? 1 : 0)
         .disabled(!row.canOpen)
         .help(row.isOpen ? "Collapse" : "Expand")
-        .accessibilityLabel("Contents")
-        .foldState(isOpen: row.isOpen)
-        .accessibilityHidden(!row.canOpen)
+        // Its row says whether it is open, and folds.
+        .accessibilityHidden(true)
     }
 }
 
@@ -396,6 +395,25 @@ private extension View {
                 let isSecond = event.map { [.leftMouseDown, .leftMouseUp].contains($0.type) && $0.clickCount > 1 } ?? false
                 if !isSecond { model.onTakeKeyboard() }
             })
+    }
+}
+
+private extension View {
+    /// A row as VoiceOver has it: one element, which does on a press what
+    /// Return does, and folds. While it is renamed its field stands alone.
+    func treeElement(_ row: ConnectionsRow, in model: ConnectionsPanelModel, newQuery: (() -> Void)? = nil) -> some View {
+        let folds = row.canOpen && row.parent != nil
+        return accessibilityElement(children: model.renaming?.path == row.id ? .contain : .combine)
+            .accessibilityAddTraits(model.selected == row.id ? [.isButton, .isSelected] : .isButton)
+            .foldState(isOpen: folds ? row.isOpen : nil)
+            .accessibilityAction {
+                model.visit(row.id)
+                model.activate(row)
+            }
+            .accessibilityActions {
+                if folds { Button(row.isOpen ? "Collapse" : "Expand") { model.toggle(row) } }
+                if let newQuery { Button("New Query Tab", action: newQuery) }
+            }
     }
 }
 
@@ -569,6 +587,7 @@ private struct ConnectionRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.part(.text))
                 .help("New Query Tab")
+                .accessibilityHidden(true)
             }
         }
         .foregroundStyle(Color.part(.text))
@@ -580,8 +599,7 @@ private struct ConnectionRow: View {
         .simultaneousGesture(TapGesture().onEnded { model.visit(connection.id) })
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(helpText)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(model.selected == connection.id ? [.isButton, .isSelected] : .isButton)
+        .treeElement(row, in: model, newQuery: driver == nil ? nil : { model.onOpenQuery(connection.id, nil, nil) })
     }
 
     /// On while the panel shows what it read, or a query tab is connected.
@@ -649,6 +667,7 @@ private struct DatabaseRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.part(.text))
                 .help("New Query Tab on \(database)")
+                .accessibilityHidden(true)
             }
         }
         .padding(.leading, 2 + indentStep)
@@ -659,7 +678,7 @@ private struct DatabaseRow: View {
         .onHover { isHovered = $0 }
         .simultaneousGesture(TapGesture().onEnded { model.visit(path) })
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
-        .accessibilityAddTraits(model.selected == path ? .isSelected : [])
+        .treeElement(row, in: model) { model.onOpenQuery(connection, database, nil) }
     }
 }
 
@@ -701,8 +720,7 @@ private struct FailureRow<Buttons: View>: View {
 /// click that selects it.
 private struct TreeRow: ViewModifier {
     let model: ConnectionsPanelModel
-    let path: String
-    let depth: Int
+    let row: ConnectionsRow
     /// What the button shown under the pointer does, for a row that has it.
     var onNewQuery: (() -> Void)?
     @State private var isHovered = false
@@ -715,16 +733,17 @@ private struct TreeRow: ViewModifier {
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.part(.text))
                     .help("New Query Tab")
+                    .accessibilityHidden(true)
             }
         }
-            .padding(.leading, 2 + CGFloat(depth) * indentStep)
+            .padding(.leading, 2 + CGFloat(row.depth) * indentStep)
             .padding(.trailing, 6)
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
+            .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == row.id, hovered: isHovered)))
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
-            .simultaneousGesture(TapGesture().onEnded { model.visit(path) })
-            .accessibilityAddTraits(model.selected == path ? .isSelected : [])
+            .simultaneousGesture(TapGesture().onEnded { model.visit(row.id) })
+            .treeElement(row, in: model, newQuery: onNewQuery)
     }
 }
 
@@ -760,7 +779,7 @@ private struct SchemaRow: View {
             // A double click opens it; only the chevron folds.
             .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth) {
+        .modifier(TreeRow(model: model, row: row) {
             model.onOpenQuery(row.connection, row.database, row.schema)
         })
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
@@ -786,7 +805,7 @@ private struct FolderRow: View {
             }
             .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .modifier(TreeRow(model: model, row: row))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(contents.isEmpty ? "No \(folder.rawValue.lowercased())" : folder.rawValue)
     }
@@ -809,7 +828,7 @@ private struct QueriesFolder: View {
             }
             .opens(row, in: model)
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .modifier(TreeRow(model: model, row: row))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(queries.isEmpty ? "No saved queries" : "Saved queries")
     }
@@ -837,7 +856,7 @@ private struct SavedQueryRow: View {
                 }
             }
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .modifier(TreeRow(model: model, row: row))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help("Saved query \(query.name)")
     }
@@ -956,7 +975,7 @@ private struct CatalogRow: View {
                 .opens(row, in: model)
             }
         }
-        .modifier(TreeRow(model: model, path: row.id, depth: row.depth))
+        .modifier(TreeRow(model: model, row: row))
         .contextMenu { ConnectionsRowMenu(model: model, row: row) }
         .help(node.help)
     }

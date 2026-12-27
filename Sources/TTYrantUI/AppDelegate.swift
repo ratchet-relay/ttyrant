@@ -245,7 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let chord = KeyChord(event: event) else { return event }
             if MainActor.assumeIsolated({ ChordRecorder.shared.take(chord) }) { return nil }
-            let handled = MainActor.assumeIsolated { self?.handleBindingWithoutMenuItem(chord) ?? false }
+            let handled = MainActor.assumeIsolated {
+                guard let self else { return false }
+                if self.store.keybindings.userEntries[chord] == nil,
+                    Self.isTyping(event, chord, into: event.window?.firstResponder)
+                { return false }
+                return self.handleBindingWithoutMenuItem(chord)
+            }
             return handled ? nil : event
         }
         bringToFront()
@@ -1053,6 +1059,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuItemChosen(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let action = ActionID(rawValue: name) else { return }
         perform(action)
+    }
+
+    /// Whether a press of Option and a key types a plain character in a text:
+    /// on a German keyboard Option-5 is `[`, which a default shortcut must
+    /// not take. On a US one it is `∞`, which nobody misses.
+    static func isTyping(_ event: NSEvent, _ chord: KeyChord, into responder: NSResponder?) -> Bool {
+        guard chord.modifiers == .option, let editor = responder as? NSTextView, editor.isEditable,
+            let typed = event.characters?.unicodeScalars, typed.count == 1, let character = typed.first
+        else { return false }
+        return (0x21...0x7e).contains(character.value)
     }
 
     /// Types a shortcut's text in an editor, over what is selected. False

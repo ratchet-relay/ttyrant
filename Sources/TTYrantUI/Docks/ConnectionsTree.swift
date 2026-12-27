@@ -468,11 +468,11 @@ final class ConnectionsPanelHostingView: PanelHostingView<ConnectionsPanelView> 
     /// The shortcuts of the selected row's menu. Another command may have the
     /// same key, and the menu bar would take it first.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder === self, let chord = KeyChord(event: event), chord.modifiers == .command,
-            let shortcut = chord.key.first.flatMap(ConnectionsMenuItem.Shortcut.init), chord.key.count == 1,
-            model.press(shortcut)
-        {
-            return true
+        if window?.firstResponder === self, let chord = KeyChord(event: event), chord.modifiers == .command {
+            let shortcut: ConnectionsMenuItem.Shortcut? =
+                [51, 117].contains(event.keyCode)
+                ? .delete : chord.key.count == 1 ? chord.key.first.flatMap(ConnectionsMenuItem.Shortcut.init) : nil
+            if let shortcut, model.press(shortcut) { return true }
         }
         return super.performKeyEquivalent(with: event)
     }

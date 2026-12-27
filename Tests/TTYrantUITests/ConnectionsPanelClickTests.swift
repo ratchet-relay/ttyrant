@@ -288,14 +288,23 @@ private struct OneTableDriver: DatabaseDriver {
     }
 
     /// The database, the schema and the folder are open, the table is not. A
-    /// column's hidden arrow is not told of.
-    @Test func anArrowTellsWhetherItsRowIsOpen() async throws {
+    /// column has nothing to open.
+    @Test func aRowIsOneElementThatOpensAndFolds() async throws {
         let view = try #require(window.contentView)
-        func states() -> [String] { accessibilityValues("Contents", in: view) }
+        func states() -> [String] {
+            ["app", "shop", "Tables", "orders"].map { accessibilityElement(labeled: $0, in: view)?.value ?? "none" }
+        }
+        var opened: [String] = []
+        model.onOpenTable = { opened.append($3) }
         await withAccessibility {
             await wait { states() == ["Expanded", "Expanded", "Expanded", "Collapsed"] }
-            model.expanded.insert("s/app/shop/Tables/orders")
+            #expect(accessibilityElement(labeled: "orders", in: view)?.press() == true)
+            #expect(opened == ["orders"])
+            await wait { accessibilityElement(labeled: "orders", in: view)?.isSelected == true }
+            #expect(accessibilityElement(labeled: "S", in: view)?.role == "AXButton")
+            #expect(accessibilityElement(labeled: "orders", in: view)?.act("Expand") == true)
             await wait { states() == ["Expanded", "Expanded", "Expanded", "Expanded"] }
+            await wait { accessibilityElement(labeled: "id", in: view)?.value == "" }
         }
     }
 }

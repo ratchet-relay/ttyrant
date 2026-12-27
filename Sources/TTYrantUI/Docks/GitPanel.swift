@@ -14,7 +14,12 @@ struct GitRow: Hashable {
 @MainActor
 @Observable
 final class GitPanelModel {
-    var status: GitStatus?
+    var status: GitStatus? {
+        didSet {
+            let old = Self.rows(of: oldValue)
+            if let cursor, old.contains(cursor) { rowsAroundCursor = old }
+        }
+    }
     /// How many of the window's panes are in each working tree, by its path.
     var paneCounts: [String: Int] = [:]
     /// The working trees being looked at or removed, by path.
@@ -45,9 +50,14 @@ final class GitPanelModel {
     @ObservationIgnored private var anchor: GitRow?
     /// The row the keyboard is on: the one clicked or moved to last.
     private(set) var cursor: GitRow?
+    /// The rows as they last were with the cursor's among them, to go on from
+    /// its place once it is staged or gone.
+    @ObservationIgnored private var rowsAroundCursor: [GitRow] = []
 
     /// The file rows in the order the panel lists them.
-    var rows: [GitRow] {
+    var rows: [GitRow] { Self.rows(of: status) }
+
+    private static func rows(of status: GitStatus?) -> [GitRow] {
         guard let status else { return [] }
         return status.conflicts.map { GitRow(path: $0.path, staged: false) }
             + status.stagedFiles.map { GitRow(path: $0.path, staged: true) }
@@ -87,7 +97,7 @@ final class GitPanelModel {
         if let cursor, let at = rows.firstIndex(of: cursor) {
             index = min(max(at + offset, 0), rows.count - 1)
         } else {
-            index = offset > 0 ? 0 : rows.count - 1
+            index = neighborOfGoneCursor(in: rows, below: offset > 0) ?? (offset > 0 ? 0 : rows.count - 1)
         }
         let row = rows[index]
         if extending, let anchor, let from = rows.firstIndex(of: anchor) {
@@ -97,6 +107,16 @@ final class GitPanelModel {
         }
         _ = click(row, command: false, shift: false)
         return row
+    }
+
+    /// The row that was next to the cursor's, which is gone from the list: the
+    /// nearest on its side below or above, or else the other way.
+    private func neighborOfGoneCursor(in rows: [GitRow], below: Bool) -> Int? {
+        guard let cursor, let at = rowsAroundCursor.firstIndex(of: cursor) else { return nil }
+        func isThere(_ row: GitRow) -> Bool { row.staged == cursor.staged && rows.contains(row) }
+        let above = rowsAroundCursor[..<at].last(where: isThere)
+        let under = rowsAroundCursor[(at + 1)...].first(where: isThere)
+        return (below ? under ?? above : above ?? under).flatMap(rows.firstIndex)
     }
 
     /// The files the keyboard acts on: those picked on the cursor's side.
@@ -212,46 +232,49 @@ struct GitPanelView: View {
             .frame(height: 40)
 
             if let status = model.status {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        GitHeadRow(
-                            status: status, isPushing: model.isPushing, isPulling: model.isPulling,
-                            isRebasing: model.isRebasing, push: model.onPush, pull: model.onPull,
-                            rebase: model.onRebase)
-                        if status.worktrees.count > 1 {
-                            heading("Worktrees", status.worktrees.count)
-                            ForEach(status.worktrees, id: \.path) { worktree in
-                                GitWorktreeRow(
-                                    worktree: worktree, isCurrent: worktree.path == status.root,
-                                    paneCount: model.paneCounts[worktree.path] ?? 0,
-                                    isMain: worktree.path == status.worktrees.first?.path,
-                                    isBusy: model.busyWorktrees.contains(worktree.path),
-                                    open: { model.onOpenWorktree(worktree.path) },
-                                    remove: { model.onRemoveWorktree(worktree) })
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            GitHeadRow(
+                                status: status, isPushing: model.isPushing, isPulling: model.isPulling,
+                                isRebasing: model.isRebasing, push: model.onPush, pull: model.onPull,
+                                rebase: model.onRebase)
+                            if status.worktrees.count > 1 {
+                                heading("Worktrees", status.worktrees.count)
+                                ForEach(status.worktrees, id: \.path) { worktree in
+                                    GitWorktreeRow(
+                                        worktree: worktree, isCurrent: worktree.path == status.root,
+                                        paneCount: model.paneCounts[worktree.path] ?? 0,
+                                        isMain: worktree.path == status.worktrees.first?.path,
+                                        isBusy: model.busyWorktrees.contains(worktree.path),
+                                        open: { model.onOpenWorktree(worktree.path) },
+                                        remove: { model.onRemoveWorktree(worktree) })
+                                }
                             }
+                            if status.files.isEmpty {
+                                Text("Nothing to commit")
+                                    .foregroundStyle(Color.part(.faintText))
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 6)
+                            }
+                            if let problem = model.problem {
+                                Text(problem)
+                                    .foregroundStyle(GitChange.deleted.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 6)
+                            }
+                            section("Conflicts", status.conflicts, staged: false, root: status.root)
+                            section("Staged", status.stagedFiles, staged: true, root: status.root)
+                            section("Changes", status.changedFiles, staged: false, root: status.root)
+                            section("Untracked", status.untrackedFiles, staged: false, root: status.root)
                         }
-                        if status.files.isEmpty {
-                            Text("Nothing to commit")
-                                .foregroundStyle(Color.part(.faintText))
-                                .padding(.horizontal, 8)
-                                .padding(.top, 6)
-                        }
-                        if let problem = model.problem {
-                            Text(problem)
-                                .foregroundStyle(GitChange.deleted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, 8)
-                                .padding(.top, 6)
-                        }
-                        section("Conflicts", status.conflicts, staged: false, root: status.root)
-                        section("Staged", status.stagedFiles, staged: true, root: status.root)
-                        section("Changes", status.changedFiles, staged: false, root: status.root)
-                        section("Untracked", status.untrackedFiles, staged: false, root: status.root)
+                        .font(font)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
                     }
-                    .font(font)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
+                    .onChange(of: model.cursor) { if let cursor = model.cursor { proxy.scrollTo(cursor) } }
                 }
                 if !status.stagedFiles.isEmpty || !model.message.isEmpty || model.isAmending {
                     GitCommitBox(model: model, staged: status.stagedFiles.count, font: font)
@@ -283,9 +306,8 @@ struct GitPanelView: View {
                     isShown: model.shown.map { $0.path == file.path && $0.staged == staged } ?? false,
                     isSelected: model.selection.contains(row),
                     count: model.files(actedOnFrom: row).count,
-                    show: {
+                    show: { flags in
                         model.onTakeKeyboard()
-                        let flags = NSEvent.modifierFlags
                         if model.click(row, command: flags.contains(.command), shift: flags.contains(.shift)) {
                             model.onShowDiff(file, staged)
                         }
@@ -296,6 +318,7 @@ struct GitPanelView: View {
                         staged ? model.onUnstage(files) : model.onStage(files)
                     },
                     discard: staged || file.isConflicted ? nil : { model.onDiscard(model.files(actedOnFrom: row)) })
+                    .id(row)
             }
         }
     }
@@ -390,6 +413,7 @@ private struct GitWorktreeRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { open() }
     }
 }
 
@@ -641,7 +665,8 @@ private struct GitFileRow: View {
     /// How many files the button acts on: more than one on a row picked
     /// with others.
     var count = 1
-    var show: () -> Void = {}
+    /// Picks it out, with the modifier keys held at the click.
+    var show: (NSEvent.ModifierFlags) -> Void = { _ in }
     /// Stages the file's change, or unstages it.
     var toggle: () -> Void = {}
     /// Throws away the change in the working tree; nil where there is none to throw away.
@@ -658,6 +683,11 @@ private struct GitFileRow: View {
         return count > 1 ? "\(verb) \(count) Files" : verb
     }
 
+    private var discardTitle: String {
+        if file.isUntracked, count == 1 { return "Move to Trash…" }
+        return "Discard \(count > 1 ? "\(count) Files" : "Changes")…"
+    }
+
     private var lines: GitLines? { staged ? file.stagedLines : file.unstagedLines }
     private var name: String { (file.path as NSString).lastPathComponent }
     private var folder: String { (file.path as NSString).deletingLastPathComponent }
@@ -665,28 +695,36 @@ private struct GitFileRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(String(change.rawValue))
-                .fontWeight(.semibold)
-                .foregroundStyle(change.color)
-                .frame(width: 12)
-                .accessibilityLabel(change.meaning)
-            Text(name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .strikethrough(change == .deleted)
-                .layoutPriority(1)
-            if !folder.isEmpty {
-                Text(folder)
+            HStack(spacing: 6) {
+                Text(String(change.rawValue))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(change.color)
+                    .frame(width: 12)
+                    .accessibilityLabel(change.meaning)
+                Text(name)
                     .lineLimit(1)
-                    .truncationMode(.head)
-                    .foregroundStyle(Color.part(.faintText))
+                    .truncationMode(.middle)
+                    .strikethrough(change == .deleted)
+                    .layoutPriority(1)
+                if !folder.isEmpty {
+                    Text(folder)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .foregroundStyle(Color.part(.faintText))
+                }
+                Spacer(minLength: 4)
+                if let added = lines?.added, added > 0 {
+                    Text("+\(added)").monospacedDigit().fixedSize().foregroundStyle(GitChange.added.color)
+                }
+                if let deleted = lines?.deleted, deleted > 0 {
+                    Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color)
+                }
             }
-            Spacer(minLength: 4)
-            if let added = lines?.added, added > 0 {
-                Text("+\(added)").monospacedDigit().fixedSize().foregroundStyle(GitChange.added.color)
-            }
-            if let deleted = lines?.deleted, deleted > 0 {
-                Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isShown || isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { show([]) }
+            .accessibilityActions {
+                if let discard { Button(discardTitle, action: discard) }
             }
             // Always there, so that it can be found; brighter under the pointer.
             Button(action: toggle) {
@@ -697,6 +735,7 @@ private struct GitFileRow: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.part(isHovered ? .text : .faintText))
             .help(action)
+            .accessibilityLabel("\(action), \(name)")
         }
         .foregroundStyle(Color.part(.text))
         .padding(.horizontal, 8)
@@ -710,14 +749,11 @@ private struct GitFileRow: View {
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture(perform: show)
+        .onTapGesture { show(NSEvent.modifierFlags) }
         .help(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
             Button(action, action: toggle)
-            if let discard {
-                let what = count > 1 ? "\(count) Files" : file.isUntracked ? "File" : "Changes"
-                Button(file.isUntracked && count == 1 ? "Move to Trash…" : "Discard \(what)…", action: discard)
-            }
+            if let discard { Button(discardTitle, action: discard) }
             Divider()
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 .disabled(change == .deleted)

@@ -21,9 +21,12 @@ extension GitPanelHostingView: KeyboardPanel {}
 
 /// A panel's view in AppKit. It holds the keyboard when it is given it, until
 /// something else takes it; a click does not give it, so that the terminal
-/// keeps the keyboard through one. Up and Down step through what it lists.
+/// keeps the keyboard through one. Up and Down step through what it lists, and
+/// Left and Right fold and unfold the group that is in.
 class PanelHostingView<Content: View>: NSHostingView<Content>, KeyboardPanel {
     var onStep: (Int) -> Void = { _ in }
+    /// Told to fold, or to unfold; nil for a panel with nothing to fold by a key.
+    var onFold: ((Bool) -> Void)?
     /// Called on Return and Escape, to give the keyboard to the active pane.
     var onReturnKeyboard: () -> Void = {}
 
@@ -35,6 +38,9 @@ class PanelHostingView<Content: View>: NSHostingView<Content>, KeyboardPanel {
         switch event.keyCode {
         case 126: onStep(-1)
         case 125: onStep(1)
+        case 123, 124:
+            guard let onFold else { return false }
+            onFold(event.keyCode == 123)
         case 36, 76, 53: onReturnKeyboard()
         default: return false
         }

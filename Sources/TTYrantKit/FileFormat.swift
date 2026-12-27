@@ -159,22 +159,22 @@ extension FileFormat {
             // version goes up so a build that does not know them will not save over them.
             { _ in },
             // 2 to 3: cmd+1 to cmd+6 went from the panels to the tabs, and the panels to
-            // cmd+opt. A null on one of them turned off a panel's shortcut, so it moves along.
+            // opt. A null on one of them turned off a panel's shortcut, so it moves along.
             { file in
-                /// The number of a chord such as `cmd+1`, with cmd and `others` as its only modifiers.
-                func number(_ chord: String, with others: Set<String> = []) -> String? {
+                /// The number of a chord such as `cmd+1`, with `modifier` as its only one.
+                func number(_ chord: String, with modifier: String) -> String? {
                     let names = ["command": "cmd", "option": "opt", "alt": "opt"]
                     var parts = chord.trimmingCharacters(in: .whitespaces).lowercased().components(separatedBy: "+")
                     guard let key = parts.popLast(), ["1", "2", "3", "4", "5", "6"].contains(key),
-                        Set(parts.map { names[$0] ?? $0 }) == others.union(["cmd"])
+                        Set(parts.map { names[$0] ?? $0 }) == [modifier]
                     else { return nil }
                     return key
                 }
-                let taken = Set(file.keys.compactMap { number($0, with: ["opt"]) })
+                let taken = Set(file.keys.compactMap { number($0, with: "opt") })
                 for (chord, value) in file where value is NSNull {
-                    guard let number = number(chord) else { continue }
+                    guard let number = number(chord, with: "cmd") else { continue }
                     file[chord] = nil
-                    if !taken.contains(number) { file["opt+cmd+\(number)"] = NSNull() }
+                    if !taken.contains(number) { file["opt+\(number)"] = NSNull() }
                 }
             },
         ])

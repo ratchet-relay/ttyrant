@@ -271,11 +271,11 @@ import TTYrantKit
         let open = 900 - 2 * DockAreaView.stripWidth - 240 - DockAreaView.gap
         #expect(pane.view.frame.width == open, "pane beside the dock \(pane.view.frame)")
 
-        controller.togglePanel(TerminalWindowController.workspacesPanel)
+        controller.togglePanel(TerminalWindowController.workspacesPanel, byClick: true)
         #expect(controller.layout.docks[.left]?.isVisible == false)
         #expect(pane.view.frame.width == 900 - 2 * DockAreaView.stripWidth, "pane alone \(pane.view.frame)")
 
-        controller.togglePanel(TerminalWindowController.workspacesPanel)
+        controller.togglePanel(TerminalWindowController.workspacesPanel, byClick: true)
         #expect(pane.view.frame.width == open)
         #expect(controller.layout.docks[.left]?.length == 240)
         close(controller)

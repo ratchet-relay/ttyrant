@@ -66,4 +66,21 @@ import TTYrantKit
         #expect(!AppDelegate.type("no", into: editor))
         #expect(!AppDelegate.type("no", into: nil))
     }
+
+    /// Option-5 shows a panel, but on a German keyboard it types a bracket.
+    @Test func aDefaultOptionShortcutLeavesPlainCharactersToAText() throws {
+        func press(_ typed: String, _ plain: String = "5", flags: NSEvent.ModifierFlags = .option) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: typed, charactersIgnoringModifiers: plain, isARepeat: false, keyCode: 23))
+        }
+        let editor = NSTextView()
+        let option = try #require(KeyChord("opt+5"))
+        #expect(AppDelegate.isTyping(try press("["), option, into: editor))
+        #expect(!AppDelegate.isTyping(try press("∞"), option, into: editor))
+        #expect(!AppDelegate.isTyping(try press("["), option, into: NSView()))
+        #expect(!AppDelegate.isTyping(try press("5", flags: .command), try #require(KeyChord("cmd+5")), into: editor))
+        editor.isEditable = false
+        #expect(!AppDelegate.isTyping(try press("["), option, into: editor))
+    }
 }
