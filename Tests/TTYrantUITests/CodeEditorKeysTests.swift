@@ -126,7 +126,7 @@ import TTYrantKit
         }
 
         /// The end of a key's event, which ends what is undone as one.
-        func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        func nextEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.001)) }
 
         /// What the text is with `text` written for the word being completed.
         func written(_ text: String) -> String? {
@@ -188,13 +188,16 @@ import TTYrantKit
 
         /// A key for each character, each an event of its own, with the
         /// text read before the next: a grammar reads in slices.
-        func typed(_ text: String, in marked: String? = nil) -> String {
+        /// `apart` gives each key an event of its own, as undo tells them apart: a turn of the run loop for each
+        /// is most of what a test here takes, so only a test of undo asks for it.
+        func typed(_ text: String, in marked: String? = nil, apart: Bool = false) -> String {
             if let marked { put(marked) }
             for character in text {
                 view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
                 view.finishReading()
-                nextEvent()
+                if apart { nextEvent() }
             }
+            if !apart { nextEvent() }
             return shown
         }
 
@@ -589,7 +592,7 @@ import TTYrantKit
     @Test(arguments: Editor.bracketed)
     func aPairIsUndoneInOneStep(_ kind: Editor) {
         let editor = Shown(kind)
-        #expect(editor.typed("foo(bar);x", in: "¦") == "foo(bar);x¦")
+        #expect(editor.typed("foo(bar);x", in: "¦", apart: true) == "foo(bar);x¦")
         // What was typed after the pair, the pair, and what was typed before it.
         #expect(editor.undo() == "foo(bar)")
         #expect(editor.undo() == "foo()")
@@ -1293,16 +1296,16 @@ import TTYrantKit
         let editor = shown(.bash, indent)
         let i = indent.text
         _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
-        #expect(editor.typed("fi ") == "\(i)if x; then\n\(i)fi ¦")
+        #expect(editor.typed("fi ", apart: true) == "\(i)if x; then\n\(i)fi ¦")
         // The key and the indent it took off are one step, as they were one key.
         #expect(editor.undo() == "\(i)if x; then\n\(i)\(i)fi")
         editor.cursor(editor.view.string.utf16.count)
-        #expect(editor.typed(" ") == "\(i)if x; then\n\(i)\(i)fi ¦")
+        #expect(editor.typed(" ", apart: true) == "\(i)if x; then\n\(i)\(i)fi ¦")
         // Not when the indentation was added to.
         _ = editor.pressed(Self.newline, in: "\(i)if x; then¦")
-        #expect(editor.typed(" fi ") == "\(i)if x; then\n\(i)\(i) fi ¦")
+        #expect(editor.typed(" fi ", apart: true) == "\(i)if x; then\n\(i)\(i) fi ¦")
         // Not in a line Return did not indent.
-        #expect(editor.typed("fi ", in: "\(i)if x; then\n\(i)\(i)¦") == "\(i)if x; then\n\(i)\(i)fi ¦")
+        #expect(editor.typed("fi ", in: "\(i)if x; then\n\(i)\(i)¦", apart: true) == "\(i)if x; then\n\(i)\(i)fi ¦")
     }
 
     /// Tab cannot go on with a word either, whichever it writes.
