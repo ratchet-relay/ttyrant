@@ -48,8 +48,15 @@ package enum SQLScript {
         var atomic = 0
         var hasAtomicBody = false
 
+        /// The first of `executable` that no statement closed so far holds.
+        /// They are in the order of the text, as the statements are.
+        var nextExecutable = 0
+
         func close(at end: Int, isRest: Bool = false) {
-            let run = executable.filter { (start..<end).contains($0.lowerBound) }
+            while nextExecutable < executable.count, executable[nextExecutable].lowerBound < start { nextExecutable += 1 }
+            let firstExecutable = nextExecutable
+            while nextExecutable < executable.count, executable[nextExecutable].lowerBound < end { nextExecutable += 1 }
+            let run = executable[firstExecutable..<nextExecutable]
             let firsts = [bare[start..<end].firstIndex { !isSpace($0) }, run.first?.lowerBound].compactMap { $0 }
             let lasts = [bare[start..<end].lastIndex { !isSpace($0) }.map { $0 + 1 }, run.last?.upperBound].compactMap { $0 }
             if let first = firsts.min(), let last = lasts.max() {
@@ -98,10 +105,21 @@ package enum SQLScript {
         }
         if start < units.count { close(at: units.count) }
 
+        // The pieces are in the order of the text, so the code points before
+        // each are counted on from the one before it. A surrogate without its
+        // pair is one code point, as it is when the text is decoded.
+        var counted = 0
+        var offset = 0
         return found.map { piece in
-            Statement(
+            while counted < piece.range.lowerBound {
+                let isSecondOfPair =
+                    UTF16.isTrailSurrogate(units[counted]) && counted > 0 && UTF16.isLeadSurrogate(units[counted - 1])
+                if !isSecondOfPair { offset += 1 }
+                counted += 1
+            }
+            return Statement(
                 text: String(decoding: units[piece.range], as: UTF16.self),
-                offset: String(decoding: units[..<piece.range.lowerBound], as: UTF16.self).unicodeScalars.count,
+                offset: offset,
                 words: piece.words, isRest: piece.isRest,
                 isOneRoutine: piece.isRest && isOneRoutine(bare[piece.own])
                     && !executable.contains { piece.own.contains($0.lowerBound) },
