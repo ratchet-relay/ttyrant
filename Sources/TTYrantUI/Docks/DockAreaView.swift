@@ -887,7 +887,7 @@ private final class DockDividerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private var cursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
+    private var cursor: NSCursor { axis == .vertical ? .columnResize : .rowResize }
 
     private func along(_ point: NSPoint) -> CGFloat { axis == .vertical ? point.x : point.y }
 
