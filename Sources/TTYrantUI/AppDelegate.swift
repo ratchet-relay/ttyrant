@@ -11,10 +11,27 @@ public enum TTYrantApp {
     public static func run() {
         OpenFileLimit.raise()
         let app = NSApplication.shared
+        yieldToRunningCopy()
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    /// Has the copy that already runs on this state folder come to the front,
+    /// and ends this one. Before anything is read or written: the two would
+    /// overwrite each other's windows and Claude sessions.
+    @MainActor
+    private static func yieldToRunningCopy() {
+        let integration = ShellIntegration.standard
+        guard let copy = AgentListener.showRunningCopy(at: integration.agentSocket.path) else { return }
+        integration.log("launch given up, process \(copy.process) is running")
+        // For a build started from a terminal, where nothing else would show.
+        FileHandle.standardError.write(Data("TTYrant is already running (process \(copy.process)).\n".utf8))
+        if !copy.showsItself {
+            NSRunningApplication(processIdentifier: copy.process)?.activate(options: .activateAllWindows)
+        }
+        exit(0)
     }
 }
 
@@ -259,6 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return handled ? nil : event
         }
         bringToFront()
+        // Not before: until the windows are back, none being open means nothing.
+        agents.onShow = { [weak self] in self?.showForSecondCopy() }
         reportProblems()
         reportIntegrationProblem()
         links.start()
@@ -316,6 +335,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The app was started again while it runs. macOS sends no reopen event for that.
+    private func showForSecondCopy() {
+        if NSApp.modalWindow == nil { showAWindow() }
+        bringToFront()
+    }
+
+    /// Opens a window when there is none, or takes one out of the Dock when all are there.
+    func showAWindow() {
+        let windows = controllers.compactMap(\.window)
+        if windows.isEmpty {
+            openWindow()
+        } else if windows.allSatisfy(\.isMiniaturized) {
+            windows.first?.deminiaturize(nil)
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -339,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        agents.willQuit()
         agents.saveNow(synchronously: true)
         saveState(quitting: true)
         saveHistory(quitting: true)
@@ -362,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
+                    self?.agents.willQuit()
                     self?.saveState(quitting: true)
                     self?.saveHistory(quitting: true)
                     self?.plugins.stopForQuit()
