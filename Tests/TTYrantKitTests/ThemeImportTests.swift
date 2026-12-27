@@ -46,10 +46,34 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
             {"colors": {"editor.background": "#000", "editor.foreground": "#fff8", "terminal.background": "#ffffff80",
              "sideBar.background": "#ff000080", "titleBar.activeBackground": "#0000", "editor.selectionBackground": "#00000000"}}
             """##)
-        #expect(theme.dark.background == "#808080")
+        #expect(theme.dark.background == "#000000")
         #expect(theme.dark.panelBackground == "#800000")
-        #expect(theme.dark.appBorder == "#800000")
-        #expect(theme.dark.selection == "#808080")
+        // A title bar that cannot be told from the panels is no border.
+        #expect(theme.dark.appBorder == ChromeShades(background: RGB(hex: "#800000")!).tab.hex)
+        #expect(theme.dark.selection == "#000000")
+    }
+
+    /// Catppuccin Frappé Bordered: its terminal and title bar have the side bar's color.
+    @Test func theCenterPanelsAndBorderAreThoseOfTheEditorSideBarAndLines() throws {
+        let theme = try theme(##"""
+            {"colors": {"editor.background": "#303446", "terminal.background": "#292c3c", "sideBar.background": "#292c3c",
+             "titleBar.activeBackground": "#292c3c", "activityBar.background": "#303446", "sideBar.border": "#232634",
+             "editor.foreground": "#c6d0f5", "focusBorder": "#ca9ee6b3", "button.background": "#111111"}}
+            """##)
+        #expect(theme.dark.background == "#303446" && theme.dark.panelBackground == "#292c3c")
+        #expect(theme.dark.appBorder == "#232634")
+        #expect(theme.dark.parts == [.accent: "#ca9ee6"])
+    }
+
+    @Test func aLineThatIsHiddenOrBrightIsNotTheBorder() throws {
+        for line in ["#00000000", "#ffffff", "#181825"] {
+            let theme = try theme(##"""
+                {"colors": {"editor.background": "#1e1e2e", "editor.foreground": "#cdd6f4", "sideBar.background": "#181825",
+                 "sideBar.border": "\##(line)", "titleBar.activeBackground": "#11111b", "focusBorder": "#00000000"}}
+                """##)
+            #expect(theme.dark.appBorder == "#11111b", "\(line)")
+            #expect(theme.dark.parts.isEmpty)
+        }
     }
 
     /// Tokyo Night Light says it is dark.

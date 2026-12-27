@@ -137,25 +137,39 @@ enum VSCodeTheme {
             for name in names { if let color = all[name] { return color } }
             return nil
         }
-        // Behind a terminal background that is see-through.
-        guard let editor = color("editor.background", "terminal.background")?.rgb else {
+        // The center is VS Code's editor, the part its themes are made around.
+        // Many give their terminal the color of the panel it sits in there.
+        guard let background = color("editor.background", "terminal.background")?.rgb else {
             throw ThemeImportProblem(message: "It has no background color.")
         }
         guard let foreground = color("terminal.foreground", "editor.foreground", "foreground") else {
             throw ThemeImportProblem(message: "It has no text color.")
         }
-        let background = color("terminal.background")?.over(editor) ?? editor
-        let panel = color("sideBar.background")?.over(editor)
+        let panel = color("sideBar.background")?.over(background)
         let own = (object["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return Theme(
-            name: own.isEmpty ? name : own,
-            colors: Theme.Colors(
-                foreground: foreground.over(background).hex, background: background.hex,
-                cursor: color("terminalCursor.foreground", "editorCursor.foreground")?.over(background).hex,
-                selection: color("terminal.selectionBackground", "editor.selectionBackground")?.over(background).hex,
-                palette: Theme.palette(on: background) { all["terminal.ansi" + ansiNames[$0]] },
-                panelBackground: panel?.hex,
-                appBorder: color("titleBar.activeBackground", "activityBar.background")?.over(panel ?? background).hex))
+        var colors = Theme.Colors(
+            foreground: foreground.over(background).hex, background: background.hex,
+            cursor: color("terminalCursor.foreground", "editorCursor.foreground")?.over(background).hex,
+            selection: color("terminal.selectionBackground", "editor.selectionBackground")?.over(background).hex,
+            palette: Theme.palette(on: background) { all["terminal.ansi" + ansiNames[$0]] },
+            panelBackground: panel?.hex,
+            appBorder: appBorder(all, panel: panel ?? background, center: background)?.hex)
+        // One that is mostly see-through is a theme's way of having none.
+        if let accent = ["focusBorder", "button.background"].compactMap({ all[$0] }).first(where: { $0.opacity >= 0.5 }) {
+            colors.parts[.accent] = accent.rgb.hex
+        }
+        return Theme(name: own.isEmpty ? name : own, colors: colors)
+    }
+
+    /// The color of the lines VS Code draws between its parts, or else of its
+    /// title bar: the first that can be told from the panels and the center.
+    /// Nil when none can, and the app makes a shade of the panels' color.
+    private static func appBorder(_ all: [String: ClearColor], panel: RGB, center: RGB) -> RGB? {
+        // A line can be far brighter than a frame should be.
+        let lines = ["sideBar.border", "editorGroup.border", "panel.border", "titleBar.border", "activityBar.border"]
+            .compactMap { all[$0]?.over(panel) }.filter { $0.contrast(with: panel) < 3 }
+        let bars = ["titleBar.activeBackground", "activityBar.background"].compactMap { all[$0]?.over(panel) }
+        return (lines + bars).first { $0 != panel && $0 != center }
     }
 
     private static let ansiNames: [String] = {
