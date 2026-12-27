@@ -22,10 +22,10 @@ struct PluginStoreTests {
         try Data("<svg/>".utf8).write(to: folder.appendingPathComponent("logo.svg"))
     }
 
-    private func makeStore(_ sources: [PluginStore.Source]? = nil) -> PluginStore {
+    private func makeStore(_ sources: [PluginStore.Source]? = nil, patience: PluginSupervisor.Patience = .init()) -> PluginStore {
         PluginStore(
             sources: { [root] in sources ?? PluginStore.plugins(in: root.appendingPathComponent("source")) }, folders: PluginFolders(root: root.appendingPathComponent("state")),
-            settingsFolder: root.appendingPathComponent("settings"))
+            settingsFolder: root.appendingPathComponent("settings"), patience: patience)
     }
 
     private var settings: URL { root.appendingPathComponent("settings/one/settings.json") }
@@ -177,7 +177,7 @@ struct PluginStoreTests {
             watched.objection = {
                 checks.withLock { $0.append("asked") }
                 let problem = bundled.objection()
-                checks.withLock { $0.append(problem ?? "intact") }
+                checks.withLock { $0.append(problem.map { "\($0)" } ?? "intact") }
                 return problem
             }
             return watched
@@ -188,6 +188,34 @@ struct PluginStoreTests {
         #expect(isOurs, "The checks: \(checks.withLock { $0 })")
         entry.supervisor?.restart()
         #expect(await eventually { entry.statusText.contains("with code 4") })
+    }
+
+    @Test func aBundledPluginAndItsBadgeRecoverFromACheckThatCouldNotBeDone() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPlugin("one", name: "One", script: """
+            read -r line
+            echo '{"jsonrpc":"2.0","id":0,"result":{"api":1,"id":"one","version":"1.2.0"}}'
+            cat > /dev/null
+            """)
+        let answer = OSAllocatedUnfairLock<PluginObjection?>(initialState: .unknown("Not now."))
+        var patience = PluginSupervisor.Patience()
+        patience.retry = 0.05
+        patience.longestRetry = 0.1
+        let store = makeStore(
+            [.init(folder: root.appendingPathComponent("source/one"), isBundled: true, objection: { answer.withLock { $0 } })],
+            patience: patience)
+        var recoveries = 0
+        store.onTicketsReady = { recoveries += 1 }
+        store.start()
+        defer { store.stopForQuit() }
+        let entry = try #require(store.entries.first)
+        _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything"))
+        #expect(await eventually { entry.statusText == "Not now." })
+        #expect(entry.needsAttention && !entry.canRestart && !entry.isOurs && recoveries == 0)
+
+        answer.withLock { $0 = nil }
+        #expect(await eventually { entry.isOurs && entry.status == .running && recoveries == 1 })
+        #expect(!entry.needsAttention)
     }
 
     @Test func onlyABundledPluginGetsTheUsersAccounts() async throws {

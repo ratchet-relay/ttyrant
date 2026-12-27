@@ -1,6 +1,7 @@
 import AppKit
 import DatabaseDriver
 import GitHubAPI
+import TerminalEngine
 import TTYrantKit
 import UniformTypeIdentifiers
 
@@ -8,6 +9,7 @@ public enum TTYrantApp {
     /// Runs the app. Does not return.
     @MainActor
     public static func run() {
+        OpenFileLimit.raise()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

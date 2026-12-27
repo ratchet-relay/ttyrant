@@ -7,8 +7,8 @@ import Foundation
 /// becomes the controlling terminal of a session leader that opens it itself,
 /// and the opens `posix_spawn` does for the child do not count. So the child
 /// starts as a short `/bin/sh` step that opens the terminal and then execs
-/// the program. Without a controlling terminal nothing gets SIGWINCH, Ctrl-C
-/// or job control.
+/// the program, with the limit on open files the app itself began with.
+/// Without a controlling terminal nothing gets SIGWINCH, Ctrl-C or job control.
 public final class PTYProcess: @unchecked Sendable {
     public struct Launch: Sendable {
         public var executable: String
@@ -130,9 +130,10 @@ public final class PTYProcess: @unchecked Sendable {
             close(master)
             throw LaunchError(step: "starting \(launch.executable)", code: code)
         }
-        // $0 is the terminal, the rest is the program and its arguments.
-        let openTerminalThenExec = #"exec 0<>"$0" 1>&0 2>&0 || exit 126; exec "$@""#
-        let arguments = ["sh", "-c", openTerminalThenExec, slavePath, launch.executable] + launch.arguments
+        // $0 is the terminal, $1 the limit, the rest is the program and its arguments.
+        let openTerminalThenExec = #"exec 0<>"$0" 1>&0 2>&0 || exit 126; ulimit -S -n "$1" 2>/dev/null; shift; exec "$@""#
+        let arguments = ["sh", "-c", openTerminalThenExec, slavePath, OpenFileLimit.originalForShell, launch.executable]
+            + launch.arguments
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
         var envp: [UnsafeMutablePointer<CChar>?] = launch.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {

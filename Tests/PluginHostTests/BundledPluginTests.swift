@@ -1,5 +1,6 @@
 import Foundation
 import PluginKit
+import Security
 import Testing
 @testable import PluginHost
 
@@ -43,6 +44,33 @@ private final class Here {}
         #expect(try answer.result?.decoded(as: PluginIntroduction.self) == .init(api: 1, id: id, version: "4.5.6"))
     }
 
+    /// Seen for an intact app that ran out of file handles, but for the internal error.
+    @Test(arguments: [100_024, errSecCSInternalError, errSecCSBadBundleFormat, errSecCSBadResource, errSecCSResourceDirectoryFailed, errSecCSInfoPlistFailed])
+    func aCheckThatCouldNotBeDoneIsNotTakenForAChange(_ status: OSStatus) {
+        guard case .unknown(let reason) = BundledPlugins.objection(to: status, hadRoom: false) else {
+            Issue.record("It was judged.")
+            return
+        }
+        #expect(!reason.contains("changed"))
+    }
+
+    @Test func onlyABadSignatureIsAChange() {
+        #expect(BundledPlugins.objection(to: errSecSuccess, hadRoom: false) == nil)
+        for status in [errSecCSBadResource, errSecCSUnsigned, errSecCSSignatureFailed, errSecCSBadBundleFormat] {
+            guard case .unfit = BundledPlugins.objection(to: status, hadRoom: true) else {
+                Issue.record("\(status) was let off.")
+                continue
+            }
+        }
+        // Too many open files, and no permission to read one.
+        for status: OSStatus in [100_024, 100_013] {
+            guard case .unknown = BundledPlugins.objection(to: status, hadRoom: true) else {
+                Issue.record("\(status) was judged.")
+                continue
+            }
+        }
+    }
+
     /// More at once than Swift has threads: asked on those, they never end.
     @Test func manySignatureChecksAtOnceAllEnd() async throws {
         // An app with files beside its program: a lone program is checked without other threads.
@@ -60,17 +88,17 @@ private final class Here {}
             .write(to: app.appendingPathComponent("Contents/Info.plist"))
         #expect(try Tool.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path], timeLimit: 15).status == 0)
 
-        let problems = await withTaskGroup(of: String?.self) { group in
+        let problems = await withTaskGroup(of: PluginObjection?.self) { group in
             for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 4 {
                 group.addTask {
-                    var problem: String?
+                    var problem: PluginObjection?
                     for _ in 0..<50 where problem == nil {
                         problem = await BundledPlugins.ask { BundledPlugins.problem(in: app) }
                     }
                     return problem
                 }
             }
-            return await group.reduce(into: [String]()) { if let problem = $1 { $0.append(problem) } }
+            return await group.reduce(into: [PluginObjection]()) { if let problem = $1 { $0.append(problem) } }
         }
         #expect(problems.isEmpty)
     }

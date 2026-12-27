@@ -26,6 +26,8 @@ final class PluginStore {
         fileprivate(set) var developer: PluginDeveloper?
         fileprivate(set) var isOn = true
         fileprivate(set) var status = PluginSupervisor.Status.idle
+        /// Whether calls failed as it could not be checked, and it has not run since.
+        @ObservationIgnored fileprivate var wasWaiting = false
         @ObservationIgnored fileprivate var file: WatchedFile?
         /// The settings file as it was read, so that saving one value keeps the rest.
         @ObservationIgnored fileprivate var settings: [String: JSON] = [:]
@@ -86,7 +88,7 @@ final class PluginStore {
         var isInstalled = false
         /// Whether it came with the app, which is what gets it the app's accounts.
         var isBundled = false
-        var objection: @Sendable () -> String? = { nil }
+        var objection: @Sendable () -> PluginObjection? = { nil }
     }
 
     /// The tokens of an account of the app's; nil when the user is not signed in.
@@ -181,9 +183,17 @@ final class PluginStore {
         if let supervisor = entry.supervisor {
             let plugin = supervisor.plugin
             if source.isBundled {
-                Task { [weak entry] in
-                    let isIntact = await BundledPlugins.ask(source.objection) == nil
-                    entry?.isOurs = isIntact
+                Task { [weak entry, patience] in
+                    var delay = patience.retry
+                    while entry != nil {
+                        let objection = await BundledPlugins.ask(source.objection)
+                        guard case .unknown = objection else {
+                            entry?.isOurs = objection == nil
+                            return
+                        }
+                        try? await Task.sleep(for: .seconds(delay))
+                        delay = min(delay * 2, patience.longestRetry)
+                    }
                 }
             }
             Task { [weak entry] in
@@ -391,6 +401,12 @@ final class PluginStore {
             guard let entry else { return }
             entry.showStatus()
             store?.refill(entry)
+            if case .waiting = entry.status {
+                entry.wasWaiting = true
+            } else if entry.status == .running, entry.wasWaiting {
+                entry.wasWaiting = false
+                store?.recovered(entry)
+            }
         }
 
         func settings() async -> [String: JSON] {
@@ -588,6 +604,12 @@ final class PluginStore {
         }
     }
 
+    /// It runs after all: asks again what failed while it could not be checked.
+    private func recovered(_ entry: Entry) {
+        onTicketsReady()
+        if entry.standing != nil { Task { await ask(entry) } }
+    }
+
     /// Has the plugin say what its status rows show, starting it if need be.
     func ask(_ entry: Entry) async {
         guard let form = entry.form, form.hasStatus, entry.isOn, !entry.canRestart, let supervisor = entry.supervisor
@@ -647,7 +669,7 @@ final class PluginStore {
             case .refused(_, let message): (message, .nothingChanged)
             case .timedOut(let outcome): ("\(entry.name) took too long.", outcome)
             case .canceled(let outcome): ("Canceled.", outcome)
-            case .ended(.unfit(let reason), let outcome): (reason, outcome)
+            case .ended(.unfit(let reason), let outcome), .ended(.unchecked(let reason), let outcome): (reason, outcome)
             case .ended(_, let outcome): ("\(entry.name) stopped working.", outcome)
             case .busy: ("\(entry.name) is busy.", .notSent)
             case .tooFarBehind(let outcome): ("\(entry.name) sent too much at once.", outcome)
@@ -718,7 +740,10 @@ extension PluginStore.Entry {
     }
 
     /// Whether the user should look at it.
-    var needsAttention: Bool { problem != nil || canRestart }
+    var needsAttention: Bool {
+        if case .waiting = status { return true }
+        return problem != nil || canRestart
+    }
 
     fileprivate func show(isOn: Bool) {
         self.isOn = isOn
@@ -740,6 +765,7 @@ extension PluginStore.Entry {
         case .idle: supervisor?.plugin.manifest.program == nil ? "On" : "Starts when it is needed"
         case .starting: "Starting…"
         case .running: "Running"
+        case .waiting(let ending): ending.sentence
         case .stopped(.unfit(let reason)): reason
         case .stopped(let ending): "\(name) stopped working. \(ending.sentence)"
         }

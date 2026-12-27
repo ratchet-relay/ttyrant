@@ -59,6 +59,8 @@ public enum PluginEnding: Equatable, Sendable {
     case stopped
     /// It could not be started, or is not what its manifest says. Trying again would not help.
     case unfit(String)
+    /// It could not be found out whether it may be started. Trying again can help.
+    case unchecked(String)
     case exited(code: Int32)
     case killed(signal: Int32)
     /// It did not answer, not even to say that a call was canceled.
@@ -69,7 +71,7 @@ public enum PluginEnding: Equatable, Sendable {
     /// Whether it counts toward leaving the plugin off.
     public var isCrash: Bool {
         switch self {
-        case .stopped, .unfit: false
+        case .stopped, .unfit, .unchecked: false
         case .exited, .killed, .hung, .flooded: true
         }
     }

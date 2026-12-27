@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PluginKit
 import Testing
 @testable import PluginHost
@@ -8,11 +9,13 @@ private final class Watched: Sendable {
     let root: URL
     let supervisor: PluginSupervisor
 
-    init(isOn: Bool = true, manifest: [String: JSON] = [:], patience: PluginSupervisor.Patience = .init()) throws {
+    init(isOn: Bool = true, manifest: [String: JSON] = [:], patience: PluginSupervisor.Patience = .init(),
+        objection: @escaping @Sendable () -> PluginObjection? = { nil }
+    ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-host-\(UUID().uuidString)")
         supervisor = PluginSupervisor(
             try Rig.makePlugin(in: root, manifest: manifest), isOn: isOn, folders: PluginFolders(root: root),
-            appVersion: "0.0.0", patience: patience)
+            appVersion: "0.0.0", patience: patience, objection: objection)
     }
 
     deinit {
@@ -90,6 +93,50 @@ private final class Watched: Sendable {
         let watched = try Watched(manifest: ["interpreter": "no-such-program"])
         _ = await failure { try await watched.supervisor.call(method("echo")) }
         #expect(watched.supervisor.status == .stopped(.unfit("It needs no-such-program, which was not found on this Mac.")))
+    }
+
+    @Test func oneThatCouldNotBeCheckedStartsByItselfOnceItCan() async throws {
+        let answer = OSAllocatedUnfairLock<PluginObjection?>(initialState: .unknown("Not now."))
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        var patience = PluginSupervisor.Patience()
+        patience.retry = 0.05
+        patience.longestRetry = 0.1
+        let watched = try Watched(patience: patience) {
+            asked.withLock { $0 += 1 }
+            return answer.withLock { $0 }
+        }
+        #expect(await failure { try await watched.pid() } == .ended(.unchecked("Not now."), .notSent))
+        #expect(watched.supervisor.status == .waiting(.unchecked("Not now.")))
+        // More often than crashes are allowed, and never started.
+        #expect(await eventually { asked.withLock { $0 } > 4 })
+        #expect(!watched.log.contains("Started"))
+        answer.withLock { $0 = nil }
+        #expect(await eventually { watched.supervisor.status == .running })
+    }
+
+    @Test func aCallTriesOneThatCouldNotBeCheckedAtOnce() async throws {
+        let answer = OSAllocatedUnfairLock<PluginObjection?>(initialState: .unknown("Not now."))
+        var patience = PluginSupervisor.Patience()
+        patience.retry = 600
+        let watched = try Watched(patience: patience) { answer.withLock { $0 } }
+        _ = await failure { try await watched.pid() }
+        answer.withLock { $0 = nil }
+        _ = try await watched.pid()
+        #expect(watched.supervisor.status == .running)
+    }
+
+    @Test func oneTurnedOffWhileItWaitsIsNotTriedAgain() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        var patience = PluginSupervisor.Patience()
+        patience.retry = 0.2
+        let watched = try Watched(patience: patience) {
+            asked.withLock { $0 += 1 }
+            return .unknown("Not now.")
+        }
+        _ = await failure { try await watched.pid() }
+        watched.supervisor.turn(on: false)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(asked.withLock { $0 } == 1 && watched.supervisor.status == .off)
     }
 
     @Test func turningItOffStopsItAndOnLetsItStartAgain() async throws {
