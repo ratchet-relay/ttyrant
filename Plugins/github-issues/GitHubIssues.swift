@@ -25,7 +25,7 @@ struct GitHubIssues: Sendable {
         }
         return [
             "tickets/resolve": { params, call in
-                try JSON(encoding: await issues(call).find(params["text"]?.text ?? "", in: repository(params)))
+                try JSON(encoding: await issues(call).resolve(params["text"]?.text ?? "", in: repository(params)))
             },
             // The ids are keys, which name their repository.
             "tickets/ticket": { params, call in
@@ -76,6 +76,17 @@ struct GitHubIssues: Sendable {
         } catch GitHubError.other(let words) where words.contains("doesn't exist on type") {
             return try await ask(false)
         }
+    }
+
+    /// The ticket a text names. When there is none, it says where it looked:
+    /// a number may be meant for another repository than the folder's.
+    func resolve(_ text: String, in repository: GitHubRepository?) async throws -> TicketAnswer {
+        var answer = try await find(text, in: repository)
+        if answer == TicketAnswer(), let reference = IssueReference(text, in: repository) {
+            let place = "\(reference.repository.owner)/\(reference.repository.name)"
+            answer.standing = TicketStanding(.ready, message: "No issue #\(reference.number) in \(place)")
+        }
+        return answer
     }
 
     /// No ticket for what is not there, what the user may not see, and a pull request.

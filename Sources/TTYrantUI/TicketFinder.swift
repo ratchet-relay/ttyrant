@@ -193,7 +193,8 @@ final class TicketFinder {
 
     private enum Outcome {
         case found
-        case notFound
+        /// With what the plugin says of it, if anything.
+        case notFound(String?)
         /// Not known now: to be asked again.
         case unknown(TicketStanding?)
     }
@@ -222,7 +223,7 @@ final class TicketFinder {
         let ticket = answer.ticket.map { AgentTicket($0, plugin: plugin.id, reason: question.reason) }
         if let ticket { lastRead[ticket.id] = (Date(), false) }
         change { $0.change(ticketsOf: session, paneID: pane) { $0.answer(question, with: ticket) } }
-        return ticket == nil ? .notFound : .found
+        return ticket == nil ? .notFound(answer.standing?.message) : .found
     }
 
     /// A plugin without a sign-in can only say that there is none. The app may know better.
@@ -387,7 +388,8 @@ final class TicketFinder {
         for question in questions {
             switch await answer(question, session: session, pane: pane) {
             case .found: isFound = true
-            case .notFound: problem = problem ?? AddProblem(message: "There is no ticket \(question.text), or you cannot see it.")
+            case .notFound(let message):
+                problem = problem ?? AddProblem(message: message ?? "There is no ticket \(question.text), or you cannot see it.")
             case .unknown(let standing):
                 // The note says why, also when it was dismissed before.
                 if let message = standing?.message { dismissed.remove(message) }

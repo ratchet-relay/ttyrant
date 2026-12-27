@@ -102,7 +102,8 @@ public struct TicketStanding: Codable, Equatable, Sendable {
 }
 
 /// What a plugin answers when asked for one ticket. With neither, there is
-/// no such ticket, or the user may not see it.
+/// no such ticket, or the user may not see it. A standing that is ready says
+/// the same, and its message, if any, tells the user where was looked.
 public struct TicketAnswer: Codable, Equatable, Sendable {
     public var ticket: Ticket?
     /// Why it is not known whether there is one.
