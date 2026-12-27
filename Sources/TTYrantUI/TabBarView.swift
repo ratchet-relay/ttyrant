@@ -159,7 +159,7 @@ final class TabBarView: NSView {
         didSet { views.values.forEach { $0.font = font } }
     }
     private let addButton: NSButton
-    /// Through where the side panels have been.
+    /// Through where the panes and the side panels have been.
     let backButton = NSButton(image: Icon.chevronLeft.image(description: "Back"), target: nil, action: nil)
     let forwardButton = NSButton(image: Icon.chevronRight.image(description: "Forward"), target: nil, action: nil)
     /// Lists every tab, to jump to one; shown only when they do not all fit.

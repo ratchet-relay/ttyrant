@@ -588,6 +588,16 @@ extension WindowLayout {
         docks[place.edge]?[place.slot].isVisible = false
     }
 
+    /// Shows exactly these panels, as `shownPanels` had them, but for those
+    /// in `absent`. One that has moved since shows where it lives now, unless
+    /// a panel that has not moved shows there.
+    public mutating func showOnly(_ panels: [DockPlace: String], without absent: Set<String> = []) {
+        for panel in shownPanels.values { hidePanel(panel) }
+        let wanted = panels.filter { !absent.contains($0.value) }.sorted { $0.key.description < $1.key.description }
+        for (was, panel) in wanted where place(of: panel) != was { showPanel(panel) }
+        for (was, panel) in wanted where place(of: panel) == was { showPanel(panel) }
+    }
+
     /// Moves `panel` to `place`, at `index` among the panels there (counted
     /// without it, and without those in `absent`). A panel on show stays on
     /// show in its new place; the slot it leaves closes.

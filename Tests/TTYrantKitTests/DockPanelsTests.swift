@@ -196,4 +196,29 @@ import Testing
             """).write(to: url)
         #expect(SavedState.load(from: url)?.windows.count == 1)
     }
+
+    @Test func exactlyTheNamedPanelsShowWhereTheyLiveNow() {
+        var layout = WindowLayout()
+        layout.docks[.left] = Dock()
+        layout.docks[.left]?[.upper] = DockGroup(panels: ["a", "b"], selectedPanel: "a", isVisible: true)
+        layout.docks[.left]?[.lower] = DockGroup(panels: ["c"], selectedPanel: "c", isVisible: true)
+        layout.docks[.right] = Dock()
+        layout.docks[.right]?[.upper] = DockGroup(panels: ["d"], selectedPanel: "d", isVisible: false)
+        layout.docks[.left]?.upperShare = 0.3
+        let stacked = layout.shownPanels
+        layout.showOnly([DockPlace(.left): "b", DockPlace(.right): "d"])
+        #expect(layout.shownPanels == [DockPlace(.left): "b", DockPlace(.right): "d"])
+        layout.showOnly(stacked)
+        #expect(layout.shownPanels == stacked && layout.docks[.left]?.upperShare == 0.3)
+        // Turned off, it leaves its slot closed.
+        layout.showOnly(stacked, without: ["c"])
+        #expect(layout.shownPanels == [DockPlace(.left): "a"])
+        // Moved, it shows where it is, but not in place of one that stayed.
+        layout.movePanel("c", to: DockPlace(.right), at: 0)
+        layout.showOnly(stacked)
+        #expect(layout.shownPanels == [DockPlace(.left): "a", DockPlace(.right): "c"])
+        layout.movePanel("c", to: DockPlace(.left), at: 0)
+        layout.showOnly(stacked)
+        #expect(layout.shownPanels == [DockPlace(.left): "a"])
+    }
 }
