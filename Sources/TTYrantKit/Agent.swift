@@ -106,6 +106,10 @@ public struct AgentEvent: Equatable, Sendable {
             contextPercent = (window["used_percentage"] as? NSNumber)?.doubleValue
             contextWindow = (window["context_window_size"] as? NSNumber)?.intValue
         }
+        if name == Self.modelSwitch, let model = json["to_model"] as? String {
+            self.model = ModelName.display(model)
+            if model.hasSuffix(ModelName.largeWindowMark) { contextWindow = TranscriptUsage.largeWindow }
+        }
         contextTokens = (json["context_tokens"] as? NSNumber)?.intValue
         if let tasks = json["background_tasks"] as? [[String: Any]] {
             backgroundTasks = tasks.compactMap { task in
@@ -133,6 +137,9 @@ public struct AgentEvent: Equatable, Sendable {
             }
         }
     }
+
+    /// The hook that reports another model for the session, whoever changed it.
+    static let modelSwitch = "PostModelSwitch"
 
     /// The statuses of background work that no longer runs.
     private static let finishedStatuses: Set<String> = ["completed", "failed", "killed", "stopped"]
@@ -337,6 +344,9 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// What it said at the end of its last turn.
     public var lastMessage: String?
     public var model: String?
+    /// The session that was switched to `model` and has no reply from it yet.
+    /// Its transcript still ends with the model from before.
+    var switchedSession: String?
     public var contextPercent: Double?
     /// The tokens its context holds, which a `/clear` mark can go by.
     public var contextTokens: Int?
@@ -1082,7 +1092,13 @@ public struct AgentRoster: Equatable, Sendable {
     /// full the context is.
     public mutating func note(_ usage: TranscriptUsage, paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
-        if let model = usage.model { agents[index].model = ModelName.display(model) }
+        if let model = usage.model.map(ModelName.display) {
+            let isSwitched = agents[index].switchedSession != nil && agents[index].switchedSession == agents[index].sessionID
+            if !isSwitched || model == agents[index].model {
+                agents[index].model = model
+                agents[index].switchedSession = nil
+            }
+        }
         if let name = usage.sessionName {
             agents[index].sessionName = name
             if let session = agents[index].sessionID { agents[index].sessionDetails[session, default: .init()].name = name }
@@ -1416,21 +1432,29 @@ public struct AgentRoster: Equatable, Sendable {
         agent.sessionID = event.sessionID ?? agent.sessionID
         agent.directory = event.directory ?? agent.directory
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
-        agent.model = event.model ?? agent.model
-        agent.contextPercent = event.contextPercent ?? agent.contextPercent
         agent.transcriptPath = event.transcriptPath ?? agent.transcriptPath
         if let session = event.sessionID, let transcript = event.transcriptPath { agent.transcripts[session] = transcript }
-        agent.contextWindow = event.contextWindow ?? agent.contextWindow
         if let model = event.model, let window = event.contextWindow { knownWindows[model] = window }
-        let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
-        if let tokens = event.contextTokens {
-            agent.contextTokens = tokens
-            if event.contextPercent == nil {
-                agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+        // A subagent's calls name its own model and window, not the session's.
+        if event.subagentID == nil {
+            agent.model = event.model ?? agent.model
+            agent.contextPercent = event.contextPercent ?? agent.contextPercent
+            if event.name == AgentEvent.modelSwitch, let model = event.model {
+                agent.switchedSession = agent.sessionID
+                // The window was the last model's.
+                agent.contextWindow = knownWindows[model]
             }
-        } else if let percent = event.contextPercent, let window, window > 0 {
-            // The status line gives the share; the window makes it a count.
-            agent.contextTokens = Int((percent / 100 * Double(window)).rounded())
+            agent.contextWindow = event.contextWindow ?? agent.contextWindow
+            let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
+            if let tokens = event.contextTokens {
+                agent.contextTokens = tokens
+                if event.contextPercent == nil {
+                    agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
+                }
+            } else if let percent = event.contextPercent, let window, window > 0 {
+                // The status line gives the share; the window makes it a count.
+                agent.contextTokens = Int((percent / 100 * Double(window)).rounded())
+            }
         }
 
         func enter(_ state: Agent.State) {

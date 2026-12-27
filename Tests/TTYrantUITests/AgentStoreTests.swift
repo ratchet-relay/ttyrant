@@ -1176,6 +1176,24 @@ import TTYrantKit
         #expect(changes >= 2)
     }
 
+    /// The switch itself has the transcript read, which ends with the old model.
+    @Test func aSwitchedModelStaysWhenTheTranscriptIsRead() async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        let reply = #"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":50000}}}"#
+        try Data((reply + "\n").utf8).write(to: transcript)
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        let payload = """
+            {"hook_event_name":"PostModelSwitch","session_id":"s1","transcript_path":"\(transcript.path)",
+             "from_model":"claude-opus-5-5","to_model":"claude-fable-5-2","source":"command"}
+            """
+        store.apply(try #require(AgentEvent(paneID: "p", payload: Data(payload.utf8))))
+        #expect(store.roster["p"]?.model == "Fable 5.2")
+        // The tokens tell that it has been read.
+        try await wait { store.roster["p"]?.contextTokens == 50000 }
+        #expect(store.roster["p"]?.model == "Fable 5.2")
+    }
+
     /// Claude may report a turn's end just before it writes the reply.
     @Test func aReplyWrittenAfterTheTurnsEndStillCounts() async throws {
         let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")

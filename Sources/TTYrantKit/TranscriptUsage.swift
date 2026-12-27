@@ -90,10 +90,14 @@ public struct TranscriptUsage: Equatable, Sendable {
 }
 
 public enum ModelName {
+    /// Ends the id of a model used with the large context window.
+    static let largeWindowMark = "[1m]"
+
     /// A model's name as people say it, from its id: `claude-opus-5-5` is
-    /// `Opus 5.5`, and a dated id loses its date. A name that is not an id
-    /// is left as it is.
+    /// `Opus 5.5`, and a dated id loses its date, as one for the large window
+    /// loses its mark. A name that is not an id is left as it is.
     public static func display(_ id: String) -> String {
+        let id = id.hasSuffix(largeWindowMark) ? String(id.dropLast(largeWindowMark.count)) : id
         guard id.hasPrefix("claude-") else { return id }
         var words: [String] = []
         var version: [String] = []
