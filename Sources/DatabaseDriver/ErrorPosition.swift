@@ -2,13 +2,16 @@
 /// in. All of these count code points from 1, as `DatabaseError.position`.
 extension TableScript {
     /// The statement that a position in `sql` is in, and where in it. One
-    /// right after its end is where something was missing.
+    /// right after its end is where something was missing: so is one in what
+    /// ends it, and one at the end of all that is sent.
     public func statement(at position: Int) -> (index: Int, position: Int)? {
         var start = isAtomic ? "BEGIN;\n".unicodeScalars.count : 0
         for (index, statement) in statements.enumerated() {
             let count = statement.unicodeScalars.count
-            if (1...(count + 1)).contains(position - start) { return (index, position - start) }
-            start += count + ";\n".unicodeScalars.count
+            let next = start + count + ";\n".unicodeScalars.count
+            let isLast = index == statements.count - 1 && !isAtomic
+            if position > start, position <= (isLast ? next + 1 : next) { return (index, min(position - start, count + 1)) }
+            start = next
         }
         return nil
     }

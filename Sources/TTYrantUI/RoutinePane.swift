@@ -369,8 +369,11 @@ final class RoutineModel {
                         try await connection.prepare(changing: place.routine, from: original, to: text)
                     } catch var error as DatabaseError {
                         // It points into the definition, and the others into all that is sent.
-                        if let index = review.script.statements.lastIndex(of: text.withoutLastSemicolon) {
-                            error.position = error.position.map { review.script.position($0, inStatement: index) }
+                        let sent = text.withoutLastSemicolon
+                        if let index = review.script.statements.lastIndex(of: sent) {
+                            // The end of the definition is past what is sent of it.
+                            let end = sent.unicodeScalars.count + 1
+                            error.position = error.position.map { review.script.position(min($0, end), inStatement: index) }
                         }
                         throw error
                     }

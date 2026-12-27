@@ -11,6 +11,16 @@ import Testing
             }
         }
         let scalars = Array(script.sql.unicodeScalars)
+        // What ends a statement is past its end, and so is the end of all of it.
+        for (index, statement) in script.statements.enumerated() {
+            let end = statement.unicodeScalars.count + 1
+            let found = try #require(script.statement(at: script.position(end + 1, inStatement: index)))
+            #expect(found == (index, end))
+        }
+        if !isAtomic {
+            let found = try #require(script.statement(at: scalars.count + 1))
+            #expect(found == (1, "CREATE it".count + 1))
+        }
         #expect(scalars[script.position(1, inStatement: 1) - 1] == "C")
         #expect(script.statement(at: scalars.count + 5) == nil && script.statement(at: 0) == nil)
         if isAtomic { #expect(script.statement(at: 2) == nil) }

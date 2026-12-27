@@ -323,8 +323,9 @@ private final class FieldWindow: NSWindow {
         review = try self.review(model)
         #expect(model.mark == nil)
         driver.state.withLock {
-            $0.failure?.position = script.position(41, inStatement: script.statements.count - 1)
-            $0.refusal?.position = 41
+            $0.failure?.position = script.position(42, inStatement: script.statements.count - 1)
+            // The end of the definition as it is written.
+            $0.refusal?.position = text.unicodeScalars.count + 1
         }
         review.run()
         await waitFor { review.failure == "bad" }

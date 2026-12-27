@@ -1208,6 +1208,19 @@ struct MySQLDriverTests {
             let position = try #require(error?.position)
             #expect(String(String.UnicodeScalarView(text.unicodeScalars.dropFirst(position - 1))).hasPrefix(at))
         }
+        // One that misses its end points past it, whatever it ends in.
+        let open = "create function twice(a int) returns int deterministic begin return a;"
+        for end in ["", "\n", "\n\n"] {
+            let refused = await #expect(throws: DatabaseError.self) {
+                try await connection.prepare(changing: function, from: changed, to: open + end)
+            }
+            #expect(refused?.position == (open + end).unicodeScalars.count + 1)
+            // A new one is sent as its script.
+            let script = TableScript(statements: [(open + end).withoutLastSemicolon], isAtomic: false)
+            let failed = await #expect(throws: DatabaseError.self) { try await connection.run(script.sql, rowLimit: 1) }
+            let place = try #require(failed?.position.flatMap(script.statement))
+            #expect(place == (0, script.statements[0].unicodeScalars.count + 1))
+        }
         #expect(try await connection.routine(function) == changed)
         let names = try await connection.catalog().map { "\($0.kind) \($0.name)" }
         #expect(names == ["function twice", "procedure twice"])
