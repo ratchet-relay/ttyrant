@@ -265,7 +265,7 @@ struct TicketFinderTests {
     }
 
     /// Each event reaches the tickets of a detail that is open.
-    @Test(arguments: ["front", "wake", "turn", "opened"]) func anEventReadsTheTicketsAgain(_ event: String) async throws {
+    @Test(arguments: ["front", "wake", "turn"]) func anEventReadsTheTicketsAgain(_ event: String) async throws {
         let platform = Platform()
         platform.set("TKT-1", Self.ticket("TKT-1"))
         let store = open(platform)
@@ -274,22 +274,40 @@ struct TicketFinderTests {
         await waitUntil { store.roster["p"]?.mentionedTickets.isEmpty == false }
         let finder = store.tickets
         let id = try #require(store.roster["p"]?.mentionedTickets.first?.id)
-        var detail: Task<Void, Never>?
-        defer { detail?.cancel() }
-        func openDetail() { detail = Task { await finder.keepCurrent(pane: "p") } }
-        if event != "opened" {
-            finder.wasRead(id, at: Date() + 1000)
-            openDetail()
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        finder.wasRead(id, at: Date() + 1000)
+        let detail = Task { await finder.keepCurrent(pane: "p") }
+        defer { detail.cancel() }
+        try await Task.sleep(for: .milliseconds(50))
         #expect(platform.read.isEmpty)
         finder.wasRead(id, at: Date() - TicketFinder.recentDelay - 1)
         switch event {
         case "front": store.isInFront(true)
         case "wake": store.wokeUp()
-        case "turn": try send(#"{"hook_event_name":"Stop","session_id":"s"}"#, to: store)
-        default: openDetail()
+        default: try send(#"{"hook_event_name":"Stop","session_id":"s"}"#, to: store)
         }
+        await waitUntil { !platform.read.isEmpty }
+        #expect(platform.read == ["TKT-1"])
+    }
+
+    /// As at each switch of tabs: only what the timer would read anyway is read.
+    @Test func comingOnScreenReadsOnlyTheTicketsReadLongAgo() async throws {
+        let platform = Platform()
+        platform.set("TKT-1", Self.ticket("TKT-1"))
+        let store = open(platform)
+        try start(store)
+        try prompt("TKT-1", to: store)
+        await waitUntil { store.roster["p"]?.mentionedTickets.isEmpty == false }
+        let finder = store.tickets
+        let id = try #require(store.roster["p"]?.mentionedTickets.first?.id)
+        finder.wasRead(id, at: Date() - TicketFinder.recentDelay - 1)
+        let first = Task { await finder.keepCurrent(pane: "p") }
+        try await Task.sleep(for: .milliseconds(50))
+        first.cancel()
+        await first.value
+        #expect(platform.read.isEmpty)
+        finder.wasRead(id, at: Date() - TicketFinder.refreshDelay - 1)
+        let second = Task { await finder.keepCurrent(pane: "p") }
+        defer { second.cancel() }
         await waitUntil { !platform.read.isEmpty }
         #expect(platform.read == ["TKT-1"])
     }
@@ -315,9 +333,9 @@ struct TicketFinderTests {
         let dock = try #require(window.contentView)
         view.frame = dock.bounds
         window.orderFrontRegardless()
-        /// Long enough ago for an event to ask again, and not for the timer.
+        /// Long enough ago for a panel that opens to ask again.
         func age() {
-            let date = Date() - TicketFinder.recentDelay - 1
+            let date = Date() - TicketFinder.refreshDelay - 1
             store.tickets.wasRead(ticket.id, at: date)
             tickets.isTried(at: date)
         }
