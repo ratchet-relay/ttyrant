@@ -68,17 +68,17 @@ import Testing
     @Test func aPanelTurnedOffLeavesNothingAndComesBackWhereItWas() {
         let (app, controller) = makeApp()
         defer { controller.window?.close() }
-        #expect(buttons(in: controller).count == 7)
+        #expect(buttons(in: controller).count == 6)
         controller.movePanel("git", to: DockPlace(.right), at: 1)
         controller.togglePanel("git")
         let places = controller.layout.docks.mapValues(\.panels)
 
         app.panels.set("git", on: false)
         #expect(!controller.layout.isShowing("git"))
-        #expect(buttons(in: controller) == ["Workspaces", "Agents", "Connections", "Macros", "Agent Detail", "Diff"])
+        #expect(buttons(in: controller) == ["Workspaces", "Agents", "Connections", "Macros", "Agent Detail"])
 
         app.panels.set("git", on: true)
-        #expect(buttons(in: controller).count == 7)
+        #expect(buttons(in: controller).count == 6)
         #expect(controller.layout.docks.mapValues(\.panels) == places)
         #expect(!controller.layout.isShowing("git"))
     }
@@ -113,11 +113,11 @@ import Testing
 
     @Test func theToolsMenuListsThePanelsWithTheirChecks() throws {
         let app = AppDelegate(connections: ConnectionStore(), panels: PanelStore())
-        app.panels.set("diff", on: false)
+        app.panels.set("agentDetail", on: false)
         let menu = NSMenu()
         app.menuNeedsUpdate(menu)
-        #expect(menu.items.map(\.title) == ["Workspaces", "Git", "Agents", "Connections", "Macros", "Agent Detail", "Diff"])
-        #expect(menu.items.map(\.state) == [.on, .on, .on, .on, .on, .on, .off])
+        #expect(menu.items.map(\.title) == ["Workspaces", "Git", "Agents", "Connections", "Macros", "Agent Detail"])
+        #expect(menu.items.map(\.state) == [.on, .on, .on, .on, .on, .off])
         let git = try #require(menu.items.first { $0.title == "Git" })
         NSApplication.shared.sendAction(try #require(git.action), to: git.target, from: git)
         #expect(!app.panels.isOn("git"))

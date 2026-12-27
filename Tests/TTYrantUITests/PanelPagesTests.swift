@@ -46,7 +46,7 @@ import TTYrantKit
         #expect(log.opened == ["One", "One"])
         // Going back or forward is no move of its own, nor is closing nothing.
         #expect(moves == [["a", nil, "One"], ["a", "One", nil]])
-        pages.keep { $0 != "a" }
+        pages.keep { subject, _ in subject != "a" }
         #expect(pages.shown == nil && moves.count == 2)
     }
 
@@ -57,19 +57,26 @@ import TTYrantKit
     }
 
     @Test func theCoveredPanelStaysWhereItWasScrolled() async throws {
-        let pages = PanelPages()
-        pages.subject = { "a" }
-        let view = NSHostingView(rootView: PagedPanel(pages: pages, font: .body, onHide: {}) { Tall() })
-        view.sizingOptions = []
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        let (tall, cover) = (NSHostingView(rootView: Tall()), NSView())
+        tall.sizingOptions = []
+        func panel(_ id: String, _ view: NSView) -> DockPanel {
+            DockPanel(info: PanelInfo(id: id, title: id, icon: .globe, home: DockPlace(.right)), view: view)
+        }
+        let area = DockAreaView(
+            frame: NSRect(x: 0, y: 0, width: 900, height: 400), panels: [panel("tall", tall), panel("cover", cover)])
+        let window = NSWindow(contentRect: area.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        window.contentView = area
         defer { window.close() }
+        var dock = Dock(length: 300)
+        dock[.upper] = DockGroup(panels: ["tall"], selectedPanel: "tall", isVisible: true)
+        var covered = dock
+        covered.selectedPanel = "cover"
+        area.show([.right: dock])
         func scroll() -> NSScrollView? {
             func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
-            view.layoutSubtreeIfNeeded()
-            return find(view)
+            area.layoutSubtreeIfNeeded()
+            return find(tall)
         }
         await waitUntil { (scroll()?.documentView?.frame.height ?? 0) > 1000 }
         let before = try #require(scroll())
@@ -78,16 +85,16 @@ import TTYrantKit
         try await Task.sleep(for: .milliseconds(50))
         let place = before.contentView.bounds.origin.y
         #expect(place > 0)
-        pages.show(page("One"), over: "a")
-        view.layoutSubtreeIfNeeded()
+        area.show([.right: covered])
+        #expect(cover.superview != nil && tall.superview == nil)
         try await Task.sleep(for: .milliseconds(100))
-        pages.close()
+        area.show([.right: dock])
         try await Task.sleep(for: .milliseconds(100))
-        #expect(scroll() === before)
+        #expect(tall.superview != nil && scroll() === before)
         #expect(abs(before.contentView.bounds.origin.y - place) < 1)
     }
 
-    // MARK: Tickets over agents
+    // MARK: Tickets of agents
 
     private static let detail = TerminalWindowController.agentDetailPanel
 
@@ -127,7 +134,7 @@ import TTYrantKit
         return (app, controller, panes)
     }
 
-    private func key(_ controller: TerminalWindowController) -> String? { controller.agentsModel.pages.shown?.title() }
+    private func key(_ controller: TerminalWindowController) -> String? { controller.viewer.shown?.title() }
 
     @Test func aTicketCoversTheDetailAndTheTerminalKeepsTheKeyboard() throws {
         let (app, controller, panes) = try open()
@@ -145,7 +152,7 @@ import TTYrantKit
         controller.goForward()
         #expect(key(controller) == "A-1")
         // Its own button is the same as Back when it was the last move.
-        controller.agentsModel.pages.close()
+        controller.viewer.close()
         #expect(key(controller) == nil && !controller.history.canGoBack)
         controller.goForward()
         #expect(key(controller) == "A-1")
@@ -172,7 +179,7 @@ import TTYrantKit
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
         let tree = controller.connectionsModel
         for row in ["A", "B", "C"] { tree.visit(row) }
-        controller.agentsModel.pages.close()
+        controller.viewer.close()
         #expect(key(controller) == nil && tree.selected == "C")
         controller.goBack()
         #expect(key(controller) == "A-1" && tree.selected == "C")
@@ -208,7 +215,7 @@ import TTYrantKit
         controller.goForward()
         #expect(model.draft == "Half a comment")
         // Kept too when the ticket is clicked again, and when the agent is gone.
-        controller.agentsModel.pages.close()
+        controller.viewer.close()
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
         app.tickets.keep { _ in false }
         #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).draft == "Half a comment")
@@ -221,7 +228,7 @@ import TTYrantKit
     @discardableResult
     private func type(in controller: TerminalWindowController) throws -> NSTextView {
         func find(_ view: NSView) -> NSView? {
-            view is NSHostingView<AgentDetailView> ? view : view.subviews.lazy.compactMap(find).first
+            view is NSHostingView<ViewerView> ? view : view.subviews.lazy.compactMap(find).first
         }
         let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
         try #require(controller.window?.contentView.flatMap(find)).addSubview(field)
@@ -310,7 +317,7 @@ import TTYrantKit
         // It was opened in the other window: here Back only leaves the tab.
         #expect(target.history.moves.count == 1)
         target.goBack()
-        #expect(target.agentsModel.pages.page(over: panes[1])?.title() == "B-1" && !target.history.canGoBack)
+        #expect(target.viewer.page(over: tab.id.rawValue.uuidString)?.title() == "B-1" && !target.history.canGoBack)
         target.goForward()
         #expect(key(target) == "B-1")
         // Another agent in the same pane starts with its own detail.
@@ -389,7 +396,7 @@ import TTYrantKit
         #expect(key(copy) == nil)
         copy.selectTab(offset: 1)
         #expect(key(copy) == "B-1")
-        copy.agentsModel.pages.close()
+        copy.viewer.close()
         #expect(key(copy) == nil)
         #expect(try saved(copy).panes.map(\.ticket?.key) == [nil, nil, nil])
     }
@@ -400,7 +407,6 @@ import TTYrantKit
         _ = first
         for (pane, key) in zip(panes, ["A-1", "B-1"]) { source.agentsModel.onShowTicket(pane, Self.ticket(key)) }
         let window = try saved(source)
-        #expect(window.layout.isShowing(Self.detail))
 
         let asked = Asked()
         let app = relaunched(with: [asked.plugin])
@@ -465,7 +471,7 @@ import TTYrantKit
         for pane in panes { try start(pane, in: app.agents) }
         [copy, target].forEach { $0.showAgentStatus() }
         #expect(key(target) == "B-1" && target.history.canGoBack)
-        #expect(copy.agentsModel.pages.page(over: panes[1]) == nil && !copy.history.canGoBack)
+        #expect(copy.viewer.page(over: tab.id.rawValue.uuidString) == nil && !copy.history.canGoBack)
     }
 
     /// The user went back while Claude was on its way: what they left is still ahead.

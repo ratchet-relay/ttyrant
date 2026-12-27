@@ -48,7 +48,6 @@ final class PanelStore {
         PanelInfo(id: TerminalWindowController.macrosPanel, title: "Macros", icon: .play, home: DockPlace(.left)),
         PanelInfo(
             id: TerminalWindowController.agentDetailPanel, title: "Agent Detail", icon: .bot, home: DockPlace(.right)),
-        PanelInfo(id: TerminalWindowController.diffPanel, title: "Diff", icon: .plusMinus, home: DockPlace(.right)),
     ]
 
     /// The panels the Tools menu lists.

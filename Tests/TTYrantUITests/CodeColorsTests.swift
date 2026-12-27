@@ -16,7 +16,7 @@ import TTYrantKit
         return appearance
     }
 
-    /// The Diff panel takes its code colors from the terminal's, which are
+    /// A diff page takes its code colors from the terminal's, which are
     /// made for another background when only one of the two is light.
     @Test(arguments: [true, false]) func codeReadsOnPanelsUnlikeTheTerminal(isDark: Bool) throws {
         _ = NSApplication.shared

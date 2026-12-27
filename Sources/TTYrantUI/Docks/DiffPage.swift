@@ -3,50 +3,102 @@ import Observation
 import SwiftUI
 import TTYrantKit
 
-/// What the Diff panel shows: one file's change, in the index or in the
-/// working tree. The window controller fills it when a file is clicked in
-/// the Git panel and again whenever the repository changes.
+/// The diff a tab's page shows: one file's change, in the index or in the
+/// working tree.
 @MainActor
 @Observable
-final class DiffPanelModel {
+final class DiffPageModel {
     struct Subject: Equatable {
         var root: String
         var file: GitFile
         /// Whether it is the change in the index that is shown.
         var staged: Bool
+
+        /// When the file's change has moved between the index and the working
+        /// tree, as after staging it, the diff follows it there.
+        mutating func follow(_ status: GitStatus) {
+            guard status.root == root, let now = status.files.first(where: { $0.path == file.path }) else { return }
+            file = now
+            if staged, now.staged == nil, now.unstaged != nil { staged = false }
+            if !staged, now.unstaged == nil, now.staged != nil { staged = true }
+        }
     }
 
-    var subject: Subject? {
+    private(set) var subject: Subject? {
         didSet {
+            if let subject { sides[DiffPlace(root: subject.root, file: subject.file, staged: subject.staged)] = subject.staged }
             if subject?.file.path != oldValue?.file.path { highlight() }
         }
     }
     /// Nil until git has answered.
-    var diff: GitDiff? {
+    private(set) var diff: GitDiff? {
         didSet { highlight() }
     }
-    var font = NSFont.systemFont(ofSize: 13)
-    /// The font of the diff's lines.
-    var codeFont = NSFont(name: "Monaco", size: 12) ?? .monospacedSystemFont(ofSize: 12, weight: .regular)
-    var codeColors = CodeColors(Appearance())
-    /// Whether a long line wraps, or runs on to be scrolled to.
-    var wraps = true
-    /// Whether code is colored by its language.
-    var colorsSyntax = true {
+    var look = DiffLook() {
         didSet {
-            if colorsSyntax != oldValue { highlight() }
+            if look.colorsSyntax != oldValue.colorsSyntax { highlight() }
+            if look.options != oldValue.options { load() }
         }
     }
     /// Each line's tokens by its id; empty when the file's language is not
     /// known, and the lines are drawn plain.
     private(set) var tokens: [Int: [CodeToken]] = [:]
 
-    @ObservationIgnored var onHide: () -> Void = {}
-    /// Stages the change on show, or unstages it.
-    @ObservationIgnored var onToggleStaged: (Subject) -> Void = { _ in }
+    /// Which change of each file was on show last. Both are one place, and
+    /// Back and Forward show the one that was read.
+    @ObservationIgnored private var sides: [DiffPlace: Bool] = [:]
+    /// How many views show it. Moved to another dock, the page may have a new
+    /// one before the old one is gone.
+    @ObservationIgnored private var views = 0
+    /// Counts the times git was asked: only the last answer is shown.
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var isLoading = false
+
+    /// Notes which of a file's changes the user asked for, to be shown next.
+    func choose(_ place: DiffPlace) { sides[place] = place.staged }
+
+    func show(_ place: DiffPlace, in status: GitStatus?) {
+        var new = Subject(root: place.root, file: place.file, staged: sides[place] ?? place.staged)
+        if let status { new.follow(status) }
+        if subject?.root != new.root || subject?.file.path != new.file.path || subject?.staged != new.staged { diff = nil }
+        subject = new
+        load()
+    }
+
+    /// The repository changed. Out of sight, the diff is read again once it is seen.
+    func follow(_ status: GitStatus) {
+        guard var new = subject, new.root == status.root else { return }
+        new.follow(status)
+        if subject != new { subject = new }
+        if views > 0 { load() }
+    }
+
+    func appeared() {
+        views += 1
+        if !isLoading { load() }
+    }
+
+    func disappeared() { views -= 1 }
+
+    private func load() {
+        guard let subject else { return }
+        asked += 1
+        isLoading = true
+        let (question, options) = (asked, look.options)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let diff = GitDiff.load(subject.file, staged: subject.staged, options: options, in: subject.root) ?? GitDiff()
+            await self?.loaded(diff, for: question)
+        }
+    }
+
+    private func loaded(_ new: GitDiff, for question: Int) {
+        guard question == asked else { return }
+        isLoading = false
+        if diff != new { diff = new }
+    }
 
     private func highlight() {
-        guard colorsSyntax, let diff, let path = subject?.file.path, let language = CodeLanguage.forPath(path) else {
+        guard look.colorsSyntax, let diff, let path = subject?.file.path, let language = CodeLanguage.forPath(path) else {
             if !tokens.isEmpty { tokens = [:] }
             return
         }
@@ -93,55 +145,15 @@ struct CodeColors: Equatable {
     var comment: Color { color(.comment) }
 }
 
-struct DiffPanelView: View {
-    let model: DiffPanelModel
-
-    /// The panel as an AppKit view, sized by the dock and not by its contents.
-    @MainActor
-    static func hosted(_ model: DiffPanelModel) -> NSView {
-        let view = NSHostingView(rootView: DiffPanelView(model: model))
-        view.sizingOptions = []
-        return view
-    }
-
-    private var font: Font { Font(model.font as CTFont) }
-    private var codeFont: Font { Font(model.codeFont as CTFont) }
+/// Beside the file's name: whether its change is staged, its size, and the button that stages it.
+struct DiffButtons: View {
+    let diffs: TabDiffs
+    let model: DiffPageModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if let subject = model.subject {
-                if let diff = model.diff {
-                    if diff.lines.isEmpty {
-                        message(subject.staged ? "Nothing staged in this file." : "No changes in this file.")
-                    } else {
-                        lines(diff)
-                    }
-                } else {
-                    message("Loading…")
-                }
-            } else {
-                message("Click a file in the Git panel to see its changes.")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea()
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            if let subject = model.subject {
-                Text((subject.file.path as NSString).lastPathComponent)
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-                    .help(subject.file.path)
-                Text(subject.staged ? "Staged" : "Working tree")
-                    .font(font)
-                    .foregroundStyle(Color.part(.faintText))
-                    .lineLimit(1)
+        if let subject = model.subject {
+            Group {
+                if subject.staged { Text("Staged").foregroundStyle(Color.part(.faintText)).fixedSize() }
                 if let diff = model.diff {
                     if diff.added > 0 {
                         Text("+\(diff.added)").foregroundStyle(Color.part(.added)).fixedSize()
@@ -150,24 +162,44 @@ struct DiffPanelView: View {
                         Text("−\(diff.deleted)").foregroundStyle(Color.part(.deleted)).fixedSize()
                     }
                 }
-                Spacer(minLength: 4)
+            }
+            .monospacedDigit()
+            // Git is asked in the repository on show, which a pinned agent's may not be.
+            if diffs.status()?.root == subject.root {
                 IconButton(
                     icon: subject.staged ? .subtractCircle : .addCircle,
                     help: subject.staged ? "Unstage This File" : "Stage This File",
-                    action: { model.onToggleStaged(subject) })
-            } else {
-                Text("Diff")
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                Spacer()
+                    action: { diffs.onToggleStaged(subject) })
             }
-            IconButton(icon: .subtract, help: "Hide", action: model.onHide)
         }
-        .font(font)
-        .monospacedDigit()
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .frame(height: 40)
+    }
+}
+
+struct DiffPageView: View {
+    let model: DiffPageModel
+
+    private var font: Font { Font(model.look.font as CTFont) }
+    private var codeFont: Font { Font(model.look.codeFont as CTFont) }
+
+    var body: some View {
+        // Always there, so that it is known when it is on screen.
+        ZStack {
+            if let subject = model.subject {
+                if let diff = model.diff {
+                    if diff.lines.isEmpty {
+                        message(subject.staged ? "Nothing staged in this file." : "No changes in this file.")
+                    } else {
+                        // Another file starts at its top; an update stays where it is.
+                        lines(diff).id(subject.file.path)
+                    }
+                } else {
+                    message("Loading…")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { model.appeared() }
+        .onDisappear { model.disappeared() }
     }
 
     private func message(_ text: String) -> some View {
@@ -183,15 +215,15 @@ struct DiffPanelView: View {
         // Wide enough for the largest line number on show.
         let largest = diff.lines.reduce(0) { max($0, $1.old ?? 0, $1.new ?? 0) }
         let digits = CGFloat(max(2, String(largest).count))
-        let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.codeFont]).width
+        let digitWidth = ("0" as NSString).size(withAttributes: [.font: model.look.codeFont]).width
         let numberWidth = digits * digitWidth + 4
         return GeometryReader { geometry in
-            ScrollView(model.wraps ? .vertical : [.vertical, .horizontal]) {
+            ScrollView(model.look.wraps ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(diff.lines) { line in
                         DiffLineRow(
-                            line: line, tokens: model.tokens[line.id], colors: model.codeColors,
-                            numberWidth: numberWidth, wraps: model.wraps)
+                            line: line, tokens: model.tokens[line.id], colors: model.look.codeColors,
+                            numberWidth: numberWidth, wraps: model.look.wraps)
                     }
                 }
                 // Rows shorter than the widest still fill the panel.

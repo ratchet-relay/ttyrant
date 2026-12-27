@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scrollbackOver: { [weak self] limit in
             self?.controllers.reduce(0) { $0 + $1.scrollbackLines(over: limit) } ?? 0
         })
-    /// The tickets read over the agents' details.
+    /// The tickets read for the agents.
     let tickets: AgentTickets
     private let searchPanel = SearchPanel()
     private lazy var links = AppLinks(AppLinks.Actions(

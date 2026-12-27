@@ -186,7 +186,7 @@ public enum GitSnapshot {
         }
     }
 
-    /// One file's change between two snapshots, as the Diff panel draws it.
+    /// One file's change between two snapshots, as a diff page draws it.
     public static func diff(
         of path: String, from before: String, to after: String, options: GitDiff.Options = GitDiff.Options(), in root: String
     ) -> GitDiff? {

@@ -214,13 +214,13 @@ private final class NoSecrets: SecretStore {
             app.agents.apply(try #require(AgentEvent(paneID: pane, payload: Data(json.utf8))))
         }
         controller.showAgentStatus()
-        let pages = controller.agentsModel.pages
+        let pages = controller.viewer
         let ticket = AgentTicket(
             plugin: "made-up", ticket: "1", key: "A-1", title: "One", url: "https://example.com/1", status: "Open",
             progress: .toDo, reason: .branch)
         controller.showTab(at: 0)
         controller.agentsModel.onShowTicket(panes[0].rawValue.uuidString, ticket)
-        #expect(pages.shown != nil && shown(controller).contains(Window.agentDetailPanel))
+        #expect(pages.shown != nil && controller.isViewing)
         // Stepped to, and then gone on from in the tree.
         controller.selectTab(offset: 1)
         let tree = controller.connectionsModel
@@ -230,15 +230,14 @@ private final class NoSecrets: SecretStore {
         controller.goBack()
         #expect(active(controller) == panes[0] && pages.shown != nil)
         controller.goBack()
-        // The detail was opened by the ticket, and goes with it.
-        #expect(pages.shown == nil && !shown(controller).contains(Window.agentDetailPanel))
+        #expect(pages.shown == nil && !controller.isViewing)
         #expect(active(controller) == panes[0])
         controller.goBack()
         #expect(active(controller) == panes[1] && !controller.history.canGoBack)
         controller.goForward()
         controller.goForward()
         #expect(active(controller) == panes[0] && pages.shown != nil)
-        #expect(shown(controller).contains(Window.agentDetailPanel))
+        #expect(controller.isViewing && !shown(controller).contains(Window.agentDetailPanel))
         controller.goForward()
         controller.goForward()
         #expect(tree.selected == "b" && active(controller) == panes[1] && !controller.history.canGoForward)

@@ -22,6 +22,8 @@ final class AgentsPanelModel {
     @ObservationIgnored private var lastAgentPane: String?
     /// The panes of the tab on show, the active one with them.
     var tabPanes: [String] = []
+    /// The tab on show, as the viewer calls it.
+    var tab: String?
     /// The pane of the agent that the active pane is about, when it is a review or a subagent's tab.
     var subjectPane: String?
     /// The turn the search led to, unfolded in the detail with the words
@@ -71,8 +73,6 @@ final class AgentsPanelModel {
     /// The agent the detail stays on, whichever pane is active, until it
     /// is unpinned.
     private(set) var pinnedPane: String?
-    /// What covers the detail, for each agent by its pane.
-    let pages = PanelPages()
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
@@ -154,7 +154,6 @@ final class AgentsPanelModel {
 
     init(store: AgentStore) {
         self.store = store
-        pages.subject = { [weak self] in self?.detailed?.paneID }
     }
 
     // MARK: Workspaces and moving

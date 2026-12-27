@@ -26,8 +26,8 @@ final class GitPanelModel {
     var busyWorktrees: Set<String> = []
     var font = NSFont.systemFont(ofSize: 13)
 
-    /// The file whose change the Diff panel shows, and which of its changes.
-    var shown: (path: String, staged: Bool)?
+    /// The file whose diff is on show, and which of its changes. Read from observable state.
+    @ObservationIgnored var shown: () -> (path: String, staged: Bool)? = { nil }
     /// What git said when it refused to stage, unstage or commit.
     var problem: String?
     /// The commit message being written. One per window: it stays when the
@@ -140,7 +140,7 @@ final class GitPanelModel {
             if let row = move(by: key == .up ? -1 : 1, extending: shift),
                 let file = status?.files.first(where: { $0.path == row.path })
             {
-                onShowDiff(file, row.staged)
+                onShowDiff(file, row.staged, true)
             }
             return true
         case .space:
@@ -167,8 +167,9 @@ final class GitPanelModel {
         return status.files.filter { paths.contains($0.path) }
     }
 
-    /// Called with a file, and whether its staged change is meant, when its row is clicked.
-    @ObservationIgnored var onShowDiff: (GitFile, Bool) -> Void = { _, _ in }
+    /// Called with a file, whether its staged change is meant, and whether
+    /// its row was only stepped to with the keyboard and not clicked.
+    @ObservationIgnored var onShowDiff: (_ file: GitFile, _ staged: Bool, _ isStep: Bool) -> Void = { _, _, _ in }
     @ObservationIgnored var onStage: ([GitFile]) -> Void = { _ in }
     @ObservationIgnored var onUnstage: ([GitFile]) -> Void = { _ in }
     /// Called to throw away files' changes in the working tree, once confirmed.
@@ -303,13 +304,13 @@ struct GitPanelView: View {
                 let row = GitRow(path: file.path, staged: staged)
                 GitFileRow(
                     file: file, staged: staged, root: root,
-                    isShown: model.shown.map { $0.path == file.path && $0.staged == staged } ?? false,
+                    isShown: model.shown().map { $0.path == file.path && $0.staged == staged } ?? false,
                     isSelected: model.selection.contains(row),
                     count: model.files(actedOnFrom: row).count,
                     show: { flags in
                         model.onTakeKeyboard()
                         if model.click(row, command: flags.contains(.command), shift: flags.contains(.shift)) {
-                            model.onShowDiff(file, staged)
+                            model.onShowDiff(file, staged, false)
                         }
                     },
                     toggle: {

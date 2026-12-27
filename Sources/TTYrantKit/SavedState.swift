@@ -30,7 +30,7 @@ public struct SavedState: Equatable, Codable, Sendable {
         /// own terms: a query tab keeps its driver, its connection without
         /// the password, and its text. Nil for a terminal.
         public var settings: [String: String]?
-        /// The ticket open over the detail of the pane's agent, as it was
+        /// The ticket open for the pane's agent, as it was
         /// last read. Nil when there was none, and in files saved before it
         /// was kept here.
         public var ticket: AgentTicket?

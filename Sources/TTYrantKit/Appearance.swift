@@ -21,13 +21,13 @@ public struct Appearance: Equatable, Sendable {
     /// Whether closing the tab on show goes back to the one that was on show
     /// before it, in whichever workspace of the window.
     public var closingReturnsToLastTab = false
-    /// The font of the code in the Diff panel, monospaced or not.
+    /// The font of the code in a diff, monospaced or not.
     public var diffFontFamily = Appearance.defaultDiffFontFamily
     public var diffFontSize = Appearance.defaultDiffFontSize
     public static let defaultDiffFontFamily = "Monaco"
     public static let defaultDiffFontSize = 12.0
     public static let diffFontSizeRange = 8.0...24.0
-    /// Whether a long line in the Diff panel wraps, or runs on to be
+    /// Whether a long line in a diff wraps, or runs on to be
     /// scrolled to.
     public var diffWraps = true
     /// The unchanged lines shown around each change.

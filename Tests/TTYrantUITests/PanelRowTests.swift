@@ -210,7 +210,7 @@ import TTYrantKit
         status.worktrees = [main, other]
         model.status = status
         var done: [String] = []
-        model.onShowDiff = { file, _ in done.append("diff \(file.path)") }
+        model.onShowDiff = { file, _, _ in done.append("diff \(file.path)") }
         model.onStage = { done.append("stage \($0.map(\.path))") }
         model.onDiscard = { done.append("discard \($0.map(\.path))") }
         model.onOpenWorktree = { done.append("open \($0)") }

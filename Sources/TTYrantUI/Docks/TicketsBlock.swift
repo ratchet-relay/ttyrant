@@ -10,7 +10,7 @@ struct TicketsBlock: View {
     let agent: Agent
     let work: SessionWork
     let store: AgentStore
-    /// Shows a ticket over the detail.
+    /// Shows a ticket in the viewer.
     let show: (AgentTicket) -> Void
     @State private var isAdding = false
 
