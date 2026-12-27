@@ -44,6 +44,20 @@ final class AgentTickets {
         }
     }
 
+    /// The ticket a page of a pane's agent shows, as it was last read, to be saved.
+    func ticket(on page: PanelPage?, for pane: String) -> AgentTicket? {
+        guard let id = page?.id.base as? AgentTicket.ID else { return nil }
+        return models[Key(pane: pane, ticket: id)]?.shown?.listed
+    }
+
+    /// The page of a ticket that was open when the app quit, with what was
+    /// saved of it. It is read once it is on screen, so that one out of sight
+    /// starts no plugin.
+    func restore(_ ticket: AgentTicket, for pane: String) -> PanelPage {
+        model(ticket, for: pane).restore(ticket)
+        return page(ticket, for: pane)
+    }
+
     func apply(_ appearance: Appearance) {
         fonts = (appearance.appFont, appearance.diffFont)
         for model in models.values { (model.font, model.codeFont) = fonts }

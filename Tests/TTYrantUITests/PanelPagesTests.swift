@@ -309,6 +309,158 @@ import TTYrantKit
         #expect(target.agentsModel.detailed?.paneID == panes[1] && key(target) == nil)
     }
 
+    // MARK: After a relaunch
+
+    /// A plugin that counts how often it is asked for a ticket.
+    @MainActor private final class Asked {
+        var count = 0
+        var plugin: TicketPlugin {
+            TicketPlugin(
+                id: "made-up", matcher: .init([]), resolve: { _, _, _ in TicketAnswer() },
+                ticket: { [weak self] _ in
+                    await MainActor.run { self?.count += 1 }
+                    return TicketAnswer()
+                })
+        }
+    }
+
+    /// The app as it is after a launch, before Claude is back in any pane.
+    private func relaunched(with plugins: [TicketPlugin]) -> AppDelegate {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-pages-\(UUID().uuidString)")
+        let store = AgentStore(archive: folder, cli: GitHubCLI(places: ["/nonexistent"]))
+        store.tickets.plugins = { plugins }
+        let app = AppDelegate(connections: ConnectionStore(fileURL: nil), panels: PanelStore(), agents: store)
+        app.tickets.openInBrowser = { _ in Issue.record("The browser was asked to open a ticket.") }
+        return app
+    }
+
+    /// The window as a quit writes it and a launch reads it.
+    private func saved(_ controller: TerminalWindowController) throws -> SavedState.Window {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-pages-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("state.json")
+        try SavedState(windows: [try #require(controller.snapshot(logging: false))]).save(to: file)
+        return try #require(SavedState.load(from: file)?.windows.first)
+    }
+
+    @Test func eachAgentHasItsOwnTicketAgainAfterARelaunch() throws {
+        let (first, source, panes) = try open(agents: 3)
+        defer { source.window?.close() }
+        _ = first
+        source.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
+        source.agentsModel.onShowTicket(panes[1], Self.ticket("B-1"))
+        let window = try saved(source)
+        #expect(window.panes.map(\.ticket?.key) == ["A-1", "B-1", nil])
+        #expect(window.panes.map(\.ticketSession) == ["s-\(panes[0])", "s-\(panes[1])", nil])
+
+        let app = relaunched(with: [Asked().plugin])
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(window))
+        for tab in copy.layout.allTabs { (copy.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
+        // Claude is not back yet, and the tickets wait for it.
+        copy.showAgentStatus()
+        #expect(key(copy) == nil && app.tickets.count == 0)
+        for pane in panes { try start(pane, in: app.agents) }
+        copy.showAgentStatus()
+
+        // The last tab is on show, whose agent had no ticket.
+        #expect(copy.agentsModel.detailed?.paneID == panes[2] && key(copy) == nil)
+        copy.showTab(at: 1)
+        #expect(key(copy) == "B-1")
+        copy.showTab(at: 0)
+        #expect(key(copy) == "A-1")
+        #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).shown?.listed == Self.ticket("A-1"))
+        // Back closes it, and only it.
+        copy.goBack()
+        #expect(key(copy) == nil)
+        copy.showTab(at: 1)
+        #expect(key(copy) == "B-1")
+        copy.agentsModel.pages.close()
+        #expect(key(copy) == nil)
+        #expect(try saved(copy).panes.map(\.ticket?.key) == [nil, nil, nil])
+    }
+
+    @Test func aTicketPutBackIsReadOnlyOnceItIsOnScreen() async throws {
+        let (first, source, panes) = try open(agents: 2)
+        defer { source.window?.close() }
+        _ = first
+        for (pane, key) in zip(panes, ["A-1", "B-1"]) { source.agentsModel.onShowTicket(pane, Self.ticket(key)) }
+        let window = try saved(source)
+        #expect(window.layout.isShowing(Self.detail))
+
+        let asked = Asked()
+        let app = relaunched(with: [asked.plugin])
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(window))
+        for tab in copy.layout.allTabs { (copy.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
+        for pane in panes { try start(pane, in: app.agents) }
+        copy.showAgentStatus()
+        #expect(key(copy) == "B-1")
+        // The one on show is asked for, the other is not.
+        await waitUntil { asked.count > 0 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(asked.count == 1)
+        #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).shown?.problem == nil)
+    }
+
+    @Test func aTicketWhosePluginIsOffComesBackWithWhatWasSaved() async throws {
+        let (first, source, panes) = try open()
+        defer { source.window?.close() }
+        _ = first
+        source.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
+        let window = try saved(source)
+
+        let app = relaunched(with: [])
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(window))
+        (copy.activePane as? TerminalPane)?.onPromptStarted = {}
+        try start(panes[0], in: app.agents)
+        copy.showAgentStatus()
+        #expect(key(copy) == "A-1")
+        let model = app.tickets.model(Self.ticket("A-1"), for: panes[0])
+        await waitUntil { model.shown?.problem != nil }
+        #expect(model.shown?.listed == Self.ticket("A-1"))
+        #expect(model.shown?.problem?.message == "The plugin this ticket is from is off.")
+        // It is still the one saved.
+        #expect(try saved(copy).panes.map(\.ticket) == [Self.ticket("A-1")])
+    }
+
+    /// Claude could not be resumed and was started afresh, or was late.
+    @Test(arguments: [true, false]) func aTicketComesBackOnlyOverItsOwnSessionAndInTime(_ isLate: Bool) async throws {
+        let (first, source, panes) = try open()
+        defer { source.window?.close() }
+        _ = first
+        source.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
+        let window = try saved(source)
+
+        let asked = Asked()
+        let app = relaunched(with: [asked.plugin])
+        let copy = TerminalWindowController(app: app)
+        defer { copy.window?.close() }
+        #expect(copy.restore(window))
+        (copy.activePane as? TerminalPane)?.onPromptStarted = {}
+        if isLate {
+            copy.putBackTickets(at: Date() + 61)
+            try start(panes[0], in: app.agents)
+        } else {
+            let json = #"{"hook_event_name":"SessionStart","session_id":"another"}"#
+            app.agents.apply(try #require(AgentEvent(paneID: panes[0], payload: Data(json.utf8))))
+        }
+        copy.showAgentStatus()
+        #expect(copy.agentsModel.detailed?.paneID == panes[0] && key(copy) == nil)
+        #expect(!copy.history.canGoBack && app.tickets.count == 0)
+        #expect(try saved(copy).panes.map(\.ticket) == [nil])
+        // Its own session, coming later, does not get it either.
+        try start(panes[0], in: app.agents)
+        copy.showAgentStatus()
+        #expect(key(copy) == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(asked.count == 0)
+    }
+
     /// A layout saved with the Tickets panel on show still opens.
     @Test func aSavedLayoutWithTheTicketsPanelOpens() {
         let app = AppDelegate(connections: ConnectionStore(fileURL: nil), panels: PanelStore())

@@ -145,6 +145,52 @@ import TTYrantKit
         #expect(Keybindings(userJSON: FileFormat.keybindings.read(stamped).body).problems.isEmpty)
     }
 
+    /// As the version before wrote it: the ticket on show was the window's, and no pane had one.
+    @Test func savedStateOfTheVersionBeforeStillOpens() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("state.json")
+        let pane = "6F1B2C3D-0000-4000-8000-000000000001"
+        let old = """
+            {"endedCleanly": true, "version": 3,
+             "windows": [{"frame": {"height": 600, "width": 900, "x": 10, "y": 20},
+               "layout": {
+                 "docks": ["right", {"isVisible": true, "length": 416, "panels": ["agentDetail", "tickets"], "selectedPanel": "tickets"}],
+                 "selectedWorkspace": {"rawValue": "6F1B2C3D-0000-4000-8000-000000000002"},
+                 "workspaces": [{"id": {"rawValue": "6F1B2C3D-0000-4000-8000-000000000002"},
+                   "selectedTab": {"rawValue": "6F1B2C3D-0000-4000-8000-000000000003"},
+                   "tabs": [{"activePane": {"rawValue": "\(pane)"}, "id": {"rawValue": "6F1B2C3D-0000-4000-8000-000000000003"},
+                             "root": {"pane": {"_0": {"rawValue": "\(pane)"}}}}],
+                   "title": "Workspace 1"}]},
+               "panes": [{"claudeSession": "s", "directory": "/tmp", "id": {"rawValue": "\(pane)"}}],
+               "ticket": {"plugin": "made-up", "ticket": "A-1", "key": "A-1", "title": "Title",
+                 "url": "https://example.com/A-1", "status": "Open", "progress": "toDo", "reason": "branch",
+                 "isRemoved": false}}]}
+            """
+        try json(old).write(to: url)
+
+        let state = try #require(SavedState.load(from: url))
+        let window = try #require(state.windows.first)
+        #expect(window.panes.map(\.id.rawValue.uuidString) == [pane])
+        #expect(window.panes.first?.claudeSession == "s" && window.panes.first?.ticket == nil)
+        let written = try #require(object(try Data(contentsOf: url)))
+        #expect(written["version"] as? Int == 4)
+        #expect((written["windows"] as? [[String: Any]])?.first?["ticket"] == nil)
+        // What it was is kept beside it.
+        let backup = try #require(object(try Data(contentsOf: directory.appendingPathComponent("state.json.v3.bak"))))
+        #expect((backup["windows"] as? [[String: Any]])?.first?["ticket"] != nil)
+
+        // A pane's ticket is written and read.
+        var kept = state
+        kept.windows[0].panes[0].ticket = AgentTicket(
+            plugin: "made-up", ticket: "A-1", key: "A-1", title: "Title", url: "https://example.com/A-1", status: "Open",
+            progress: .toDo, reason: .branch)
+        kept.windows[0].panes[0].ticketSession = "s"
+        try kept.save(to: url)
+        #expect(SavedState.load(from: url) == kept)
+    }
+
     @Test func savedStateIsStampedAndNotSavedOverANewerOne() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

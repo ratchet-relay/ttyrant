@@ -30,14 +30,23 @@ public struct SavedState: Equatable, Codable, Sendable {
         /// own terms: a query tab keeps its driver, its connection without
         /// the password, and its text. Nil for a terminal.
         public var settings: [String: String]?
+        /// The ticket open over the detail of the pane's agent, as it was
+        /// last read. Nil when there was none, and in files saved before it
+        /// was kept here.
+        public var ticket: AgentTicket?
+        /// The session of the agent that ticket was open over. It comes back
+        /// only over that session, and not over another that is in the pane.
+        public var ticketSession: String?
 
         public init(
             id: PaneID, directory: String?, claudeSession: ClaudeSession? = nil, kind: String? = nil,
-            settings: [String: String]? = nil
+            settings: [String: String]? = nil, ticket: AgentTicket? = nil, ticketSession: String? = nil
         ) {
             self.id = id
             self.kind = kind
             self.settings = settings
+            self.ticket = ticket
+            self.ticketSession = ticket == nil ? nil : ticketSession
             self.directory = claudeSession?.directory ?? directory
             self.claudeSession = claudeSession?.id
             claudeTranscript = claudeSession?.transcript

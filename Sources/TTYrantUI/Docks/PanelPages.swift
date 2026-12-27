@@ -83,6 +83,13 @@ final class PanelPages: HistoryPanel {
         if place.subject == subject() { onChange() }
     }
 
+    /// Puts back a page that was open when the app quit. It is not opened:
+    /// what it shows is its own to read, once it is on screen. This is no move.
+    func restore(_ page: PanelPage, over subject: String) {
+        open[subject] = page
+        if subject == self.subject() { onChange() }
+    }
+
     /// Drops the pages of subjects that are gone. The panel may be about
     /// another one by now, so it is its view that says when a page has gone.
     func keep(where isThere: (String) -> Bool) {

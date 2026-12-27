@@ -1307,11 +1307,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let running = (pane as? TerminalPane)?.hasForegroundJob == true
         let found = integration.claudeSession(inPane: id.rawValue.uuidString)
         let session = running ? found : nil
+        let name = id.rawValue.uuidString
+        let ticket = app?.tickets.ticket(on: agentsModel.pages.page(over: name), for: name)
         // A pane just restored has not got its Claude back yet. Until
         // it has, or has had the time to, it is saved as it was: a
         // crash right after a launch must not lose the sessions.
-        if let was = resuming[id] {
-            if session == nil, Date() < resumeDeadline { return was }
+        let ticketSession = ticket.flatMap { _ in app?.agents.roster[name]?.sessionID }
+        if var was = resuming[id] {
+            if session == nil, Date() < resumeDeadline {
+                // But for its ticket, which the user may have closed since.
+                (was.ticket, was.ticketSession) = (ticket, ticketSession)
+                return was
+            }
             resuming[id] = nil
         }
         if logging {
@@ -1321,7 +1328,33 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         return SavedState.Pane(
             id: id, directory: pane?.currentDirectory, claudeSession: session, kind: pane?.savedKind,
-            settings: pane?.savedSettings)
+            settings: pane?.savedSettings, ticket: ticket, ticketSession: ticketSession)
+    }
+
+    /// The tickets that were open at the quit, by pane, each with the session
+    /// it was open over. They are no pages until Claude is back there.
+    private var heldTickets: [String: (ticket: AgentTicket, session: String)] = [:]
+
+    /// Puts back the tickets held since the launch whose agent is there
+    /// again. One comes back only over the session it was open over: a
+    /// Claude started afresh in its pane has nothing to do with it. Those
+    /// whose Claude was not back in time go. The moves before the quit are
+    /// not kept, but Back closes a ticket as if it had just been opened.
+    func putBackTickets(at date: Date = Date()) {
+        guard !heldTickets.isEmpty, let app else { return }
+        for (pane, held) in heldTickets {
+            guard let agent = app.agents.roster[pane] else {
+                if date >= resumeDeadline { heldTickets[pane] = nil }
+                continue
+            }
+            heldTickets[pane] = nil
+            guard agent.sessionID == held.session else { continue }
+            let page = app.tickets.restore(held.ticket, for: pane)
+            agentsModel.pages.restore(page, over: pane)
+            history.move(
+                from: PanelPages.Place(subject: pane, page: nil), to: PanelPages.Place(subject: pane, page: page),
+                in: Self.agentDetailPanel)
+        }
     }
 
     /// A tab about to close, as it would be saved, to reopen later.
@@ -1429,6 +1462,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         layout = restored
         showDocks()
 
+        resumeDeadline = Date().addingTimeInterval(60)
         for id in layout.panes {
             let was = saved.pane(id)
             ShellIntegration.standard.log(
@@ -1438,8 +1472,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             panes[id] = pane
             wire(pane, id)
             if let was, was.claudeSession != nil { resuming[id] = was }
+            if let ticket = was?.ticket, let session = was?.ticketSession {
+                heldTickets[id.rawValue.uuidString] = (ticket, session)
+            }
         }
-        resumeDeadline = Date().addingTimeInterval(60)
         giveHiddenTabsTheirSize()
         refresh()
         window?.contentView?.layoutSubtreeIfNeeded()
@@ -2263,6 +2299,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // An agent may have moved into another working tree.
         git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
+        putBackTickets()
         if let roster = app?.agents.roster { forgetAgents { roster[$0] == nil } }
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
