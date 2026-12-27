@@ -223,7 +223,7 @@ struct JiraTickets: Sendable {
     func addComment(_ body: String, to id: String, under parent: String?) async throws -> TicketChange {
         guard let number = number(of: id) else { return Self.gone }
         return try await change { signIn in
-            var comment: [String: JSON] = ["body": JiraMarkdown.document(body)]
+            var comment: [String: JSON] = ["body": await JiraMarkdown.comment(body)]
             if let parent {
                 guard let first = try await thread(of: parent, on: number, as: signIn) else {
                     // Never at the top level in place of a reply.
