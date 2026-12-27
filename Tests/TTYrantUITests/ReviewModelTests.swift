@@ -432,20 +432,181 @@ import Testing
         }
     }
 
+    /// Every view of code lines in the review.
+    private func codeViews(in view: NSView?) -> [DiffLinesView] {
+        guard let view else { return [] }
+        return (view as? DiffLinesView).map { [$0] } ?? view.subviews.flatMap(codeViews)
+    }
+
     /// The lines made and with no comments above them in their file, by file and
     /// index, with how far each is from the top. Some are off the screen. Worked
-    /// out from where the files are: how SwiftUI draws text differs by system.
+    /// out from where the files are, not from the views.
     private func lines(of model: ReviewModel, in scroll: NSScrollView, _ heights: DiffHeights) -> [ReviewModel.Place: CGFloat] {
         var found: [ReviewModel.Place: CGFloat] = [:]
-        for case .line(let key, let start) in model.madeChunks {
-            guard let top = model.view.tops[key], let diff = model.diffs[key] else { continue }
-            let measured = heights.lines(of: diff, key: key, width: scroll.contentView.bounds.width - 40, font: model.codeFont)
+        for view in codeViews(in: scroll.documentView) {
+            guard let top = model.view.tops[view.key], let diff = model.diffs[view.key] else { continue }
+            let measured = heights.lines(of: diff, key: view.key, width: scroll.contentView.bounds.width - 40, font: model.codeFont)
             // Its name, a gap and the border come first.
-            for index in start..<min(start + ReviewModel.chunkSize, diff.lines.count) {
-                found[.line(key, index)] = top - model.view.offset + 46 + measured.height(0..<index)
-            }
+            for index in view.rows.keys { found[.line(view.key, index)] = top - model.view.offset + 46 + measured.height(0..<index) }
         }
         return found
+    }
+
+    /// A drag selects code across lines, without numbers and signs, Copy takes
+    /// it, and the keys stay the review's.
+    @Test func codeIsSelectedAcrossLinesAndTheKeysStay() async throws {
+        try await reviewed(["a.txt": 200, "b.txt": 200], line: { "row \($0)" }) { model, root in
+            let a = ReviewModel.key(root: root, path: "a.txt")
+            try await shown(model) { window, scroll in
+                try await settled(scroll)
+                let view = try #require(codeViews(in: scroll.documentView).first { $0.key == a })
+                let content = try #require(view.content)
+                let indent = DiffLineRow.leading + content.numberWidth * 2 + DiffLineRow.signWidth
+                let digit = ("0" as NSString).size(withAttributes: [.font: content.font]).width
+                @MainActor func send(_ type: NSEvent.EventType, line: Int, characters: CGFloat, clicks: Int = 1) throws {
+                    let point = NSPoint(x: indent + characters * digit + 1, y: content.top(line) + content.height(line) / 2)
+                    let event = try #require(NSEvent.mouseEvent(
+                        with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
+                    // To the view under it: a window that is not key keeps the first click.
+                    let hit = try #require(window.contentView?.superview?.hitTest(event.locationInWindow))
+                    #expect(hit === view)
+                    if type == .leftMouseDown { hit.mouseDown(with: event) } else { hit.mouseDragged(with: event) }
+                }
+                window.makeKey()
+                // What git says of the file and the hunk come first.
+                #expect(content.lines[2].text == "row 1")
+                try send(.leftMouseDown, line: 2, characters: 4)
+                try send(.leftMouseDragged, line: 4, characters: 3)
+                #expect(view.selectedText == "1\nrow 2\nrow")
+                // Whether Copy finds one to do it, from what has the keys up.
+                @MainActor func canCopy() -> Bool {
+                    sequence(first: window.firstResponder, next: { $0?.nextResponder }).prefix { $0 != nil }.contains { $0?.responds(to: #selector(NSText.copy(_:))) == true }
+                }
+                #expect(canCopy())
+                try send(.leftMouseDown, line: 3, characters: 1, clicks: 2)
+                #expect(view.selectedText == "row")
+                // On the right half of its last letter too.
+                try send(.leftMouseDown, line: 3, characters: 2.7, clicks: 2)
+                #expect(view.selectedText == "row")
+                // Dragged on, it stays whole, and grows by words either way.
+                try send(.leftMouseDragged, line: 3, characters: 1)
+                #expect(view.selectedText == "row")
+                try send(.leftMouseDragged, line: 4, characters: 1)
+                #expect(view.selectedText == "row 2\nrow")
+                try send(.leftMouseDragged, line: 2, characters: 4.2)
+                #expect(view.selectedText == "1\nrow")
+                // Three clicks go by lines.
+                try send(.leftMouseDown, line: 3, characters: 1, clicks: 3)
+                try send(.leftMouseDragged, line: 3, characters: 2)
+                #expect(view.selectedText == "row 2")
+                try send(.leftMouseDragged, line: 2, characters: 2)
+                #expect(view.selectedText == "row 1\nrow 2")
+                try send(.leftMouseDown, line: 3, characters: 1, clicks: 2)
+
+                for (key, code) in [("j", UInt16(38)), ("\r", 36)] {
+                    let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)
+                    window.sendEvent(try #require(event))
+                    try await settled(scroll)
+                }
+                #expect(model.cursor?.file == a)
+
+                // A click with nothing dragged selects nothing, and leaves nothing to copy.
+                try send(.leftMouseDown, line: 5, characters: 2)
+                #expect(view.selectedText == nil && !canCopy())
+
+                // The line under the pointer has a button to comment on it.
+                let over = NSPoint(x: indent, y: content.top(4) + 3)
+                let moved = try #require(NSEvent.mouseEvent(
+                    with: .mouseMoved, location: view.convert(over, to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 0, pressure: 0))
+                view.mouseMoved(with: moved)
+                let button = try #require(view.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden })
+                #expect(content.top(4) <= button.frame.midY && button.frame.midY < content.top(5))
+                // Not `performClick`: it waits for events, which ends the run loop the tests are on.
+                #expect(button.sendAction(button.action, to: button.target))
+                #expect(model.draft?.line.id == 4 && button.isHidden)
+                // Not again while it is written: that would throw away what is typed.
+                model.draftText = "typed"
+                try await settled(scroll)
+                view.mouseMoved(with: moved)
+                #expect(view.subviews.allSatisfy { !($0 is NSButton) || $0.isHidden })
+                #expect(view.rows[4]?.accessibilityCustomActions() == nil && view.rows[3]?.accessibilityCustomActions()?.count == 1)
+                #expect(model.draftText == "typed")
+            }
+        }
+    }
+
+    /// What moves up onto the screen as a file above it is folded has its lines at once.
+    @Test func foldingAFileShowsTheLinesOfTheNext() async throws {
+        try await reviewed(["a.txt": 900, "b.txt": 200]) { model, root in
+            let (a, b) = (ReviewModel.key(root: root, path: "a.txt"), ReviewModel.key(root: root, path: "b.txt"))
+            try await shown(model) { _, scroll in
+                try await settled(scroll)
+                @MainActor func rows() -> Int { codeViews(in: scroll.documentView).first { $0.key == b }?.rows.count ?? 0 }
+                #expect(rows() == 0)
+                model.toggleFolded(a)
+                #expect(await holds { rows() > 15 }, "\(rows())")
+                model.toggleFolded(a)
+                #expect(await holds { rows() == 0 }, "\(rows())")
+            }
+        }
+    }
+
+    /// A box opened above the match Find is at, or closed, parts the lines
+    /// anew, and the match is still gone to.
+    @Test func findGoesToItsMatchAfterABoxOpensAboveIt() async throws {
+        try await reviewed(["a.txt": 150, "b.txt": 150]) { model, root in
+            let a = ReviewModel.key(root: root, path: "a.txt")
+            try await shown(model) { _, scroll in
+                try await settled(scroll)
+                @MainActor func shows() -> Bool {
+                    guard let match = model.match, let frame = model.spots[match] else { return false }
+                    return frame.minY - model.view.offset >= 40 && frame.maxY - model.view.offset <= model.view.height
+                }
+                model.startFinding()
+                model.findText = "needle of a"
+                #expect(model.matches.count == 1)
+                #expect(await holds(shows))
+                let line = try #require(model.diffs[a]?.lines.first { $0.new == 50 })
+                for isOpening in [true, false] {
+                    if isOpening { model.startComment(root: root, path: "a.txt", on: line) } else { model.cancelDraft() }
+                    try await settled(scroll)
+                    try await wheel(scroll, of: model, to: 0)
+                    model.stepMatch(1)
+                    #expect(await holds(shows), "opening: \(isOpening)")
+                }
+            }
+        }
+    }
+
+    /// Scrolled through, a file's lines go on using the same few views, each on
+    /// its line, and the name pinned over them still takes the clicks.
+    @Test func scrollingUsesTheSameRowsAgain() async throws {
+        try await reviewed(["a.txt": 600]) { model, _ in
+            try await shown(model) { window, scroll in
+                try await settled(scroll)
+                let view = try #require(codeViews(in: scroll.documentView).first)
+                try await wheel(scroll, of: model, to: 1500)
+                let before = Set(view.subviews.map(ObjectIdentifier.init))
+                for y in stride(from: CGFloat(1560), through: 3000, by: 240) { try await wheel(scroll, of: model, to: y) }
+                #expect(Set(view.subviews.map(ObjectIdentifier.init)).subtracting(before).count <= 3)
+                let content = try #require(view.content)
+                for (index, row) in view.rows {
+                    #expect(row.frame.minY == content.top(index) && row.frame.height == content.height(index) && !row.isHidden)
+                    #expect(row.accessibilityValue() as? String == content.lines[index].text)
+                }
+                let screen = view.convert(scroll.contentView.bounds, from: scroll.contentView)
+                for y in stride(from: screen.minY, to: screen.maxY, by: 10) { #expect(view.rows[content.index(at: y)] != nil) }
+
+                // The name at the top takes the clicks, though lines are under it.
+                let root = try #require(window.contentView?.superview)
+                @MainActor func hit(_ y: CGFloat) -> NSView? { root.hitTest(scroll.convert(NSPoint(x: 200, y: y), to: nil)) }
+                #expect(hit(100) === view && hit(15) != nil && hit(15) !== view)
+            }
+        }
     }
 
     /// They go by the file on screen, not by the one last gone to.
@@ -745,7 +906,7 @@ import Testing
             #expect(!again.hasLoaded)
             try await shown(again) { _, scroll in
                 let b = ReviewModel.key(root: root, path: "b.txt")
-                try #require(await holds { isAt(b, again, scroll) && scroll.contentView.bounds.minY > 1000 && again.madeChunks.contains(.line(b, 0)) })
+                try #require(await holds { isAt(b, again, scroll) && scroll.contentView.bounds.minY > 1000 && codeViews(in: scroll.documentView).contains { $0.key == b && $0.rows[0] != nil } })
             }
         }
     }
@@ -789,10 +950,9 @@ import Testing
                 return seen > 0
             }
             #expect(seen > 0, "\(text)")
-            // Of the dozens there are, only the few near the screen are made:
-            // a line takes tens of KB.
-            let made = model.madeChunks.count
-            #expect(made <= 15, "\(text): \(made) chunks made")
+            // Of the thousands there are, only those near the screen are made.
+            let made = codeViews(in: pane.view).reduce(0) { $0 + $1.rows.count }
+            #expect(made <= 120, "\(text): \(made) lines made")
         }
     }
 

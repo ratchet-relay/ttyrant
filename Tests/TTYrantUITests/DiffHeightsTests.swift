@@ -27,6 +27,8 @@ import Testing
         diff.lines = lines
         let heights = DiffHeights()
         let host = NSHostingController(rootView: AnyView(EmptyView()))
+        let review = DiffRowView()
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
         for width in [380.0, 517, 760, 1060] {
             let measured = heights.lines(of: diff, key: "a", width: width, font: font)
             for (index, line) in lines.enumerated() {
@@ -36,6 +38,15 @@ import Testing
                 host.rootView = AnyView(row.font(Font(font as CTFont)))
                 let drawn = host.sizeThatFits(in: CGSize(width: width, height: 100_000)).height
                 #expect(measured.height(index..<index + 1) == drawn, "\(width) \(line.text.debugDescription)")
+                // A review draws it in as much, and breaks it into as many lines: neither squeezed nor spread.
+                review.frame = NSRect(x: 0, y: 0, width: width, height: drawn)
+                review.show(
+                    .init(
+                        line: line, tokens: [], numberWidth: measured.numberWidth, font: font, colors: DiffLineColors(code: CodeColors(Appearance())),
+                        found: nil, isCurrent: false))
+                if let pitch = review.pitch {
+                    #expect(abs(pitch - lineHeight) < lineHeight * 0.35, "\(width) \(pitch) \(review.lineCount) \(line.text.debugDescription)")
+                }
             }
         }
     }
