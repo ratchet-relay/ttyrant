@@ -62,6 +62,8 @@ private struct MarkdownBlocksView: View {
                 }
             }
         }
+        // What a link in the text is drawn in.
+        .tint(Color.link(on: surface))
     }
 
     @ViewBuilder

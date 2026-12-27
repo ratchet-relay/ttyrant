@@ -2256,7 +2256,7 @@ struct ReviewButton: View {
         if reviewed {
             Button(action: action) { Label("Reviewed", icon: .checkmark) }.buttonStyle(.bordered)
         } else {
-            Button("Mark Reviewed", action: action).buttonStyle(.borderedProminent)
+            Button("Mark Reviewed", action: action).accentButton()
         }
     }
 }
