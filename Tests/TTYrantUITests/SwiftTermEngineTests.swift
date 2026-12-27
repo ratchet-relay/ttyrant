@@ -888,6 +888,60 @@ import TerminalEngine
         #expect(sink.menus.count == 3)
     }
 
+    /// A view inside the terminal that has the keyboard, as the find bar's
+    /// field has, keeps the menu's key: macOS asks it for its own menu.
+    @Test func theMenusKeyStaysWithAViewInsideTheTerminal() throws {
+        final class Field: NSView {
+            var asked = 0
+            override var acceptsFirstResponder: Bool { true }
+            override func showContextMenuForSelection(_ sender: Any?) { asked += 1 }
+        }
+        let (engine, sink, terminal, _) = try keyboardMenus("$ ")
+        let window = NSWindow(contentRect: terminal.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(terminal)
+        let field = Field(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        terminal.addSubview(field)
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for kitty in [false, true] {
+            if kitty { engine.feed(ArraySlice("\u{1b}[>1u".utf8)) }
+            #expect(window.makeFirstResponder(field))
+            field.contextMenuKeyDown(key)
+            #expect(field.asked == (kitty ? 2 : 1))
+            #expect(sink.menus.isEmpty)
+            #expect(sink.sent.isEmpty)
+        }
+        // With the keyboard, the terminal takes the key itself.
+        #expect(window.makeFirstResponder(terminal))
+        field.asked = 0
+        terminal.contextMenuKeyDown(key)
+        #expect(field.asked == 0)
+        #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[13;5u")
+    }
+
+    /// On a row of right-to-left text a character is not drawn at its place
+    /// in the line. The menu still opens under the selection, and for it.
+    @Test func theKeyboardOpensTheMenuForASelectionInRightToLeftText() throws {
+        let hebrew = "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}"
+        let (engine, sink, terminal, place) = try keyboardMenus("\(hebrew) https://example.com/a\r\n$ ")
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix(hebrew) })
+        #expect(engine.reveal(0..<2, of: line))
+        let selected = terminal.getSelection()
+        engine.showMenu()
+        #expect(sink.menus == [TerminalMenuContext(selection: selected, canCopy: true)])
+        #expect(terminal.getSelection() == selected)
+        // A right-click in the cell the menu hangs under is on the selection too.
+        let corner = try #require(place())
+        let cell = terminal.caretFrame.size
+        let column = Int((corner.x / cell.width).rounded())
+        #expect(column != 0)
+        try click(engine, column: column, row: 0)
+        #expect(terminal.getSelection() == selected)
+        #expect(sink.menus.last == TerminalMenuContext(selection: selected, canCopy: true))
+    }
+
     /// `zsh` selected in `/bin/zsh` stays, and the menu is for it alone.
     @Test func aRightClickKeepsASelectedPartOfAnAddress() throws {
         let (engine, sink, terminal) = try menuEngine("1:23 /bin/zsh -l\r\n")

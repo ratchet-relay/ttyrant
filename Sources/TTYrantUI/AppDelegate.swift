@@ -848,13 +848,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What still works while a sheet is on the window: editing the sheet's
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
-        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .newWindow,
-        .openSettings, .newShortcut, .openKeybindings, .quit,
+        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .showContextMenu,
+        .newWindow, .openSettings, .newShortcut, .openKeybindings, .quit,
     ]
 
     /// What works in the search panel's field. Anything else closes the panel first.
     private static let actionsInSearch: Set<ActionID> = [
         .search, .undo, .redo, .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt,
+        .showContextMenu,
     ]
 
     func perform(_ action: ActionID) {

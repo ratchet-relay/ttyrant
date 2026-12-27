@@ -116,6 +116,16 @@ extension TerminalView {
             let buffer = terminal.displayBuffer
             let top = buffer.yDisp
             guard let size = cellDimension else { return .below }
+            // Where a column of the buffer is drawn: elsewhere on a row of
+            // right-to-left text. A point is read back the other way.
+            func drawn(_ column: Int, row: Int) -> Int {
+                guard let layout = TerminalBidi.layout(
+                    row: row, buffer: buffer, cols: terminal.cols, terminal: terminal, font: fontSet.normal,
+                    hostPolicy: bidiHostPolicy), layout.logicalToVisualCol.indices.contains(column)
+                else { return column }
+                return layout.logicalToVisualCol[column]
+            }
+            /// `column` is one on screen.
             func cell(row: Int, column: Int) -> TTYrantMenuPlace {
                 .cell(CGRect(
                     x: CGFloat(column) * size.width, y: frame.height - CGFloat(row - top + 1) * size.height,
@@ -125,14 +135,15 @@ extension TerminalView {
             if let selection, selection.active {
                 for row in onScreen {
                     if let columns = selection.selectedColumnsRange(row: row, cols: terminal.cols), !columns.isEmpty {
-                        return cell(row: row, column: columns.lowerBound)
+                        // The leftmost selected cell as drawn, which is selected itself.
+                        return cell(row: row, column: columns.map { drawn($0, row: row) }.min() ?? columns.lowerBound)
                     }
                 }
                 return min(selection.start.row, selection.end.row) < top ? .above : .below
             }
             let row = buffer.yBase + buffer.y
             guard onScreen.contains(row) else { return row < top ? .above : .below }
-            return cell(row: row, column: max(0, min(buffer.x, terminal.cols - 1)))
+            return cell(row: row, column: drawn(max(0, min(buffer.x, terminal.cols - 1)), row: row))
         }
     }
 

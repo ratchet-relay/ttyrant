@@ -533,8 +533,14 @@ final class SelectingTerminalView: TerminalView, OptionTyping {
     /// key from Return and may use it, so it gets the key and the menu does
     /// not open. Any other program would see only a Return, and gets the
     /// menu's key no more than it gets Command-C.
+    ///
+    /// A view inside this one that has the keyboard, such as the find bar's
+    /// field, passes the key up to here: it is that view's, and macOS then
+    /// asks it for its own menu.
     override func contextMenuKeyDown(_ event: NSEvent) {
-        if kittyKeyboardActive {
+        if let responder = window?.firstResponder, responder !== self {
+            super.contextMenuKeyDown(event)
+        } else if kittyKeyboardActive {
             keyDown(with: event)
         } else if !showMenuFromKeyboard() {
             super.contextMenuKeyDown(event)
