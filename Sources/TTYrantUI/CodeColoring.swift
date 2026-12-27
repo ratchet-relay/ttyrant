@@ -15,6 +15,8 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
     /// The lines colored last; for tests.
     private(set) var colored = IndexSet()
     private var isWaiting = false
+    /// Characters of the text are about to be others, whoever changes them.
+    var onCharactersChange: (() -> Void)?
 
     /// Without them the text stays plain.
     var colors: EditorColors? {
@@ -63,6 +65,7 @@ final class CodeColoring: NSObject, @preconcurrency NSTextStorageDelegate {
         _ storage: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength change: Int
     ) {
         guard mask.contains(.editedCharacters) else { return }
+        onCharactersChange?()
         document.edit(
             NSRange(location: range.location, length: range.length - change), with: storage.mutableString.substring(with: range))
         // Undoing brings back the text of an older theme.

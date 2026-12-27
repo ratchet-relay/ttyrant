@@ -26,6 +26,9 @@ public struct BashName: Equatable, Sendable {
         /// What goes in place of `range`.
         public var written: String
         public var detail: String?
+        /// How many units after what is written the cursor goes past: the
+        /// `}` that was there already, and so is not written.
+        public var passes = 0
     }
 
     public let kind: Kind
@@ -34,6 +37,8 @@ public struct BashName: Equatable, Sendable {
     public let range: NSRange
     /// Whether a `}` is still to be written after it.
     private let closesBrace: Bool
+    /// Whether the `}` that ends it is there already.
+    private let hasBrace: Bool
     /// The script, and where in it this starts, with the `$` before it.
     private let text: String
     private let start: Int
@@ -61,7 +66,7 @@ public struct BashName: Equatable, Sendable {
             let start = cursor - length - mark
             return BashName(
                 kind: kind, typed: typed, range: NSRange(location: cursor - length, length: length),
-                closesBrace: closesBrace && next != "}", text: text, start: start,
+                closesBrace: closesBrace && next != "}", hasBrace: closesBrace && next == "}", text: text, start: start,
                 // Its own `${` is not around it.
                 unclosed: kind == .argument ? nil : script.unclosed.flatMap { $0 < start ? $0 : nil })
         }
@@ -119,7 +124,7 @@ public struct BashName: Equatable, Sendable {
         }
         func items(_ kind: Item.Kind, _ names: [String]) -> [Item] {
             names.filter { fits($0) && seen.insert($0).inserted }
-                .map { Item(kind: kind, name: $0, written: $0 + (closesBrace ? "}" : "")) }
+                .map { Item(kind: kind, name: $0, written: $0 + (closesBrace ? "}" : ""), passes: hasBrace ? 1 : 0) }
         }
         switch kind {
         case .command:

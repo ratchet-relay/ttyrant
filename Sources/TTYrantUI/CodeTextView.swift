@@ -6,7 +6,14 @@ import TTYrantKit
 /// deleting by the line and the word. `CodeEditorKeysTests` holds every
 /// language to the same.
 final class CodeTextView: NSTextView {
-    private(set) lazy var coloring = CodeColoring(self)
+    private(set) lazy var coloring: CodeColoring = {
+        let coloring = CodeColoring(self)
+        // A change nobody announced: what was remembered of the text no longer holds.
+        coloring.onCharactersChange = { [weak self] in
+            if self?.isEditing == false { self?.added.forgetAll() }
+        }
+        return coloring
+    }()
     /// What was selected before the move to the start of a line being made.
     private var movingToLineStart: NSRange?
 
@@ -119,15 +126,26 @@ final class CodeTextView: NSTextView {
 
     /// The text is another, by typing or by undoing.
     var onEdit: (() -> Void)?
-    override var string: String { didSet { highlight() } }
+    override var string: String {
+        didSet {
+            added.forgetAll()
+            highlight()
+        }
+    }
     /// The version of the text that was last told of.
     private var told = 0
     /// Between a change being allowed and made, when the cursor moves with it.
     private(set) var isEditing = false
 
-    override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
-        isEditing = super.shouldChangeText(in: range, replacementString: replacementString)
-        if isEditing, let replacementString { moveFilledIn(range, by: replacementString.utf16.count - range.length) }
+    // Every change passes here, whether it has one range or several, and
+    // undo and redo with it.
+    override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
+        isEditing = super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings)
+        if isEditing, let replacementStrings, replacementStrings.count == ranges.count {
+            // From the last, as each is where the text has it now.
+            let changes = zip(ranges.map(\.rangeValue), replacementStrings).sorted { $0.0.location > $1.0.location }
+            for (range, text) in changes { added.move(through: range, by: text.utf16.count - range.length) }
+        }
         return isEditing
     }
 
@@ -144,7 +162,8 @@ final class CodeTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let text = (string as? NSAttributedString)?.string ?? string as? String
-        if text == ")", replacementRange.location == NSNotFound, stepOverFilledIn() { return }
+        // A key, and not a completion being written.
+        if let text, replacementRange.location == NSNotFound, typeInPair(text) { return }
         typed = text?.count == 1 ? text?.first : nil
         isInserting = true
         super.insertText(string, replacementRange: replacementRange)
@@ -162,6 +181,31 @@ final class CodeTextView: NSTextView {
         coloring.update()
         lineNumbers?.textChanged()
         placeholderMayHaveChanged()
+    }
+
+    /// Writes `text` in place of `range` as one change that is undone by
+    /// itself, the way a key does: the cursor is set while the change is
+    /// made, so that the list of completions stays by its word and the hint
+    /// is worked out once. `key` is the character that was typed, if one
+    /// was. `remember` runs once the text is another. False when the text
+    /// may not change.
+    @discardableResult
+    func change(
+        _ range: NSRange, to text: String, selecting selection: NSRange, typed key: Character? = nil, remember: () -> Void = {}
+    ) -> Bool {
+        breakUndoCoalescing()
+        guard shouldChangeText(in: range, replacementString: text) else { return false }
+        (typed, isInserting) = (key, true)
+        textStorage?.replaceCharacters(in: range, with: text)
+        remember()
+        setSelectedRange(selection)
+        didChangeText()
+        (typed, isInserting) = (nil, false)
+        // The change may have scrolled.
+        keepByItsWord(completions)
+        updateHint()
+        breakUndoCoalescing()
+        return true
     }
 
     /// Makes the text another, as one edit to undo, of no more than differs.
@@ -360,8 +404,10 @@ final class CodeTextView: NSTextView {
         if item.caretFromEnd > 0 {
             // The cursor goes inside the parentheses that were written.
             let close = selectedRange().location - item.caretFromEnd
-            filledIn.append((close - 1, close, false))
+            added.add(.init(open: close - 1, close: close))
             setSelectedRange(NSRange(location: close, length: 0))
+        } else if item.caretPast > 0 {
+            goPastClosing(item.caretPast)
         }
         breakUndoCoalescing()
     }
@@ -497,40 +543,12 @@ final class CodeTextView: NSTextView {
     func closeHint() { parameterHint.close() }
     private var isHintOpen: Bool { parameterHint.isOpen }
 
-    // MARK: Parentheses that a completion wrote
+    // MARK: Brackets
 
-    /// Typing the closing one steps over it, once, as the user was not the
-    /// one to write it, and deleting the opening one takes it along.
-    private var filledIn: [(open: Int, close: Int, isPassed: Bool)] = []
-
-    /// Keeps them where they are in the text through a change to it, and
-    /// forgets those the change takes away.
-    private func moveFilledIn(_ range: NSRange, by change: Int) {
-        filledIn = filledIn.compactMap { pair in
-            func moved(_ at: Int) -> Int? {
-                NSMaxRange(range) <= at ? at + change : range.location > at ? at : nil
-            }
-            guard let open = moved(pair.open), let close = moved(pair.close) else { return nil }
-            return (open, close, pair.isPassed)
-        }
-    }
-
-    /// Moves past a closing parenthesis that was filled in, when that is the
-    /// one being typed.
-    private func stepOverFilledIn() -> Bool {
-        let cursor = selectedRange()
-        let text = string as NSString
-        guard let closes = language?.closesWhatIsAround, cursor.length == 0, !hasMarkedText(), cursor.location < text.length,
-            text.character(at: cursor.location) == 41,
-            let index = filledIn.firstIndex(where: { $0.close == cursor.location && !$0.isPassed })
-        else { return false }
-        let start = filledIn[index].open + 1
-        let inside = text.substring(with: NSRange(location: start, length: cursor.location - start))
-        guard closes(inside) else { return false }
-        filledIn[index].isPassed = true
-        setSelectedRange(NSRange(location: cursor.location + 1, length: 0))
-        return true
-    }
+    /// The brackets that were added to the text: by typing the opening one,
+    /// by putting one around a selection, or by a completion. What is done
+    /// with them is in `CodeBrackets.swift`.
+    var added = CodePairs()
 
     // MARK: Running
 
@@ -602,6 +620,7 @@ final class CodeTextView: NSTextView {
         let cursor = selectedRange().location
         let text = string as NSString
         guard cursor <= text.length, !hasMarkedText() else { return super.insertNewline(sender) }
+        if splitEmptyPair() { return }
         var end = text.lineRange(for: NSRange(location: cursor, length: 0)).location
         let start = end
         while end < cursor, [32, 9].contains(text.character(at: end)) { end += 1 }
@@ -613,7 +632,7 @@ final class CodeTextView: NSTextView {
     }
 
     /// The spaces that count as one indent, where no tab says so.
-    private static let indentWidth = 4
+    static let indentWidth = 4
 
     /// Shift-Tab takes one indent off the cursor's line, or off each line
     /// with something selected.
@@ -730,15 +749,11 @@ final class CodeTextView: NSTextView {
     /// Takes out `ranges`, in order, as one change that is still to be told of
     /// with `didChangeText`. False when the text may not change.
     func remove(_ ranges: [NSRange]) -> Bool {
-        // The parentheses move here for every range, and not while asking whether the text may change.
-        let pairs = filledIn
         guard shouldChangeText(inRanges: ranges.map { NSValue(range: $0) }, replacementStrings: ranges.map { _ in "" })
         else { return false }
         textStorage?.beginEditing()
         for range in ranges.reversed() { textStorage?.replaceCharacters(in: range, with: "") }
         textStorage?.endEditing()
-        filledIn = pairs
-        for range in ranges.reversed() { moveFilledIn(range, by: -range.length) }
         return true
     }
 
@@ -753,32 +768,6 @@ final class CodeTextView: NSTextView {
         let range = selected.length > 0 ? selected : NSRange(location: selected.location, length: 1)
         if !deleteWithClosing(range) { super.deleteForward(sender) }
     }
-
-    /// Deletes an opening parenthesis with its closing one, when that was
-    /// filled in or nothing is between them. False when `range` is no such
-    /// parenthesis, with nothing done.
-    private func deleteWithClosing(_ range: NSRange) -> Bool {
-        let text = string as NSString
-        guard language?.closesWhatIsAround != nil, range.length == 1, range.location >= 0, NSMaxRange(range) <= text.length,
-            !hasMarkedText(), text.character(at: range.location) == 40
-        else { return false }
-        let open = range.location
-        let isEmpty = open + 1 < text.length && text.character(at: open + 1) == 41
-        guard let close = filledIn.first(where: { $0.open == open })?.close ?? (isEmpty ? open + 1 : nil) else { return false }
-        // One change, so that one undo brings both back.
-        let whole = NSRange(location: open, length: close - open + 1)
-        let inside = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
-        let nested = filledIn.filter { $0.open > open && $0.close < close }
-        breakUndoCoalescing()
-        guard shouldChangeText(in: whole, replacementString: inside) else { return true }
-        textStorage?.replaceCharacters(in: whole, with: inside)
-        filledIn += nested.map { ($0.open - 1, $0.close - 1, $0.isPassed) }
-        setSelectedRange(NSRange(location: open, length: 0))
-        didChangeText()
-        breakUndoCoalescing()
-        return true
-    }
-
 
     override func deleteToBeginningOfLine(_ sender: Any?) {
         if !deleteWholeLine() { super.deleteToBeginningOfLine(sender) }

@@ -386,6 +386,38 @@ import TTYrantKit
                 try shot("\(kind)\(name)", bash.editor)
                 bash.editor.closeCompletions()
             }
+
+            // Brackets, each key typed: the closing ones are the editor's.
+            func keys(_ text: String, in view: CodeTextView) {
+                for character in text {
+                    view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                    view.finishReading()
+                }
+                view.closeCompletions()
+            }
+            let newline = #selector(NSResponder.insertNewline(_:))
+            let query = SQLEditing()
+            query.dialect = sql.dialect
+            place(query.editor, appearance)
+            keys("select coalesce(sum(o.total), 0), ('{1,2}'::int[])[1]\nfrom orders o\nwhere o.state in (", in: query.editor)
+            query.editor.doCommand(by: newline)
+            keys("'open', 'paid (late)'", in: query.editor)
+            try shot("sql-brackets\(name)", query.editor)
+
+            let code = CodeTextView()
+            code.language = EditorLanguages.withC.language("c")
+            place(code, appearance)
+            keys("int main(int argc, char **argv) {", in: code)
+            code.doCommand(by: newline)
+            keys("puts(argv[0]); /* not (here */\nreturn f(\"a (b\", (argc + 1) * 2);", in: code)
+            try shot("c-brackets\(name)", code)
+
+            let bash = BashEditing()
+            place(bash.editor, appearance)
+            keys("files=(a b)\necho \"found $(ls /tmp | wc -l) in ${HOME} (not here)\"\nif [[ -f \"$(dirname \"$0\")/x\" ]]; then\n\tmain() {", in: bash.editor)
+            bash.editor.doCommand(by: newline)
+            keys("echo ${files[0]}", in: bash.editor)
+            try shot("script-brackets\(name)", bash.editor)
         }
     }
 }

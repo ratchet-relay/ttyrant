@@ -21,6 +21,15 @@ import TTYrantKit
 
         /// Those that list completions.
         static let listing: [Editor] = [.sql, .bash, .words]
+        /// Those with a language, which has brackets.
+        static let bracketed: [Editor] = [.sql, .bash, .words, .c]
+        /// Those that have strings and comments.
+        static let quoting: [Editor] = [.sql, .bash, .c]
+
+        /// What starts a comment that goes to the end of its line.
+        var comment: String { self == .sql ? "-- " : self == .bash ? "# " : "// " }
+        /// What a string starts and ends with.
+        var quote: String { self == .c ? "\"" : "'" }
 
         /// Whether Return writes the completion that is selected.
         var returnAccepts: Bool { self == .sql || self == .words }
@@ -42,11 +51,12 @@ import TTYrantKit
         let view: CodeTextView
         let window: NSWindow
         /// What gave the view its language, which reads from it.
-        private let language: AnyObject?
+        let language: AnyObject?
 
         /// One that `completes` has what its list needs: a font, colors and
         /// names. `beside` puts it in the window of another, as two tabs are.
-        init(_ editor: Editor, completes: Bool = false, beside other: Shown? = nil) {
+        /// SQL has a dialect unless it is to have none.
+        init(_ editor: Editor, completes: Bool = false, hasDialect: Bool = true, beside other: Shown? = nil) {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
             switch editor {
             case .sql:
@@ -56,8 +66,8 @@ import TTYrantKit
                     sql.names = {
                         .init(catalog: [CatalogNode(name: "public", kind: "schema", children: tables)], schema: "public", database: "app")
                     }
-                    sql.dialect = PostgresDriver().dialect
                 }
+                if hasDialect { sql.dialect = PostgresDriver().dialect }
                 (view, language) = (sql.editor, sql)
             case .bash:
                 // Without the names of a shell: only what bash itself has.
@@ -152,6 +162,50 @@ import TTYrantKit
             view.undoManager?.undo()
             return view.string
         }
+
+        // MARK: With brackets in the text
+
+        /// Sets the text, with the cursor at `¦`, or with what is between
+        /// `«` and `»` selected: `[` and `]` are text where brackets are typed.
+        func put(_ marked: String) {
+            let isCursor = marked.contains("¦")
+            let start = (marked as NSString).range(of: isCursor ? "¦" : "«").location
+            let end = isCursor ? start : (marked as NSString).range(of: "»").location - 1
+            view.string = marked.filter { !"¦«»".contains($0) }
+            view.finishReading()
+            view.setSelectedRange(NSRange(location: start, length: end - start))
+        }
+
+        /// The text, marked as `put` takes it.
+        var shown: String {
+            let selected = view.selectedRange()
+            let text = NSMutableString(string: view.string)
+            if selected.length > 0 { text.insert("»", at: NSMaxRange(selected)) }
+            text.insert(selected.length > 0 ? "«" : "¦", at: selected.location)
+            return text as String
+        }
+
+        /// A key for each character, each an event of its own, with the
+        /// text read before the next: a grammar reads in slices.
+        func typed(_ text: String, in marked: String? = nil) -> String {
+            if let marked { put(marked) }
+            for character in text {
+                view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                view.finishReading()
+                nextEvent()
+            }
+            return shown
+        }
+
+        func pressed(_ key: Selector, in marked: String? = nil) -> String {
+            if let marked { put(marked) }
+            view.doCommand(by: key)
+            view.finishReading()
+            nextEvent()
+            return shown
+        }
+
+        func cursor(_ location: Int) { view.setSelectedRange(NSRange(location: location, length: 0)) }
     }
 
     private static let newline = #selector(NSResponder.insertNewline(_:))
@@ -502,5 +556,365 @@ import TTYrantKit
         #expect(editor.view.string.isEmpty && edits == 2)
         editor.menu("redo:")
         #expect(editor.view.string == "a" && edits == 3)
+    }
+
+    // MARK: Brackets
+
+    private static let backspace = #selector(NSResponder.deleteBackward(_:))
+    private static let delete = #selector(NSResponder.deleteForward(_:))
+    private nonisolated static let brackets = [("(", ")"), ("[", "]"), ("{", "}")]
+    private nonisolated static let quotes = ["'", "\"", "`"]
+
+    @Test(arguments: Editor.bracketed)
+    func anOpeningBracketGetsItsClosingOne(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets {
+            #expect(editor.typed(open, in: "x ¦") == "x \(open)¦\(close)")
+            // Before a space, the end of a line, a closing bracket, a comma and a semicolon.
+            for (before, after) in [
+                ("x ¦ y", "x \(open)¦\(close) y"), ("x ¦\ny", "x \(open)¦\(close)\ny"), ("x ¦\ty", "x \(open)¦\(close)\ty"),
+                ("f(¦)", "f(\(open)¦\(close))"), ("f[¦]", "f[\(open)¦\(close)]"), ("f{¦}", "f{\(open)¦\(close)}"),
+                ("x ¦, y", "x \(open)¦\(close), y"), ("x ¦; y", "x \(open)¦\(close); y"),
+            ] { #expect(editor.typed(open, in: before) == after, "\(before)") }
+            // Not before anything else: it would be put around nothing.
+            for after in ["y", "'y'", "\"y\"", "-1", "$y", "(y)", ".y", "ñ"] {
+                #expect(editor.typed(open, in: "x ¦\(after)") == "x \(open)¦\(after)", "\(after)")
+            }
+        }
+        // One in another.
+        #expect(editor.typed("([{", in: "x ¦") == "x ([{¦}])")
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func aPairIsUndoneInOneStep(_ kind: Editor) {
+        let editor = Shown(kind)
+        #expect(editor.typed("foo(bar);x", in: "¦") == "foo(bar);x¦")
+        // What was typed after the pair, the pair, and what was typed before it.
+        #expect(editor.undo() == "foo(bar)")
+        #expect(editor.undo() == "foo()")
+        #expect(editor.undo() == "foo")
+        #expect(editor.undo() == "")
+    }
+
+    @Test(arguments: Editor.quoting)
+    func nothingIsAddedInAStringOrAComment(_ kind: Editor) {
+        let editor = Shown(kind)
+        let quote = kind.quote
+        for (open, close) in Self.brackets {
+            #expect(editor.typed(open, in: "x \(kind.comment)a ¦") == "x \(kind.comment)a \(open)¦")
+            #expect(editor.typed(open, in: "x \(quote)a ¦ b\(quote)") == "x \(quote)a \(open)¦ b\(quote)")
+            // Where the string has ended, and before it starts.
+            #expect(editor.typed(open, in: "x \(quote)a\(quote) ¦") == "x \(quote)a\(quote) \(open)¦\(close)")
+            #expect(editor.typed(open, in: "x ¦ \(quote)a\(quote)") == "x \(open)¦\(close) \(quote)a\(quote)")
+        }
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func typingTheClosingOneStepsOverItOnce(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets {
+            #expect(editor.typed(open + "1" + close, in: "x ¦") == "x \(open)1\(close)¦")
+            // Only once: the next is the user's own.
+            #expect(editor.typed(close) == "x \(open)1\(close)\(close)¦")
+            // Not one that was there, nor another pair's.
+            #expect(editor.typed(close, in: "x \(open)¦\(close)") == "x \(open)\(close)¦\(close)")
+        }
+        #expect(editor.typed("([", in: "x ¦") == "x ([¦])")
+        #expect(editor.typed(")") == "x ([)¦])")
+        #expect(editor.typed("([1]") == "x ([)([1]¦)])")
+        // With an opening one before it that is not closed, it closes that one.
+        editor.cursor(2)
+        #expect(editor.typed("(1, (", in: "x ¦") == "x (1, (¦))")
+        editor.cursor(7)
+        _ = editor.pressed(Self.backspace)
+        #expect(editor.shown == "x (1, ¦)")
+        #expect(editor.typed("a") == "x (1, a¦)")
+        editor.cursor(3)
+        #expect(editor.typed("(") == "x ((¦1, a)")
+        editor.cursor(8)
+        #expect(editor.typed(")") == "x ((1, a)¦)")
+        // The text before it may change, and be put back.
+        #expect(editor.typed("(", in: "x ¦") == "x (¦)")
+        editor.view.insertText("yy ", replacementRange: NSRange(location: 0, length: 0))
+        editor.nextEvent()
+        #expect(editor.undo() == "x ()")
+        editor.cursor(3)
+        #expect(editor.typed(")") == "x ()¦")
+    }
+
+    @Test(arguments: Editor.quoting)
+    func aClosingOneInAStringIsNotTheOneThatWasAdded(_ kind: Editor) {
+        let editor = Shown(kind)
+        let quote = kind.quote
+        // The string starts after the opening one, so its `)` is text.
+        #expect(editor.typed("(\(quote):)\(quote))", in: "f¦") == "f(\(quote):)\(quote))¦")
+        // Around a selection in a comment, both are in it.
+        #expect(editor.typed("(", in: "\(kind.comment)a «b» c") == "\(kind.comment)a («b») c")
+        editor.cursor((editor.view.string as NSString).range(of: ")").location)
+        #expect(editor.typed(")") == "\(kind.comment)a (b)¦ c")
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func deletingTheOpeningOneTakesTheClosingOneAlong(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets {
+            // With nothing between them, whoever wrote them.
+            #expect(editor.pressed(Self.backspace, in: "x \(open)¦\(close) y") == "x ¦ y")
+            #expect(editor.pressed(Self.delete, in: "x ¦\(open)\(close) y") == "x ¦ y")
+            #expect(editor.pressed(Self.deleteWord, in: "x \(open)¦\(close) y") == "x ¦ y")
+            #expect(editor.pressed(Self.backspace, in: "x «\(open)»\(close) y") == "x ¦ y")
+            editor.nextEvent()
+            #expect(editor.undo() == "x \(open)\(close) y")
+            // With something between them, only one that was added.
+            #expect(editor.pressed(Self.backspace, in: "x \(open)¦1\(close)") == "x ¦1\(close)")
+            #expect(editor.typed(open + "1, [2]" + close, in: "x ¦") == "x \(open)1, [2]\(close)¦")
+            editor.cursor(3)
+            #expect(editor.pressed(Self.backspace) == "x ¦1, [2]")
+            #expect(editor.undo() == "x \(open)1, [2]\(close)")
+            // The one inside is still known, from the other side as well.
+            #expect(editor.typed(open + "1, [2]" + close, in: "x ¦") == "x \(open)1, [2]\(close)¦")
+            editor.cursor(3)
+            _ = editor.pressed(Self.backspace)
+            editor.cursor(5)
+            #expect(editor.pressed(Self.delete) == "x 1, ¦2")
+            // Not when it is in another line, which may be far below.
+            #expect(editor.typed(open, in: "x ¦") == "x \(open)¦\(close)")
+            #expect(editor.pressed(Self.newline) == "x \(open)\n\t¦\n\(close)")
+            editor.cursor(3)
+            #expect(editor.pressed(Self.backspace) == "x ¦\n\t\n\(close)")
+        }
+        // Nothing else goes with what follows it.
+        #expect(editor.pressed(Self.backspace, in: "x (¦]") == "x ¦]")
+        #expect(editor.pressed(Self.backspace, in: "x )¦)") == "x ¦)")
+        #expect(editor.pressed(Self.backspace, in: "¦()") == "¦()")
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func anOpeningOneGoesAroundWhatIsSelected(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets + Self.quotes.map({ ($0, $0) }) {
+            #expect(editor.typed(open, in: "x «abc» y") == "x \(open)«abc»\(close) y")
+            #expect(editor.undo() == "x abc y")
+            // Over lines, and before anything.
+            #expect(editor.typed(open, in: "«a\nb»c") == "\(open)«a\nb»\(close)c")
+        }
+        // One around another, and the closing ones are then stepped over.
+        #expect(editor.typed("([", in: "x «abc» y") == "x ([«abc»]) y")
+        editor.cursor(7)
+        #expect(editor.typed("])") == "x ([abc])¦ y")
+        // Deleting the outer one keeps the inner one known.
+        editor.cursor(3)
+        _ = editor.pressed(Self.backspace)
+        editor.cursor(3)
+        #expect(editor.pressed(Self.backspace) == "x ¦abc y")
+        // A quote is not closed as it is typed, and not stepped over.
+        for quote in Self.quotes {
+            #expect(editor.typed(quote, in: "x ¦") == "x \(quote)¦")
+            #expect(editor.typed(quote, in: "x \(quote)¦\(quote)") == "x \(quote)\(quote)¦\(quote)")
+            #expect(editor.pressed(Self.backspace, in: "x \(quote)¦\(quote)") == "x ¦\(quote)")
+        }
+        // Anything else replaces what is selected.
+        #expect(editor.typed(")", in: "x «abc» y") == "x )¦ y")
+    }
+
+    @Test(arguments: Editor.quoting)
+    func aSelectionInAStringOrACommentIsPutInBracketsToo(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets + Self.quotes.map({ ($0, $0) }) {
+            #expect(editor.typed(open, in: "\(kind.comment)a «b» c") == "\(kind.comment)a \(open)«b»\(close) c")
+            #expect(editor.typed(open, in: "x \(kind.quote)a «b» c\(kind.quote)") == "x \(kind.quote)a \(open)«b»\(close) c\(kind.quote)")
+        }
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func returnBetweenAnEmptyPairPutsTheClosingOneOnALineOfItsOwn(_ kind: Editor) {
+        let editor = Shown(kind)
+        for (open, close) in Self.brackets {
+            #expect(editor.pressed(Self.newline, in: "x \(open)¦\(close)") == "x \(open)\n\t¦\n\(close)")
+            editor.nextEvent()
+            #expect(editor.undo() == "x \(open)\(close)")
+            // One indent further in than its line: a tab, or four spaces where the line has spaces only.
+            #expect(editor.pressed(Self.newline, in: "a\n\t\tx \(open)¦\(close);") == "a\n\t\tx \(open)\n\t\t\t¦\n\t\t\(close);")
+            #expect(editor.pressed(Self.newline, in: "  x \(open)¦\(close)") == "  x \(open)\n      ¦\n  \(close)")
+            #expect(editor.pressed(Self.newline, in: " \tx \(open)¦\(close)") == " \tx \(open)\n \t\t¦\n \t\(close)")
+            // One that was typed.
+            #expect(editor.typed(open, in: "\tx ¦") == "\tx \(open)¦\(close)")
+            #expect(editor.pressed(Self.newline) == "\tx \(open)\n\t\t¦\n\t\(close)")
+            // With something between them, or with another pair's, it is a new line.
+            #expect(editor.pressed(Self.newline, in: "x \(open)¦1\(close)") == "x \(open)\n¦1\(close)")
+            #expect(editor.pressed(Self.newline, in: "x \(open)1¦\(close)") == "x \(open)1\n¦\(close)")
+        }
+        #expect(editor.pressed(Self.newline, in: "x (¦]") == "x (\n¦]")
+    }
+
+    @Test(arguments: Editor.quoting)
+    func returnInAStringIsANewLine(_ kind: Editor) {
+        let editor = Shown(kind)
+        #expect(editor.pressed(Self.newline, in: "x \(kind.quote)a (¦) b\(kind.quote)") == "x \(kind.quote)a (\n¦) b\(kind.quote)")
+        #expect(editor.pressed(Self.newline, in: "\(kind.comment)a (¦)") == "\(kind.comment)a (\n¦)")
+    }
+
+    /// The list is by its word: Return there writes the word, or is a new line.
+    @Test(arguments: Editor.listing)
+    func returnWithTheListOpenDoesNotSplitAPair(_ kind: Editor) throws {
+        let editor = Shown(kind, completes: true)
+        _ = editor.typed("(", in: "¦")
+        editor.type(kind.some)
+        #expect(editor.list.isOpen)
+        let first = try #require(editor.list.selected)
+        let written = try #require(editor.written(first.text))
+        editor.press(Self.newline)
+        #expect(editor.view.string == (kind.returnAccepts ? written : "(" + kind.some + "\n)"))
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func afterUndoAndRedoAPairIsNoLongerOneThatWasAdded(_ kind: Editor) {
+        let editor = Shown(kind)
+        #expect(editor.typed("(", in: "x ¦") == "x (¦)")
+        #expect(editor.undo() == "x ")
+        editor.menu("redo:")
+        #expect(editor.view.string == "x ()")
+        editor.cursor(3)
+        #expect(editor.typed(")") == "x ()¦)")
+        // With something in it, its opening one goes alone.
+        editor.cursor(3)
+        #expect(editor.typed("1") == "x (1¦))")
+        editor.cursor(3)
+        #expect(editor.pressed(Self.backspace) == "x ¦1))")
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func aPastedBracketIsNotClosed(_ kind: Editor) {
+        let editor = Shown(kind)
+        // Not the clipboard: that is the user's.
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("(", forType: .string)
+        editor.put("x ¦")
+        #expect(editor.view.readSelection(from: board))
+        #expect(editor.view.string == "x (")
+    }
+
+    /// As Option-drag selects. Each row loses what is selected in it, as in plain text.
+    @Test(arguments: Editor.allCases)
+    func withSeveralRowsSelectedNothingIsDoneWithBrackets(_ kind: Editor) {
+        let editor = Shown(kind)
+        func rows(_ text: String, _ ranges: [NSRange]) {
+            editor.put(text + "¦")
+            editor.view.setSelectedRanges(ranges.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false)
+        }
+        rows("()\n()", [NSRange(location: 0, length: 1), NSRange(location: 3, length: 1)])
+        #expect(editor.pressed(Self.backspace).replacingOccurrences(of: "¦", with: "") == ")\n)")
+        rows("a b\na b", [NSRange(location: 2, length: 1), NSRange(location: 6, length: 1)])
+        let plain = Shown(.plain)
+        plain.put("a b\na b¦")
+        plain.view.setSelectedRanges(editor.view.selectedRanges, affinity: .downstream, stillSelecting: false)
+        #expect(editor.typed("(") == plain.typed("("))
+    }
+
+    @Test(arguments: Editor.bracketed)
+    func settingTheTextWholeForgetsWhatWasAdded(_ kind: Editor) {
+        let editor = Shown(kind)
+        #expect(editor.typed("(", in: "x ¦") == "x (¦)")
+        // The closing one that was added would be where the `a` is now.
+        #expect(editor.pressed(Self.backspace, in: "x (¦abc)") == "x ¦abc)")
+        #expect(editor.typed("(", in: "x ¦") == "x (¦)")
+        #expect(editor.typed(")", in: "x (1¦)") == "x (1)¦)")
+    }
+
+    /// Words that open and close a block are the language's to give, for
+    /// indentation. Nothing is typed, stepped over or deleted for them.
+    @Test func aPairOfWordsGetsNothing() {
+        let editor = Shown(.words)
+        editor.view.language?.pairs = [CodePair(open: "do", close: "done", kind: .block)]
+        #expect(editor.typed("do", in: "x ¦") == "x do¦")
+        #expect(editor.typed(" y done") == "x do y done¦")
+        #expect(editor.typed("e", in: "x do y don¦e") == "x do y done¦e")
+        #expect(editor.pressed(Self.backspace, in: "do¦done") == "d¦done")
+        #expect(editor.pressed(Self.delete, in: "¦do done") == "¦o done")
+        #expect(editor.pressed(Self.newline, in: "do¦done") == "do\n¦done")
+        #expect(editor.typed("d", in: "x «y» z") == "x d¦ z")
+        // It gave no brackets, so it has none.
+        #expect(editor.typed("(", in: "x ¦") == "x (¦")
+        #expect(editor.typed("(", in: "x «y» z") == "x (¦ z")
+    }
+
+    /// Plain text keeps the keys of macOS, and SQL with no dialect cannot
+    /// tell a string from code.
+    @Test(arguments: [Editor.plain, .sql])
+    func withNoLanguageOrNoDialectNothingIsDoneWithBrackets(_ kind: Editor) {
+        let editor = Shown(kind, hasDialect: false)
+        for (open, close) in Self.brackets {
+            #expect(editor.typed(open, in: "x ¦") == "x \(open)¦")
+            #expect(editor.typed(close, in: "x \(open)¦\(close)") == "x \(open)\(close)¦\(close)")
+            #expect(editor.pressed(Self.backspace, in: "x \(open)¦\(close)") == "x ¦\(close)")
+            #expect(editor.typed(open, in: "x «abc» y") == "x \(open)¦ y")
+            #expect(editor.pressed(Self.newline, in: "\tx \(open)¦\(close)") == "\tx \(open)\n\t¦\(close)")
+        }
+        #expect(editor.typed("'", in: "x «abc» y") == "x '¦ y")
+    }
+
+    // MARK: Brackets in bash
+
+    /// In double quotes and in a heredoc, `$(` and `${` are code, and so is
+    /// what is inside `$(…)`. A `(` by itself is text of the string there.
+    @Test func bashClosesWhatIsCodeInAString() {
+        let editor = Shown(.bash)
+        for (before, after) in [("echo \"a ¦\"", "\""), ("cat <<EOF\na ¦", "\nEOF\n")] {
+            #expect(editor.typed("$(", in: before + after) == before.replacingOccurrences(of: "¦", with: "$(¦)") + after)
+            // Its closing one is stepped over, though a string is around it.
+            #expect(editor.typed("ls)") == before.replacingOccurrences(of: "¦", with: "$(ls)¦") + after)
+            #expect(editor.typed("${", in: before + after) == before.replacingOccurrences(of: "¦", with: "${¦}") + after)
+            #expect(editor.typed("x}") == before.replacingOccurrences(of: "¦", with: "${x}¦") + after)
+            #expect(editor.typed("(", in: before + after) == before.replacingOccurrences(of: "¦", with: "(¦") + after)
+            #expect(editor.typed("[", in: before + after) == before.replacingOccurrences(of: "¦", with: "[¦") + after)
+            // Inside the `$(…)`, brackets are those of commands.
+            for (open, close) in Self.brackets {
+                let inside = before.replacingOccurrences(of: "¦", with: "$(ls ¦)") + after
+                #expect(editor.typed(open, in: inside) == inside.replacingOccurrences(of: "¦", with: "\(open)¦\(close)"))
+            }
+            #expect(editor.typed("$(test [", in: before + after) == before.replacingOccurrences(of: "¦", with: "$(test [¦])") + after)
+            #expect(editor.typed("])") == before.replacingOccurrences(of: "¦", with: "$(test [])¦") + after)
+        }
+        // Before the quote that ends the string, but not before one that starts another.
+        #expect(editor.typed("$(", in: "echo ¦\"a\"") == "echo $(¦\"a\"")
+        #expect(editor.typed("(", in: "echo \"$(ls)\" ¦'a'") == "echo \"$(ls)\" (¦'a'")
+        #expect(editor.typed("(", in: "echo \"$(ls ¦'a')\"") == "echo \"$(ls (¦'a')\"")
+        // A `$` that is text, and strings in which nothing is read.
+        #expect(editor.typed("(", in: "echo \"a \\$¦\"") == "echo \"a \\$(¦\"")
+        #expect(editor.typed("(", in: "echo 'a $¦'") == "echo 'a $(¦'")
+        #expect(editor.typed("{", in: "echo 'a $¦'") == "echo 'a ${¦'")
+        #expect(editor.typed("(", in: "cat <<'EOF'\na $¦\nEOF\n") == "cat <<'EOF'\na $(¦\nEOF\n")
+        #expect(editor.typed("(", in: "echo a # $¦") == "echo a # $(¦")
+        // Code as anywhere else.
+        #expect(editor.typed("[[", in: "if ¦") == "if [[¦]]")
+        #expect(editor.typed("$((", in: "x=¦") == "x=$((¦))")
+    }
+
+    /// A name that is completed inside `${…}` or `{$…}` leaves out the `}`
+    /// that is there, and the cursor goes past it.
+    @Test func aBashCompletionGoesPastTheClosingBraceThatIsThere() throws {
+        let editor = Shown(.bash, completes: true)
+        let bash = try #require(editor.language as? BashEditing)
+        bash.arguments = [MacroArgument(name: "Host name", variable: "host", value: .text)]
+        // One the user wrote.
+        editor.put("FOO=1\necho \"${FO¦}\"")
+        editor.press(Self.tab)
+        #expect(editor.shown == "FOO=1\necho \"${FOO}¦\"")
+        editor.put("echo {$ho¦}")
+        editor.press(Self.tab)
+        #expect(editor.shown == "echo {$host}¦")
+        // One the editor added, which is then not stepped over again.
+        #expect(editor.typed("{$ho", in: "echo ¦") == "echo {$ho¦}")
+        editor.press(Self.tab)
+        #expect(editor.shown == "echo {$host}¦")
+        #expect(editor.typed("}") == "echo {$host}}¦")
+        #expect(editor.typed("${FO", in: "FOO=1\necho \"¦\"") == "FOO=1\necho \"${FO¦}\"")
+        editor.press(Self.tab)
+        #expect(editor.shown == "FOO=1\necho \"${FOO}¦\"")
+        // With none there it is written, as before.
+        editor.put("echo {$ho¦")
+        editor.press(Self.tab)
+        #expect(editor.shown == "echo {$host}¦")
     }
 }

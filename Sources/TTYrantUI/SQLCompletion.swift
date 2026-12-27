@@ -136,14 +136,6 @@ struct SQLCompletion: Equatable {
         return items.isEmpty ? nil : SQLCompletion(range: range, typed: typed, items: items)
     }
 
-    /// Whether a `)` typed after `text` closes what came before it: not when
-    /// it is part of a string or a comment, or closes one opened in there.
-    static func closesWhatIsAround(_ text: String, dialect: SQLDialect) -> Bool {
-        guard let words = SQLWords.words(in: Array((text + ")").utf16), dialect: dialect), words.last?.isMark(")") == true
-        else { return false }
-        return words.dropLast().reduce(0) { $0 + ($1.isMark("(") ? 1 : $1.isMark(")") ? -1 : 0) } == 0
-    }
-
     /// Whether accepting would write what is there already.
     func isWritten(_ item: Item) -> Bool {
         item.text.caseInsensitiveCompare(typed) == .orderedSame

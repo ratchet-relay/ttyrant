@@ -157,7 +157,7 @@ final class BashCompleter: CodeCompleter {
 
 extension CodeCompletions.Item {
     init(_ item: BashName.Item) {
-        self.init(title: item.name, detail: item.detail, text: item.written)
+        self.init(title: item.name, detail: item.detail, text: item.written, caretPast: item.passes)
         switch item.kind {
         case .function: icon = CodeIcon(icon: .function, tint: .color(.systemMint))
         case .builtin: color = .keyword

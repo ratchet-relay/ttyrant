@@ -158,4 +158,85 @@ private struct SeededNumbers: RandomNumberGenerator {
             #expect((0..<document.count).map { document.range(of: $0).location } == starts)
         }
     }
+
+    // MARK: Code or text
+
+    @Test func aPlaceIsTextInAStringOrACommentAndCodeAnywhereElse() {
+        let document = CodeDocument("a \"b\" c /* d\ne */ f", syntax: .byLine(ToySyntax()))
+        finish(document)
+        #expect([0, 1, 5, 6, 7, 12, 17, 18].map(document.place(at:)) == [.code, .code, .code, .code, .code, .code, .code, .code])
+        #expect([2, 3, 4, 8, 11, 13, 15, 16].map(document.place(at:)) == [.text, .text, .text, .text, .text, .text, .text, .text])
+    }
+
+    /// The end of a token cannot say what is typed after it.
+    @Test func whatWouldBeTypedIsReadWithoutWritingIt() {
+        let document = CodeDocument("x \"open\ny \"closed\"\n/* a\nb */ c", syntax: .byLine(ToySyntax()))
+        finish(document)
+        let version = document.version
+        #expect(document.place(of: "(", at: 7) == .text)
+        #expect(document.place(of: "(", at: 18) == .code)
+        #expect(document.place(of: "(", at: 0) == .code)
+        // In a comment that a line above opened, and after its end.
+        #expect(document.place(of: "(", at: 24) == .text)
+        #expect(document.place(of: "(", at: 29) == .code)
+        #expect(document.version == version && document.text == "x \"open\ny \"closed\"\n/* a\nb */ c" && document.isUpToDate)
+    }
+
+    @Test func whereTheTextIsNotReadYetAPlaceIsNotKnown() {
+        let document = CodeDocument("a\n/* b\nc */ d", syntax: .byLine(ToySyntax()))
+        #expect(document.place(at: 0) == .unknown && document.isInText(at: 0, apartFrom: 0) == nil)
+        // The first line has nothing before it to wait for.
+        #expect(document.place(of: "(", at: 0) == .code && document.place(of: "(", at: 8) == .unknown)
+        finish(document)
+        #expect(document.place(at: 8) == .text && document.place(of: "(", at: 8) == .text)
+        document.edit(NSRange(location: 2, length: 0), with: "x")
+        #expect(document.place(at: 0) == .code)
+        #expect(document.place(at: 3) == .unknown && document.place(at: 9) == .unknown)
+        #expect(document.isInText(at: 9, apartFrom: 3) == nil)
+        // Its own line may be stale, but not what it starts with.
+        #expect(document.place(of: "(", at: 3) == .code && document.place(of: "(", at: 9) == .unknown)
+        finish(document)
+        #expect(document.place(at: 9) == .text && document.place(of: "(", at: 9) == .text)
+    }
+
+    /// Bash's tokens lie over each other: a variable in a string is code.
+    @Test func withTokensOverEachOtherTheTopmostSays() {
+        let text = "echo \"a $(ls /x) b ${y} (c)\" # d ("
+        let document = CodeDocument(text, syntax: .byText(BashSyntax()))
+        finish(document)
+        func place(_ part: String) -> CodePlace { document.place(at: (text as NSString).range(of: part).location) }
+        #expect(place("a $") == .text && place("$(") == .code && place("ls") == .code && place("/x") == .code && place(") b") == .code)
+        #expect(place(" b ") == .text && place("{y") == .code && place("(c") == .text && place("# d") == .text)
+        let open = CodeDocument("echo \"a $\" b", syntax: .byText(BashSyntax()))
+        finish(open)
+        #expect(open.place(of: "(", at: 9) == .code && open.place(of: "{", at: 9) == .code)
+        #expect(open.place(of: "(", at: 8) == .text && open.place(of: "(", at: 12) == .code)
+        // With no syntax everything is code.
+        #expect(CodeDocument("'a'").place(of: "(", at: 1) == .code)
+    }
+
+    /// A bracket in a string does not close one outside of it.
+    @Test func aStringHoldsABracketApartFromOneOutsideOfIt() {
+        let document = CodeDocument("f(\":)\n\"a (b)\" (c)\n/* (\n) */", syntax: .byLine(ToySyntax()))
+        finish(document)
+        #expect(document.isInText(at: 4, apartFrom: 1) == true)
+        // Both in one string, and both outside of any.
+        #expect(document.isInText(at: 11, apartFrom: 9) == false)
+        #expect(document.isInText(at: 16, apartFrom: 14) == false)
+        // A comment over two lines holds them together only in one line.
+        #expect(document.isInText(at: 23, apartFrom: 21) == true)
+    }
+
+    /// A quote that ends a string, and not one that starts it.
+    @Test func theEndOfAStringIsToldFromItsStart() {
+        let document = CodeDocument("x \"a\" \"\" y\n\"b", syntax: .byLine(ToySyntax()))
+        #expect(document.endsText(at: 4) == nil)
+        finish(document)
+        #expect([2, 3, 4, 5, 6, 7, 8, 11, 12].map(document.endsText(at:)) == [false, false, true, false, false, true, false, false, true])
+        // Bash leaves a `$(…)` out of its string: the quote after it ends what is left.
+        let text = "echo \"a $\" \"$(ls) \" \"$(ls)\""
+        let bash = CodeDocument(text, syntax: .byText(BashSyntax()))
+        finish(bash)
+        #expect([9, 18, 26].map(bash.endsText(at:)) == [true, true, false])
+    }
 }

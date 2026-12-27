@@ -14,11 +14,10 @@ struct EditorLanguage {
     var completer: (any CodeCompleter)?
     /// Without one there is no hint of what a call takes.
     var hinter: (any CodeHinter)?
-    /// Whether a `)` typed after this text closes what is before the text,
-    /// which it does not inside a string or a comment. With it, the editor
-    /// steps over a closing parenthesis that a completion wrote, and deletes
-    /// an opening one together with it. Nil where completions write none.
-    var closesWhatIsAround: ((String) -> Bool)?
+    /// What opens and closes in it: the brackets the editor closes, steps
+    /// over and deletes together, and the quotes that go around a selection.
+    /// With none, the editor does nothing of the kind.
+    var pairs = CodePair.standard
     /// Whether Return writes the completion that is selected, as Tab always does.
     var returnAccepts = false
     /// Whether Tab asks for completions where none are listed.
