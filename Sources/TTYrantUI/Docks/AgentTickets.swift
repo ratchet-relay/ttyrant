@@ -1,18 +1,19 @@
 import SwiftUI
 import TTYrantKit
 
-/// The tickets read over the agents' details, in every window. A ticket read
+/// A ticket as a page: which one, and which agent it was opened for.
+struct TicketPlace: Hashable {
+    /// The agent's.
+    let pane: String
+    let ticket: AgentTicket.ID
+}
+
+/// The tickets read for the agents, in every window. A ticket read
 /// for two agents is two of these, so that one's comment is not the other's.
 @MainActor
 final class AgentTickets {
-    private struct Key: Hashable {
-        /// The agent's.
-        var pane: String
-        var ticket: AgentTicket.ID
-    }
-
     private let finder: TicketFinder
-    private var models: [Key: TicketPageModel] = [:]
+    private var models: [TicketPlace: TicketPageModel] = [:]
     private var fonts = (text: NSFont.systemFont(ofSize: 13), code: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
     var openInBrowser: (AgentTicket) -> Void = { $0.openInBrowser() }
 
@@ -25,7 +26,7 @@ final class AgentTickets {
     func canRead(_ ticket: AgentTicket) -> Bool { finder.isAvailable || finder.isStarting(ticket.plugin) }
 
     func model(_ ticket: AgentTicket, for pane: String) -> TicketPageModel {
-        let key = Key(pane: pane, ticket: ticket.id)
+        let key = TicketPlace(pane: pane, ticket: ticket.id)
         if let model = models[key] { return model }
         let model = TicketPageModel(finder: finder)
         (model.font, model.codeFont) = fonts
@@ -35,7 +36,7 @@ final class AgentTickets {
 
     func page(_ ticket: AgentTicket, for pane: String) -> PanelPage {
         // The model is looked up each time: it may have been dropped since.
-        PanelPage(id: ticket.id, title: { ticket.key }, onOpen: { self.model(ticket, for: pane).show(ticket) }) {
+        PanelPage(id: TicketPlace(pane: pane, ticket: ticket.id), title: { ticket.key }, onOpen: { self.model(ticket, for: pane).show(ticket) }) {
             TicketMark(mark: self.finder.mark(ticket.plugin), size: 16)
         } buttons: {
             TicketButtons(model: self.model(ticket, for: pane), ticket: ticket)
@@ -46,8 +47,8 @@ final class AgentTickets {
 
     /// The ticket a page of a pane's agent shows, as it was last read, to be saved.
     func ticket(on page: PanelPage?, for pane: String) -> AgentTicket? {
-        guard let id = page?.id.base as? AgentTicket.ID else { return nil }
-        return models[Key(pane: pane, ticket: id)]?.shown?.listed
+        guard let place = page?.id.base as? TicketPlace, place.pane == pane else { return nil }
+        return models[place]?.shown?.listed
     }
 
     /// The page of a ticket that was open when the app quit, with what was

@@ -186,11 +186,11 @@ private func waitFor(_ condition: () -> Bool) async {
             plugin: "p", ticket: "1", key: "A-1", title: "One", url: "https://example.com/1", status: "Open", progress: .toDo,
             reason: .branch)
         controller.agentsModel.onShowTicket(pane, ticket)
-        #expect(controller.agentsModel.pages.shown != nil)
+        #expect(controller.viewer.shown != nil)
         var selected: [String?] = []
         for _ in 0..<4 {
             controller.goBack()
-            #expect(controller.agentsModel.pages.shown == nil)
+            #expect(controller.viewer.shown == nil)
             selected.append(tree.selected)
         }
         #expect(selected == [rows[4], rows[3], rows[2], rows[1]])

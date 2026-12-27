@@ -71,9 +71,6 @@ final class AgentsPanelModel {
     /// The agent the detail stays on, whichever pane is active, until it
     /// is unpinned.
     private(set) var pinnedPane: String?
-    /// What covers the detail, for each agent by its pane. A tab with no
-    /// agent has its page over its first pane, whichever of them is active.
-    let pages = PanelPages()
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
@@ -81,8 +78,13 @@ final class AgentsPanelModel {
     /// was searched for. Nil when the tab has none, rather than one of another tab.
     var detailed: Agent? {
         let roster = store.roster
-        let panes = [found?.pane, pinnedPane, subjectPane, activePane].compactMap { $0 } + tabPanes
-        return panes.lazy.compactMap { roster[$0] }.first
+        return [found?.pane, pinnedPane].lazy.compactMap { $0.flatMap { roster[$0] } }.first ?? tabAgent
+    }
+
+    /// The agent of the tab on show, whichever one the detail is about.
+    var tabAgent: Agent? {
+        let roster = store.roster
+        return ([subjectPane, activePane].compactMap { $0 } + tabPanes).lazy.compactMap { roster[$0] }.first
     }
 
     /// The agent a step through the list goes to. From a pane with no agent,
@@ -155,10 +157,6 @@ final class AgentsPanelModel {
 
     init(store: AgentStore) {
         self.store = store
-        pages.subject = { [weak self] in
-            guard let self else { return nil }
-            return detailed?.paneID ?? tabPanes.first ?? activePane
-        }
     }
 
     // MARK: Workspaces and moving

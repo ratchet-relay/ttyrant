@@ -28,10 +28,6 @@ struct AgentDetailView: View {
     }
 
     var body: some View {
-        PagedPanel(pages: model.pages, font: font, onHide: { model.onToggleDetail() }) { detail }
-    }
-
-    private var detail: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if let agent = model.detailed {

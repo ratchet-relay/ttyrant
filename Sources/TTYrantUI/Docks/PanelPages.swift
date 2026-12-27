@@ -1,18 +1,19 @@
+import AppKit
 import Observation
 import SwiftUI
 import TTYrantKit
 
-/// A page that covers a panel until it is closed, such as a ticket over an
-/// agent. The panel draws its header; what is in it is the page's own.
+/// A page in the viewer, such as a ticket or a file's diff. The viewer draws
+/// its header; what is in it is the page's own.
 struct PanelPage: Hashable {
-    /// Which page it is, among those of its panel.
+    /// Which page it is, among all there are.
     let id: AnyHashable
     /// These are asked each time the page is drawn, so that it follows what they read.
     let title: @MainActor () -> String
     /// For the title, when it does not say everything.
     let help: String?
     let icon: @MainActor () -> AnyView
-    /// Its own buttons, between its title and Hide.
+    /// Its own buttons, between its title and Close.
     let buttons: @MainActor () -> AnyView
     let content: @MainActor () -> AnyView
     /// Called each time the page is opened, also by going back or forward to it.
@@ -40,27 +41,28 @@ struct PanelPage: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// The pages open over a panel: one for each subject the panel can be about,
-/// such as an agent, and only the page of the one on show is seen.
+/// The pages open in a window's viewer: one for each subject, which is the
+/// pane of a tab's agent, and only the page of the one on show is seen.
 @MainActor
 @Observable
 final class PanelPages: HistoryPanel {
-    /// What covers the panel for a subject; without a page, nothing does.
+    /// What the viewer shows for a subject; without a page, it is not there.
     struct Place: Hashable {
         var subject: String
         var page: PanelPage?
     }
 
+    var font = NSFont.systemFont(ofSize: 13)
     private var open: [String: PanelPage] = [:]
-    /// What the panel is about now. Read from observable state, so that a change is noticed.
+    /// What the tab on show is about. Read from observable state, so that a change is noticed.
     @ObservationIgnored var subject: () -> String? = { nil }
     /// Called with where a move the user made was from, and where it went.
     @ObservationIgnored var onMove: (Place, Place) -> Void = { _, _ in }
-    /// Called when what covers the panel has changed under the user: a page
+    /// Called when what is in the viewer has changed under the user: a page
     /// opened or closed, or went with its subject.
     @ObservationIgnored var onChange: () -> Void = {}
 
-    /// The page over the panel now.
+    /// The page in the viewer now.
     var shown: PanelPage? { subject().flatMap { open[$0] } }
 
     func page(over subject: String) -> PanelPage? { open[subject] }
@@ -97,8 +99,8 @@ final class PanelPages: HistoryPanel {
         if subject == self.subject() { onChange() }
     }
 
-    /// Drops the pages of subjects that are gone. The panel may be about
-    /// another one by now, so it is its view that says when a page has gone.
+    /// Drops the pages that are gone. The tab on show may be another by now,
+    /// so it is the view that says when a page has gone.
     func keep(where isThere: (String, PanelPage) -> Bool) {
         open.filter { !isThere($0.key, $0.value) }.keys.forEach { open[$0] = nil }
     }
@@ -119,24 +121,26 @@ final class PanelPages: HistoryPanel {
     }
 }
 
-/// A panel with the page that covers it, if any. Covered, the panel stays as
-/// it is, so that its scroll position and folds are there again after Back.
-struct PagedPanel<Panel: View>: View {
+/// The viewer: a panel with no button of its own, on show only while a page
+/// is open in it. It lies over whatever is in its slot, which is there again
+/// once the page is closed.
+struct ViewerView: View {
     let pages: PanelPages
-    let font: Font
-    let onHide: () -> Void
-    @ViewBuilder let panel: Panel
+
+    /// The panel as an AppKit view, sized by the dock and not by its contents.
+    @MainActor
+    static func hosted(_ pages: PanelPages) -> NSView {
+        let view = NSHostingView(rootView: ViewerView(pages: pages))
+        view.sizingOptions = []
+        return view
+    }
+
+    private var font: Font { Font(pages.font as CTFont) }
 
     var body: some View {
         let page = pages.shown
         let place = page.map { PanelPages.Place(subject: pages.subject() ?? "", page: $0) }
         ZStack {
-            // Not under an opaque page: the docks can be see-through.
-            panel
-                .opacity(page == nil ? 1 : 0)
-                .disabled(page != nil)
-                .allowsHitTesting(page == nil)
-                .accessibilityHidden(page != nil)
             if let page {
                 VStack(spacing: 0) {
                     header(page)
@@ -148,12 +152,12 @@ struct PagedPanel<Panel: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
         .onChange(of: place) { old, _ in if old != nil { pages.onChange() } }
     }
 
     private func header(_ page: PanelPage) -> some View {
         HStack(spacing: 6) {
-            IconButton(icon: .chevronLeft, help: "Back", action: pages.close)
             page.icon().foregroundStyle(Color.part(.text))
             Text(page.title())
                 .font(font.weight(.semibold))
@@ -164,9 +168,10 @@ struct PagedPanel<Panel: View>: View {
                 .help(page.help ?? "")
             Spacer(minLength: 4)
             page.buttons()
-            IconButton(icon: .subtract, help: "Hide", action: onHide)
+            IconButton(icon: .dismiss, help: "Close", action: pages.close)
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
         .frame(height: 40)
     }
 }

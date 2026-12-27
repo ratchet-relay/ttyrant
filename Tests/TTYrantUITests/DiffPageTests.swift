@@ -4,11 +4,10 @@ import Testing
 import TTYrantKit
 @testable import TTYrantUI
 
-/// A file's diff over the detail, and Back and Forward through diffs.
+/// A file's diff in the viewer, and Back and Forward through diffs.
 @MainActor
 @Suite struct DiffPageTests {
     private typealias Window = TerminalWindowController
-    private static let detail = TerminalWindowController.agentDetailPanel
 
     /// A repository with these files committed and then changed.
     private func repository(_ files: [String] = ["a.txt", "b.txt", "c.txt"]) async throws -> URL {
@@ -66,17 +65,16 @@ import TTYrantKit
         controller.gitModel.onShowDiff(file, staged, isStep)
     }
 
-    private func title(_ controller: Window) -> String? { controller.agentsModel.pages.shown?.title() }
-    private func showsDetail(_ controller: Window) -> Bool { controller.layout.isShowing(Self.detail) }
+    private func title(_ controller: Window) -> String? { controller.viewer.shown?.title() }
 
-    @Test func inATabWithNoAgentADiffOpensTheDetailAndBackTakesItAway() async throws {
+    @Test func aDiffIsInTheViewerInATabWithNoAgentToo() async throws {
         let repo = try await repository()
         defer { try? FileManager.default.removeItem(at: repo) }
         let (app, controller, panes) = try await open(repo)
         defer { controller.window?.close() }
-        #expect(!showsDetail(controller))
+        #expect(!controller.isViewing)
         try click("a.txt", in: controller)
-        #expect(title(controller) == "a.txt" && showsDetail(controller))
+        #expect(title(controller) == "a.txt" && controller.isViewing)
         #expect(controller.gitModel.shown()?.path == "a.txt")
         let model = controller.diffs.model(for: panes[0])
         try await wait { model.diff?.added == 1 }
@@ -87,15 +85,15 @@ import TTYrantKit
         controller.goBack()
         #expect(title(controller) == "a.txt" && model.subject?.file.path == "a.txt")
         controller.goBack()
-        #expect(title(controller) == nil && !showsDetail(controller) && controller.gitModel.shown() == nil)
+        #expect(title(controller) == nil && !controller.isViewing && controller.gitModel.shown() == nil)
         controller.goForward()
         controller.goForward()
-        #expect(title(controller) == "b.txt" && showsDetail(controller))
-        // The page's own button closes it, and there is nothing under it.
-        controller.agentsModel.pages.close()
-        #expect(title(controller) == nil && !showsDetail(controller))
+        #expect(title(controller) == "b.txt" && controller.isViewing)
+        // The page's own button closes it.
+        controller.viewer.close()
+        #expect(title(controller) == nil && !controller.isViewing)
         controller.goBack()
-        #expect(title(controller) != nil && showsDetail(controller))
+        #expect(title(controller) != nil && controller.isViewing)
         _ = app
     }
 
@@ -112,18 +110,17 @@ import TTYrantKit
         try click("a.txt", in: controller)
         #expect(title(controller) == "a.txt")
         controller.showTab(at: 0)
-        #expect(title(controller) == nil && showsDetail(controller) && controller.gitModel.shown() == nil)
+        #expect(title(controller) == nil && !controller.isViewing && controller.gitModel.shown() == nil)
         try await wait { controller.gitModel.status?.files.count == 3 }
         try click("b.txt", in: controller)
-        controller.agentsModel.pages.close()
-        // The agent's detail is under it.
-        #expect(title(controller) == nil && showsDetail(controller))
+        controller.viewer.close()
+        #expect(title(controller) == nil && !controller.isViewing)
         controller.goBack()
         #expect(title(controller) == "a.txt" && controller.gitModel.shown()?.path == "a.txt")
         controller.goBack()
         #expect(title(controller) == "A-1")
         controller.goBack()
-        #expect(title(controller) == nil && !showsDetail(controller))
+        #expect(title(controller) == nil && !controller.isViewing)
     }
 
     @Test func aStepWithTheKeyboardIsNoMove() async throws {
@@ -178,12 +175,12 @@ import TTYrantKit
         target.newTab(directory: "/tmp")
         defer { target.window?.close() }
         let (tab, moved, pages, _) = try #require(controller.detach(controller.layout.allTabs[1].id))
-        #expect(controller.diffs.count == 0 && controller.agentsModel.pages.page(over: panes[1]) == nil)
+        #expect(controller.diffs.count == 0 && controller.viewer.page(over: panes[1]) == nil)
         target.adopt(tab, panes: moved, pages: pages)
         #expect(title(target) == "a.txt" && target.diffs.model(for: panes[1]).subject?.file.path == "a.txt")
         target.showTab(at: 0)
         _ = target.detach(tab.id)
-        #expect(target.diffs.count == 0 && target.agentsModel.pages.page(over: panes[1]) == nil)
+        #expect(target.diffs.count == 0 && target.viewer.page(over: panes[1]) == nil)
     }
 
     /// The second pane of a split has the diff of its tab, and a diff out of
@@ -199,11 +196,72 @@ import TTYrantKit
         #expect(title(controller) == "a.txt")
         let model = controller.diffs.model(for: panes[0])
         try await wait { model.diff?.added == 1 }
-        controller.hidePanel(Self.detail)
+        controller.newTab(directory: "/tmp")
+        #expect(!controller.isViewing)
         try await Task.sleep(for: .milliseconds(200))
         try Data("one\ntwo\nthree\n".utf8).write(to: repo.appendingPathComponent("a.txt"))
-        controller.togglePanel(Self.detail)
+        controller.goBack()
+        #expect(controller.isViewing)
         try await wait { model.diff?.added == 2 }
+    }
+
+    /// The buttons in the window's strips and elsewhere, by name.
+    private func buttons(_ controller: Window) -> Set<String> {
+        func all(_ view: NSView) -> [NSView] { view.isHidden ? [] : [view] + view.subviews.flatMap(all) }
+        return Set(all(controller.window!.contentView!).filter { $0.accessibilityRole() == .button }.compactMap { $0.accessibilityLabel() })
+    }
+
+    /// Whether the Macros panel itself is on screen.
+    private func seesMacros(_ controller: Window) -> Bool {
+        (controller.keyboardPanels[Window.macrosPanel] as? NSView)?.superview != nil
+    }
+
+    /// What is under the viewer is there again once it is closed.
+    @Test func theViewerCoversAPanelAndHasNoButton() async throws {
+        let repo = try await repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let (app, controller, _) = try await open(repo)
+        defer { controller.window?.close() }
+        _ = app
+        controller.movePanel(Window.macrosPanel, to: Window.viewerPlace, at: 0)
+        controller.togglePanel(Window.macrosPanel)
+        let docks = controller.layout.docks
+        let center = controller.activePane?.view.frame.width
+        let names = buttons(controller)
+        #expect(seesMacros(controller) && names.contains("Macros"))
+        try click("a.txt", in: controller)
+        #expect(controller.isViewing && controller.layout.docks == docks)
+        #expect(!seesMacros(controller) && buttons(controller) == names && !names.contains("Viewer"))
+        #expect(controller.activePane?.view.frame.width == center)
+        controller.viewer.close()
+        #expect(!controller.isViewing && controller.layout.docks == docks && seesMacros(controller))
+        // The button of what is under it closes it, which undoes the click on the file.
+        controller.goForward()
+        controller.togglePanel(Window.macrosPanel, byClick: true)
+        #expect(!controller.isViewing && controller.layout.isShowing(Window.macrosPanel))
+        controller.goForward()
+        #expect(controller.isViewing && controller.layout.isShowing(Window.macrosPanel))
+        // As does that of another panel there, which shows instead.
+        controller.togglePanel(Window.agentDetailPanel, byClick: true)
+        #expect(!controller.isViewing && controller.layout.isShowing(Window.agentDetailPanel))
+        controller.goForward()
+        #expect(controller.isViewing && controller.layout.isShowing(Window.macrosPanel))
+        // A panel elsewhere leaves it alone.
+        controller.togglePanel(Window.connectionsPanel, byClick: true)
+        #expect(controller.isViewing)
+    }
+
+    @Test func withNothingUnderItTheDockIsThereOnlyForTheViewer() async throws {
+        let repo = try await repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let (app, controller, _) = try await open(repo)
+        defer { controller.window?.close() }
+        _ = app
+        let width = try #require(controller.activePane?.view.frame.width)
+        try click("a.txt", in: controller)
+        #expect(try #require(controller.activePane?.view.frame.width) < width)
+        controller.viewer.close()
+        #expect(controller.activePane?.view.frame.width == width)
     }
 
     @Test func savedDocksWithTheOldDiffPanelOpen() {
