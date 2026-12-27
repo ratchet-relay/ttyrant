@@ -1708,7 +1708,8 @@ extension TerminalView {
                     diagnostics.batches += 1
                 }
                 outputGeneration.withLock { $0 &+= 1 }
-                signal.markDirty()
+                // TTYrant: upstream marks it dirty, as before the parse.
+                signal.markOutput()
             },
             feedText: { text in
                 signal.markDirty()
@@ -1718,7 +1719,8 @@ extension TerminalView {
                     diagnostics.batches += 1
                 }
                 outputGeneration.withLock { $0 &+= 1 }
-                signal.markDirty()
+                // TTYrant: upstream marks it dirty, as before the parse.
+                signal.markOutput()
             })
     }
 

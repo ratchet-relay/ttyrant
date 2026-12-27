@@ -47,6 +47,8 @@ final class FrameDriverSignal: Sendable {
         var linkRunning = false
         var shutdownRequested = false
         var sinkConfigured = false
+        /// TTYrant: when output last arrived, for `markOutput`.
+        var lastOutputNs: UInt64 = 0
         var sink: Sink?
     }
 
@@ -73,6 +75,28 @@ final class FrameDriverSignal: Sendable {
     /// Marks the next frame as dirty. Safe on any thread.
     func markDirty() {
         publish([.dirty])
+    }
+
+    /// TTYrant: how long without output counts as quiet. Longer than a frame
+    /// at 60 Hz, so a flood is never quiet, and shorter than the time between
+    /// two typed keys.
+    static let quietNs: UInt64 = 20_000_000
+
+    /// TTYrant: marks the next frame as dirty once output is parsed. Safe on
+    /// any thread.
+    ///
+    /// The first output after a quiet moment, such as the echo of a key, is
+    /// drawn at once. Upstream does that only while the tick source is
+    /// stopped, and it runs on for some ticks after each frame, so in fast
+    /// typing every key waited for the next tick.
+    func markOutput(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        let atOnce = state.withLock { state in
+            let wasQuiet = now &- state.lastOutputNs >= Self.quietNs
+            state.lastOutputNs = now
+            // A stopped source draws the first mark at once by itself.
+            return wasQuiet && state.linkRunning
+        }
+        publish(atOnce ? [.dirty, .immediate] : [.dirty])
     }
 
     /// Asks the driver to run its `onViewUpdate` callback on the main actor,
