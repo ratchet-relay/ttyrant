@@ -10,7 +10,7 @@ public struct TicketSource: Sendable {
         public var mayHaveChanged = false
     }
 
-    static let role = PluginRole.tickets.rawValue
+    public static let role = PluginRole.tickets.rawValue
     static let resolve = PluginMethod(role: role, name: "resolve")
     static let ticket = PluginMethod(role: role, name: "ticket")
     static let search = PluginMethod(role: role, name: "search", capability: "search")
@@ -60,8 +60,7 @@ public struct TicketSource: Sendable {
     /// The comments on a ticket, by the id the plugin gave the ticket.
     public func comments(on id: String) async throws -> TicketComments {
         let answer: TicketComments = try await ask(Self.comments, ["id": .string(id)], nil)
-        let ids = answer.comments.map(\.id)
-        guard !ids.contains(""), Set(ids).count == ids.count else { throw BadAnswer() }
+        guard answer.isUsable else { throw BadAnswer() }
         return answer
     }
 
@@ -77,10 +76,7 @@ public struct TicketSource: Sendable {
     /// The moves a ticket can make now, by the id the plugin gave the ticket.
     public func moves(of id: String) async throws -> TicketMoves {
         let answer: TicketMoves = try await ask(Self.moves, ["id": .string(id)], nil)
-        let ids = answer.moves.map(\.id)
-        guard !ids.contains(""), Set(ids).count == ids.count, !answer.moves.contains(where: \.name.isEmpty) else {
-            throw BadAnswer()
-        }
+        guard answer.isUsable else { throw BadAnswer() }
         return answer
     }
 
@@ -130,6 +126,17 @@ public struct TicketSource: Sendable {
         }
     }
 
+    /// What a plugin has read by itself, from the content of its update.
+    public static func readings(in content: JSON) throws -> [TicketReading] {
+        let update: TicketUpdate = try content.decoded()
+        for reading in update.tickets {
+            guard !reading.id.isEmpty, reading.answer.ticket?.isUsable ?? true, reading.comments?.isUsable ?? true,
+                reading.moves?.isUsable ?? true
+            else { throw BadAnswer() }
+        }
+        return update.tickets
+    }
+
     private func checked(_ answer: TicketAnswer) throws -> TicketAnswer {
         guard answer.ticket?.isUsable ?? true else { throw BadAnswer() }
         return answer
@@ -146,5 +153,19 @@ extension Ticket {
     fileprivate var isUsable: Bool {
         guard ![id, key, title, status.name].contains(where: \.isEmpty), let url = URL(string: url) else { return false }
         return ["https", "http"].contains(url.scheme?.lowercased()) && url.host() != nil
+    }
+}
+
+extension TicketComments {
+    fileprivate var isUsable: Bool {
+        let ids = comments.map(\.id)
+        return !ids.contains("") && Set(ids).count == ids.count
+    }
+}
+
+extension TicketMoves {
+    fileprivate var isUsable: Bool {
+        let ids = moves.map(\.id)
+        return !ids.contains("") && Set(ids).count == ids.count && !moves.contains(where: \.name.isEmpty)
     }
 }

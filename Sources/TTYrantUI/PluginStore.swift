@@ -100,8 +100,9 @@ final class PluginStore {
     @ObservationIgnored var onUpdate: (String, PluginUpdate) -> Void = { _, _ in }
     /// The plugins that have pull requests and are on may be others now.
     @ObservationIgnored var onPullPluginsChanged: () -> Void = {}
-    /// How things stand in the app, for the plugins that list events.
+    /// How things stand in the app, for the plugins that are told of it.
     @ObservationIgnored private var context = PluginContext()
+    @ObservationIgnored private var contextTickets = PluginTickets()
     /// Called when there may be tickets to find that could not be before: a
     /// plugin is ready or was turned on, or an account has changed.
     @ObservationIgnored var onTicketsReady: () -> Void = {}
@@ -236,7 +237,7 @@ final class PluginStore {
             entry.file = file
             file.start()
             // Only now is it known whether it is on: the context can start it.
-            supervisor.update(context)
+            supervisor.update(contextTickets.added(to: context, for: entry.id))
             keepFilled(entry)
         }
     }
@@ -478,10 +479,10 @@ final class PluginStore {
         for entry in entries where entry.isOn { entry.supervisor?.send(event) }
     }
 
-    /// Tells the plugins that list events how things stand.
-    func update(_ context: PluginContext) {
-        self.context = context
-        for entry in entries { entry.supervisor?.update(context) }
+    /// Tells the plugins that list events, or have pull requests or tickets, how things stand.
+    func update(_ context: PluginContext, _ tickets: PluginTickets = PluginTickets()) {
+        (self.context, contextTickets) = (context, tickets)
+        for entry in entries { entry.supervisor?.update(tickets.added(to: context, for: entry.id)) }
     }
 
     // MARK: Pull requests
@@ -858,6 +859,11 @@ extension PluginManifest {
         var abilities = ["Read and change your files, and use the network"] + eventAbilities
         if declares(nil, for: PullSource.role) { abilities.append("Find your agents’ pull requests and follow them") }
         guard declares(nil, for: "tickets") else { return abilities }
+        // One with events or pull requests is told more, which is listed already.
+        if events.isEmpty, !declares(nil, for: PullSource.role) {
+            abilities.append("Know when your agents work and when TTYrant is in front")
+        }
+        abilities.append("Keep tickets up to date while they are on screen")
         let places = ticketPatterns.enumerated().filter { refusals[$0.offset] == nil }
             .reduce(into: Set<TicketPattern.Place>()) { $0.formUnion($1.element.places) }
         // What the user pastes to add a ticket is theirs to know of.

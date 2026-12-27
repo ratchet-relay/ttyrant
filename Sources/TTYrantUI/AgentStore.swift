@@ -195,6 +195,7 @@ final class AgentStore {
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
         tickets.agents = { [weak self] in self?.roster.agents ?? [] }
         tickets.change = { [weak self] in self?.change($0) }
+        tickets.onShown = { [weak self] in self?.tellPlugins() }
         pullWatch.agent = { [weak self] in self?.roster[$0] }
         pullWatch.answer = { [weak self] in self?.answer(of: $0) }
         pullWatch.onChange = { [weak self] in self?.tellPlugins() }
@@ -382,7 +383,6 @@ final class AgentStore {
         }
         if ends {
             tickets.retry(pane: event.paneID)
-            tickets.refreshShown(pane: event.paneID)
         }
     }
 
@@ -850,13 +850,11 @@ final class AgentStore {
     /// The app has come to the front or gone from it.
     func isInFront(_ isInFront: Bool) {
         feed.isInFront(isInFront)
-        if isInFront { tickets.refreshShown() }
     }
 
-    /// The Mac has slept: the plugins hear of it, and the tickets on screen are asked about.
+    /// The Mac has slept.
     func wokeUp() {
         feed.wokeUp()
-        tickets.refreshShown()
     }
 
     /// The user wants to know how an agent's pull requests stand now.
@@ -1145,7 +1143,7 @@ final class AgentStore {
         }
     }
 
-    /// Tells the plugins which agents there are and where they work.
+    /// Tells the plugins which agents there are, where they work and which tickets are on screen.
     private func tellPlugins() {
         let agents = roster.agents.map { agent in
             // The present one first.
@@ -1165,7 +1163,7 @@ final class AgentStore {
                 pulls: agent.pullRequests + agent.earlierPullRequests, awaitedPulls: pullWatch.awaited(in: agent.paneID))
         }
         folders.keep(only: Set(agents.flatMap(\.folders).map(\.path)))
-        feed.update(agents: agents)
+        feed.update(agents: agents, tickets: tickets.forPlugins)
     }
 
     /// Answers a permission request from outside its pane.

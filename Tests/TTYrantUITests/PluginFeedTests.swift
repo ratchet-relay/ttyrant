@@ -16,7 +16,7 @@ struct PluginFeedTests {
     private func listen(to feed: PluginFeed) -> Heard {
         let heard = Heard()
         feed.onEvent = { heard.events.append($0) }
-        feed.onContext = { heard.contexts.append($0) }
+        feed.onContext = { context, _ in heard.contexts.append(context) }
         return heard
     }
 

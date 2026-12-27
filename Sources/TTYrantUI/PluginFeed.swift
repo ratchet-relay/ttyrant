@@ -18,26 +18,48 @@ struct FolderReadings {
     mutating func keep(only paths: Set<String>) { latest = latest.filter { paths.contains($0.key) } }
 }
 
+/// The tickets the plugins may want to keep up with, of all of them. Each is told of its own.
+struct PluginTickets: Equatable {
+    /// Those listed for each agent, by its pane, without those done long ago.
+    var listed: [String: [AgentTicket.ID]] = [:]
+    /// Those in the lists on screen.
+    var shown: Set<AgentTicket.ID> = []
+    /// Those whose page is on screen.
+    var open: Set<AgentTicket.ID> = []
+
+    /// The context with what is a plugin's of these.
+    func added(to context: PluginContext, for plugin: String) -> PluginContext {
+        func own(_ ids: some Sequence<AgentTicket.ID>) -> [String] { ids.filter { $0.plugin == plugin }.map(\.ticket) }
+        var context = context
+        // In an order, so that the same is not taken for a change.
+        (context.shownTickets, context.openTickets) = (own(shown).sorted(), own(open).sorted())
+        for index in context.agents.indices { context.agents[index].tickets = own(listed[context.agents[index].id] ?? []) }
+        return context
+    }
+}
+
 /// Tells the plugins what happens in the app, in words that are of no
 /// platform. Which of them hears of what is for `PluginStore` to know.
 @MainActor
 final class PluginFeed {
     var onEvent: (PluginEvent) -> Void = { _ in }
-    var onContext: (PluginContext) -> Void = { _ in }
+    var onContext: (PluginContext, PluginTickets) -> Void = { _, _ in }
 
     private(set) var context = PluginContext()
+    private(set) var tickets = PluginTickets()
 
     /// One of Claude's hooks has reported.
     func took(_ event: AgentEvent, at date: Date) {
         if let told = Self.event(event, at: date) { onEvent(told) }
     }
 
-    /// The agents, or where they work, may have changed.
-    func update(agents: [PluginContext.Agent], at date: Date = Date()) {
-        guard agents != context.agents else { return }
+    /// The agents, where they work, or their tickets may have changed.
+    func update(agents: [PluginContext.Agent], tickets: PluginTickets = PluginTickets(), at date: Date = Date()) {
+        guard agents != context.agents || tickets != self.tickets else { return }
         let before = Dictionary(context.agents.map { ($0.id, $0) }) { $1 }
         context.agents = agents
-        onContext(context)
+        self.tickets = tickets
+        onContext(context, tickets)
         for agent in agents {
             for event in Self.events(of: agent, after: before[agent.id], at: date) { onEvent(event) }
         }
@@ -46,7 +68,7 @@ final class PluginFeed {
     func isInFront(_ isInFront: Bool) {
         guard isInFront != context.isInFront else { return }
         context.isInFront = isInFront
-        onContext(context)
+        onContext(context, tickets)
         onEvent(PluginEvent(isInFront ? .appActivated : .appDeactivated))
     }
 

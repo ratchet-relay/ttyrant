@@ -4,13 +4,13 @@ import os
 import PluginKit
 
 /// Answers the app's questions about tickets with GitHub's issues.
-struct GitHubIssues: Sendable {
+struct GitHubIssues: TicketReader {
     let client: GitHubClient
     /// What the issues it read can be moved by, so that the moves of one take no question to GitHub.
     var memory = Memory()
 
     /// The plugin's own, for as long as it runs.
-    private static let memory = Memory()
+    static let memory = Memory()
 
     static var handlers: [String: PluginServer.Handler] {
         @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues { GitHubIssues(client: GitHub.shared(call.app).client, memory: memory) }
@@ -19,17 +19,19 @@ struct GitHubIssues: Sendable {
         }
         return [
             "tickets/resolve": { params, call in
-                try JSON(encoding: await issues(call).resolve(params["text"]?.text ?? "", in: repository(params)))
+                let asked = Date()
+                let answer = try await issues(call).resolve(params["text"]?.text ?? "", in: repository(params))
+                await GitHub.shared(call.app).tickets.found(answer, asked: asked)
+                return try JSON(encoding: answer)
             },
-            // The ids are keys, which name their repository.
             "tickets/ticket": { params, call in
-                try JSON(encoding: await issues(call).find(params["id"]?.text ?? "", in: nil))
+                try JSON(encoding: await GitHub.shared(call.app).tickets.ticket(params["id"]?.text ?? ""))
             },
             "tickets/search": { params, call in
                 try JSON(encoding: await issues(call).search(params["text"]?.text ?? "", in: repository(params)))
             },
             "tickets/comments": { params, call in
-                try JSON(encoding: await issues(call).comments(on: params["id"]?.text ?? ""))
+                try JSON(encoding: await GitHub.shared(call.app).tickets.comments(on: params["id"]?.text ?? ""))
             },
             "tickets/moves": { params, call in
                 try JSON(encoding: await issues(call).moves(of: params["id"]?.text ?? ""))
@@ -76,6 +78,9 @@ struct GitHubIssues: Sendable {
             return answer
         }
     }
+
+    /// The ids are keys, which name their repository.
+    func ticket(_ id: String) async throws -> TicketAnswer { try await find(id, in: nil) }
 
     /// The ticket a text names. When there is none, it says where it looked:
     /// a number may be meant for another repository than the folder's.

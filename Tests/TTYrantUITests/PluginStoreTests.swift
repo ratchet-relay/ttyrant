@@ -119,7 +119,11 @@ struct PluginStoreTests {
         store.start()
         let entry = try #require(store.entries.first)
         #expect(await eventually { entry.tickets != nil })
-        #expect(entry.abilities.dropFirst() == ["Find tickets in your messages to Claude and branch names", "Search tickets"])
+        #expect(
+            entry.abilities.dropFirst() == [
+                "Know when your agents work and when TTYrant is in front", "Keep tickets up to date while they are on screen",
+                "Find tickets in your messages to Claude and branch names", "Search tickets",
+            ])
         #expect(entry.tickets?.find(in: "on T-1", at: .prompt).matches == ["T-1"])
     }
 

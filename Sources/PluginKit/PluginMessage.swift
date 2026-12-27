@@ -22,7 +22,7 @@ public enum PluginAPI {
 /// - `settings`, with all of the plugin's settings when one was changed
 /// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out, and when the plugin asks
 /// - `event`, when something happened that its manifest lists: see `PluginEvent`
-/// - `context`, to those that list events or provide `pulls`, after the greeting and when it changed: see `PluginContext`
+/// - `context`, to those that list events or provide `pulls` or `tickets`, after the greeting and when it changed: see `PluginContext`
 ///
 /// A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a

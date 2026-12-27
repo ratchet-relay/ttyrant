@@ -108,6 +108,30 @@ import Testing
         #expect(await eventually { fed.record.contains("pulls b u ") })
     }
 
+    /// One with tickets alone is not told where the agents work, as the user is not told that it is.
+    @Test func ticketsOnScreenStartAPluginThatHasThem() async throws {
+        let agent = PluginContext.Agent(
+            id: "a", session: "s", state: .idle, folders: [.init(path: "/a", branch: "fix")], pulls: ["u"], tickets: ["t"])
+        let (hidden, shown) = (
+            PluginContext(agents: [agent], shownTickets: [], openTickets: []),
+            PluginContext(agents: [agent], shownTickets: ["t"], openTickets: ["o"]))
+        for (events, expected) in [([], "tickets a:t:-:0 t o"), (["session.started"], "tickets a:t:s:1 t o")] as [([JSON], String)] {
+            let fed = try Fed(events: events, provides: ["tickets": [:]])
+            fed.supervisor.update(hidden)
+            #expect(!fed.supervisor.isUp)
+            fed.supervisor.update(shown)
+            #expect(await eventually { fed.record.contains(expected) })
+            #expect(!fed.record.contains { $0.hasPrefix("pulls") })
+        }
+        // Another is neither told of them nor started for them.
+        let other = try Fed(events: ["session.started"])
+        other.supervisor.update(shown)
+        #expect(!other.supervisor.isUp)
+        _ = try await other.supervisor.call(method("echo"))
+        #expect(await eventually { other.record.contains("context false a") })
+        #expect(!other.record.contains { $0.hasPrefix("tickets") })
+    }
+
     @Test func aChangedContextIsSentAndTheSameOneIsNot() async throws {
         let fed = try Fed(events: ["session.started"])
         fed.supervisor.update(context("a"))

@@ -131,6 +131,10 @@ PluginServer(
     },
     onContext: { context, app in
         record("context \(context.isInFront) \(context.agents.map(\.id).joined(separator: ","))", in: app)
+        if let shown = context.shownTickets {
+            let agents = context.agents.map { "\($0.id):\(($0.tickets ?? []).joined()):\($0.session ?? "-"):\($0.folders.count)" }
+            record("tickets \(agents.joined()) \(shown.joined()) \((context.openTickets ?? []).joined())", in: app)
+        }
         for agent in context.agents where agent.pulls != nil {
             record("pulls \(agent.id) \((agent.pulls ?? []).joined()) \((agent.awaitedPulls ?? []).joined())", in: app)
         }

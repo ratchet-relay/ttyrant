@@ -78,17 +78,12 @@ final class TicketPageModel {
     private(set) var isLoading = false
 
     @ObservationIgnored private var loading: Task<Void, Never>?
-    @ObservationIgnored private var tried: Date?
-    /// The reading of the ticket itself, until it has finished.
-    @ObservationIgnored private var reading: (TicketFinder.Reading, AgentTicket.Reason)?
-    /// How many tasks keep it current. Moved to another dock, the page may
-    /// have a new one before the old one has ended.
-    @ObservationIgnored private var keepers = 0
+    /// What the plugin read by itself, until it is shown.
+    @ObservationIgnored private var taking: Task<Void, Never>?
+    /// Whether it was ever read, or tried to.
+    @ObservationIgnored private var wasTried = false
     /// Whether the last reading found no plugin to ask.
     @ObservationIgnored private var lacksPlugin = false
-
-    /// How long after a failure the ticket on show is read again.
-    static let retryDelay: TimeInterval = 60
 
     init(finder: TicketFinder) { self.finder = finder }
 
@@ -147,46 +142,21 @@ final class TicketPageModel {
     /// Why there is no sign-in for the ticket on show, though the user is signed in.
     var signInTrouble: SignInTrouble? { shown.flatMap { finder.signInTrouble($0.listed.plugin) } }
 
-    /// Keeps the ticket on show current while the page is on screen, until its task is canceled.
-    /// Coming on screen is no event: with each switch of tabs it would be read again.
+    /// Has the plugin keep up with the ticket on show while the page is on
+    /// screen, until the task is canceled. The page reads it only the first
+    /// time: with each switch of tabs it would be read again.
     func keepCurrent() async {
-        keepers += 1
-        defer { keepers -= 1 }
-        while !Task.isCancelled {
-            refresh()
-            try? await Task.sleep(for: .seconds(60))
-        }
-    }
-
-    /// Something may have happened to the ticket on show, when it is among
-    /// these: reads it again, unless that was just done. Nil is any ticket.
-    func refreshShown(among ids: Set<AgentTicket.ID>? = nil, at date: Date = Date()) {
-        // After a change it is read again anyway.
-        guard keepers > 0, let shown, !isLoading, shown.sending == nil, ids?.contains(shown.listed.id) ?? true else { return }
-        // One never read is read all the same: the user opened it, and the plugin says why not.
-        guard tried == nil || !finder.isWaiting(shown.listed.plugin, at: date) else { return }
-        let failed = shown.problem != nil || shown.commentsProblem != nil
-        let delay = failed ? TicketFinder.failedReadDelay : TicketFinder.recentDelay
-        if tried.map({ date.timeIntervalSince($0) >= delay }) ?? true { load() }
-    }
-
-    /// For the tests, which cannot wait until it was a while ago.
-    func isTried(at date: Date) { tried = date }
-
-    /// Reads the ticket on show again, when that was a while ago or did not work.
-    func refresh() {
-        guard let shown, !isLoading, tried == nil || !finder.isWaiting(shown.listed.plugin) else { return }
-        let failed = shown.problem != nil || shown.commentsProblem != nil
-        let delay = failed ? Self.retryDelay : TicketFinder.refreshDelay
-        if tried.map({ -$0.timeIntervalSinceNow >= delay }) ?? true { load() }
+        guard let id = shown?.listed.id else { return }
+        if !wasTried { load() }
+        await finder.keepOpen(id)
     }
 
     /// Reads the ticket on show, instead of any reading under way.
     func load() {
         loading?.cancel()
-        finishReading(with: nil)
+        taking?.cancel()
         guard let listed = shown?.listed else { return }
-        tried = Date()
+        wasTried = true
         lacksPlugin = plugin == nil
         guard let plugin else {
             loading = nil
@@ -195,8 +165,6 @@ final class TicketPageModel {
             return
         }
         isLoading = true
-        // The agents' lists are given the answer.
-        reading = (finder.beginReading(listed.id), listed.reason)
         loading = Task {
             async let ticket: Void = readTicket(listed, plugin)
             async let comments: Void = readComments(listed, plugin)
@@ -205,42 +173,57 @@ final class TicketPageModel {
         }
     }
 
-    /// Nil is a reading that failed, or was given up for another.
-    private func finishReading(with answer: TicketAnswer?) {
-        guard let (reading, reason) = reading else { return }
-        self.reading = nil
-        finder.finish(reading, with: answer, reason: reason)
-    }
-
     private func readTicket(_ listed: AgentTicket, _ plugin: TicketPlugin) async {
         do {
+            let began = Date()
             let answer = try await plugin.ticket(listed.ticket)
             let blocks = await Self.blocks(answer.ticket?.description ?? "")
             // Canceled, it is being read again.
             guard !Task.isCancelled else { return }
             // The agents' lists have it as it is now too.
-            finishReading(with: answer)
-            guard let ticket = answer.ticket else {
-                shown?.problem = Self.problem(
-                    finder.explained(answer.standing, by: plugin.id),
-                    otherwise: "This ticket is not there anymore, or you can no longer see it.")
-                return
-            }
-            let now = AgentTicket(ticket, plugin: plugin.id, reason: listed.reason)
-            if shown?.ticket != ticket {
-                // The moves on the menu were from where it was.
-                if let moves = shown?.moves, moves.from != ticket.status { shown?.moves = nil }
-                shown?.ticket = ticket
-                shown?.description = blocks
-                shown?.listed.update(from: now)
-            }
-            shown?.read = Date()
-            shown?.problem = nil
-            await readMoves(of: ticket, plugin)
+            finder.take(answer, of: listed.id, asked: began)
+            show(answer, blocks, from: plugin)
+            if let ticket = answer.ticket { await readMoves(of: ticket, plugin) }
         } catch {
             guard !Task.isCancelled else { return }
-            finishReading(with: nil)
             shown?.problem = Problem(message: plugin.describe(error))
+        }
+    }
+
+    /// Shows how the ticket stands, with its description read.
+    private func show(_ answer: TicketAnswer, _ blocks: [MarkdownBlock], from plugin: TicketPlugin) {
+        guard let ticket = answer.ticket else {
+            shown?.problem = Self.problem(
+                finder.explained(answer.standing, by: plugin.id),
+                otherwise: "This ticket is not there anymore, or you can no longer see it.")
+            return
+        }
+        if shown?.ticket != ticket {
+            // The moves on the menu were from where it was.
+            if let moves = shown?.moves, moves.from != ticket.status { shown?.moves = nil }
+            shown?.ticket = ticket
+            shown?.description = blocks
+            shown?.listed.update(from: AgentTicket(ticket, plugin: plugin.id, reason: .prompt))
+        }
+        shown?.read = Date()
+        shown?.problem = nil
+    }
+
+    /// Shows what the plugin has read by itself, unless the ticket is being
+    /// read or changed at the user's word: that is newer.
+    func take(_ reading: TicketReading) {
+        guard shown != nil, !isLoading, shown?.sending == nil, let plugin else { return }
+        taking?.cancel()
+        taking = Task {
+            let blocks = await Self.blocks(reading.answer.ticket?.description ?? "")
+            let comments = await Self.threads(reading.comments?.comments ?? [])
+            // Reading it again cancels this, and so does a change once it is made.
+            guard !Task.isCancelled, shown?.sending == nil else { return }
+            show(reading.answer, blocks, from: plugin)
+            if let answer = reading.comments { show(answer, comments, from: plugin) }
+            if let ticket = reading.answer.ticket, let moves = reading.moves, movesStatus {
+                shown?.moves = Self.moves(moves, from: ticket.status)
+            }
         }
     }
 
@@ -250,22 +233,27 @@ final class TicketPageModel {
             let answer = try await read(listed.ticket)
             guard !Task.isCancelled else { return }
             finder.heed(answer.standing, of: plugin.id)
-            if let standing = finder.explained(answer.standing, by: plugin.id), standing.state != .ready {
-                shown?.commentsProblem = Self.problem(standing, otherwise: "The comments could not be read.")
-                return
-            }
-            if shown?.answer != answer {
-                let comments = await Self.threads(answer.comments)
-                guard !Task.isCancelled else { return }
-                shown?.comments = comments
-                shown?.omitted = max(answer.omitted ?? 0, 0)
-                shown?.answer = answer
-            }
-            shown?.commentsProblem = nil
+            let comments = await Self.threads(answer.comments)
+            guard !Task.isCancelled else { return }
+            show(answer, comments, from: plugin)
         } catch {
             guard !Task.isCancelled else { return }
             shown?.commentsProblem = Problem(message: plugin.describe(error))
         }
+    }
+
+    /// Shows the comments, put in their threads.
+    private func show(_ answer: TicketComments, _ comments: [Comment], from plugin: TicketPlugin) {
+        if let standing = finder.explained(answer.standing, by: plugin.id), standing.state != .ready {
+            shown?.commentsProblem = Self.problem(standing, otherwise: "The comments could not be read.")
+            return
+        }
+        if shown?.answer != answer {
+            shown?.comments = comments
+            shown?.omitted = max(answer.omitted ?? 0, 0)
+            shown?.answer = answer
+        }
+        shown?.commentsProblem = nil
     }
 
     // MARK: Changes, each only on the user's click
@@ -275,17 +263,17 @@ final class TicketPageModel {
         guard movesStatus, let ask = plugin.moves, let listed = shown?.listed else { return }
         var moves = Moves(from: ticket.status)
         do {
-            let answer = try await ask(listed.ticket)
-            if let standing = answer.standing, standing.state != .ready {
-                moves.problem = Self.problem(standing, otherwise: "The moves could not be read.")
-            } else {
-                moves.list = answer.moves
-            }
+            moves = Self.moves(try await ask(listed.ticket), from: ticket.status)
         } catch {
             moves.problem = Problem(message: plugin.describe(error))
         }
         guard !Task.isCancelled else { return }
         if shown?.ticket?.status == ticket.status { shown?.moves = moves }
+    }
+
+    private static func moves(_ answer: TicketMoves, from status: Ticket.Status) -> Moves {
+        guard let standing = answer.standing, standing.state != .ready else { return Moves(from: status, list: answer.moves) }
+        return Moves(from: status, problem: problem(standing, otherwise: "The moves could not be read."))
     }
 
     /// Makes a move of the menu. One that asks for more is made in the browser.
@@ -300,10 +288,12 @@ final class TicketPageModel {
             openInBrowser(shown.listed)
             return
         }
-        let ticket = shown.listed.ticket
+        let id = shown.listed.id
         self.shown?.sending = .move
+        finder.beginChange(of: id)
         Task {
-            let problem = await Self.make(move, from: from, of: ticket, plugin, send)
+            let problem = await Self.make(move, from: from, of: id.ticket, plugin, send)
+            finder.endChange(of: id)
             self.shown?.moveProblem = problem
             // Read again whatever came of it. Until then the status on show may be the old one, which no move is from.
             load()
@@ -349,16 +339,18 @@ final class TicketPageModel {
         guard !text.isEmpty else { return }
         // Never at the top level in place of a reply.
         if shown.replyingTo != nil, !replies { return }
-        let (ticket, parent) = (shown.listed.ticket, shown.replyingTo)
+        let (id, parent) = (shown.listed.id, shown.replyingTo)
         self.shown?.sending = .comment
+        finder.beginChange(of: id)
         self.shown?.commentProblem = nil
         Task {
             let problem: Problem?
             do {
-                problem = Self.problem(try await send(ticket, text, parent), "added", plugin)
+                problem = Self.problem(try await send(id.ticket, text, parent), "added", plugin)
             } catch {
                 problem = Problem(message: plugin.describe(error))
             }
+            finder.endChange(of: id)
             self.shown?.sending = nil
             self.shown?.commentProblem = problem
             if problem == nil {
