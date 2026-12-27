@@ -460,6 +460,8 @@ struct TicketFinderTests {
         try start(store)
         #expect(await store.tickets.add(pasted: "hello", pane: "p")?.message == "This does not look like a ticket.")
         #expect(await store.tickets.add(pasted: "TKT-404", pane: "p")?.message == "There is no ticket TKT-404, or you cannot see it.")
+        platform.set("TKT-405", TicketAnswer(standing: TicketStanding(.ready, message: "No issue 405 in here")))
+        #expect(await store.tickets.add(pasted: "TKT-405", pane: "p") == .init(message: "No issue 405 in here"))
         #expect(await store.tickets.add(pasted: " TKT-7\n", pane: "p") == nil)
         #expect(store.roster["p"]?.tickets.map(\.reason) == [.pasted])
         // Removed and pasted again: the user means it.

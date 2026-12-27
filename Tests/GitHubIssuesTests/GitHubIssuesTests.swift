@@ -73,6 +73,25 @@ import Testing
         #expect(try await GitHubIssues(client: FakeGitHub(body).client()).find("#12", in: app) == TicketAnswer())
     }
 
+    /// A number may be meant for another repository than the folder's.
+    @Test(arguments: [
+        ("234", "No issue #234 in octo/app"), ("#234", "No issue #234 in octo/app"),
+        ("other/place#234", "No issue #234 in other/place"),
+        ("https://github.com/other/place/issues/234", "No issue #234 in other/place"),
+    ])
+    func whatIsNotThereSaysWhereItWasLookedFor(_ text: String, _ message: String) async throws {
+        let issues = GitHubIssues(client: FakeGitHub(Self.failure("NOT_FOUND", "Could not resolve to an issue.")).client())
+        #expect(try await issues.resolve(text, in: app) == TicketAnswer(standing: TicketStanding(.ready, message: message)))
+    }
+
+    @Test func whatIsThereOrCannotBeAskedIsAnsweredAsItIs() async throws {
+        let there = GitHubIssues(client: FakeGitHub(Self.found(Self.issue)).client())
+        #expect(try await there.resolve("12", in: app) == there.find("12", in: app))
+        #expect(try await there.resolve("12", in: nil) == TicketAnswer())
+        let refused = GitHubIssues(client: FakeGitHub(Self.failure("FORBIDDEN", Self.restricted)).client())
+        #expect(try await refused.resolve("12", in: app).standing?.state == .notAuthorized)
+    }
+
     @Test func gitHubIsNotAskedWhenThereIsNothingToAsk() async throws {
         let gitHub = FakeGitHub("")
         #expect(try await GitHubIssues(client: gitHub.client()).find("#12", in: nil) == TicketAnswer())
