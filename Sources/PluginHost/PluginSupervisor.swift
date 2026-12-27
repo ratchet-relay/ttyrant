@@ -62,12 +62,15 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let accounts: PluginConnection.Accounts
     private let objection: @Sendable () -> PluginObjection?
     private let onRefused: @Sendable (PluginAccount, JSON) -> Void
+    private let onUpdate: @Sendable (PluginUpdate) -> Void
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
 
     private struct State {
         var status: Status
         var connection: PluginConnection?
+        /// How things stand in the app, for one that lists events.
+        var context: PluginContext?
         /// Tells what an earlier run still has to say from the present one's.
         var run = 0
         var crashes: [DispatchTime] = []
@@ -78,13 +81,14 @@ public final class PluginSupervisor: @unchecked Sendable {
 
     /// `objection` is asked before each start, off the main thread: why the
     /// plugin must not be started, or nil. `onRefused` hears, on any thread, of
-    /// what the plugin says an account was kept out of.
+    /// what the plugin says an account was kept out of, and `onUpdate` of its news.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> PluginObjection? = { nil },
         settings: @escaping PluginConnection.Settings = { [:] },
         accounts: @escaping PluginConnection.Accounts = { [:] },
         onRefused: @escaping @Sendable (PluginAccount, JSON) -> Void = { _, _ in },
+        onUpdate: @escaping @Sendable (PluginUpdate) -> Void = { _ in },
         onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
@@ -96,6 +100,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.accounts = accounts
         self.objection = objection
         self.onRefused = onRefused
+        self.onUpdate = onUpdate
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
         state = OSAllocatedUnfairLock(uncheckedState: State(status: isOn ? .idle : .off))
@@ -129,6 +134,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private func connect(_ state: inout State) -> PluginConnection {
         state.run += 1
         let run = state.run
+        let unknownEvents = plugin.manifest.unknownEvents
         let connection = PluginConnection(
             plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
             objection: objection, settings: settings, accounts: accounts,
@@ -137,6 +143,7 @@ public final class PluginSupervisor: @unchecked Sendable {
                 started: { [weak self, folders, log] pid in
                     folders.runs.add(pid)
                     log.note("Started, process \(pid).")
+                    for event in unknownEvents { log.note("TTYrant does not have the event \"\(event)\".") }
                     self?.set(.starting, in: run)
                 },
                 ready: { [weak self] in
@@ -148,8 +155,10 @@ public final class PluginSupervisor: @unchecked Sendable {
                     self?.ended(ending, run)
                 },
                 refused: onRefused,
+                updated: onUpdate,
                 exited: { [folders] pid in folders.runs.remove(pid) }))
         state.connection = connection
+        if let context = state.context { connection.update(context) }
         return connection
     }
 
@@ -205,6 +214,29 @@ public final class PluginSupervisor: @unchecked Sendable {
 
     public func update(_ settings: [String: JSON]) {
         state.withLock { $0.connection }?.update(settings)
+    }
+
+    /// Tells the plugin of an event its manifest lists, starting it if need
+    /// be. One that is off, has stopped or cannot be checked now misses it.
+    public func send(_ event: PluginEvent) {
+        guard plugin.manifest.events.contains(event.name) else { return }
+        let connection = state.withLock { state -> PluginConnection? in
+            switch state.status {
+            case .idle, .starting, .running: state.connection ?? connect(&state)
+            case .off, .waiting, .stopped: nil
+            }
+        }
+        connection?.send(event)
+    }
+
+    /// Keeps how things stand in the app for a plugin that lists events, and
+    /// tells it if it runs. It is not started for this.
+    public func update(_ context: PluginContext) {
+        guard !plugin.manifest.events.isEmpty else { return }
+        state.withLock { state in
+            state.context = context
+            return state.connection
+        }?.update(context)
     }
 
     /// Has a running plugin hear of its accounts if they changed. Also done

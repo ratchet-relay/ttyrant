@@ -6,6 +6,12 @@ public final class PluginServer: @unchecked Sendable {
     /// Answers one call. Canceling the call cancels the task it runs in.
     public typealias Handler = @Sendable (_ params: JSON, _ call: Call) async throws -> JSON
 
+    /// Hears of an event. They come one at a time, in their order, with the
+    /// context: what takes long belongs in a task of its own.
+    public typealias EventHandler = @Sendable (_ event: PluginEvent, _ app: App) async -> Void
+    /// Hears how things stand in the app, once it started and at each change.
+    public typealias ContextHandler = @Sendable (_ context: PluginContext, _ app: App) async -> Void
+
     /// An error for the app to show.
     public struct Refusal: Error {
         public var code: Int
@@ -17,9 +23,8 @@ public final class PluginServer: @unchecked Sendable {
         }
     }
 
-    /// The call a handler is answering.
-    public struct Call: Sendable {
-        let id: Int
+    /// What the app has given the plugin, and what it can be told unasked.
+    public struct App: Sendable {
         let server: PluginServer
         /// The plugin's own folder, as the app named it.
         public var dataFolder: String { server.dataFolder }
@@ -38,15 +43,39 @@ public final class PluginServer: @unchecked Sendable {
             server.write(.notification(PluginMessage.refused, ["account": .string(account), "refusal": refusal]))
         }
 
+        /// Tells the app news of a role the plugin's manifest has.
+        public func send(_ update: PluginUpdate) {
+            server.write(.notification(PluginMessage.update, update.params))
+        }
+    }
+
+    /// The call a handler is answering.
+    @dynamicMemberLookup
+    public struct Call: Sendable {
+        let id: Int
+        /// Outlives the call: for what goes on after its answer.
+        public let app: App
+
+        public subscript<Value>(dynamicMember path: KeyPath<App, Value>) -> Value { app[keyPath: path] }
+        public func token(for account: String) -> String? { app.token(for: account) }
+        public func fallbackToken(for account: String) -> String? { app.fallbackToken(for: account) }
+        public func refused(_ account: String, _ refusal: JSON) { app.refused(account, refusal) }
+
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
-            server.write(.notification(PluginMessage.stream, ["id": .integer(id), "items": .array(items)]))
+            app.server.write(.notification(PluginMessage.stream, ["id": .integer(id), "items": .array(items)]))
         }
     }
 
     private let id: String
     private let version: String?
     private let handlers: [String: Handler]
+    private let onEvent: EventHandler?
+    private let onContext: ContextHandler?
+    private enum News {
+        case event(PluginEvent), context(PluginContext)
+    }
+    private let news = AsyncStream.makeStream(of: News.self)
     private let lock = NSLock()
     private let output = NSLock()
     private var running: [Int: Task<Void, Never>] = [:]
@@ -55,10 +84,15 @@ public final class PluginServer: @unchecked Sendable {
     private var signIns: JSON = [:]
 
     /// Without a version it answers with the app's, as the plugins that come with the app do.
-    public init(id: String, version: String? = nil, handlers: [String: Handler]) {
+    public init(
+        id: String, version: String? = nil, handlers: [String: Handler], onEvent: EventHandler? = nil,
+        onContext: ContextHandler? = nil
+    ) {
         self.id = id
         self.version = version
         self.handlers = handlers
+        self.onEvent = onEvent
+        self.onContext = onContext
     }
 
     var dataFolder: String { lock.withLock { folder } }
@@ -67,6 +101,14 @@ public final class PluginServer: @unchecked Sendable {
 
     /// Answers calls until the app closes the plugin's input, then exits.
     public func run() -> Never {
+        Task.detached { [self] in
+            for await one in news.stream {
+                switch one {
+                case .event(let event): await onEvent?(event, App(server: self))
+                case .context(let context): await onContext?(context, App(server: self))
+                }
+            }
+        }
         while let line = readLine(strippingNewline: true) {
             guard let message = PluginMessage(line: Data(line.utf8)), let method = message.method else { continue }
             let params = message.params ?? .null
@@ -78,6 +120,11 @@ public final class PluginServer: @unchecked Sendable {
                 lock.withLock { values = params }
             } else if method == PluginMessage.accounts {
                 lock.withLock { signIns = params }
+            } else if method == PluginMessage.event {
+                // One of a name this plugin was not built with is left out.
+                if let event = try? params.decoded(as: PluginEvent.self) { news.continuation.yield(.event(event)) }
+            } else if method == PluginMessage.context {
+                if let context = try? params.decoded(as: PluginContext.self) { news.continuation.yield(.context(context)) }
             }
         }
         exit(0)
@@ -104,7 +151,7 @@ public final class PluginServer: @unchecked Sendable {
             running[call] = Task.detached { [self] in
                 let answer: PluginMessage
                 do {
-                    answer = .answer(call, try await handler(params, Call(id: call, server: self)))
+                    answer = .answer(call, try await handler(params, Call(id: call, app: App(server: self))))
                 } catch let refusal as Refusal {
                     answer = .failure(call, .init(code: refusal.code, message: refusal.message))
                 } catch is CancellationError {

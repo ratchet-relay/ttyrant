@@ -100,7 +100,7 @@ public struct PluginSettings: Equatable, Sendable {
     /// The value a field has, with what stands for one that is not set.
     private func effective(_ id: String, in values: [String: String]) -> String {
         guard let field = fields.first(where: { $0.id == id }) else { return "" }
-        let value = values[id] ?? ""
+        let value = values[id].flatMap { $0.isEmpty ? nil : $0 } ?? field.standard
         return switch field.kind {
         case .choice(let choices), .combo(let choices): value.isEmpty ? choices.first?.value ?? "" : value
         case .toggle: value == "true" ? "true" : "false"
@@ -319,10 +319,31 @@ extension PluginSettings {
             guard let number = given.integer, number > 0 else { throw wrong("has a step that is not a whole number from 1 up") }
             step = number
         }
-        return .field(
-            SettingField(
-                id: id, label: label, kind: kind, placeholder: json["placeholder"]?.text ?? "", range: least...most,
-                step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true))
+        var field = SettingField(
+            id: id, label: label, kind: kind, placeholder: json["placeholder"]?.text ?? "", range: least...most,
+            step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true)
+        if let given = json["default"] {
+            field.standard = try standard(given, for: field, wrong)
+            // An empty field shows what it stands for, and needs nothing typed in.
+            field.placeholder = field.standard
+            field.isRequired = false
+        }
+        return .field(field)
+    }
+
+    private static func standard(
+        _ json: JSON, for field: SettingField, _ wrong: (String) -> PluginManifest.Problem
+    ) throws -> String {
+        let value: String? =
+            switch (field.kind, json) {
+            case (.toggle, .bool(let isOn)): String(isOn)
+            case (.number, .integer(let number)): String(number)
+            case (.text, .string(let text)), (.file, .string(let text)), (.combo, .string(let text)): text
+            case (.choice(let choices), .string(let text)) where choices.contains { $0.value == text }: text
+            default: nil
+            }
+        guard let value, !value.isEmpty, field.refusal(of: value) == nil else { throw wrong("has a default it cannot have") }
+        return value
     }
 
     /// A format this build does not know is not checked.

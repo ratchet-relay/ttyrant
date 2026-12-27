@@ -1,5 +1,6 @@
 import Foundation
 import GitHubAPI
+import PluginKit
 import Observation
 import TTYrantKit
 
@@ -22,6 +23,8 @@ struct AgentGit: Equatable, Sendable {
     var pullTrouble: GitHubError?
     /// What `pull` is looked up by; nil when the branch can have none.
     var pullPlace: PullRequestPlace?
+    /// Whether the branch is the one the others start from.
+    var isDefaultBranch = false
 
     init(_ status: GitStatus) {
         branch = status.headName
@@ -113,6 +116,11 @@ final class AgentStore {
     @ObservationIgnored private let cli: GitHubCLI
     /// Tells idle sessions what became of the pull requests they opened.
     @ObservationIgnored let pullWatch: PullRequestWatch
+    /// Tells the plugins what the agents do.
+    @ObservationIgnored let feed = PluginFeed()
+    @ObservationIgnored private var folders = FolderReadings()
+    /// For the tests, which have to know when git has said all it was asked.
+    var isAskingGit: Bool { !gitLoading.isEmpty || !pullsLoading.isEmpty }
     /// Finds the sessions' tickets.
     @ObservationIgnored let tickets: TicketFinder
     /// How `gh` stood when last checked; nil until it has been.
@@ -341,6 +349,8 @@ final class AgentStore {
                 onNeedsUser(agent)
             }
         }
+        // After the roster, so that the context has the session by then.
+        feed.took(event, at: date)
         if let usage, let session = event.sessionID ?? roster[event.paneID]?.sessionID,
             let count = SessionTime(counting: event)
         {
@@ -739,7 +749,7 @@ final class AgentStore {
     /// one its session worked in that is still there, else its directory.
     private func loadGit(pane: String, now: Bool, at date: Date) {
         guard let agent = roster[pane], let directory = agent.directory else {
-            git[pane] = nil
+            show(nil, pane: pane)
             return
         }
         let worktrees = agent.worktrees
@@ -758,16 +768,18 @@ final class AgentStore {
                     loaded?.pull = known?.pull
                     loaded?.pullTrouble = known?.pullTrouble
                 }
-                // The default branch has no pull request of its own.
-                if let branch = facts.branchName, NewWorktree.base(in: facts.root) != "origin/\(branch)" {
-                    loaded?.pullPlace = PullRequestPlace(branch: branch, in: facts.root)
+                if let branch = facts.branchName {
+                    // The default branch has no pull request of its own.
+                    let isDefault = NewWorktree.base(in: facts.root) == "origin/\(branch)"
+                    loaded?.isDefaultBranch = isDefault
+                    if !isDefault { loaded?.pullPlace = PullRequestPlace(branch: branch, in: facts.root) }
                 }
                 if loaded?.pullPlace == nil {
                     loaded?.pull = nil
                     loaded?.pullTrouble = nil
                 }
             }
-            await self?.loadedGit(pane, loaded, asked: now ? asked : nil)
+            await self?.loadedGit(pane, loaded, at: asked, now: now)
         }
     }
 
@@ -783,6 +795,10 @@ final class AgentStore {
         }
         var session: String?
         var branches: [Branch] = []
+        /// The working trees that are still there, with whatever branch.
+        var folders: [PluginContext.Folder] = []
+        /// When git was asked about them.
+        var asked = Date()
     }
 
     /// Finds the branches the session's turns worked in, and keeps up with
@@ -803,12 +819,17 @@ final class AgentStore {
         if let session { tickets.look(inBranchesOf: roots, session: session, pane: pane) }
         let asked = Date()
         Task.detached(priority: .utility) { [weak self] in
-            var found = SessionBranches(session: session)
+            var found = SessionBranches(session: session, asked: asked)
             for root in roots where FileManager.default.fileExists(atPath: root) {
-                guard let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root) else { continue }
-                let branch = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let head = Git.run(["symbolic-ref", "--short", "-q", "HEAD"], in: root)
+                let branch = head.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    ?? ""
+                let isDefault = !branch.isEmpty && NewWorktree.base(in: root) == "origin/\(branch)"
+                found.folders.append(.init(
+                    path: root, branch: branch.isEmpty ? nil : branch, isDefaultBranch: isDefault,
+                    isWorktree: GitSnapshot.isLinked(root)))
                 // The default branch has no pull request of its own.
-                guard !branch.isEmpty, NewWorktree.base(in: root) != "origin/\(branch)" else { continue }
+                guard !branch.isEmpty, !isDefault else { continue }
                 found.branches.append(.init(
                     name: branch, place: PullRequestPlace(branch: branch, in: root),
                     isLikely: PullRequest.isLikely(branch: branch, in: root)))
@@ -823,6 +844,8 @@ final class AgentStore {
         // A `/clear` since starts the list over without these.
         guard let agent = roster[pane], agent.sessionID == found.session else { return checks.end(pane: pane) }
         sessionBranches[pane] = found
+        for folder in found.folders { folders.note(folder, at: found.asked) }
+        tellPlugins()
         track()
         if let asked { monitor.refresh(places(of: agent), since: asked, pushed: pushed) }
         takePulls(pane)
@@ -853,6 +876,7 @@ final class AgentStore {
     /// The app has come to the front or gone from it.
     func isInFront(_ isInFront: Bool) {
         monitor.isInFront(isInFront)
+        feed.isInFront(isInFront)
         // Not at each switch back and forth.
         if isInFront {
             monitor.refresh(since: Date() - 5)
@@ -862,6 +886,7 @@ final class AgentStore {
 
     /// The Mac has slept: asks about all pull requests, and the tickets on screen.
     func wokeUp() {
+        feed.wokeUp()
         monitor.refresh()
         tickets.refreshShown()
     }
@@ -1112,7 +1137,7 @@ final class AgentStore {
         for url in pulls.keys where !listed.contains(url) || (isGone(url) && !shown.contains(url)) { pulls[url] = nil }
     }
 
-    private func loadedGit(_ pane: String, _ loaded: AgentGit?, asked: Date?) {
+    private func loadedGit(_ pane: String, _ loaded: AgentGit?, at asked: Date, now: Bool) {
         gitLoading.remove(pane)
         let again = gitAgain.remove(pane) != nil
         guard roster[pane] != nil else { return }
@@ -1120,17 +1145,47 @@ final class AgentStore {
         if var facts = loaded {
             takePull(&facts)
             loaded = facts
+            folders.note(
+                .init(
+                    path: facts.root, branch: facts.branchName, isDefaultBranch: facts.isDefaultBranch,
+                    isWorktree: facts.worktree != nil), at: asked)
         }
         show(loaded, pane: pane)
+        tellPlugins()
         track()
-        if let asked, let place = loaded?.pullPlace { monitor.refresh([place], since: asked) }
+        if now, let place = loaded?.pullPlace { monitor.refresh([place], since: asked) }
         if again { loadGit(pane: pane, now: true, at: Date()) }
     }
 
     private func show(_ facts: AgentGit?, pane: String) {
         // `gh` may have been signed out since it was looked at.
         if facts?.pullTrouble == .signedOut, git[pane]?.pullTrouble != .signedOut, gitHub == .ready { checkGitHub() }
-        if git[pane] != facts { git[pane] = facts }
+        if git[pane] != facts {
+            git[pane] = facts
+            tellPlugins()
+        }
+    }
+
+    /// Tells the plugins which agents there are and where they work.
+    private func tellPlugins() {
+        let agents = roster.agents.map { agent in
+            // The present one first.
+            var paths = [git[agent.paneID]?.root].compactMap(\.self)
+            if let known = sessionBranches[agent.paneID], known.session == agent.sessionID {
+                paths += known.folders.map(\.path).filter { !paths.contains($0) }
+            }
+            let state: PluginContext.Agent.State =
+                switch agent.state {
+                case .idle: .idle
+                case .working: .working
+                case .blocked: .blocked
+                case .done: .done
+                }
+            return PluginContext.Agent(
+                id: agent.paneID, session: agent.sessionID, state: state, folders: paths.compactMap { folders[$0] })
+        }
+        folders.keep(only: Set(agents.flatMap(\.folders).map(\.path)))
+        feed.update(agents: agents)
     }
 
     /// Answers a permission request from outside its pane.
@@ -1220,6 +1275,7 @@ final class AgentStore {
         }
         let before = roster
         roster = changed
+        tellPlugins()
         noteTime()
         pullWatch.agentsChanged()
         for agent in changed.agents {

@@ -20,7 +20,7 @@ public final class PluginConnection: @unchecked Sendable {
         public var line = 16 << 20
         /// The most that may wait for it to read.
         public var queued = 16 << 20
-        /// The most it may send in `junkWindow` that nobody asked for.
+        /// The most it may send in `junkWindow` that nobody asked for, updates included.
         public var junk = 16 << 20
         public var junkWindow: TimeInterval = 60
         /// The most of one stream that may wait to be taken.
@@ -42,6 +42,8 @@ public final class PluginConnection: @unchecked Sendable {
         var ended: @Sendable (PluginEnding) -> Void = { _ in }
         /// An account it asks for was kept out of something: which, and how.
         var refused: @Sendable (PluginAccount, JSON) -> Void = { _, _ in }
+        /// It has news of a role it has.
+        var updated: @Sendable (PluginUpdate) -> Void = { _ in }
         /// Its process is gone.
         var exited: @Sendable (pid_t) -> Void = { _ in }
     }
@@ -71,6 +73,8 @@ public final class PluginConnection: @unchecked Sendable {
     private let queue: DispatchQueue
     private let lastID = OSAllocatedUnfairLock(initialState: 0)
     private static let greetingID = 0
+    /// Marks the context among what waits to be written. No call has it.
+    private static let contextID = -1
     private let lastAccountsAsk = OSAllocatedUnfairLock(initialState: 0)
 
     // On `queue`:
@@ -86,6 +90,11 @@ public final class PluginConnection: @unchecked Sendable {
     private var calls: [Int: PendingCall] = [:]
     /// Calls made before the plugin was ready, in order.
     private var held: [PendingCall] = []
+    /// The events that came before it was ready.
+    private var heldEvents: [Data] = []
+    private var isMissingEvents = false
+    /// How things stand in the app; nil when it is not to be told.
+    private var context: PluginContext?
     /// Calls the app gave up on and the plugin has yet to answer.
     private var canceled: [Int: DispatchWorkItem] = [:]
     private var greetingTimer: DispatchWorkItem?
@@ -200,6 +209,50 @@ public final class PluginConnection: @unchecked Sendable {
         }
     }
 
+    /// Tells it that something happened, starting it if need be. Calls come
+    /// first: with too much waiting for it to read, it does not hear of it.
+    func send(_ event: PluginEvent) {
+        queue.async {
+            guard !self.hasEnded, let params = try? JSON(encoding: event),
+                let line = try? PluginMessage.notification(PluginMessage.event, params).line()
+            else { return }
+            guard self.waitingBytes + line.count <= self.limits.queued / 2 else {
+                if !self.isMissingEvents { self.note("It reads too slowly, and misses events.") }
+                self.isMissingEvents = true
+                return
+            }
+            self.isMissingEvents = false
+            if case .ready = self.state {
+                self.process?.send(line, for: nil)
+            } else {
+                self.heldEvents.append(line)
+                if case .idle = self.state { self.launch() }
+            }
+        }
+    }
+
+    /// Tells it how things stand. One that has not started is told as it does.
+    func update(_ context: PluginContext) {
+        queue.async {
+            guard !self.hasEnded, context != self.context else { return }
+            self.context = context
+            if case .ready = self.state { self.sendContext() }
+        }
+    }
+
+    /// Takes the place of an earlier one that still waits to be written.
+    private func sendContext() {
+        guard let process, let context, let params = try? JSON(encoding: context),
+            let line = try? PluginMessage.notification(PluginMessage.context, params).line()
+        else { return }
+        _ = process.withdraw(Self.contextID)
+        process.send(line, for: Self.contextID)
+    }
+
+    private var waitingBytes: Int {
+        (process?.queuedBytes ?? 0) + held.reduce(0) { $0 + $1.line.count } + heldEvents.reduce(0) { $0 + $1.count }
+    }
+
     /// Tells it of its accounts if they are not what it was last told. A call
     /// made after this gets to the plugin after them.
     func updateAccounts() async {
@@ -235,8 +288,7 @@ public final class PluginConnection: @unchecked Sendable {
     private func begin(_ call: PendingCall) {
         if call.isGivenUp { return call.finish(.failure(.canceled(.notSent))) }
         if case .ended(let ending) = state { return call.finish(.failure(.ended(ending, .notSent))) }
-        let waiting = (process?.queuedBytes ?? 0) + held.reduce(0) { $0 + $1.line.count }
-        guard waiting + call.line.count <= limits.queued else { return call.finish(.failure(.busy)) }
+        guard waitingBytes + call.line.count <= limits.queued else { return call.finish(.failure(.busy)) }
 
         calls[call.id] = call
         // Until there is a process, its settings are being read, which may wait
@@ -382,6 +434,11 @@ public final class PluginConnection: @unchecked Sendable {
                 plugin.manifest.accounts.contains(account), let refusal = message.params?["refusal"]
             else { return junk(line) }
             events.refused(account, refusal)
+        } else if message.method == PluginMessage.update {
+            guard let update = PluginUpdate(message.params), plugin.manifest.provides[update.role] != nil else { return junk(line) }
+            guard isWithinLimit(line) else { return }
+            lastHeard = .now()
+            events.updated(update)
         } else if message.method == nil, let id = message.id {
             if id == Self.greetingID, case .starting = state {
                 greeted(message)
@@ -416,6 +473,9 @@ public final class PluginConnection: @unchecked Sendable {
         state = .ready
         events.ready()
         lastHeard = .now()
+        sendContext()
+        for line in heldEvents { process?.send(line, for: nil) }
+        heldEvents = []
         for call in held { process?.send(call.line, for: call.id) }
         held = []
     }
@@ -423,6 +483,13 @@ public final class PluginConnection: @unchecked Sendable {
     /// Something nobody asked for, such as a line a library printed. A
     /// little is only logged.
     private func junk(_ line: Data) {
+        guard isWithinLimit(line) else { return }
+        junkLines += 1
+        if junkLines <= 20 { note("Ignored: \(String(decoding: line.prefix(200), as: UTF8.self))") }
+    }
+
+    /// Counts what nobody asked for, and ends a plugin that sends far too much of it.
+    private func isWithinLimit(_ line: Data) -> Bool {
         if DispatchTime.now() > junkSince + limits.junkWindow {
             junkSince = .now()
             junkBytes = 0
@@ -430,12 +497,10 @@ public final class PluginConnection: @unchecked Sendable {
         }
         // Short lines cost more than their bytes, and empty ones have to add up too.
         junkBytes += max(line.count, 64)
-        junkLines += 1
-        if junkLines <= 20 { note("Ignored: \(String(decoding: line.prefix(200), as: UTF8.self))") }
-        if junkBytes > limits.junk {
-            note("It sent more than \(limits.junk) bytes that nobody asked for.")
-            end(.flooded)
-        }
+        guard junkBytes > limits.junk else { return true }
+        note("It sent more than \(limits.junk) bytes that nobody asked for.")
+        end(.flooded)
+        return false
     }
 
     private func note(_ text: String) {
@@ -466,6 +531,7 @@ public final class PluginConnection: @unchecked Sendable {
         }
         calls = [:]
         held = []
+        heldEvents = []
         if let process {
             if ending == .stopped {
                 process.closeInput()

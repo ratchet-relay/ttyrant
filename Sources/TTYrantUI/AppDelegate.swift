@@ -188,6 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agents.tickets.retry(now: true)
             self?.tickets.pluginsReady()
         }
+        agents.feed.onEvent = { [plugins] in plugins.send($0) }
+        agents.feed.onContext = { [plugins] in plugins.update($0) }
         plugins.start()
         accounts.onSignedIn = { [weak self] place in
             // The browser is in front, and the user is done there. Activating
