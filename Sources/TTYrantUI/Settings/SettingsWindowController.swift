@@ -187,32 +187,12 @@ private struct SettingsSidebar: View {
                 in: SettingsIndex.settings(keybindings: keybindings.keybindings, plugins: plugins.entries))
             : []
         VStack(spacing: 2) {
-            HStack(spacing: 6) {
-                IconView(.search).foregroundStyle(.secondary)
-                TextField("Search", text: $place.query)
-                    .textFieldStyle(.plain)
-                    .onSubmit { if place.picked == nil, let first = results.first { place.pick(first) } }
-                    .onKeyPress(.upArrow) { step(-1, in: results) }
-                    .onKeyPress(.downArrow) { step(1, in: results) }
-                    .onKeyPress(.escape) {
-                        guard !place.query.isEmpty else { return .ignored }
-                        place.query = ""
-                        return .handled
-                    }
-                if !place.query.isEmpty {
-                    Button {
-                        place.query = ""
-                    } label: {
-                        IconView(.dismissCircleFilled).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Clear the search")
-                    .accessibilityLabel("Clear the search")
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            SearchField(
+                text: $place.query,
+                onStep: { step($0, in: results) },
+                onSubmit: { if place.picked == nil, let first = results.first { place.pick(first) } },
+                onMake: { place.searchField = $0 })
+            .controlSize(.large)
             .padding(.bottom, 10)
 
             if place.isSearching {
@@ -230,10 +210,10 @@ private struct SettingsSidebar: View {
         .onChange(of: place.query) { hasSearched = true }
     }
 
-    private func step(_ offset: Int, in results: [SettingsResult]) -> KeyPress.Result {
-        guard !results.isEmpty else { return .ignored }
+    private func step(_ offset: Int, in results: [SettingsResult]) -> Bool {
+        guard !results.isEmpty else { return false }
         place.step(offset, in: results)
-        return .handled
+        return true
     }
 }
 
@@ -319,6 +299,7 @@ final class SettingsPlace {
     /// What the Keyboard Shortcuts page is narrowed to.
     var shortcutSearch = ""
     private(set) var shortcutPicks = 0
+    @ObservationIgnored weak var searchField: NSSearchField?
 
     func pick(_ result: SettingsResult) {
         section = result.section
@@ -399,6 +380,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.titleVisibility = .hidden
+    }
+
+    /// Gives the search field the keyboard, with what is in it selected.
+    func find() {
+        guard let field = place.searchField else { return }
+        window?.makeFirstResponder(field)
     }
 
     /// Ends editing in whatever field has focus, so a value typed and not

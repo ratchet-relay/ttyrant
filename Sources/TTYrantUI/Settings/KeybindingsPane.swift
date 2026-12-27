@@ -140,21 +140,7 @@ struct KeybindingsPane: View {
             }
 
             Section {
-                HStack(spacing: 6) {
-                    IconView(.search).foregroundStyle(.secondary)
-                    TextField("Search", text: $search, prompt: Text("Search actions and shortcuts"))
-                        .textFieldStyle(.plain)
-                        .labelsHidden()
-                    if !search.isEmpty {
-                        Button {
-                            search = ""
-                        } label: {
-                            IconView(.dismissCircleFilled).foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Clear the search")
-                    }
-                }
+                SearchField(text: $search, placeholder: "Search actions and shortcuts")
                 HStack(spacing: 12) {
                     FindChordField(chord: $foundChord)
                     Toggle("Changed Only", isOn: $changedOnly)
