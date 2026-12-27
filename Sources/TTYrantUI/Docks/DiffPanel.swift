@@ -217,17 +217,14 @@ struct DiffLineRow: View {
     let colors: CodeColors
     let numberWidth: CGFloat
     let wraps: Bool
-    /// What Find looks for, and whether it is at this line.
-    var found: SearchQuery?
-    var isCurrent = false
 
     // What is beside the text of a line of code, but for its numbers, and on
-    // each side of a note. `DiffHeights` counts on them.
+    // each side of a note. `DiffHeights` and `DiffRowView` count on them.
     static let besideCode = leading + signWidth + trailing
     static let notePadding: CGFloat = 10
-    private static let leading: CGFloat = 6
-    private static let signWidth: CGFloat = 16
-    private static let trailing: CGFloat = 8
+    static let leading: CGFloat = 6
+    static let signWidth: CGFloat = 16
+    static let trailing: CGFloat = 8
 
     private var sign: String {
         switch line.kind {
@@ -301,7 +298,7 @@ struct DiffLineRow: View {
                     .frame(width: Self.signWidth)
                 // By default a long line wraps: the dock is narrow, and
                 // scrolling sideways to read one line hides the rest.
-                Text(FoundWords.mark(code, found, current: isCurrent))
+                Text(code)
                     .foregroundStyle(Color.part(line.kind == .context ? .secondaryText : .text, on: surface))
                     .lineLimit(wraps ? nil : 1)
                     .fixedSize(horizontal: !wraps, vertical: true)
