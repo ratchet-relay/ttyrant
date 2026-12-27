@@ -394,13 +394,15 @@ struct TicketFinderTests {
         platform.set("TKT-1", Self.ticket("TKT-1"))
         let store = open(platform)
         try start(store)
+        // Not a while before now: the lookup may take long on a busy machine.
+        let start = Date()
         #expect(await store.tickets.add(pasted: "TKT-1", pane: "p") == nil)
         let finder = store.tickets
         let id = try #require(store.roster["p"]?.tickets.first?.id)
         func status() -> String? { store.roster["p"]?.tickets.first?.status }
         func tell(_ status: String, asked: Date) throws { try finder.take(try news("TKT-1", Self.ticket("TKT-1", status), asked: asked), from: "made-up") }
         // Asked before it was looked up.
-        try tell("Old", asked: Date() - 60)
+        try tell("Old", asked: start - 1)
         #expect(status() == "Open")
         let asked = Date()
         try tell("Doing", asked: asked)
