@@ -112,7 +112,13 @@ import TTYrantKit
         let app = AppDelegate(connections: ConnectionStore(fileURL: nil), panels: PanelStore(), agents: store)
         app.tickets.openInBrowser = { _ in Issue.record("The browser was asked to open a ticket.") }
         let controller = TerminalWindowController(app: app)
-        for _ in 0..<count { controller.newTab(directory: "/tmp") }
+        // As after a launch: opening the tabs one by one would be moves.
+        var layout = WindowLayout()
+        for _ in 0..<count { layout.insert(Tab(pane: PaneID())) }
+        controller.restore(
+            SavedState.Window(
+                frame: .init(x: 0, y: 0, width: 900, height: 600), layout: layout,
+                panes: layout.panes.map { SavedState.Pane(id: $0, directory: "/tmp") }))
         // A shell at its prompt runs no agent, which would end those made up here.
         for tab in controller.layout.allTabs { (controller.pane(tab.activePane) as? TerminalPane)?.onPromptStarted = {} }
         let panes = controller.layout.allTabs.map(\.activePane.rawValue.uuidString)
@@ -126,6 +132,7 @@ import TTYrantKit
     @Test func aTicketCoversTheDetailAndTheTerminalKeepsTheKeyboard() throws {
         let (app, controller, panes) = try open()
         defer { controller.window?.close() }
+        controller.togglePanel(Self.detail)
         let responder = controller.window?.firstResponder
         #expect(responder === controller.activePane?.keyView)
         controller.agentsModel.onShowTicket(panes[0], Self.ticket("A-1"))
@@ -171,7 +178,7 @@ import TTYrantKit
         #expect(key(controller) == "A-1" && tree.selected == "C")
     }
 
-    @Test func eachAgentHasItsOwnTicketAndBackSwitchesNoTabs() throws {
+    @Test func eachAgentHasItsOwnTicketAndBackGoesThroughTheirTabs() throws {
         let (app, controller, panes) = try open(agents: 2)
         defer { controller.window?.close() }
         _ = app
@@ -183,9 +190,7 @@ import TTYrantKit
         controller.goBack()
         #expect(key(controller) == nil)
         controller.goBack()
-        #expect(controller.layout.selectedTab == tabs[0] && key(controller) == nil)
-        controller.showTab(at: 1)
-        #expect(key(controller) == "B-1")
+        #expect(controller.layout.selectedTab == tabs[1] && key(controller) == "B-1")
         controller.goBack()
         #expect(key(controller) == nil)
     }
@@ -247,22 +252,24 @@ import TTYrantKit
         #expect(key(controller) == nil && !controller.history.canGoBack)
     }
 
-    /// In the order they were opened, and in the other.
-    @Test(arguments: [0, 1]) func backClosesTheTicketOfEachAgentOnceItIsOnShow(_ first: Int) throws {
+    @Test func backGoesToTheAgentSteppedFromBeforeItClosesItsTicket() throws {
         let (app, controller, panes) = try open(agents: 2)
         defer { controller.window?.close() }
         _ = app
+        func step(to index: Int) {
+            if controller.layout.tabs[index].id != controller.layout.selectedTab { controller.selectTab(offset: 1) }
+        }
         for index in 0...1 {
-            controller.showTab(at: index)
+            step(to: index)
             controller.agentsModel.onShowTicket(panes[index], Self.ticket("T-\(index)"))
         }
-        for index in [first, 1 - first] {
-            controller.showTab(at: index)
-            #expect(key(controller) == "T-\(index)" && !AppDelegate.isAtAnEnd(.goBack, of: controller))
+        step(to: 0)
+        var seen: [String?] = []
+        while controller.history.canGoBack {
             controller.goBack()
-            #expect(key(controller) == nil)
+            seen.append(key(controller))
         }
-        #expect(!controller.history.canGoBack)
+        #expect(seen == ["T-1", nil, "T-0", nil])
     }
 
     /// An agent pinned in one window, with its tab in another.
@@ -300,8 +307,12 @@ import TTYrantKit
         let (tab, moved, pages, _) = try #require(controller.detach(controller.layout.allTabs[1].id))
         target.adopt(tab, panes: moved, pages: pages)
         #expect(key(target) == "B-1" && key(controller) == nil)
-        // It was opened in the other window.
-        #expect(!target.history.canGoBack)
+        // It was opened in the other window: here Back only leaves the tab.
+        #expect(target.history.moves.count == 1)
+        target.goBack()
+        #expect(target.agentsModel.pages.page(over: panes[1])?.title() == "B-1" && !target.history.canGoBack)
+        target.goForward()
+        #expect(key(target) == "B-1")
         // Another agent in the same pane starts with its own detail.
         try start(panes[1], in: app.agents, "SessionEnd")
         target.showAgentStatus()
@@ -367,15 +378,16 @@ import TTYrantKit
 
         // The last tab is on show, whose agent had no ticket.
         #expect(copy.agentsModel.detailed?.paneID == panes[2] && key(copy) == nil)
-        copy.showTab(at: 1)
+        // Stepping is no move, so Back closes the ticket before it switches tabs.
+        copy.selectTab(offset: -1)
         #expect(key(copy) == "B-1")
-        copy.showTab(at: 0)
+        copy.selectTab(offset: -1)
         #expect(key(copy) == "A-1")
         #expect(app.tickets.model(Self.ticket("A-1"), for: panes[0]).shown?.listed == Self.ticket("A-1"))
         // Back closes it, and only it.
         copy.goBack()
         #expect(key(copy) == nil)
-        copy.showTab(at: 1)
+        copy.selectTab(offset: 1)
         #expect(key(copy) == "B-1")
         copy.agentsModel.pages.close()
         #expect(key(copy) == nil)
@@ -482,10 +494,10 @@ import TTYrantKit
         #expect(copy.history.canGoForward)
         copy.goForward()
         #expect(key(copy) == "B-1")
-        copy.showTab(at: 0)
+        copy.selectTab(offset: 1)
         #expect(key(copy) == "A-1")
         copy.goBack()
-        #expect(key(copy) == nil)
+        #expect(key(copy) == "B-1")
     }
 
     /// Claude could not be resumed and was started afresh, or was late.

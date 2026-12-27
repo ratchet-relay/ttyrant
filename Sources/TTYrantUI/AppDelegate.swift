@@ -532,7 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Brings an agent's pane to the front: its window, its tab, the keyboard.
     @discardableResult
-    func reveal(pane id: String) -> Bool { controllers.contains { $0.reveal(pane: id) } }
+    func reveal(pane id: String, isStep: Bool = false) -> Bool {
+        controllers.contains { $0.reveal(pane: id, isStep: isStep) }
+    }
 
     // MARK: Links
 

@@ -29,7 +29,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     let tabBar = TabBarView(frame: .zero)
     private let area: DockAreaView
     private var center: NSView { area.center }
-    private let workspacesModel = WorkspacesPanelModel()
+    let workspacesModel = WorkspacesPanelModel()
     /// The Workspaces panel, to find which workspace a tab dragged off the
     /// tab bar is over.
     private let workspacesView: NSView
@@ -45,10 +45,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     let keyboardPanels: [String: any KeyboardPanel]
     /// The panels that take part in the history.
     private let historyPanels: [String: any HistoryPanel]
-    /// Where the side panels have been.
+    /// Where the panes and the side panels have been.
     private(set) var history = PanelHistory<AnyHashable>() {
         didSet { tabBar.show(canGoBack: history.canGoBack, canGoForward: history.canGoForward) }
     }
+    /// The pane drawn last, and the panels that were on show when the pane
+    /// the history knows of was left.
+    private var lastPane: PaneID?
+    private var shownWithLastPane: [DockPlace: String]?
     private let git = GitMonitor()
     /// The branch each directory was last read to be on, for the cards under
     /// the tabs: the monitor above knows only the directory of the tab in view.
@@ -75,6 +79,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let macrosPanel = "macros"
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
+    /// What the history calls the panes. A place there is a `PaneID`.
+    private static let panesInHistory = "panes"
 
     /// The docks a first window opens with: the Workspaces panel on show.
     static var defaultDocks: [DockEdge: Dock] {
@@ -221,7 +227,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.onHide = { [weak self] in self?.hidePanel(Self.agentsPanel) }
         wireMacrosPanel()
         connectionsModel.onHide = { [weak self] in self?.hidePanel(Self.connectionsPanel) }
-        connectionsModel.onVisit = { [weak self] in self?.history.visit($0, in: Self.connectionsPanel) }
+        connectionsModel.onVisit = { [weak self] in self?.noteRow($0) }
         connectionsModel.onNew = { [weak self] in self?.showConnectionSheet(editing: nil) }
         connectionsModel.onEdit = { [weak self] in self?.showConnectionSheet(editing: $0) }
         connectionsModel.onRemove = { [weak self] id in Task { await self?.removeConnection(id) } }
@@ -271,7 +277,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
         agentsModel.onShowTicket = { [weak self] in self?.show($1, over: $0) }
-        agentsModel.pages.onMove = { [weak self] in self?.history.move(from: $0, to: $1, in: Self.agentDetailPanel) }
+        agentsModel.pages.onMove = { [weak self] in
+            guard let self else { return }
+            notePane()
+            history.move(from: $0, to: $1, in: Self.agentDetailPanel, showing: layout.shownPanels)
+        }
         agentsModel.pages.onChange = { [weak self] in
             // What had the keyboard there, such as a comment, is out of sight now.
             guard let self, let window = self.window else { return }
@@ -463,8 +473,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = QueryPane(settings: settings, appearance: app?.appearance ?? Appearance(), connections: app?.connections)
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
         if runs { pane.runAll() }
         return pane
     }
@@ -574,9 +583,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Brings a pane of this window forward, and the window with it.
     private func reveal(_ id: PaneID) -> Bool {
         guard let tab = layout.tab(containing: id) else { return false }
-        layout.select(tab.id)
-        layout.update(tab.id) { $0.activate(id) }
-        refresh()
+        jump { select(id, in: tab) }
         window?.makeKeyAndOrderFront(nil)
         return true
     }
@@ -762,8 +769,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = TableDesignPane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// Opens a function or a procedure in an editor tab, or brings forward the
@@ -780,8 +786,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane = RoutinePane(place: place, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// Brings forward the tab a function is edited in, if this window has it.
@@ -836,7 +841,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let pane: ReviewPane
         if let (paneID, found) = existing.map({ ($0.key, $0.value as! ReviewPane) }), let tab = layout.tab(containing: paneID) {
             pane = found
-            layout.select(tab.id)
+            jump { layout.select(tab.id) }
         } else {
             guard let agent = app?.agents.roster[agentPane], let turn = agent.turns.first(where: { $0.id == id }) else { return }
             let paneID = PaneID()
@@ -845,12 +850,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 appearance: app?.appearance ?? Appearance())
             panes[paneID] = pane
             wire(pane, paneID)
-            layout.insert(Tab(pane: paneID))
+            jump { layout.insert(Tab(pane: paneID)) }
         }
         if let file, let part = pane.model.turn.parts.first(where: { $0.files?.contains { $0.path == file } == true }) {
             pane.model.show(ReviewModel.key(root: part.root, path: file))
         }
-        refresh()
     }
 
     /// Opens a subagent of an agent's in a tab of its own, beside the
@@ -858,7 +862,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func openSubagent(of agentPane: String, subagent id: String) {
         let existing = panes.first { ($0.value as? SubagentPane).map { $0.model.agentPane == agentPane && $0.model.subagent.id == id } == true }
         if let tab = existing.flatMap({ layout.tab(containing: $0.key) }) {
-            layout.select(tab.id)
+            jump { layout.select(tab.id) }
         } else {
             guard let agent = app?.agents.roster[agentPane], let subagent = agent.subagent(id) else { return }
             let paneID = PaneID()
@@ -869,9 +873,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
                 appearance: app?.appearance ?? Appearance())
             panes[paneID] = pane
             wire(pane, paneID)
-            layout.insert(Tab(pane: paneID))
+            jump { layout.insert(Tab(pane: paneID)) }
         }
-        refresh()
     }
 
     /// The statements that make a table, a view or a function, in a new query
@@ -905,8 +908,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             name: object.name, ddl: ddl, driver: driver, connections: app?.connections, appearance: app?.appearance ?? Appearance())
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     /// A table from the Connections panel: its first rows, in a new query tab.
@@ -937,8 +939,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let id = PaneID()
         panes[id] = pane
         wire(pane, id)
-        layout.insert(Tab(pane: id))
-        refresh()
+        jump { layout.insert(Tab(pane: id)) }
     }
 
     private func wire(_ pane: any Pane, _ id: PaneID) {
@@ -1237,11 +1238,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     func newTab(
         directory: String?, startupCommand: String? = nil, runs: Bool = true, extraEnvironment: [String: String] = [:]
     ) {
-        layout.insert(
-            Tab(
-                pane: makePane(
-                    directory: directory, startupCommand: startupCommand, runs: runs, extraEnvironment: extraEnvironment)))
-        refresh()
+        let pane = makePane(
+            directory: directory, startupCommand: startupCommand, runs: runs, extraEnvironment: extraEnvironment)
+        jump { layout.insert(Tab(pane: pane)) }
     }
 
     func selectTab(offset: Int) {
@@ -1255,8 +1254,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             NSSound.beep()
             return
         }
-        layout.selectTab(at: position)
-        refresh()
+        jump { layout.selectTab(at: position) }
     }
 
     func showLastTab() { showTab(at: layout.tabs.count - 1) }
@@ -1396,9 +1394,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// pane in its directory and Claude resumed.
     func reopen(_ closed: ClosedTab) {
         let ownWorkspace = layout.workspaces.contains { $0.id == closed.workspace }
-        if ownWorkspace { layout.selectWorkspace(closed.workspace) }
-        layout.insert(closed.tab, at: ownWorkspace ? min(closed.index, layout.tabs.count) : nil)
-        layout.select(closed.tab.id)
         for id in closed.tab.panes {
             let was = closed.pane(id)
             ShellIntegration.standard.log(
@@ -1410,7 +1405,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             if let was, was.claudeSession != nil { resuming[id] = was }
         }
         resumeDeadline = max(resumeDeadline, Date().addingTimeInterval(60))
-        refresh()
+        jump {
+            if ownWorkspace { layout.selectWorkspace(closed.workspace) }
+            layout.insert(closed.tab, at: ownWorkspace ? min(closed.index, layout.tabs.count) : nil)
+            layout.select(closed.tab.id)
+        }
     }
 
     /// A pane made again from how it was saved.
@@ -1505,13 +1504,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Adds a workspace with one tab and shows it.
     func newWorkspace(directory: String?) {
-        layout.addWorkspace()
-        newTab(directory: directory)
+        let pane = makePane(directory: directory)
+        jump {
+            layout.addWorkspace()
+            layout.insert(Tab(pane: pane))
+        }
     }
 
     func selectWorkspace(_ id: WorkspaceID) {
-        layout.selectWorkspace(id)
-        refresh()
+        jump { layout.selectWorkspace(id) }
     }
 
     func selectWorkspace(offset: Int) {
@@ -1525,13 +1526,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             NSSound.beep()
             return
         }
-        layout.selectWorkspace(at: position)
-        refresh()
+        jump { layout.selectWorkspace(at: position) }
     }
 
     private func selectTabFromPanel(_ id: TabID) {
-        layout.select(id)
-        refresh()
+        jump { layout.select(id) }
     }
 
     /// Moves a tab into another workspace; the window keeps showing what it
@@ -1578,7 +1577,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         switch focused ?? stepping.first {
         case Self.agentsPanel:
             if let agent = agentsModel.neighbor(offset: offset) {
-                app?.reveal(pane: agent.paneID)
+                app?.reveal(pane: agent.paneID, isStep: true)
             }
         case Self.gitPanel:
             // The file list takes the keyboard and moves as the arrow keys
@@ -1710,30 +1709,113 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     // MARK: History
 
-    /// Undoes the last move in the side panels.
+    /// Goes to another pane, in a new tab or in one that is there, as a move
+    /// in the history.
+    private func jump(_ change: () -> Void) {
+        let from = layout.selected?.activePane
+        let shown = layout.shownPanels
+        let left = shownWithLastPane
+        change()
+        refresh()
+        guard let from, let to = layout.selected?.activePane, to != from else { return }
+        note(pane: from, showing: left)
+        history.visit(to, in: Self.panesInHistory, showing: shown)
+    }
+
+    /// Notes the pane on show, before a move in a side panel.
+    private func notePane() {
+        if let pane = layout.selected?.activePane { note(pane: pane, showing: shownWithLastPane) }
+    }
+
+    /// Notes a pane that is about to be left, or in which something else is
+    /// about to move. It may have been reached by no move, such as a step.
+    /// Going between the splits of a tab is none either way, but for one
+    /// that a move went to or from: that move could not be made otherwise.
+    private func note(pane: PaneID, showing shown: [DockPlace: String]?) {
+        if history.place(in: Self.panesInHistory) == nil
+            || isInKnownTab(pane) && !history.isNextTo(pane, in: Self.panesInHistory)
+        {
+            history.settle(at: pane, in: Self.panesInHistory)
+        } else {
+            history.step(to: pane, in: Self.panesInHistory, showing: shown)
+        }
+    }
+
+    /// Whether a pane is the one the history knows of, or beside it in its tab.
+    private func isInKnownTab(_ pane: PaneID) -> Bool {
+        guard let known = history.place(in: Self.panesInHistory)?.base as? PaneID else { return false }
+        return known == pane || layout.tab(containing: known)?.panes.contains(pane) == true
+    }
+
+    /// Notes a row of the Connections panel gone to. `shown` is what was on
+    /// show before, if that has changed.
+    private func noteRow(_ row: ConnectionsPanelModel.Place, showing shown: [DockPlace: String]? = nil) {
+        // The first row is only where the panel starts, and so is no move.
+        if let known = history.place(in: Self.connectionsPanel), known != AnyHashable(row) { notePane() }
+        history.visit(row, in: Self.connectionsPanel, showing: shown ?? layout.shownPanels)
+    }
+
+    /// Shows a pane of a tab, for `refresh` to draw.
+    private func select(_ pane: PaneID, in tab: Tab) {
+        layout.select(tab.id)
+        layout.update(tab.id) { $0.activate(pane) }
+    }
+
+    /// Undoes the last move in the panes and the side panels.
     func goBack() { travel { $0.goBack($1) } }
 
     /// Makes the move again that was undone last.
     func goForward() { travel { $0.goForward($1) } }
 
-    private func travel(_ step: (inout PanelHistory<AnyHashable>, (String, AnyHashable) -> PanelStep) -> Bool) {
+    private typealias Go = (String, AnyHashable, [DockPlace: String]?) -> PanelStep
+
+    private func travel(_ step: (inout PanelHistory<AnyHashable>, Go) -> Bool) {
+        notePane()
         // On a copy, as a panel may look at the history while it goes.
         var traveled = history
+        traveled.leave(showing: layout.shownPanels)
         if step(&traveled, go) { history = traveled }
     }
 
-    /// Takes a panel to a place, and shows it if it was hidden. One that is
-    /// turned off goes nowhere.
-    private func go(_ panel: String, to place: AnyHashable) -> PanelStep {
+    /// Takes a panel, or the panes, to a place, with the panels on show that
+    /// were on show there. When those are not known, the panel is shown if it
+    /// was hidden. A panel that is turned off goes nowhere.
+    private func go(_ panel: String, to place: AnyHashable, showing shown: [DockPlace: String]?) -> PanelStep {
+        if panel == Self.panesInHistory {
+            guard let pane = place.base as? PaneID, pane != layout.selected?.activePane,
+                let tab = layout.tab(containing: pane)
+            else { return .gone }
+            select(pane, in: tab)
+            refresh()
+            tabBar.scrollToSelected()
+            if let shown { showOnly(shown) }
+            return .went
+        }
         guard !absentPanels.contains(panel), let model = historyPanels[panel] else { return .gone }
         let isShown = layout.isShowing(panel)
-        if isShown, model.isAt(place) { return .gone }
+        // Hidden here and there, going to where it is already would show nothing.
+        let staysHidden = !isShown && shown?.values.contains(panel) == false
+        if isShown || staysHidden, model.isAt(place) { return .gone }
         let step = model.go(to: place)
-        guard step == .went, !isShown else { return step }
+        guard step == .went else { return step }
+        if let shown {
+            showOnly(shown)
+            return .went
+        }
+        guard !isShown else { return .went }
         showPanel(panel)
         // The panel it took the place of may have had the keyboard.
         if window?.firstResponder === window { focusActivePane() }
         return .went
+    }
+
+    /// Shows exactly these panels, but for those turned off.
+    private func showOnly(_ panels: [DockPlace: String]) {
+        guard panels != layout.shownPanels else { return }
+        layout.showOnly(panels, without: absentPanels)
+        showDocks()
+        // A panel taken away with the keyboard leaves it with the window.
+        if window?.firstResponder === window { focusActivePane() }
     }
 
     /// Drops the pages of agents that ended, and the moves that opened and closed them.
@@ -2105,8 +2187,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
         pages.forEach(agentsModel.pages.put)
         heldTickets.merge(held) { $1 }
-        layout.insert(tab, at: index)
-        refresh()
+        jump { layout.insert(tab, at: index) }
     }
 
     // MARK: Drawing the layout
@@ -2130,6 +2211,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func refresh() {
         guard let tab = layout.selected else { return }
         layout.noteShown()
+        let there = Set(layout.panes)
+        history.forget(placesIn: Self.panesInHistory, nowAt: tab.activePane) { place in
+            (place.base as? PaneID).map { !there.contains($0) } ?? false
+        }
+        if tab.activePane != lastPane {
+            if let lastPane, isInKnownTab(lastPane) { shownWithLastPane = layout.shownPanels }
+            lastPane = tab.activePane
+        }
         let tree = treeViews[tab.id] ?? makeTreeView(for: tab.id)
         tree.render(tab.root) { [panes] in panes[$0]?.view }
 
@@ -2659,14 +2748,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return found
     }
 
-    /// Shows a pane and gives it the keyboard. False when it is not in this window.
-    func reveal(pane name: String) -> Bool {
+    /// Shows a pane and gives it the keyboard. A step from one agent to the
+    /// next is no move in the history. False when it is not in this window.
+    func reveal(pane name: String, isStep: Bool = false) -> Bool {
         guard let id = panes.keys.first(where: { $0.rawValue.uuidString == name }),
             let tab = layout.tab(containing: id)
         else { return false }
-        layout.select(tab.id)
-        layout.update(tab.id) { $0.activate(id) }
-        refresh()
+        if isStep {
+            select(id, in: tab)
+            refresh()
+        } else {
+            jump { select(id, in: tab) }
+        }
         tabBar.scrollToSelected()
         window?.makeKeyAndOrderFront(nil)
         return true
@@ -2684,9 +2777,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// panel. Claude scrolls its own history, which the terminal never has,
     /// so the pane cannot be taken there.
     func show(_ found: FoundTurn) {
-        showPanel(Self.agentDetailPanel)
         // The turn is in the detail, not on a page over it.
         agentsModel.pages.show(nil, over: found.pane)
+        showPanel(Self.agentDetailPanel)
         agentsModel.show(found)
     }
 
@@ -2725,11 +2818,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Return then opens a table, and Escape goes back to the pane.
     func reveal(connectionsRow path: String, under parents: [String]) {
         window?.makeKeyAndOrderFront(nil)
+        let shown = layout.shownPanels
         showPanel(Self.connectionsPanel)
         // A panel that is gone is not shown, and went nowhere.
         guard layout.isShowing(Self.connectionsPanel) else { return }
         connectionsModel.show(path, under: parents)
-        history.visit(ConnectionsPanelModel.Place(path: path, parents: parents), in: Self.connectionsPanel)
+        noteRow(ConnectionsPanelModel.Place(path: path, parents: parents), showing: shown)
         keyboardPanels[Self.connectionsPanel]?.takeKeyboard()
     }
 
@@ -2785,9 +2879,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             return
         }
         if let id = there.first, let tab = layout.tab(containing: id) {
-            layout.select(tab.id)
-            layout.update(tab.id) { $0.activate(id) }
-            refresh()
+            jump { select(id, in: tab) }
             return
         }
         var isDirectory: ObjCBool = false
@@ -2867,8 +2959,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     // MARK: TabBarDelegate
 
     func tabBar(_ bar: TabBarView, select id: TabID) {
-        layout.select(id)
-        refresh()
+        jump { layout.select(id) }
     }
 
     func tabBar(_ bar: TabBarView, close id: TabID) { closeTab(id) }

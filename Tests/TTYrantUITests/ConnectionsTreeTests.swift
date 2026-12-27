@@ -142,6 +142,7 @@ private func waitFor(_ condition: () -> Bool) async {
         let (app, controller) = window(await openModel(driver))
         defer { controller.window?.close() }
         _ = app
+        controller.togglePanel(TerminalWindowController.connectionsPanel)
         let tree = controller.connectionsModel
         let before = driver.server.state.withLock { ($0.connects, $0.ran) }
         let tabs = controller.layout.tabs.count
