@@ -848,13 +848,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What still works while a sheet is on the window: editing the sheet's
     /// text, and what leaves the window alone.
     private static let actionsUnderSheet: Set<ActionID> = [
-        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .newWindow,
-        .openSettings, .newShortcut, .openKeybindings, .quit,
+        .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt, .showContextMenu,
+        .newWindow, .openSettings, .newShortcut, .openKeybindings, .quit,
     ]
 
     /// What works in the search panel's field. Anything else closes the panel first.
     private static let actionsInSearch: Set<ActionID> = [
         .search, .undo, .redo, .copy, .paste, .selectAll, .lineStart, .lineEnd, .deleteLine, .previousPrompt, .nextPrompt,
+        .showContextMenu,
     ]
 
     func perform(_ action: ActionID) {
@@ -971,6 +972,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .nextPrompt:
             editAction({ if !$0.engine.scrollToPrompt(forward: true) { NSSound.beep() } },
                        otherwise: #selector(NSResponder.moveToEndOfDocument(_:)))
+        // Any other view shows its own menu, as it does for the key macOS has for this.
+        case .showContextMenu:
+            editAction({ $0.engine.showMenu() }, otherwise: #selector(NSResponder.showContextMenuForSelection(_:)))
         case .about: AboutPanel.show(on: (activeController ?? openWindow()).window)
         case .checkForUpdates: Updater.shared.checkNow()
         case .newShortcut: newShortcut()
@@ -1188,7 +1192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         main.addItem(menu("TTYrant", [.about, nil, .checkForUpdates, nil, .openSettings, .newShortcut, nil, .quit]))
         main.addItem(menu("Shell", [.newWindow, .newWorkspace, .newTab, .newQueryTab, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, nil, .saveQuery, .saveQueryAs, nil, .splitRight, .splitDown, nil, .broadcastInput, nil, .openInFinder, .push, .pull, .rebase, .fetch, nil, .closePane]))
-        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .clear]))
+        main.addItem(menu("Edit", [.undo, .redo, nil, .copy, .paste, .selectAll, nil, .lineStart, .lineEnd, .deleteLine, nil, .find, .findNext, .findPrevious, .useSelectionForFind, nil, .previousPrompt, .nextPrompt, nil, .showContextMenu, .clear]))
         main.addItem(menu("View", [.search, nil, .goBack, .goForward, nil, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, nil, .toggleAgentDetail]))
         main.addItem(toolsMenu())
         let window = menu(

@@ -33,6 +33,9 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// Scrolls the prompt before (or after) the top of the view to the top,
     /// by the marks shell integration leaves. False when there is none that way.
     func scrollToPrompt(forward: Bool) -> Bool
+    /// Opens the context menu without the mouse: for the selection, or with
+    /// nothing selected for the place of the cursor.
+    func showMenu()
     func setFont(_ font: NSFont)
     /// `palette` is the 16 ANSI colors. A nil cursor means the engine's own default.
     /// `selection` goes behind selected text, which is drawn in `selectedText`.
@@ -84,15 +87,16 @@ public struct CommandOutput: Equatable, Sendable {
     public init(promptRow: Int) { self.promptRow = promptRow }
 }
 
-/// What a right-click in a terminal was on.
+/// What a terminal's context menu is for: what a right-click was on, or for
+/// a menu opened from the keyboard the selection or the cursor.
 public struct TerminalMenuContext: Equatable, Sendable {
-    /// The address under the pointer, which is now selected.
+    /// The address there, which is now selected.
     public var address: DetectedAddress?
     public var selection: String?
     /// Whether there is something to copy: a selection, or a program that
     /// makes its own and is handed the key.
     public var canCopy: Bool
-    /// What the command under the pointer printed; at a prompt with nothing
+    /// What the command there printed; at a prompt with nothing
     /// run yet, what the last command did.
     public var output: CommandOutput?
 

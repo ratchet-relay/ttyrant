@@ -798,6 +798,150 @@ import TerminalEngine
         #expect(terminal.getSelection() == all)
     }
 
+    /// The menus the keyboard asks for, and where each is put up, in the view's coordinates.
+    private func keyboardMenus(_ output: String) throws -> (SwiftTermEngine, Sink, SelectingTerminalView, () -> NSPoint?) {
+        let (engine, sink, terminal) = try menuEngine(output)
+        final class Places { var last: NSPoint? }
+        let places = Places()
+        terminal.presentMenu = { [unowned terminal] _, event in
+            #expect(event.type == .rightMouseDown)
+            places.last = terminal.convert(event.locationInWindow, from: nil)
+        }
+        return (engine, sink, terminal, { places.last })
+    }
+
+    /// The corner a menu hangs from under a cell of the screen.
+    private func corner(_ terminal: SelectingTerminalView, column: Int, row: Int) -> NSPoint {
+        let cell = terminal.caretFrame.size
+        return NSPoint(
+            x: cell.width * CGFloat(column),
+            y: terminal.bounds.height - cell.height * CGFloat(row + 1) - SelectingTerminalView.menuGap)
+    }
+
+    private func isClose(_ place: NSPoint?, _ other: NSPoint) -> Bool {
+        guard let place else { return false }
+        return abs(place.x - other.x) < 0.01 && abs(place.y - other.y) < 0.01
+    }
+
+    @Test func theKeyboardOpensTheMenuAtTheCursor() throws {
+        let (engine, sink, terminal, place) = try keyboardMenus("one\r\n$ see https://example.com/a")
+        engine.showMenu()
+        // The cursor is after the address, on nothing.
+        #expect(sink.menus == [TerminalMenuContext()])
+        #expect(!terminal.selectionActive)
+        #expect(isClose(place(), corner(terminal, column: 27, row: 1)))
+        // On the address, as a right-click there.
+        engine.feed(ArraySlice("\u{1b}[5D".utf8))
+        engine.showMenu()
+        let web = DetectedAddress.web(try #require(URL(string: "https://example.com/a")))
+        #expect(sink.menus.last == TerminalMenuContext(address: web, selection: "https://example.com/a", canCopy: true))
+        #expect(isClose(place(), corner(terminal, column: 22, row: 1)))
+    }
+
+    @Test func theKeyboardOpensTheMenuForTheSelectionAndUnderIt() throws {
+        let (engine, sink, terminal, place) = try keyboardMenus("one\r\nsee https://example.com/a now\r\n$ ")
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix("see") })
+        #expect(engine.reveal(12..<19, of: line))
+        engine.showMenu()
+        // A part of the address is selected: the menu is for that part, not for the cursor.
+        #expect(sink.menus == [TerminalMenuContext(selection: "example", canCopy: true)])
+        #expect(terminal.getSelection() == "example")
+        #expect(isClose(place(), corner(terminal, column: 12, row: 1)))
+    }
+
+    /// Scrolled out of view, the selection still has its menu, at the edge it is beyond.
+    @Test func theKeyboardOpensTheMenuForWhatIsOutOfView() throws {
+        let (engine, sink, terminal, place) = try keyboardMenus("first https://example.com/a\r\n")
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix("first") })
+        #expect(engine.reveal(0..<5, of: line))
+        feed(engine, (0..<100).map { "line \($0)" })
+        #expect(terminal.getSelection() == "first")
+        engine.showMenu()
+        #expect(sink.menus == [TerminalMenuContext(selection: "first", canCopy: true)])
+        #expect(isClose(place(), NSPoint(x: 0, y: terminal.bounds.maxY)))
+        // With nothing selected and the cursor below the view, a menu for neither.
+        terminal.selectNone()
+        terminal.scrollUp(lines: 50)
+        engine.showMenu()
+        #expect(sink.menus.last == TerminalMenuContext())
+        #expect(isClose(place(), NSPoint(x: 0, y: 0)))
+    }
+
+    /// macOS hands its key for the context menu, Control-Return, to
+    /// `contextMenuKeyDown` before `keyDown`. Only a program that can tell it
+    /// from Return, by the kitty keyboard protocol, gets it.
+    @Test func theMenusKeyGoesToAProgramThatCanTellItFromReturn() throws {
+        let (engine, sink, terminal, _) = try keyboardMenus("$ ")
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        terminal.contextMenuKeyDown(key)
+        #expect(sink.menus.count == 1)
+        #expect(sink.sent.isEmpty)
+        engine.feed(ArraySlice("\u{1b}[>1u".utf8))
+        terminal.contextMenuKeyDown(key)
+        #expect(sink.menus.count == 1)
+        #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[13;5u")
+        // VoiceOver's "show menu", and what macOS calls for a key the user chose in the app, still open it.
+        #expect(terminal.accessibilityPerformShowMenu())
+        terminal.showContextMenuForSelection(nil)
+        #expect(sink.menus.count == 3)
+    }
+
+    /// A view inside the terminal that has the keyboard, as the find bar's
+    /// field has, keeps the menu's key: macOS asks it for its own menu.
+    @Test func theMenusKeyStaysWithAViewInsideTheTerminal() throws {
+        final class Field: NSView {
+            var asked = 0
+            override var acceptsFirstResponder: Bool { true }
+            override func showContextMenuForSelection(_ sender: Any?) { asked += 1 }
+        }
+        let (engine, sink, terminal, _) = try keyboardMenus("$ ")
+        let window = NSWindow(contentRect: terminal.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(terminal)
+        let field = Field(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        terminal.addSubview(field)
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for kitty in [false, true] {
+            if kitty { engine.feed(ArraySlice("\u{1b}[>1u".utf8)) }
+            #expect(window.makeFirstResponder(field))
+            field.contextMenuKeyDown(key)
+            #expect(field.asked == (kitty ? 2 : 1))
+            #expect(sink.menus.isEmpty)
+            #expect(sink.sent.isEmpty)
+        }
+        // With the keyboard, the terminal takes the key itself.
+        #expect(window.makeFirstResponder(terminal))
+        field.asked = 0
+        terminal.contextMenuKeyDown(key)
+        #expect(field.asked == 0)
+        #expect(String(decoding: sink.sent, as: UTF8.self) == "\u{1b}[13;5u")
+    }
+
+    /// On a row of right-to-left text a character is not drawn at its place
+    /// in the line. The menu still opens under the selection, and for it.
+    @Test func theKeyboardOpensTheMenuForASelectionInRightToLeftText() throws {
+        let hebrew = "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}"
+        let (engine, sink, terminal, place) = try keyboardMenus("\(hebrew) https://example.com/a\r\n$ ")
+        let line = try #require(engine.lineReader()().first { $0.text.hasPrefix(hebrew) })
+        #expect(engine.reveal(0..<2, of: line))
+        let selected = terminal.getSelection()
+        engine.showMenu()
+        #expect(sink.menus == [TerminalMenuContext(selection: selected, canCopy: true)])
+        #expect(terminal.getSelection() == selected)
+        // A right-click in the cell the menu hangs under is on the selection too.
+        let corner = try #require(place())
+        let cell = terminal.caretFrame.size
+        let column = Int((corner.x / cell.width).rounded())
+        #expect(column != 0)
+        try click(engine, column: column, row: 0)
+        #expect(terminal.getSelection() == selected)
+        #expect(sink.menus.last == TerminalMenuContext(selection: selected, canCopy: true))
+    }
+
     /// `zsh` selected in `/bin/zsh` stays, and the menu is for it alone.
     @Test func aRightClickKeepsASelectedPartOfAnAddress() throws {
         let (engine, sink, terminal) = try menuEngine("1:23 /bin/zsh -l\r\n")

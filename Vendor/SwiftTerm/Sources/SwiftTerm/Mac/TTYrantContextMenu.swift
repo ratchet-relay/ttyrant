@@ -2,9 +2,19 @@
 import AppKit
 
 // TTYrant: this whole file. What a context menu needs to know about the
-// text under the pointer, and a way to select a part of it.
+// text at a place in the view, and a way to select a part of it.
 
-/// The line under the pointer, its wrapped rows joined.
+/// Where a menu that was not asked for with the pointer belongs.
+public enum TTYrantMenuPlace: Equatable, Sendable {
+    /// A cell on screen, in the view's coordinates: the first selected one,
+    /// or with nothing selected the cursor's.
+    case cell(CGRect)
+    /// The selection, or with nothing selected the cursor, is scrolled out
+    /// of view that way.
+    case above, below
+}
+
+/// The line at a place, its wrapped rows joined.
 public struct TTYrantPointedLine: Sendable {
     /// One for each character on screen; an empty cell is a space.
     public let characters: [Character]
@@ -23,10 +33,9 @@ extension TerminalView {
         allowMouseReporting && withTerminal { $0.mouseMode.sendButtonPress() }
     }
 
-    /// The line an event's pointer is on, or nil when it is on no character.
-    public func ttyrantLine(at event: NSEvent) -> TTYrantPointedLine? {
-        let point = convert(event.locationInWindow, from: nil)
-        return withTerminal { terminal -> TTYrantPointedLine? in
+    /// The line at a point of the view, or nil when no character is there.
+    public func ttyrantLine(at point: NSPoint) -> TTYrantPointedLine? {
+        withTerminal { terminal -> TTYrantPointedLine? in
             guard let selection else { return nil }
             let buffer = terminal.displayBuffer
             let hit = calculateMouseHitLocked(at: point).grid
@@ -78,13 +87,12 @@ extension TerminalView {
         return isSelected
     }
 
-    /// The prompt whose command's output an event's pointer is on, as a row
+    /// The prompt whose command's output a point of the view is on, as a row
     /// that counts the lines trimmed off the top. On the newest prompt, with
     /// nothing run at it yet, the one before that has output. Nil when there
     /// is no output, no mark, or a full-screen program.
-    public func ttyrantPromptWithOutput(at event: NSEvent) -> Int? {
-        let point = convert(event.locationInWindow, from: nil)
-        return withTerminal { terminal -> Int? in
+    public func ttyrantPromptWithOutput(at point: NSPoint) -> Int? {
+        withTerminal { terminal -> Int? in
             guard !terminal.isCurrentBufferAlternate else { return nil }
             let buffer = terminal.displayBuffer
             func prompt(from row: Int) -> Int? {
@@ -98,6 +106,44 @@ extension TerminalView {
                 while found != nil && buffer.semanticCommandOutputRows(forPromptAt: found) == nil
             }
             return found.map { $0 + buffer.linesTop }
+        }
+    }
+
+    /// Where a menu opened from the keyboard belongs: at the selection, or
+    /// with nothing selected at the cursor.
+    public var ttyrantKeyboardMenuPlace: TTYrantMenuPlace {
+        withTerminal { terminal -> TTYrantMenuPlace in
+            let buffer = terminal.displayBuffer
+            let top = buffer.yDisp
+            guard let size = cellDimension else { return .below }
+            // Where a column of the buffer is drawn: elsewhere on a row of
+            // right-to-left text. A point is read back the other way.
+            func drawn(_ column: Int, row: Int) -> Int {
+                guard let layout = TerminalBidi.layout(
+                    row: row, buffer: buffer, cols: terminal.cols, terminal: terminal, font: fontSet.normal,
+                    hostPolicy: bidiHostPolicy), layout.logicalToVisualCol.indices.contains(column)
+                else { return column }
+                return layout.logicalToVisualCol[column]
+            }
+            /// `column` is one on screen.
+            func cell(row: Int, column: Int) -> TTYrantMenuPlace {
+                .cell(CGRect(
+                    x: CGFloat(column) * size.width, y: frame.height - CGFloat(row - top + 1) * size.height,
+                    width: size.width, height: size.height))
+            }
+            let onScreen = max(0, top)..<max(0, min(top + terminal.rows, buffer.lines.count))
+            if let selection, selection.active {
+                for row in onScreen {
+                    if let columns = selection.selectedColumnsRange(row: row, cols: terminal.cols), !columns.isEmpty {
+                        // The leftmost selected cell as drawn, which is selected itself.
+                        return cell(row: row, column: columns.map { drawn($0, row: row) }.min() ?? columns.lowerBound)
+                    }
+                }
+                return min(selection.start.row, selection.end.row) < top ? .above : .below
+            }
+            let row = buffer.yBase + buffer.y
+            guard onScreen.contains(row) else { return row < top ? .above : .below }
+            return cell(row: row, column: drawn(max(0, min(buffer.x, terminal.cols - 1)), row: row))
         }
     }
 
