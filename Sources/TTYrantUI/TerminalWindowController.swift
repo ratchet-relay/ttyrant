@@ -2877,6 +2877,35 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     func tabBarSearchTabs(_ bar: TabBarView) { app?.searchTabs(from: self) }
 
+    func tabBar(_ bar: TabBarView, cardFor id: TabID) -> TabCard? {
+        guard let tab = layout.tabs.first(where: { $0.id == id }) else { return nil }
+        let roster = app?.agents.roster
+        let name = tab.activePane.rawValue.uuidString
+        let pane = panes[tab.activePane]
+        let title = pane?.title ?? "Shell"
+        let directory = workingDirectory(of: tab.activePane)
+        let place = TabCard.place(directory: directory, branch: directory.flatMap(GitHead.branch(holding:)), home: NSHomeDirectory())
+        var card: TabCard
+        if let agent = roster?[name] {
+            card = .agent(agent, title: title, place: place)
+        } else if let pane = pane as? SubagentPane {
+            card = .subagent(pane.model.subagent, now: Date())
+        } else if let pane = pane as? TerminalPane {
+            card = .terminal(title: title, place: place, command: pane.command.phase, program: pane.busyWith, now: Date())
+        } else {
+            card = TabCard(title: title, detail: kind(of: tab).title)
+        }
+        // A dot on the tab may be for a pane of a split that is not the one named above.
+        for other in tab.panes where other != tab.activePane {
+            if let agent = roster?[other.rawValue.uuidString], agent.attention != nil {
+                card.lines.append("\(agent.title): \(agent.stateLabel)")
+            } else if let outcome = unseenCommands[other] {
+                card.lines.append(outcome == .failed ? "A command failed in another pane" : "A command finished in another pane")
+            }
+        }
+        return card
+    }
+
     func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? {
         let menu = NSMenu()
         let move = NSMenuItem(title: "Move to Workspace", action: nil, keyEquivalent: "")

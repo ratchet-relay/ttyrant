@@ -24,6 +24,7 @@ import Testing
         func tabBar(_ bar: TabBarView, tearOff id: TabID, at screenPoint: NSPoint) {}
         func tabBar(_ bar: TabBarView, give id: TabID, to target: TabBarView, at index: Int) {}
         func tabBar(_ bar: TabBarView, menuFor id: TabID) -> NSMenu? { nil }
+        func tabBar(_ bar: TabBarView, cardFor id: TabID) -> TabCard? { nil }
         func tabBar(_ bar: TabBarView, hoverOutsideAt screenPoint: NSPoint?) {}
         func tabBar(_ bar: TabBarView, drop id: TabID, outsideAt screenPoint: NSPoint) -> Bool { false }
     }
@@ -42,6 +43,8 @@ import Testing
         #expect(element(.radioButton, "three, A command failed", in: bar) != nil)
         #expect(element(.radioButton, "four, A command finished", in: bar) != nil)
         #expect(one.accessibilityValue() as? Bool == true && two.accessibilityValue() as? Bool == false)
+        // What the tooltip said, which the card under a tab took the place of.
+        #expect(one.accessibilityHelp() == "Terminal: one" && one.toolTip == nil)
 
         #expect(two.accessibilityPerformPress() && chosen.selected == [items[1].id])
         items[1].attention = nil
