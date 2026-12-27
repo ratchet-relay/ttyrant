@@ -99,6 +99,7 @@ public struct AgentEvent: Equatable, Sendable {
         transcriptPath = json["transcript_path"] as? String
         if let model = json["model"] as? String {
             self.model = ModelName.display(model)
+            isLargeVariant = model.hasSuffix(ModelName.largeWindowMark)
         } else if let model = json["model"] as? [String: Any] {
             self.model = (model["display_name"] as? String) ?? (model["id"] as? String)
         }
@@ -108,7 +109,8 @@ public struct AgentEvent: Equatable, Sendable {
         }
         if name == Self.modelSwitch, let model = json["to_model"] as? String {
             self.model = ModelName.display(model)
-            if model.hasSuffix(ModelName.largeWindowMark) { contextWindow = TranscriptUsage.largeWindow }
+            isLargeVariant = model.hasSuffix(ModelName.largeWindowMark)
+            if isLargeVariant { contextWindow = TranscriptUsage.largeWindow }
         }
         contextTokens = (json["context_tokens"] as? NSNumber)?.intValue
         if let tasks = json["background_tasks"] as? [[String: Any]] {
@@ -137,6 +139,10 @@ public struct AgentEvent: Equatable, Sendable {
             }
         }
     }
+
+    /// Whether `model` is the variant with the large window, which its name
+    /// does not tell: the plain one of that name has another window.
+    var isLargeVariant = false
 
     /// The hook that reports another model for the session, whoever changed it.
     static let modelSwitch = "PostModelSwitch"
@@ -344,9 +350,15 @@ public struct Agent: Equatable, Identifiable, Sendable {
     /// What it said at the end of its last turn.
     public var lastMessage: String?
     public var model: String?
-    /// The session that was switched to `model` and has no reply from it yet.
-    /// Its transcript still ends with the model from before.
-    var switchedSession: String?
+    /// A switch to `model` that its session's transcript does not show yet:
+    /// that still ends with a reply from the model before.
+    struct ModelSwitch: Equatable, Sendable {
+        var session: String?
+        /// When the first turn since began. A reply from before may be of a
+        /// request made before the switch.
+        var nextTurn: Date?
+    }
+    var modelSwitch: ModelSwitch?
     public var contextPercent: Double?
     /// The tokens its context holds, which a `/clear` mark can go by.
     public var contextTokens: Int?
@@ -1093,10 +1105,15 @@ public struct AgentRoster: Equatable, Sendable {
     public mutating func note(_ usage: TranscriptUsage, paneID: String) {
         guard let index = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
         if let model = usage.model.map(ModelName.display) {
-            let isSwitched = agents[index].switchedSession != nil && agents[index].switchedSession == agents[index].sessionID
-            if !isSwitched || model == agents[index].model {
+            var holds = false
+            if let change = agents[index].modelSwitch, change.session == agents[index].sessionID, model != agents[index].model {
+                // Not by the name alone: a provider's id for the model may
+                // not be the one its replies carry.
+                holds = !(change.nextTurn.flatMap { turn in usage.replied.map { $0 > turn } } ?? false)
+            }
+            if !holds {
                 agents[index].model = model
-                agents[index].switchedSession = nil
+                agents[index].modelSwitch = nil
             }
         }
         if let name = usage.sessionName {
@@ -1434,19 +1451,23 @@ public struct AgentRoster: Equatable, Sendable {
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
         agent.transcriptPath = event.transcriptPath ?? agent.transcriptPath
         if let session = event.sessionID, let transcript = event.transcriptPath { agent.transcripts[session] = transcript }
-        if let model = event.model, let window = event.contextWindow { knownWindows[model] = window }
+        if let model = event.model, let window = event.contextWindow, !event.isLargeVariant { knownWindows[model] = window }
         // A subagent's calls name its own model and window, not the session's.
         if event.subagentID == nil {
             agent.model = event.model ?? agent.model
             agent.contextPercent = event.contextPercent ?? agent.contextPercent
+            var tokens = event.contextTokens
             if event.name == AgentEvent.modelSwitch, let model = event.model {
-                agent.switchedSession = agent.sessionID
+                agent.modelSwitch = .init(session: agent.sessionID)
+                // The context is what it was. Claude says 0 until this
+                // process has had a reply, also of a resumed session.
+                if tokens ?? 0 == 0 { tokens = agent.contextTokens }
                 // The window was the last model's.
                 agent.contextWindow = knownWindows[model]
             }
             agent.contextWindow = event.contextWindow ?? agent.contextWindow
             let window = agent.contextWindow ?? agent.model.flatMap { knownWindows[$0] }
-            if let tokens = event.contextTokens {
+            if let tokens {
                 agent.contextTokens = tokens
                 if event.contextPercent == nil {
                     agent.contextPercent = TranscriptUsage(model: nil, tokens: tokens).percent(ofWindow: window)
@@ -1517,6 +1538,7 @@ public struct AgentRoster: Equatable, Sendable {
             agent.toolDetail = nil
             enter(.idle)
         case "UserPromptSubmit":
+            if agent.modelSwitch != nil, agent.modelSwitch?.nextTurn == nil { agent.modelSwitch?.nextTurn = date }
             let notifications = Agent.TaskNotification.all(in: event.prompt ?? "")
             if let news = PullRequestNews.lines(in: event.prompt ?? "") {
                 // We woke it: the user asked nothing.

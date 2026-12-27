@@ -10,6 +10,8 @@ public struct TranscriptUsage: Equatable, Sendable {
     /// The tokens the latest request put in the context: new, written to the
     /// cache and read from it. Zero when no reply was found.
     public var tokens: Int
+    /// When that reply was written.
+    public var replied: Date?
     /// The name the user gave the session with `/rename`, else the one
     /// Claude made up for it. Claude writes both again and again as the
     /// session goes on, so the end of the transcript has them.
@@ -23,9 +25,10 @@ public struct TranscriptUsage: Equatable, Sendable {
     public static let defaultWindow = 200_000
     public static let largeWindow = 1_000_000
 
-    public init(model: String?, tokens: Int, sessionName: String? = nil) {
+    public init(model: String?, tokens: Int, replied: Date? = nil, sessionName: String? = nil) {
         self.model = model
         self.tokens = tokens
+        self.replied = replied
         self.sessionName = sessionName
     }
 
@@ -45,7 +48,7 @@ public struct TranscriptUsage: Equatable, Sendable {
     /// of a transcript. A subagent's replies are its own context, not the
     /// session's.
     public init?(tail: Data) {
-        var reply: (model: String?, tokens: Int)?
+        var reply: (model: String?, tokens: Int, date: Date?)?
         var customTitle: String?
         var aiTitle: String?
         for line in tail.split(separator: UInt8(ascii: "\n")).reversed() {
@@ -65,14 +68,14 @@ public struct TranscriptUsage: Equatable, Sendable {
                 else { continue }
                 let tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
                     .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
-                if tokens > 0 { reply = (message["model"] as? String, tokens) }
+                if tokens > 0 { reply = (message["model"] as? String, tokens, SubagentReader.date(record["timestamp"])) }
             default:
                 continue
             }
         }
         let name = customTitle ?? aiTitle
         guard reply != nil || name != nil else { return nil }
-        self.init(model: reply?.model, tokens: reply?.tokens ?? 0, sessionName: name)
+        self.init(model: reply?.model, tokens: reply?.tokens ?? 0, replied: reply?.date, sessionName: name)
     }
 
     private static func name(_ value: Any?) -> String? {
