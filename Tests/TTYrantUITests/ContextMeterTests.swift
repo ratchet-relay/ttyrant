@@ -52,6 +52,24 @@ import Testing
         }
     }
 
+    /// In the detail the bar stays in place from an agent that was compacted
+    /// to one that was not. A row of the list has no empty line.
+    @Test func theDetailKeepsTheRoomOfTheCompactedLine() throws {
+        let store = AgentStore()
+        store.apply(AgentEvent(paneID: "one", name: "SessionStart"))
+        let model = AgentsPanelModel(store: store)
+        let agent = try #require(store.roster["one"])
+        func height(compactions: Int, keepsCountRoom: Bool) throws -> CGFloat {
+            var meter = try #require(model.meter(agent, keepsCountRoom: keepsCountRoom))
+            meter.compactions = compactions
+            return NSHostingView(rootView: meter.frame(width: 200)).fittingSize.height
+        }
+        let compacted = try height(compactions: 1, keepsCountRoom: true)
+        #expect(try height(compactions: 0, keepsCountRoom: true) == compacted)
+        #expect(try height(compactions: 0, keepsCountRoom: false) == 6)
+        #expect(compacted > 6)
+    }
+
     @Test func theUnusedPartShowsToItsEndOnEveryThemeAndRow() throws {
         // The app's own colors stay as they are: every panel in the process
         // is drawn again when they change, under the tests that count that.

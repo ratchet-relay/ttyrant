@@ -110,13 +110,13 @@ final class AgentsPanelModel {
 
     /// The bar of an agent's context, empty until its usage is known; nil
     /// when the bar or the mark is off.
-    func meter(_ agent: Agent) -> ContextMeter? {
+    func meter(_ agent: Agent, keepsCountRoom: Bool = false) -> ContextMeter? {
         guard showsUsageBar, let gauge = clearMark.gauge(agent) ?? clearMark.emptyGauge(agent) else { return nil }
         let progress = clearMark.progress(agent) ?? 0
         return ContextMeter(
             gauge: gauge, threshold: clearMark.threshold,
             color: Color(nsColor: UsageColor.at(progress, in: usageColors)), compactions: agent.compactions,
-            isCompactionDue: dueClear(agent)?.compactions != nil)
+            isCompactionDue: dueClear(agent)?.compactions != nil, keepsCountRoom: keepsCountRoom)
     }
 
     /// Why an agent is due a `/clear`, or nil when it is not.
@@ -753,6 +753,9 @@ struct ContextMeter: View {
     var compactions = 0
     /// Whether those are enough for a `/clear`, which colors the count.
     var isCompactionDue = false
+    /// Whether the count has its room when there is none, so that the bar
+    /// stays in place from one agent to another.
+    var keepsCountRoom = false
     /// Whether it is on a light theme.
     var isLight = ChromeColors.shared.isLight
 
@@ -763,11 +766,15 @@ struct ContextMeter: View {
                     .lineLimit(1)
                     .monospacedDigit()
                     .foregroundStyle(isCompactionDue ? Color.part(.warning) : ink(0.5))
-                    .font(.system(size: 10, weight: .medium))
+                    .font(Self.countFont)
                     .help(
                         "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
                             + "and works from a summary of what came before")
                     .frame(maxWidth: .infinity, alignment: .trailing)
+            } else if keepsCountRoom {
+                Text(" ")
+                    .font(Self.countFont)
+                    .accessibilityHidden(true)
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -802,6 +809,8 @@ struct ContextMeter: View {
                 : "How much of the context is in use shows after Claude's next reply")
                 + "\nA /clear is due at \(threshold)")
     }
+
+    private static let countFont = Font.system(size: 10, weight: .medium)
 
     /// A gray given as it looks on a dark theme, turned over on a light one.
     private func ink(_ white: Double, opacity: Double = 1) -> Color {

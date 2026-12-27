@@ -73,7 +73,7 @@ struct AgentDetailView: View {
                         isCheckingGitHub: model.store.isCheckingGitHub,
                         checkGitHub: { model.store.checkGitHub() },
                         dismissGitHubNote: { model.store.dismissGitHubNote() },
-                        dueClear: model.dueClear(agent), meter: model.meter(agent),
+                        dueClear: model.dueClear(agent), meter: model.meter(agent, keepsCountRoom: true),
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
                         refreshPulls: { model.store.loadPulls(pane: agent.paneID, now: true) },
                         checkPulls: { model.store.checkPulls(pane: agent.paneID) },
