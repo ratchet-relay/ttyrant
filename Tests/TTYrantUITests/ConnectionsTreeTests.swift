@@ -724,6 +724,9 @@ private func waitFor(_ condition: () -> Bool) async {
         // Drawn once, as it is before anybody can type in it.
         await waitFor { scroll.documentView.map { $0.frame.height > 1000 } ?? false }
         try? await Task.sleep(for: .milliseconds(100))
+        // With Keyboard navigation on in System Settings, a window that is
+        // shown gives the keyboard to the first button in it.
+        window.makeFirstResponder(nil)
         #expect(!view.hasKeyboard)
         model.onTakeKeyboard()
         #expect(view.hasKeyboard)
