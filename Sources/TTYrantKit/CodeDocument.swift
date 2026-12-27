@@ -21,6 +21,14 @@ public enum CodeSyntax {
     case byText(any TextSyntax)
 }
 
+/// What a place in a text is, by its tokens: a string, a comment and a name
+/// in quotes are text, anything else is code.
+public enum CodePlace: Equatable, Sendable {
+    case code, text
+    /// Its line is still to be read.
+    case unknown
+}
+
 /// A text being edited, by line, with the tokens of each. After an edit only
 /// what it may have changed is read again, and `update` says which lines are
 /// to be colored again.
@@ -212,5 +220,92 @@ public final class CodeDocument {
         lines[line].isEdited = false
         lines[line].isStale = false
         return isChanged
+    }
+
+    // MARK: Code or text
+
+    private static func isText(_ kind: CodeToken.Kind) -> Bool {
+        kind == .string || kind == .comment || kind == .quotedName
+    }
+
+    private static func place(_ tokens: [CodeToken], at offset: Int) -> CodePlace {
+        tokens.last { NSLocationInRange(offset, $0.range) }.map { isText($0.kind) ? .text : .code } ?? .code
+    }
+
+    /// Whether every line up to `line` was read since the last edit.
+    private func isRead(through line: Int) -> Bool {
+        nextStale().map { $0 > line } ?? true
+    }
+
+    /// What the unit at `location` is, by the token that lies over the
+    /// others there. Nothing is read for it.
+    public func place(at location: Int) -> CodePlace {
+        let line = line(at: location)
+        guard isRead(through: line) else { return .unknown }
+        return Self.place(lines[line].tokens, at: location - lines[line].start)
+    }
+
+    /// What `typed` would be if it were written at `location`, without
+    /// writing it: the end of a token cannot say, and a `$` may only become
+    /// code with the `(` after it. It has no line break. A syntax that reads
+    /// by line reads the one line, and one that reads the whole text reads
+    /// all of it once.
+    public func place(of typed: String, at location: Int) -> CodePlace {
+        switch syntax {
+        case .byLine(let syntax): return place(of: typed, at: location, by: syntax)
+        case .byText(let syntax):
+            var all = units
+            all.insert(contentsOf: typed.utf16, at: location)
+            let text = all.withUnsafeBufferPointer { part in
+                part.baseAddress.map { String(utf16CodeUnits: $0, count: part.count) } ?? ""
+            }
+            return Self.place(syntax.read(text), at: location)
+        case nil: return .code
+        }
+    }
+
+    private func place<Syntax: LineSyntax>(of typed: String, at location: Int, by syntax: Syntax) -> CodePlace {
+        let line = line(at: location)
+        var before: Syntax.State?
+        if line > 0 {
+            // The line itself may be stale: only what it starts with counts.
+            guard isRead(through: line - 1), let state = lines[line - 1].end as? Syntax.State else { return .unknown }
+            before = state
+        }
+        let range = range(of: line)
+        var part = Array(units[range.location..<NSMaxRange(range)])
+        part.insert(contentsOf: typed.utf16, at: location - range.location)
+        let text = part.withUnsafeBufferPointer { part in
+            part.baseAddress.map { String(utf16CodeUnits: $0, count: part.count) } ?? ""
+        }
+        return Self.place(syntax.read(text, after: before).tokens, at: location - range.location)
+    }
+
+    /// Whether a string, a comment or a name in quotes holds the unit at
+    /// `location` and not the one at `other`: a bracket in there does not
+    /// close one outside of it. One that goes on over several lines only
+    /// counts as holding both in one line. Nil when the line is still to be read.
+    public func isInText(at location: Int, apartFrom other: Int) -> Bool? {
+        let line = line(at: location)
+        guard isRead(through: line) else { return nil }
+        let start = lines[line].start
+        let isOneLine = self.line(at: other) == line
+        return lines[line].tokens.contains { token in
+            Self.isText(token.kind) && NSLocationInRange(location - start, token.range)
+                && !(isOneLine && NSLocationInRange(other - start, token.range))
+        }
+    }
+
+    /// Whether the unit at `location` is the last of a string, a comment or
+    /// a name in quotes that the unit before it is in too: a quote that
+    /// ends one, and not one that starts it. Nil when the line is still to
+    /// be read.
+    public func endsText(at location: Int) -> Bool? {
+        let line = line(at: location)
+        guard isRead(through: line) else { return nil }
+        let offset = location - lines[line].start
+        return lines[line].tokens.contains { token in
+            Self.isText(token.kind) && NSMaxRange(token.range) == offset + 1 && token.range.location < offset
+        }
     }
 }

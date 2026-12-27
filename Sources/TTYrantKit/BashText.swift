@@ -94,6 +94,9 @@ private struct Scanner {
     var variables: [String] = []
     var ending: BashText.Ending?
     var unclosed: Int?
+    /// Where each `$(…)` is in the strings being read, those of the innermost
+    /// last. It is code, which a string's mark leaves out.
+    private var substitutions: [[Range<Int>]] = []
 
     private struct Heredoc {
         var end: [Unicode.Scalar]
@@ -362,10 +365,25 @@ private struct Scanner {
         let start = index
         let position = marks.count
         advance()
+        substitutions.append([])
         while let next = peek(), next != "\"" { read(.double) }
         if peek() == nil { end(.text(expands: true, takesArguments: true), unclosedFrom: start) }
         advance()
-        mark(.string, start, at: position)
+        markString(start, at: position, without: substitutions.removeLast())
+    }
+
+    /// Marks a string that ends here, in parts: each `$(…)` in it is code,
+    /// with its own marks, and brackets that are closed as they are typed.
+    private mutating func markString(_ start: Int, at position: Int, without code: [Range<Int>]) {
+        var (from, position) = (start, position)
+        for part in code {
+            if part.lowerBound > from {
+                mark(.string, from, at: position, to: part.lowerBound)
+                position += 1
+            }
+            from = max(from, part.upperBound)
+        }
+        if from < index { mark(.string, from, at: position) }
     }
 
     /// One part of text in which only `$`, backquotes and `\` are read.
@@ -409,6 +427,9 @@ private struct Scanner {
             advance()
             mark(.variable, start)
             if depth < Self.deepest { commands(isClosed: true) }
+            if context == .double || context == .heredoc, !substitutions.isEmpty {
+                substitutions[substitutions.count - 1].append(start..<index)
+            }
         case "{":
             advance()
             var open = 1
@@ -468,13 +489,14 @@ private struct Scanner {
         let position = marks.count
         let all = limit
         limit = end
+        substitutions.append([])
         while peek() != nil {
             if !heredoc.isLiteral { read(.heredoc) } else if !place(.literalHeredoc) { advance() }
         }
         if after == end { self.end(.text(expands: !heredoc.isLiteral, takesArguments: true)) }
         limit = all
         index = after
-        if start < after { mark(.string, start, at: position) }
+        markString(start, at: position, without: substitutions.removeLast())
     }
 }
 

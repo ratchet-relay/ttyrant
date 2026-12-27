@@ -107,6 +107,18 @@ import Testing
             "command é😀.sh", "flag --out", "string 'a b'", "flag -v", "placeholder {$v}", "string \"$HOME/{$v}\"", "variable $HOME",
             "placeholder {$v}", "comment # {$v}", "placeholder {$v}",
         ])
+        // A `$(…)` in a string is code, which the string's mark leaves out.
+        #expect(marks("echo \"a $(ls /tmp) b\"") == ["command echo", "string \"a ", "string  b\"", "variable $(", "command ls"])
+        #expect(marks("echo \"$(echo \"x\")\"") == [
+            "command echo", "string \"", "string \"", "variable $(", "command echo", "string \"x\"",
+        ])
+        #expect(marks("echo \"a $(ls") == ["command echo", "string \"a ", "variable $(", "command ls"])
+        #expect(marks("cat <<EOF\na $(b c) (d)\nEOF\n") == [
+            "command cat", "string EOF", "string a ", "string  (d)\nEOF\n", "variable $(", "command b",
+        ])
+        #expect(marks("echo \"a ${x} $((1 + 2)) `ls` (b)\"") == [
+            "command echo", "string \"a ${x} $((1 + 2)) `ls` (b)\"", "variable ${x}", "variable $((1 + 2))", "variable `ls`",
+        ])
         #expect(marks("for f in a b; do\n  X=1 ls | wc\ndone") == [
             "keyword for", "keyword in", "keyword do", "variable X", "command ls", "command wc", "keyword done",
         ])
