@@ -372,4 +372,25 @@ import Testing
         agent = try #require(roster["p"])
         #expect(agent.sessionPullRequests["gone"] == nil && agent.pullRequests.isEmpty)
     }
+
+    /// Also when the user cleared the session's turns before the `/clear`,
+    /// so that nothing else in the pane tells of the session.
+    @Test func whatACommandOpenedIsItsSessionsWhenItsTurnsWereClearedBeforeAClear() throws {
+        let url = "https://github.com/o/r/pull/80"
+        var roster = AgentRoster()
+        roster.apply(try start("startup", session: "s1"))
+        roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"go"}"#))
+        let turn = roster.turn(of: try event(#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#))
+        roster.apply(try event(#"{"hook_event_name":"Stop","session_id":"s1"}"#))
+        roster.removeFinishedTurns(paneID: "p")
+        roster.apply(try start("clear", session: "s2"))
+        roster.note(opened: [url], session: "s1", turn: turn, paneID: "p")
+        #expect(roster["p"]?.pullRequests == [])
+        #expect(roster["p"]?.earlierPullRequests == [url])
+
+        // Another Claude in the same pane has nothing to do with it.
+        roster.apply(try start("startup", session: "s3"))
+        roster.note(opened: [url], session: "s1", turn: turn, paneID: "p")
+        #expect(roster["p"]?.sessionPullRequests["s1"] == nil)
+    }
 }
