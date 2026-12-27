@@ -240,6 +240,9 @@ final class AgentStore {
     /// Called with an agent that has just come to need the user, unwatched.
     @ObservationIgnored var onNeedsUser: (Agent) -> Void = { _ in }
 
+    /// Called when a second copy of the app was started, which leaves it to this one.
+    @ObservationIgnored var onShow: () -> Void = {}
+
     // MARK: Claude without its hooks
 
     @ObservationIgnored private var silence = SilentClaudes()
@@ -271,13 +274,17 @@ final class AgentStore {
     /// stays empty.
     func listen(at socket: URL) throws {
         if let listener, listener.hasSocketFile { return }
-        listener = try AgentListener(path: socket.path) { [weak self] event, reply in
+        let show: @Sendable () -> Void = { [weak self] in Task { @MainActor in self?.onShow() } }
+        listener = try AgentListener(path: socket.path, onShow: show) { [weak self] event, reply in
             Task { @MainActor in
                 guard let self else { return }
                 self.apply(event, reply: reply)
             }
         }
     }
+
+    /// The app is quitting: a copy started from here on waits until it has.
+    func willQuit() { listener?.willQuit() }
 
     /// Every window's workspaces in order, each with its tabs' panes; the
     /// agents follow that order.
