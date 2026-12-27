@@ -103,6 +103,76 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(theme.dark.background == "#272822" && theme.dark.foreground == "#f8f8f2")
     }
 
+    /// In Catppuccin Frappé's colors; the rules are made up for the test.
+    @Test func codeTakesItsColorsAndStylesFromTheRulesByScope() throws {
+        let theme = try theme(##"""
+            {"colors": {"editor.background": "#303446", "editor.foreground": "#c6d0f5"}, "tokenColors": [
+             {"scope": ["comment", "punctuation.definition.comment"], "settings": {"foreground": "#949cbb", "fontStyle": "italic"}},
+             {"scope": "string, constant.other.symbol", "settings": {"foreground": "#a6d189"}},
+             {"scope": "keyword", "settings": {"foreground": "#ca9ee6", "fontStyle": "bold underline later"}},
+             {"scope": "keyword.control", "settings": {"foreground": "#000000"}},
+             {"scope": "constant.numeric", "settings": {"foreground": "#ef9f7680"}},
+             {"scope": ["entity.name.function"], "settings": {"foreground": "#8caaee", "fontStyle": "italic"}},
+             {"scope": "entity.name", "settings": {"fontStyle": ""}},
+             {"scope": "variable", "settings": {"foreground": "#111111"}},
+             {"scope": "variable", "settings": {"foreground": "#c6d0f5"}},
+             {"scope": "variable.parameter", "settings": {"foreground": "#ea999c", "fontStyle": "strikethrough"}},
+             {"scope": "source.css entity.name.type", "settings": {"foreground": "#ffffff"}},
+             {"scope": "support.type", "settings": {"foreground": "#e5c890"}}]}
+            """##)
+        let colors = theme.dark
+        #expect(colors.code[.comment] == "#949cbb" && colors.codeStyles[.comment] == .italic)
+        #expect(colors.code[.string] == "#a6d189" && colors.codeStyles[.string] == nil)
+        // The rule for the scope itself, before one for a scope under it; a word that is no style is passed over.
+        #expect(colors.code[.keyword] == "#ca9ee6" && colors.codeStyles[.keyword] == [.bold, .underline])
+        // Half see-through, on the background.
+        #expect(colors.code[.number] == "#906a5e")
+        // The closest rule that says anything of the style wins, and so does the later of two as close.
+        #expect(colors.code[.command] == "#8caaee" && colors.codeStyles[.command] == .italic)
+        #expect(colors.code[.variable] == "#c6d0f5")
+        #expect(colors.code[.parameter] == "#ea999c" && colors.codeStyles[.parameter] == .strikethrough)
+        // A rule for code inside other code is not one for the kind; the next scope of the kind is asked.
+        #expect(colors.code[.typeName] == "#e5c890")
+        // An option is a string without quotes to a grammar, where the theme has nothing closer.
+        #expect(colors.code[.option] == "#a6d189")
+        // A name in quotes has no scope, and keeps following the terminal's colors.
+        #expect(colors.code[.quotedName] == nil)
+        #expect(colors.codeColor(of: .quotedName) == colors.palette[6])
+    }
+
+    /// A keyword's color from `keyword` and italics for `storage.modifier` are a
+    /// common pair: `static` is in italics there, and `if` is not.
+    @Test func aStyleOfAnotherScopeIsNotTheKinds() throws {
+        let theme = try theme(##"""
+            {"colors": {"editor.background": "#000000", "editor.foreground": "#ffffff"}, "tokenColors": [
+             {"scope": "keyword", "settings": {"foreground": "#ca9ee6"}},
+             {"scope": "storage.modifier", "settings": {"fontStyle": "italic"}},
+             {"scope": "entity.name.type", "settings": {"foreground": "#e5c890"}},
+             {"scope": "storage.type", "settings": {"foreground": "#111111", "fontStyle": "italic"}},
+             {"scope": "comment.line", "settings": {"fontStyle": "italic"}},
+             {"scope": "support.function", "settings": {"foreground": "#8caaee", "fontStyle": "bold"}}]}
+            """##)
+        let colors = theme.dark
+        #expect(colors.code[.keyword] == "#ca9ee6" && colors.codeStyles[.keyword] == nil)
+        #expect(colors.code[.typeName] == "#e5c890" && colors.codeStyles[.typeName] == nil)
+        // A later scope of the kind is asked only when the theme has nothing for those before it.
+        #expect(colors.code[.comment] == nil && colors.codeStyles[.comment] == .italic)
+        #expect(colors.code[.command] == "#8caaee" && colors.codeStyles[.command] == .bold)
+    }
+
+    @Test func anIncludedFilesRulesForCodeAreUnderTheThemesOwn() throws {
+        let files = ["base.json": ##"""
+            {"tokenColors": [{"scope": "comment", "settings": {"foreground": "#111111", "fontStyle": "italic"}},
+             {"scope": "string", "settings": {"foreground": "#222222"}}]}
+            """##]
+        let theme = try theme(##"""
+            {"include": "./base.json", "colors": {"editor.background": "#000000", "editor.foreground": "#ffffff"},
+             "tokenColors": [{"scope": "comment", "settings": {"foreground": "#333333"}}]}
+            """##, files: files)
+        #expect(theme.dark.code == [.comment: "#333333", .string: "#222222", .option: "#222222"])
+        #expect(theme.dark.codeStyles == [.comment: .italic])
+    }
+
     @Test func aThemeWithoutTheColorsItNeedsSaysWhy() {
         for (text, reason) in [
             (##"{"colors": {"editor.foreground": "#ffffff"}}"##, "It has no background color."),
@@ -162,6 +232,9 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(theme.dark.background == "#282828" && theme.dark.foreground == "#ffffff")
         #expect(theme.dark.panelBackground == "#282828")
         #expect(theme.dark.palette == Theme.standard.dark.palette)
+        // A preset has no colors for code, which keeps following the sixteen.
+        #expect(theme.dark.code.isEmpty && theme.dark.codeStyles.isEmpty)
+        #expect(theme.dark.codeColor(of: .string) == theme.dark.palette[2])
     }
 
     @Test func otherColorSpacesAreRead() throws {

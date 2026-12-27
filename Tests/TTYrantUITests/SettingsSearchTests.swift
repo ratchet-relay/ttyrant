@@ -23,6 +23,7 @@ import TTYrantKit
         #expect(titles("untracked", on: .git) == ["List untracked files"])
         #expect(titles("limit", on: .databases).count == 2)
         #expect(titles("failure", on: .appearance) == ["Failure"])
+        #expect(titles("keyword", on: .appearance) == ["Keyword"] && titles("quoted name", on: .appearance) == ["Quoted name"])
         #expect(titles("new tab", on: .keybindings).contains("New Tab"))
         #expect(results("no such thing").isEmpty && results("  ").isEmpty)
     }
