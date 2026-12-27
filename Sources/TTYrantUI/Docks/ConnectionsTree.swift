@@ -253,17 +253,17 @@ extension ConnectionsPanelModel {
         (place.base as? Place).map { $0.path == selected && selectedRow != nil } ?? false
     }
 
-    func go(to place: AnyHashable) -> Bool {
+    func go(to place: AnyHashable) -> PanelStep {
         guard let place = place.base as? Place,
             let row = rows(open: expanded.union(place.parents)).first(where: { $0.id == place.path }), row.name != nil
-        else { return false }
+        else { return .gone }
         // Queries are listed under a database that is closed too, but opening
         // it would say that it is being read.
         if row.depth > 0, store.catalog(row.connection, database: row.database) == nil {
-            guard case .database = row.content else { return false }
+            guard case .database = row.content else { return .gone }
         }
         show(place.path, under: place.parents)
-        return true
+        return .went
     }
 
     // MARK: What a row does

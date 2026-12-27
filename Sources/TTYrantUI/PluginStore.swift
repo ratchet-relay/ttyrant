@@ -436,11 +436,6 @@ final class PluginStore {
         if on { onTicketsReady() }
     }
 
-    /// Whether a plugin that has tickets is on, from the start and not only once it can be asked.
-    var hasTickets: Bool {
-        entries.contains { $0.isOn && $0.supervisor?.plugin.manifest.declares(nil, for: PluginRole.tickets.rawValue) == true }
-    }
-
     /// Whether a plugin is on and its ticket patterns are still being prepared.
     func isStartingTickets(_ id: String) -> Bool {
         entries.contains {

@@ -28,6 +28,10 @@ struct AgentDetailView: View {
     }
 
     var body: some View {
+        PagedPanel(pages: model.pages, font: font, onHide: { model.onToggleDetail() }) { detail }
+    }
+
+    private var detail: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if let agent = model.detailed {
@@ -76,7 +80,7 @@ struct AgentDetailView: View {
                         answer: { model.store.answer(approval: $0, allow: $1) },
                         review: { model.onReview(agent.paneID, $0, $1) },
                         openSubagent: { model.onOpenSubagent(agent.paneID, $0) },
-                        showTicket: { model.onShowTicket($0) },
+                        showTicket: { model.onShowTicket(agent.paneID, $0) },
                         markReviewed: { model.store.mark(turn: $0, reviewed: $1, paneID: agent.paneID) },
                         markAllReviewed: { model.store.markAllReviewed(paneID: agent.paneID) },
                         remove: { model.store.remove(turn: $0, paneID: agent.paneID) },

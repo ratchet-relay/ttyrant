@@ -5,44 +5,12 @@ import TTYrantKit
 
 /// One ticket with its description and comments, drawn from the fields every
 /// platform's tickets have.
-struct TicketsPanelView: View {
-    let model: TicketsPanelModel
-
-    /// The panel as an AppKit view, sized by the dock and not by its contents.
-    static func hosted(_ model: TicketsPanelModel) -> NSView {
-        let view = NSHostingView(rootView: TicketsPanelView(model: model))
-        view.sizingOptions = []
-        return view
-    }
-
-    private var font: Font { Font(model.font as CTFont) }
+struct TicketPageView: View {
+    let model: TicketPageModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if let shown = model.shown {
-                    TicketMark(mark: model.finder.mark(shown.listed.plugin), size: 16).foregroundStyle(Color.part(.text))
-                }
-                Text(model.shown?.listed.key ?? "Tickets")
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.part(.text))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if let ticket = model.shown?.listed {
-                    if model.isLoading {
-                        ProgressView().controlSize(.small).frame(width: 24, height: 24).help("Loading")
-                    } else {
-                        IconButton(icon: .refresh, help: "Refresh") { model.load() }
-                    }
-                    IconButton(icon: .globe, help: "Open in Browser") { ticket.openInBrowser() }
-                }
-                IconButton(icon: .subtract, help: "Hide", action: model.onHide)
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: 40)
-
+        // Always there, so that the ticket on show is read from the start.
+        ZStack {
             if let shown = model.shown {
                 ScrollView {
                     TicketBody(model: model, shown: shown)
@@ -51,24 +19,33 @@ struct TicketsPanelView: View {
                 }
                 // Another ticket starts at its top; an update stays where it is.
                 .id(shown.listed.id)
-            } else {
-                Text("Click an agent's ticket to read it here.")
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Color.part(.faintText))
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .font(font)
+        .font(Font(model.font as CTFont))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Kept current while it is on screen.
         .task { await model.keepCurrent() }
     }
 }
 
+/// The buttons of a ticket's page.
+struct TicketButtons: View {
+    let model: TicketPageModel
+    let ticket: AgentTicket
+
+    var body: some View {
+        if model.isLoading {
+            ProgressView().controlSize(.small).frame(width: 24, height: 24).help("Loading")
+        } else {
+            IconButton(icon: .refresh, help: "Refresh") { model.load() }
+        }
+        IconButton(icon: .globe, help: "Open in Browser") { (model.shown?.listed ?? ticket).openInBrowser() }
+    }
+}
+
 private struct TicketBody: View {
-    let model: TicketsPanelModel
-    let shown: TicketsPanelModel.Known
+    let model: TicketPageModel
+    let shown: TicketPageModel.Known
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
@@ -187,7 +164,7 @@ struct StatusLine: Identifiable, Equatable {
     var action: Action?
 
     /// The moves the ticket can make, or why there are none.
-    static func lines(_ moves: TicketsPanelModel.Moves?) -> [StatusLine] {
+    static func lines(_ moves: TicketPageModel.Moves?) -> [StatusLine] {
         if let problem = moves?.problem {
             let link = problem.url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
             return [StatusLine(id: 0, title: problem.message)]
@@ -212,8 +189,8 @@ struct StatusLine: Identifiable, Equatable {
 
 /// The status, and in its menu the moves the ticket can make.
 private struct StatusPicker: View {
-    let model: TicketsPanelModel
-    let shown: TicketsPanelModel.Known
+    let model: TicketPageModel
+    let shown: TicketPageModel.Known
 
     private var lines: [StatusLine] {
         // The keyboard still opens it then.
@@ -270,8 +247,8 @@ private struct StatusPicker: View {
 
 /// Where a comment is written, at the end or under the one it answers.
 private struct CommentField: View {
-    let model: TicketsPanelModel
-    let shown: TicketsPanelModel.Known
+    let model: TicketPageModel
+    let shown: TicketPageModel.Known
 
     private var isReply: Bool { shown.replyingTo != nil }
     private var isSending: Bool { shown.sending == .comment }
@@ -310,7 +287,7 @@ private struct CommentField: View {
 }
 
 private struct CommentView: View {
-    let comment: TicketsPanelModel.Comment
+    let comment: TicketPageModel.Comment
     let font: NSFont
     let codeFont: NSFont
     /// Nil where a comment cannot be answered.
@@ -342,7 +319,7 @@ private struct CommentView: View {
 }
 
 private struct ProblemNote: View {
-    let problem: TicketsPanelModel.Problem
+    let problem: TicketPageModel.Problem
     var trouble: SignInTrouble?
 
     var body: some View {

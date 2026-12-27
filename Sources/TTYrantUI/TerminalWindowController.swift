@@ -33,12 +33,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// The Workspaces panel, to find which workspace a tab dragged off the
     /// tab bar is over.
     private let workspacesView: NSView
+    /// The Agent Detail panel, to know when it has the keyboard.
+    private let detailView: NSView
     private let gitModel = GitPanelModel()
     private let diffModel = DiffPanelModel()
     let agentsModel: AgentsPanelModel
     let connectionsModel: ConnectionsPanelModel
     let macrosModel: MacrosPanelModel
-    let ticketsModel: TicketsPanelModel
     /// The panels that can have the keyboard, by id: those "Next in Side
     /// Panel" steps through.
     let keyboardPanels: [String: any KeyboardPanel]
@@ -67,7 +68,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     static let macrosPanel = "macros"
     static let agentDetailPanel = "agentDetail"
     static let diffPanel = "diff"
-    static let ticketsPanel = "tickets"
 
     /// The docks a first window opens with: the Workspaces panel on show.
     static var defaultDocks: [DockEdge: Dock] {
@@ -104,8 +104,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel = AgentsPanelModel(store: app.agents)
         connectionsModel = ConnectionsPanelModel(store: app.connections)
         macrosModel = MacrosPanelModel(store: app.macros)
-        ticketsModel = TicketsPanelModel(finder: app.agents.tickets)
-        historyPanels = [Self.connectionsPanel: connectionsModel]
+        historyPanels = [Self.connectionsPanel: connectionsModel, Self.agentDetailPanel: agentsModel.pages]
         let workspaces = WorkspacesPanelView.hosted(workspacesModel)
         workspacesView = workspaces
         let gitView = GitPanelView.hosted(gitModel)
@@ -116,11 +115,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
             Self.connectionsPanel: connectionsView, Self.macrosPanel: macrosView,
         ]
+        detailView = AgentDetailView.hosted(agentsModel)
         let views: [String: NSView] = [
             Self.workspacesPanel: workspaces, Self.gitPanel: gitView, Self.agentsPanel: agentsView,
-            Self.connectionsPanel: connectionsView, Self.agentDetailPanel: AgentDetailView.hosted(agentsModel),
+            Self.connectionsPanel: connectionsView, Self.agentDetailPanel: detailView,
             Self.diffPanel: DiffPanelView.hosted(diffModel), Self.macrosPanel: macrosView,
-            Self.ticketsPanel: TicketsPanelView.hosted(ticketsModel),
         ]
         area = DockAreaView(
             frame: NSRect(
@@ -264,8 +263,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         gitModel.onAmend = { [weak self] in self?.setAmending($0) }
         diffModel.onHide = { [weak self] in self?.hidePanel(Self.diffPanel) }
         diffModel.onToggleStaged = { [weak self] in self?.changeIndex([$0.file], stage: !$0.staged) }
-        ticketsModel.onHide = { [weak self] in self?.hidePanel(Self.ticketsPanel) }
-        agentsModel.onShowTicket = { [weak self] in self?.show($0) }
+        agentsModel.onShowTicket = { [weak self] in self?.show($1, over: $0) }
+        agentsModel.pages.onMove = { [weak self] in self?.history.move(from: $0, to: $1, in: Self.agentDetailPanel) }
+        agentsModel.pages.onChange = { [weak self] in
+            // What had the keyboard there, such as a comment, is out of sight now.
+            guard let self, let window = self.window else { return }
+            let isInDetail = (window.firstResponder as? NSView)?.isDescendant(of: detailView) == true
+            if isInDetail || window.firstResponder === window { focusActivePane() }
+        }
         agentsModel.onReview = { [weak self] in self?.openReview(of: $0, turn: $1, file: $2) }
         agentsModel.onOpenSubagent = { [weak self] in self?.openSubagent(of: $0, subagent: $1) }
         git.onChange = { [weak self] in self?.showGitStatus() }
@@ -356,8 +361,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.font = appearance.appFont
         connectionsModel.font = appearance.appFont
         macrosModel.font = appearance.appFont
-        ticketsModel.font = appearance.appFont
-        ticketsModel.codeFont = appearance.diffFont
+        app?.tickets.apply(appearance)
         agentsModel.clearMark = appearance.agentClearMark
         agentsModel.showsUsageBar = appearance.agentUsageBar
         agentsModel.usageColors = appearance.agentUsageColors
@@ -1291,7 +1295,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         let frame = window.frame
         return SavedState.Window(
             frame: .init(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
-            layout: layout, panes: saved, ticket: ticketsModel.shown?.listed)
+            layout: layout, panes: saved)
     }
 
     /// A pane as it is now, as a save writes it down.
@@ -1423,7 +1427,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         for (edge, dock) in layout.docks where restored.docks[edge] == nil { restored.docks[edge] = dock }
         restored.docks = Self.arranged(restored.docks, app.panels)
         layout = restored
-        if let ticket = saved.ticket { ticketsModel.restore(ticket) }
         showDocks()
 
         for id in layout.panes {
@@ -1658,24 +1661,33 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Makes the move again that was undone last.
     func goForward() { travel { $0.goForward($1) } }
 
-    private func travel(_ step: (inout PanelHistory<AnyHashable>, (String, AnyHashable) -> Bool) -> Bool) {
+    private func travel(_ step: (inout PanelHistory<AnyHashable>, (String, AnyHashable) -> PanelStep) -> Bool) {
         // On a copy, as a panel may look at the history while it goes.
         var traveled = history
         if step(&traveled, go) { history = traveled }
     }
 
-    /// Takes a panel to a place, and shows it if it was hidden. False when
-    /// that changes nothing on screen, or the panel is turned off.
-    private func go(_ panel: String, to place: AnyHashable) -> Bool {
-        guard !absentPanels.contains(panel), let model = historyPanels[panel] else { return false }
+    /// Takes a panel to a place, and shows it if it was hidden. One that is
+    /// turned off goes nowhere.
+    private func go(_ panel: String, to place: AnyHashable) -> PanelStep {
+        guard !absentPanels.contains(panel), let model = historyPanels[panel] else { return .gone }
         let isShown = layout.isShowing(panel)
-        if isShown, model.isAt(place) { return false }
-        guard model.go(to: place) else { return false }
-        guard !isShown else { return true }
+        if isShown, model.isAt(place) { return .gone }
+        let step = model.go(to: place)
+        guard step == .went, !isShown else { return step }
         showPanel(panel)
         // The panel it took the place of may have had the keyboard.
         if window?.firstResponder === window { focusActivePane() }
-        return true
+        return .went
+    }
+
+    /// Drops the pages of agents that ended, and the moves that opened and closed them.
+    private func forgetAgents(where isGone: (String) -> Bool) {
+        agentsModel.pages.keep { !isGone($0) }
+        func isGoneMove(_ move: PanelHistory<AnyHashable>.Move) -> Bool {
+            (move.from.base as? PanelPages.Place).map { isGone($0.subject) } ?? false
+        }
+        if history.moves.contains(where: isGoneMove) { history.forget(where: isGoneMove) }
     }
 
     /// Draws the docks as the model has them, and tells the panels that
@@ -1999,7 +2011,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Hands a tab and its running panes over, for another window to adopt.
     /// A window left with no tabs closes.
-    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane])? {
+    /// The pages open over its agents go with it.
+    func detach(_ id: TabID) -> (tab: Tab, panes: [PaneID: any Pane], pages: [PanelPages.Place])? {
         guard let tab = layout.remove(id) else { return nil }
         // A tab moved to another window leaves its broadcast bar behind.
         broadcasts[id] = nil
@@ -2011,20 +2024,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             pane.view.removeFromSuperview()
             moved[paneID] = pane
         }
+        let pages = tab.panes.map(\.rawValue.uuidString).compactMap { pane in
+            agentsModel.pages.take(from: pane).map { PanelPages.Place(subject: pane, page: $0) }
+        }
         treeViews.removeValue(forKey: id)?.removeFromSuperview()
         if layout.allTabs.isEmpty {
             window?.close()
         } else {
             refresh()
         }
-        return (tab, moved)
+        return (tab, moved, pages)
     }
 
-    func adopt(_ tab: Tab, panes moved: [PaneID: any Pane], at index: Int? = nil) {
+    func adopt(_ tab: Tab, panes moved: [PaneID: any Pane], pages: [PanelPages.Place] = [], at index: Int? = nil) {
         for (id, pane) in moved {
             panes[id] = pane
             wire(pane, id)
         }
+        pages.forEach(agentsModel.pages.put)
         layout.insert(tab, at: index)
         refresh()
     }
@@ -2246,6 +2263,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // An agent may have moved into another working tree.
         git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
+        if let roster = app?.agents.roster { forgetAgents { roster[$0] == nil } }
         let agent = activePaneName.flatMap { app?.agents.roster[$0] }
         let percent = agent?.contextPercent.map { "\(Int($0.rounded()))%" }
         let parts = [agent?.model, percent].compactMap { $0 }
@@ -2590,11 +2608,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         return true
     }
 
-    /// Shows a ticket in the Tickets panel, or in the browser when no plugin has tickets.
-    func show(_ ticket: AgentTicket) {
-        guard bringBack(Self.ticketsPanel) else { return ticket.openInBrowser() }
-        ticketsModel.show(ticket)
-        showPanel(Self.ticketsPanel)
+    /// Shows a ticket over the detail of the agent in a pane, or in the browser when no plugin has tickets.
+    func show(_ ticket: AgentTicket, over pane: String) {
+        guard let tickets = app?.tickets else { return }
+        guard tickets.canRead(ticket) else { return tickets.openInBrowser(ticket) }
+        agentsModel.pages.show(tickets.page(ticket, for: pane), over: pane)
+        showPanel(Self.agentDetailPanel)
     }
 
     /// Shows what the search found of an agent's session in the detail
@@ -2602,6 +2621,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// so the pane cannot be taken there.
     func show(_ found: FoundTurn) {
         showPanel(Self.agentDetailPanel)
+        // The turn is in the detail, not on a page over it.
+        agentsModel.pages.show(nil, over: found.pane)
         agentsModel.show(found)
     }
 

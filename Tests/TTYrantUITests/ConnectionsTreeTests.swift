@@ -166,6 +166,35 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(controller.layout.tabs.count == tabs)
     }
 
+    /// Five rows, then a page over the agent: Back closes that, then goes through the rows.
+    @Test func backClosesAPageBeforeItGoesThroughTheRows() async throws {
+        let model = await openModel()
+        let agents = AgentStore(archive: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        agents.tickets.isStarting = { _ in true }
+        let app = AppDelegate(connections: model.store, panels: PanelStore(), agents: agents)
+        let controller = TerminalWindowController(app: app)
+        defer { controller.window?.close() }
+        controller.connectionsModel.expanded = model.expanded
+        controller.newTab(directory: "/tmp")
+        let pane = try #require(controller.activePaneName)
+        agents.apply(try #require(AgentEvent(paneID: pane, payload: Data(#"{"hook_event_name":"SessionStart","session_id":"s"}"#.utf8))))
+        let tree = controller.connectionsModel
+        let rows = ["a", "a/app", "a/app/shop", Self.tables + "/order", Self.tables + "/orders"]
+        rows.forEach { tree.visit($0) }
+        let ticket = AgentTicket(
+            plugin: "p", ticket: "1", key: "A-1", title: "One", url: "https://example.com/1", status: "Open", progress: .toDo,
+            reason: .branch)
+        controller.agentsModel.onShowTicket(pane, ticket)
+        #expect(controller.agentsModel.pages.shown != nil)
+        var selected: [String?] = []
+        for _ in 0..<4 {
+            controller.goBack()
+            #expect(controller.agentsModel.pages.shown == nil)
+            selected.append(tree.selected)
+        }
+        #expect(selected == [rows[4], rows[3], rows[2], rows[1]])
+    }
+
     @Test func backPassesOverRowsThatAreGone() async throws {
         let (app, controller) = window(await openModel())
         defer { controller.window?.close() }

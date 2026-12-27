@@ -71,6 +71,8 @@ final class AgentsPanelModel {
     /// The agent the detail stays on, whichever pane is active, until it
     /// is unpinned.
     private(set) var pinnedPane: String?
+    /// What covers the detail, for each agent by its pane.
+    let pages = PanelPages()
     /// Whether the detail is on show, for its button in the header.
     var showsDetail = false
 
@@ -126,7 +128,8 @@ final class AgentsPanelModel {
 
     /// Called with an agent's pane and one of its subagents, to open it in a tab.
     @ObservationIgnored var onOpenSubagent: (String, String) -> Void = { _, _ in }
-    @ObservationIgnored var onShowTicket: (AgentTicket) -> Void = { _ in }
+    /// Called with an agent's pane and one of its tickets, to read it.
+    @ObservationIgnored var onShowTicket: (String, AgentTicket) -> Void = { _, _ in }
 
     /// Called by the header's button that shows or hides the detail.
     @ObservationIgnored var onToggleDetail: () -> Void = {}
@@ -151,6 +154,7 @@ final class AgentsPanelModel {
 
     init(store: AgentStore) {
         self.store = store
+        pages.subject = { [weak self] in self?.detailed?.paneID }
     }
 
     // MARK: Workspaces and moving

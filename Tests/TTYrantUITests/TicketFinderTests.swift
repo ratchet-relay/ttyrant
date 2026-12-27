@@ -304,9 +304,9 @@ struct TicketFinderTests {
         let ticket = try #require(store.roster["p"]?.mentionedTickets.first)
         let agents = AgentsPanelModel(store: store)
         agents.activePane = "p"
-        let tickets = TicketsPanelModel(finder: store.tickets)
+        let tickets = TicketPageModel(finder: store.tickets)
         tickets.restore(ticket)
-        let view = panel == "detail" ? AgentDetailView.hosted(agents) : TicketsPanelView.hosted(tickets)
+        let view = panel == "detail" ? AgentDetailView.hosted(agents) : NSHostingView(rootView: TicketPageView(model: tickets))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 340, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -435,7 +435,7 @@ struct TicketFinderTests {
         var other = ticket
         other.ticket = "TKT-2"
         let panels = [ticket, other].map { ticket in
-            let panel = TicketsPanelModel(finder: store.tickets)
+            let panel = TicketPageModel(finder: store.tickets)
             panel.restore(ticket)
             panel.isTried(at: Date() + 1000)
             return panel

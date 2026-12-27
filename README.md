@@ -30,7 +30,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
 - **Tickets.** An agent lists the GitHub issues and Jira Cloud tickets it works on,
   found by its branch and the titles of its pull requests, or pasted by you. Those
   you only mention in a prompt are kept apart. Click one to read its description and
-  comments in the Tickets panel. For a GitHub issue you can change its status and add
+  comments over the agent's detail. For a GitHub issue you can change its status and add
   a comment there too. A plugin does this for each platform, so others can follow.
   Jira takes an API token, on the Accounts page in Settings.
 - **Search.** Cmd-P finds an agent, a past Claude session or a tab in any window:

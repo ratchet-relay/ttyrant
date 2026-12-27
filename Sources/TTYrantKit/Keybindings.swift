@@ -43,7 +43,6 @@ public enum ActionID: String, CaseIterable, Sendable {
     case toggleMacrosPanel = "panel.macros"
     case newMacro = "macro.new"
     case toggleAgentDetail = "panel.agentDetail"
-    case toggleTicketsPanel = "panel.tickets"
     case newAgent = "agent.new"
     case nextWaitingAgent = "agent.nextWaiting"
     case clearFinishedTurns = "agent.clearFinishedTurns"
@@ -113,7 +112,6 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleMacrosPanel: "Macros"
         case .newMacro: "New Macro"
         case .toggleAgentDetail: "Agent Detail"
-        case .toggleTicketsPanel: "Tickets"
         case .newAgent: "New Agent…"
         case .nextWaitingAgent: "Go to Next Agent That Needs You"
         case .clearFinishedTurns: "Clear Finished Turns…"
@@ -186,7 +184,6 @@ public enum ActionID: String, CaseIterable, Sendable {
         case .toggleMacrosPanel: "opt+6"
         case .newMacro: nil
         case .toggleAgentDetail: "opt+5"
-        case .toggleTicketsPanel: "opt+7"
         case .newAgent: "cmd+shift+a"
         case .nextWaitingAgent: "cmd+opt+a"
         case .clearFinishedTurns: nil
@@ -252,7 +249,7 @@ extension ActionID {
         ("Shell", [.newWindow, .newTab, .newQueryTab, .saveQuery, .saveQueryAs, .newConnection, .newMacro, .reopenClosedTab, .newAgent, .clearFinishedTurns, .splitRight, .splitDown, .broadcastInput, .closePane, .openInFinder, .push, .pull, .rebase, .fetch]),
         ("Edit", [.undo, .redo, .copy, .paste, .selectAll, .clear, .lineStart, .lineEnd, .deleteLine, .find, .findNext, .findPrevious, .useSelectionForFind, .previousPrompt, .nextPrompt]),
         ("Workspaces", [.newWorkspace, .renameWorkspace, .closeWorkspace, .nextWorkspace, .previousWorkspace] + showWorkspace),
-        ("View", [.search, .goBack, .goForward, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleTicketsPanel, .toggleAgentDetail]),
+        ("View", [.search, .goBack, .goForward, .toggleWorkspacesPanel, .toggleGitPanel, .toggleAgentsPanel, .toggleConnectionsPanel, .toggleMacrosPanel, .toggleAgentDetail]),
         ("Window", [.focusNextPane, .focusPreviousPane, .nextTab, .previousTab] + showTab + [.showLastTab, .nextWaitingAgent]),
     ]
 }
