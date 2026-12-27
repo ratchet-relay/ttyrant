@@ -39,7 +39,7 @@ public struct PluginInstaller: Sendable {
     var interpreters = PluginInterpreters.standard
     /// Stands in for Apple's word in tests.
     var signer: @Sendable (URL) throws -> PluginDeveloper? = PluginSignature.developer
-    var isNotarized: @Sendable (URL) -> Bool = PluginSignature.isNotarized
+    var isNotarized: @Sendable (URL) throws -> Bool = PluginSignature.isNotarized
 
     public init(folders: PluginFolders, isPicture: @escaping @Sendable (Data) -> Bool = { _ in true }) {
         self.folders = folders
@@ -109,8 +109,8 @@ public struct PluginInstaller: Sendable {
         return folder
     }
 
-    /// Refuses links that lead out and native programs that are not signed or
-    /// were changed since. Returns who made it, when Apple vouches for that.
+    /// Refuses links that lead out and native programs that are not signed, are
+    /// not trusted, were changed since, or could not be checked. Returns who made it, when Apple vouches for that.
     private func check(_ folder: URL, program: URL?, isScript: Bool) throws -> PluginDeveloper? {
         let root = folder.resolvingSymlinksInPath().path
         var signers: [PluginDeveloper?] = []
@@ -122,30 +122,49 @@ public struct PluginInstaller: Sendable {
                 guard file.resolvingSymlinksInPath().path.hasPrefix(root + "/") else {
                     throw PluginManifest.Problem("The archive has a link to something outside its own folder, \(name).")
                 }
-            } else if values.isRegularFile == true, PluginSignature.isNative(file) {
-                do {
-                    signers.append(try signer(file))
-                    programs.append(file)
-                } catch PluginSignature.Problem.unsigned {
-                    throw PluginManifest.Problem(
-                        """
-                        It contains a program, “\(name)”, without a code signature. Apple requires every program to be \
-                        signed, and macOS does not run one that is not. Ask the plugin’s developer for a signed version.
-                        """)
-                } catch {
-                    throw PluginManifest.Problem(
-                        """
-                        It contains a program, “\(name)”, that was changed after its developer signed it. It may be damaged \
-                        or tampered with. Download the plugin again from its developer.
-                        """)
-                }
+            } else if values.isRegularFile == true, try asked(of: file, { try PluginSignature.isNative(file) }) {
+                signers.append(try asked(of: file) { try signer(file) })
+                programs.append(file)
             }
         }
         // A signature on a library says nothing of the script that uses it, or of a plugin that is only data.
-        guard !isScript, let program, PluginSignature.isNative(program), let first = signers.first, let developer = first,
-            signers.allSatisfy({ $0?.team == developer.team }), programs.allSatisfy(isNotarized)
+        guard !isScript, let program, try asked(of: program, { try PluginSignature.isNative(program) }),
+            let first = signers.first, let developer = first, signers.allSatisfy({ $0?.team == developer.team }),
+            try programs.allSatisfy({ file in try asked(of: file) { try isNotarized(file) } })
         else { return nil }
         return developer
+    }
+
+    /// The answer about a file's signature, or a problem that says to the user why there is none.
+    private func asked<Answer>(of file: URL, _ question: () throws -> Answer) throws -> Answer {
+        let name = file.lastPathComponent
+        do {
+            return try question()
+        } catch PluginSignature.Problem.unsigned {
+            throw PluginManifest.Problem(
+                """
+                It contains a program, “\(name)”, without a code signature. Apple requires every program to be \
+                signed, and macOS does not run one that is not. Ask the plugin’s developer for a signed version.
+                """)
+        } catch PluginSignature.Problem.altered {
+            throw PluginManifest.Problem(
+                """
+                It contains a program, “\(name)”, that was changed after its developer signed it. It may be damaged \
+                or tampered with. Download the plugin again from its developer.
+                """)
+        } catch PluginSignature.Problem.untrusted {
+            throw PluginManifest.Problem(
+                """
+                It contains a program, “\(name)”, with a signature that macOS does not trust. It may be damaged, or its \
+                developer’s certificate may have been revoked. Download the plugin again, or ask its developer for a new version.
+                """)
+        } catch {
+            throw PluginManifest.Problem(
+                """
+                TTYrant could not check the signature of a file in it, “\(name)”. Try again. If that does not help, \
+                download the plugin again from its developer.
+                """)
+        }
     }
 
     /// All that is in a folder, without following links. Throws rather than leave something out.

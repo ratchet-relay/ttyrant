@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Security
 
@@ -26,9 +25,8 @@ public enum BundledPlugins {
     /// Why the plugins in the app at `bundle` must not be started; nil when
     /// they may. Reads the whole app, so not for the main thread.
     @Sendable public static func problem(in bundle: URL) -> PluginObjection? {
-        let hadRoom = hasRoom
-        let status = check(bundle)
-        return objection(to: status, hadRoom: hadRoom && hasRoom)
+        let (status, hadRoom) = SignatureCheck.run { check(bundle) }
+        return objection(to: status, hadRoom: hadRoom)
     }
 
     private static func check(_ bundle: URL) -> OSStatus {
@@ -38,38 +36,13 @@ public enum BundledPlugins {
         return SecStaticCodeCheckValidity(code, [], nil)
     }
 
-    /// What macOS says of an app that is not as it was signed.
-    private static let changed: Set<OSStatus> = [
-        errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid, errSecCSSignatureUnsupported,
-        errSecCSBadDictionaryFormat, errSecCSResourcesNotSealed, errSecCSResourcesNotFound, errSecCSResourcesInvalid,
-        errSecCSBadResource, errSecCSResourceRulesInvalid, errSecCSBadObjectFormat, errSecCSInfoPlistFailed,
-        errSecCSNoMainExecutable, errSecCSBadBundleFormat, errSecCSResourceDirectoryFailed, errSecCSUnsignedNestedCode,
-        errSecCSBadNestedCode, errSecCSResourceNotSupported, errSecCSRegularFile, errSecCSUnsealedAppRoot,
-        errSecCSAmbiguousBundleFormat, errSecCSBadMainExecutable, errSecCSBadFrameworkVersion,
-        errSecCSUnsealedFrameworkRoot, errSecCSInvalidSymlink,
-    ]
-
-    /// What the answer of a check means. The code alone does not tell: when
-    /// the app runs out of file handles halfway, macOS can take a file it could
-    /// not open for a changed one, and say so of an app that is intact.
+    /// What the answer of a check means.
     static func objection(to status: OSStatus, hadRoom: Bool) -> PluginObjection? {
         if status == errSecSuccess { return nil }
-        if hadRoom, changed.contains(status) {
+        if SignatureCheck.isBad(status, hadRoom: hadRoom) {
             return .unfit("TTYrant was changed after it was signed, so the plugins in it are not started. Install it again.")
         }
         return .unknown("TTYrant could not check its own signature, so the plugins in it are not started yet. It will try again.")
-    }
-
-    /// Whether plenty of file handles are free: a check was seen to need 7.
-    /// Counts them without opening any.
-    private static var hasRoom: Bool {
-        var limit = rlimit()
-        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return false }
-        let size = MemoryLayout<proc_fdinfo>.stride
-        let most = Int(min(limit.rlim_cur, 65536))
-        var open = [proc_fdinfo](repeating: proc_fdinfo(), count: most)
-        let used = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, &open, Int32(most * size))
-        return used > 0 && Int(used) / size + 32 <= most
     }
 
     private static let queue = DispatchQueue(label: "ttyrant.bundled-plugins", qos: .utility)
