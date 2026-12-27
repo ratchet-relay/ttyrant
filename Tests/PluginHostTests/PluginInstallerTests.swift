@@ -202,6 +202,10 @@ import Testing
         #expect(PluginSignature.problem(errSecCSUnsigned, hadRoom: true) == .unsigned)
         #expect(PluginSignature.problem(errSecCSSignatureFailed, hadRoom: true) == .altered)
         #expect(PluginSignature.problem(100_024, hadRoom: true) == .unchecked)
+        for status in [errSecCSSignatureUntrusted, errSecCSRevokedNotarization, OSStatus(CSSMERR_TP_CERT_REVOKED)] {
+            #expect(PluginSignature.problem(status, hadRoom: true) == .untrusted)
+            #expect(PluginSignature.problem(status, hadRoom: false) == .unchecked)
+        }
 
         #expect(try PluginSignature.isDeveloperID(errSecSuccess, hadRoom: false))
         #expect(try !PluginSignature.isDeveloperID(errSecCSReqFailed, hadRoom: true))
@@ -230,6 +234,14 @@ import Testing
         bench.installer.signer = { _ in PluginDeveloper(name: "Dana", team: "D") }
         bench.installer.isNotarized = { _ in throw PluginSignature.Problem.unchecked }
         expectUnchecked()
+    }
+
+    @Test func refusesAProgramWithASignatureThatIsNotTrusted() throws {
+        let bench = try Bench()
+        bench.installer.signer = { _ in throw PluginSignature.Problem.untrusted }
+        let problem = bench.problem(try bench.archive())
+        #expect(problem?.contains("“program”, with a signature that macOS does not trust") == true)
+        #expect(bench.isTidy)
     }
 
     @Test func aFileThatCannotBeReadIsNotTakenForOneThatIsNoProgram() throws {

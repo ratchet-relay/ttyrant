@@ -20,6 +20,8 @@ enum PluginSignature {
     enum Problem: Error {
         case unsigned
         case altered
+        /// macOS does not trust who signed it, such as when Apple revoked their certificate.
+        case untrusted
         /// It could not be found out. Trying again can help.
         case unchecked
     }
@@ -59,9 +61,17 @@ enum PluginSignature {
         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
         """
 
+    /// What macOS says of a signature whose certificate or notarization it does not accept.
+    private static let distrusted: Set<OSStatus> = [
+        errSecCSSignatureUntrusted, errSecCSRevokedNotarization, errSecCertificateRevoked, errSecCertificateExpired,
+        errSecNotTrusted, OSStatus(CSSMERR_TP_CERT_REVOKED), OSStatus(CSSMERR_TP_CERT_EXPIRED),
+        OSStatus(CSSMERR_TP_NOT_TRUSTED),
+    ]
+
     /// What the answer of a check says is wrong with a program; nil when nothing is.
     static func problem(_ status: OSStatus, hadRoom: Bool) -> Problem? {
         if status == errSecSuccess { return nil }
+        if hadRoom, distrusted.contains(status) { return .untrusted }
         guard SignatureCheck.isBad(status, hadRoom: hadRoom) else { return .unchecked }
         return status == errSecCSUnsigned ? .unsigned : .altered
     }
@@ -75,7 +85,7 @@ enum PluginSignature {
     }
 
     /// Who signed it with a Developer ID; nil for any other signature. Throws
-    /// when it has none, or was changed since, in any of its architectures, and
+    /// when it has none, is not trusted, or was changed since, in any of its architectures, and
     /// when that could not be found out.
     static func developer(of program: URL) throws -> PluginDeveloper? {
         var code: SecStaticCode?

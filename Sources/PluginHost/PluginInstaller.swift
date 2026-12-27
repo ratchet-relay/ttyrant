@@ -109,8 +109,8 @@ public struct PluginInstaller: Sendable {
         return folder
     }
 
-    /// Refuses links that lead out and native programs that are not signed or
-    /// were changed since, or that could not be checked. Returns who made it, when Apple vouches for that.
+    /// Refuses links that lead out and native programs that are not signed, are
+    /// not trusted, were changed since, or could not be checked. Returns who made it, when Apple vouches for that.
     private func check(_ folder: URL, program: URL?, isScript: Bool) throws -> PluginDeveloper? {
         let root = folder.resolvingSymlinksInPath().path
         var signers: [PluginDeveloper?] = []
@@ -151,6 +151,12 @@ public struct PluginInstaller: Sendable {
                 """
                 It contains a program, “\(name)”, that was changed after its developer signed it. It may be damaged \
                 or tampered with. Download the plugin again from its developer.
+                """)
+        } catch PluginSignature.Problem.untrusted {
+            throw PluginManifest.Problem(
+                """
+                It contains a program, “\(name)”, with a signature that macOS does not trust. It may be damaged, or its \
+                developer’s certificate may have been revoked. Download the plugin again, or ask its developer for a new version.
                 """)
         } catch {
             throw PluginManifest.Problem(
