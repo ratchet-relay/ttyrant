@@ -199,14 +199,9 @@ struct MacroRunSheet: View {
                             }
                         }
                         field(argument)
-                            .textFieldStyle(.plain)
+                            .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()
                             .focused($focus, equals: argument.id)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background { FieldBox(isFocused: focus == argument.id) }
-                            .contentShape(Rectangle())
-                            .onTapGesture { focus = argument.id }
                             .accessibilityLabel(argument.isRequired ? argument.name : "\(argument.name), optional")
                         ProblemText(model.problem(argument))
                     }
@@ -214,19 +209,6 @@ struct MacroRunSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// What is around a text field. The system's own can hardly be told from a dark dialog.
-private struct FieldBox: View {
-    let isFocused: Bool
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
-        shape.fill(Color.primary.opacity(0.08))
-            .overlay {
-                shape.strokeBorder(isFocused ? Color.accentColor : Color.primary.opacity(0.28), lineWidth: isFocused ? 2 : 1)
-            }
     }
 }
 
