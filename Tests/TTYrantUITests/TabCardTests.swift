@@ -186,6 +186,37 @@ import Testing
         #expect(bar.cardTab == nil)
     }
 
+    @Test func aTabUnderThePointerThatIsNotInViewHasAShape() throws {
+        let (bar, _, _, _) = bar()
+        let tabs = bar.subviews.flatMap(\.subviews).filter { $0.accessibilityRole() == .radioButton }
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(
+                NSEvent.enterExitEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                    trackingNumber: 0, userData: nil))
+        }
+        /// The color beside a tab's icon, clear of its text.
+        func color(of tab: NSView) throws -> NSColor? {
+            let image = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
+            bar.cacheDisplay(in: bar.bounds, to: image)
+            let place = tab.convert(NSPoint(x: 12, y: tab.bounds.midY), to: bar)
+            let scale = CGFloat(image.pixelsWide) / bar.bounds.width
+            return image.colorAt(x: Int(place.x * scale), y: Int((bar.bounds.height - place.y) * scale))
+        }
+        let plain = try color(of: tabs[1])
+        try tabs[1].mouseEntered(with: event(.mouseEntered))
+        #expect(try color(of: tabs[1]) != plain)
+        try tabs[1].mouseExited(with: event(.mouseExited))
+        #expect(try color(of: tabs[1]) == plain)
+        bar.closeCard()
+
+        // The selected tab has its shape already, and the pointer does not change it.
+        let chosen = try color(of: tabs[0])
+        try tabs[0].mouseEntered(with: event(.mouseEntered))
+        #expect(try color(of: tabs[0]) == chosen)
+        try tabs[0].mouseExited(with: event(.mouseExited))
+    }
+
     @Test func theCardOnShowFollowsTheTab() {
         let (bar, items, cards, _) = bar()
         defer { bar.closeCard() }

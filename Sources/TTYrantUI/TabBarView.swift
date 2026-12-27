@@ -356,10 +356,12 @@ final class TabBarView: NSView {
             // Going from one tab to the next, the next may have said so first.
             guard hoveredTab == id else { return }
             hoveredTab = nil
+            updateSeparators()
             closeCard()
             return
         }
         hoveredTab = id
+        updateSeparators()
         cardWait?.invalidate()
         cardWait = nil
         // The tab in view has nothing to tell that is not already seen.
@@ -448,7 +450,9 @@ final class TabBarView: NSView {
     private func updateSeparators() {
         for (index, item) in items.enumerated() {
             let next = index + 1 < items.count ? items[index + 1].id : nil
-            views[item.id]?.showsSeparator = item.id != selected && next != selected && next != nil
+            // Nor beside the tab under the pointer, which has a shape of its own.
+            views[item.id]?.showsSeparator =
+                item.id != selected && next != selected && next != nil && item.id != hoveredTab && next != hoveredTab
         }
     }
 
@@ -929,11 +933,13 @@ private final class TabItemView: NSView {
     private static let flare: CGFloat = 6
     /// How round the top corners of the selected tab are.
     private static let cornerRadius: CGFloat = 10
+    /// How round the shape under the pointer is, on a tab that is not selected.
+    private static let hoverRadius: CGFloat = 9
     private static let topInset = TabBarView.topGap
 
     func refresh() {
-        // A tab that is not selected has no shape of its own: it is part of
-        // the bar, and the pointer only brightens its text.
+        // A tab that is not selected is part of the bar. Under the pointer
+        // its text brightens and it gets a rounded shape, as in Chrome.
         let part: ThemePart = isSelected || isHovered ? .text : .secondaryText
         // The selected tab is one shape with the app's border.
         let color = NSColor.part(part, on: isSelected ? .border : .panel)
@@ -989,6 +995,11 @@ private final class TabItemView: NSView {
                 let line = NSRect(x: flare + radius, y: top - 2, width: bounds.width - 2 * (flare + radius), height: 2)
                 NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
             }
+        } else if isHovered {
+            // Clear of the strip below and of the tabs beside it.
+            let shape = NSRect(x: flare - 2, y: 3, width: bounds.width - 2 * (flare - 2), height: top - 3)
+            NSColor.part(.rowHover).setFill()
+            NSBezierPath(roundedRect: shape, xRadius: Self.hoverRadius, yRadius: Self.hoverRadius).fill()
         } else if showsSeparator {
             NSColor.part(.faintText).setFill()
             NSRect(x: bounds.width - 0.5, y: 8, width: 1, height: top - 16).fill()
