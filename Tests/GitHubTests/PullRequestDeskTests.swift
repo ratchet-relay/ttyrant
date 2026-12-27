@@ -1,0 +1,164 @@
+import FakeGitHubAPI
+import Foundation
+import LocalGit
+import os
+import PluginKit
+import Testing
+@testable import GitHubAPI
+@testable import github
+
+/// What the plugin asks GitHub for when something happens in the app, and what it tells of it.
+@Suite(.timeLimit(.minutes(2))) final class PullRequestDeskTests {
+    private let url = "https://github.com/o/r/pull/7"
+    private let told = OSAllocatedUnfairLock(initialState: [(cause: String?, update: PullRequestUpdate)]())
+    private let state = OSAllocatedUnfairLock(initialState: "OPEN")
+    private let budget = GitHubBudget()
+    private let gitHub: FakeGitHub
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-desk-\(UUID().uuidString)")
+
+    init() {
+        gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// One that asks only when something happens.
+    private func desk(token: @escaping @Sendable () -> String? = { "token" }) -> PullRequestDesk {
+        var pace = PullRequestMonitor.Pace()
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
+        (pace.gathering, pace.afterPush) = (0.1, [])
+        return PullRequestDesk(client: gitHub.client(budget: budget, token: token), pace: pace) { [told] update in
+            guard let read = try? PullRequestUpdate(update.content), update.role == "pulls" else { return }
+            told.withLock { $0.append((update.cause, read)) }
+        }
+    }
+
+    private func context(pulls: [String] = [], awaited: [String] = [], folders: [PluginContext.Folder] = []) -> PluginContext {
+        var context = PluginContext()
+        context.agents = [.init(id: "p", session: "s", state: .working, folders: folders, pulls: pulls, awaitedPulls: awaited)]
+        return context
+    }
+
+    private var report: PullRequestReport? { told.withLock { $0.last { $0.update.report != nil }?.update.report } }
+
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<3000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(done())
+    }
+
+    /// Long enough for a query that was planned to have been sent.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(500)) }
+
+    @Test func whatIsListedIsToldOfAndOthersAreLeftAlone() async throws {
+        let desk = desk()
+        await desk.take(context(pulls: [url, "https://gitlab.com/o/r/-/merge_requests/3"]))
+        try await wait { report?.pulls[url] != nil }
+        let answer = try #require(report?.pulls[url])
+        #expect(answer.pull?.number == 7 && answer.pull?.state == .open)
+        #expect(answer.trouble == nil && answer.checked != nil)
+        #expect(answer.owner == "o" && answer.repository == "o/r")
+        #expect(report?.pulls.count == 1)
+        #expect(gitHub.requests.count == 1)
+    }
+
+    /// Issue 601: the end of a turn is one request, and what happens with it is in it.
+    @Test func aTurnsEndIsOneRequest() async throws {
+        let desk = desk()
+        await desk.take(context(pulls: [url]))
+        try await wait { report?.pulls[url] != nil }
+        let count = gitHub.requests.count
+        for name in [PluginEvent.Name.turnEnded, .agentIdle, .appActivated] {
+            await desk.take(PluginEvent(name, agent: "p", session: "s"))
+        }
+        await desk.take(context(pulls: [url], awaited: [url]))
+        try await settle()
+        #expect(gitHub.requests.count == count + 1)
+        // What says nothing of a pull request asks for nothing.
+        for name in [PluginEvent.Name.promptSent, .branchChanged, .sessionEnded, .appDeactivated] {
+            await desk.take(PluginEvent(name, agent: "p", session: "s"))
+        }
+        try await settle()
+        #expect(gitHub.requests.count == count + 1)
+    }
+
+    @Test func aCommandThatOpensOneIsToldWithItsCause() async throws {
+        let desk = desk()
+        await desk.take(context())
+        func run(_ command: String, _ outcome: PluginEvent.Outcome = .finished) async -> String {
+            var event = PluginEvent(.commandFinished, agent: "p", session: "s")
+            (event.command, event.output, event.outcome) = (command, "\(url)\n", outcome)
+            await desk.take(event)
+            return event.id
+        }
+        _ = await run("gh pr view 7")
+        _ = await run("gh pr create --fill", .failed)
+        #expect(told.withLock { $0.allSatisfy { $0.update.opened == nil } })
+        let id = await run("git push && gh pr create --fill")
+        let opened = told.withLock { $0.filter { $0.update.opened != nil } }
+        #expect(opened.map(\.cause) == [id])
+        #expect(opened.map(\.update.opened) == [[url]])
+    }
+
+    @Test func aBranchIsLookedUpWhereItsGitSays() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: folder.path) != nil) }
+        try git("init", "--quiet", "--initial-branch=main")
+        try git("-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet",
+            "--allow-empty", "-m", "one")
+        try git("remote", "add", "origin", "https://github.com/o/r.git")
+        for branch in ["main", "work"] { try git("update-ref", "refs/remotes/origin/\(branch)", "HEAD") }
+        try git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+        let desk = desk()
+        await desk.take(context(folders: [
+            .init(path: folder.path, branch: "work", isDefaultBranch: false, isWorktree: false),
+            .init(path: "/elsewhere", branch: "main", isDefaultBranch: true, isWorktree: false),
+        ]))
+        try await wait { report?.branches.first?.answer != nil }
+        let branch = try #require(report?.branches.first)
+        #expect(report?.branches.count == 1)
+        #expect(branch.folder == folder.path && branch.name == "work" && branch.isPushed)
+        #expect(branch.answer?.pull?.url == url)
+        // Listed by its URL since, it takes no other question.
+        let count = gitHub.requests.count
+        await desk.take(context(pulls: [url], folders: [
+            .init(path: folder.path, branch: "work", isDefaultBranch: false, isWorktree: false)
+        ]))
+        #expect(report?.pulls[url]?.pull?.number == 7)
+        try await settle()
+        #expect(gitHub.requests.count == count)
+    }
+
+    @Test func aCheckReturnsOnceGitHubWasAsked() async throws {
+        let desk = desk()
+        await desk.take(context(pulls: [url]))
+        try await wait { report?.pulls[url] != nil }
+        state.withLock { $0 = "MERGED" }
+        try await desk.check(agent: "p")
+        #expect(report?.pulls[url]?.pull?.state == .merged)
+
+        let api = try #require(URL(string: "https://api.github.com"))
+        let response = try #require(HTTPURLResponse(
+            url: api, statusCode: 403, httpVersion: nil,
+            headerFields: ["Retry-After": "600"]))
+        budget.note(response, isLimited: true, at: Date())
+        let count = gitHub.requests.count
+        try await desk.check(agent: "p")
+        #expect(gitHub.requests.count == count)
+        #expect(report?.limitedUntil.map { $0 > Date() } == true)
+        await desk.accountsChanged()
+        #expect(report?.limitedUntil == nil)
+    }
+
+    @Test func signingInIsNoticed() async throws {
+        let token = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let desk = desk { token.withLock { $0 } }
+        await desk.take(context(pulls: [url]))
+        try await wait { report?.pulls[url]?.trouble != nil }
+        #expect(report?.pulls[url]?.trouble?.kind == .signedOut)
+        token.withLock { $0 = "token" }
+        await desk.accountsChanged()
+        try await wait { report?.pulls[url]?.pull != nil }
+        #expect(report?.pulls[url]?.trouble == nil)
+    }
+}

@@ -254,8 +254,8 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     /// Tells it of its accounts if they are not what it was last told. A call
-    /// made after this gets to the plugin after them.
-    func updateAccounts() async {
+    /// made after this gets to the plugin after them. One that asked is told in any case.
+    func updateAccounts(asAsked: Bool = false) async {
         guard !plugin.manifest.accounts.isEmpty else { return }
         let ask = lastAccountsAsk.withLock { last in
             last += 1
@@ -263,11 +263,15 @@ public final class PluginConnection: @unchecked Sendable {
         }
         let accounts = await accounts()
         queue.async {
-            guard ask > self.accountsAsk, !self.hasEnded else { return }
-            self.accountsAsk = ask
-            guard accounts != self.knownAccounts else { return }
-            self.knownAccounts = accounts
-            let message = PluginMessage.notification(PluginMessage.accounts, .object(accounts))
+            guard !self.hasEnded else { return }
+            if ask > self.accountsAsk {
+                self.accountsAsk = ask
+                guard accounts != self.knownAccounts || asAsked else { return }
+                self.knownAccounts = accounts
+            } else if !asAsked {
+                return
+            }
+            let message = PluginMessage.notification(PluginMessage.accounts, .object(self.knownAccounts))
             if let process = self.process, let line = try? message.line() { process.send(line, for: nil) }
         }
     }
@@ -434,6 +438,9 @@ public final class PluginConnection: @unchecked Sendable {
                 plugin.manifest.accounts.contains(account), let refusal = message.params?["refusal"]
             else { return junk(line) }
             events.refused(account, refusal)
+        } else if message.method == PluginMessage.accounts, !plugin.manifest.accounts.isEmpty {
+            guard isWithinLimit(line) else { return }
+            Task { [weak self] in await self?.updateAccounts(asAsked: true) }
         } else if message.method == PluginMessage.update {
             guard let update = PluginUpdate(message.params), plugin.manifest.provides[update.role] != nil else { return junk(line) }
             guard isWithinLimit(line) else { return }

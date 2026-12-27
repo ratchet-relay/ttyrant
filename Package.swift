@@ -22,7 +22,7 @@ let package = Package(
     products: [
         .library(name: "TTYrantUI", targets: ["TTYrantUI"]),
         // Copied into the app by the Xcode project, with its plugin.json.
-        .executable(name: "github-issues", targets: ["github-issues"]),
+        .executable(name: "github", targets: ["github"]),
         .executable(name: "jira", targets: ["jira"]),
     ],
     dependencies: [
@@ -36,7 +36,9 @@ let package = Package(
         .package(path: "Vendor/shiki-swift"),
     ],
     targets: [
-        .target(name: "TTYrantKit", dependencies: ["GitHubAPI", .product(name: "Markdown", package: "swift-markdown")]),
+        .target(name: "TTYrantKit", dependencies: ["LocalGit", "PluginKit", .product(name: "Markdown", package: "swift-markdown")]),
+        // Runs the system's git. For the app and for plugins.
+        .target(name: "LocalGit"),
         .target(name: "TerminalEngine"),
         // A TextMate grammar as a syntax an editor can read with. No AppKit.
         .target(name: "GrammarSyntax", dependencies: ["TTYrantKit", .product(name: "ShikiCore", package: "shiki-swift")]),
@@ -49,7 +51,7 @@ let package = Package(
         // Asks GitHub's API, with a token it is given. No AppKit, and nothing of plugins.
         .target(name: "GitHubAPI"),
         .executableTarget(
-            name: "github-issues", dependencies: ["PluginKit", "GitHubAPI"], path: "Plugins/github-issues", exclude: ["plugin.json", "logo.png", "mark.svg"]),
+            name: "github", dependencies: ["PluginKit", "GitHubAPI", "LocalGit"], path: "Plugins/github", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         .executableTarget(
             name: "jira", dependencies: ["PluginKit", .product(name: "Markdown", package: "swift-markdown")], path: "Plugins/jira", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
@@ -82,7 +84,7 @@ let package = Package(
         ),
         // The same entry point the Xcode app target compiles, runnable with `swift run`.
         .executableTarget(
-            name: "TTYrantDev", dependencies: ["TTYrantUI", "github-issues", "jira"], path: "App",
+            name: "TTYrantDev", dependencies: ["TTYrantUI", "github", "jira"], path: "App",
             // The app icon, which only the Xcode app target can use.
             exclude: ["Assets.xcassets"],
             // SwiftPM stamps the binary as built with the deployment target's
@@ -91,18 +93,18 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "15.0", "-Xlinker", sdkVersion])]),
         // Stands in for GitHub's API in the tests of what asks it.
         .target(name: "FakeGitHubAPI", dependencies: ["GitHubAPI"], path: "Tests/FakeGitHubAPI"),
-        .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit", "FakeGitHubAPI"]),
+        .testTarget(name: "TTYrantKitTests", dependencies: ["TTYrantKit"]),
         .testTarget(name: "TerminalEngineTests", dependencies: ["TerminalEngine"]),
         // The C grammar the tests read with. No grammar comes with the app.
         .target(name: "TestGrammars", path: "Tests/TestGrammars", resources: [.copy("c.json")]),
         .testTarget(name: "GrammarSyntaxTests", dependencies: ["GrammarSyntax", "TTYrantKit", "TestGrammars"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "FakeGitHubAPI", "TestGrammars"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "github", "FakeGitHubAPI", "TestGrammars"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
-        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github-issues", "jira"]),
-        .testTarget(name: "GitHubIssuesTests", dependencies: ["github-issues", "GitHubAPI", "PluginKit", "FakeGitHubAPI"]),
+        .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github", "jira"]),
+        .testTarget(name: "GitHubTests", dependencies: ["github", "GitHubAPI", "LocalGit", "PluginKit", "FakeGitHubAPI"]),
         .testTarget(name: "JiraTests", dependencies: ["jira", "PluginKit"]),
         .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),

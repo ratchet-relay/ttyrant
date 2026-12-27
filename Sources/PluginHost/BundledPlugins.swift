@@ -15,7 +15,10 @@ public enum PluginObjection: Equatable, Sendable {
 /// file added or changed since it was signed. So the ids are named here, and
 /// the app's signature, which covers their files, is checked before one starts.
 public enum BundledPlugins {
-    public static let ids = ["github-issues", "jira"]
+    public static let ids = ["github", "jira"]
+    /// Ids that development builds had for some of them, and what each is now:
+    /// what was saved under the old one is the new one's.
+    public static let renamed = ["github-issues": "github"]
 
     /// Where the app at `bundle` keeps them.
     public static func folder(in bundle: URL) -> URL {

@@ -229,14 +229,34 @@ public final class PluginSupervisor: @unchecked Sendable {
         connection?.send(event)
     }
 
-    /// Keeps how things stand in the app for a plugin that lists events, and
-    /// tells it if it runs. It is not started for this.
+    /// Keeps how things stand in the app for a plugin that lists events or
+    /// has pull requests, and tells it if it runs. It is started for this only
+    /// when there may be pull requests to keep up with.
     public func update(_ context: PluginContext) {
-        guard !plugin.manifest.events.isEmpty else { return }
+        let hasPulls = plugin.manifest.declares(nil, for: PluginRole.pulls.rawValue)
+        guard hasPulls || !plugin.manifest.events.isEmpty else { return }
+        let context = hasPulls ? context : context.withoutPulls
         state.withLock { state in
             state.context = context
             return state.connection
         }?.update(context)
+        startForPulls()
+    }
+
+    /// Starts one that has not been started yet when the context has pull
+    /// requests for it, or branches that may have one: they are to be kept
+    /// up with also while nothing happens.
+    private func startForPulls() {
+        guard plugin.manifest.declares(nil, for: PluginRole.pulls.rawValue) else { return }
+        let connection = state.withLock { state -> PluginConnection? in
+            guard case .idle = state.status, state.connection == nil, let agents = state.context?.agents,
+                agents.contains(where: { agent in
+                    agent.pulls?.isEmpty == false || agent.folders.contains { $0.branch != nil && !$0.isDefaultBranch }
+                })
+            else { return nil }
+            return connect(&state)
+        }
+        connection?.start()
     }
 
     /// Has a running plugin hear of its accounts if they changed. Also done
@@ -271,6 +291,7 @@ public final class PluginSupervisor: @unchecked Sendable {
             return state.connection
         }
         old?.stop()
+        if on { startForPulls() }
         onChange()
     }
 

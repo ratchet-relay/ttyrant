@@ -1,11 +1,12 @@
 import Foundation
 import GitHubAPI
+import LocalGit
 import os
 
 /// Where to look for a branch's pull request, worked out from the
 /// repository's git settings as `gh pr view` does (`finder.go` and
 /// `find_refs_resolution.go` in its source, at 2.108).
-public struct PullRequestBranch: Hashable, Sendable {
+struct PullRequestBranch: Hashable, Sendable {
     enum Head: Hashable, Sendable {
         /// A branch by its name on GitHub. `owner` is that of the fork it is
         /// in; nil when it is in `base` itself.
@@ -54,6 +55,18 @@ public struct PullRequestBranch: Hashable, Sendable {
         }
         guard let repository = Self.repository(remote, among: remotes) else { return nil }
         head = .branch(name, owner: repository.isSame(as: base) ? nil : repository.owner)
+    }
+
+    /// Whether a branch that is not the default one would have a pull request
+    /// if somebody had opened it: it was pushed to GitHub. Told from what is
+    /// known here, without asking GitHub. Blocking.
+    static func isPushed(_ branch: String, in directory: String) -> Bool {
+        // While the default branch is not known, this one might be it.
+        guard let base = text(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], in: directory),
+            base != "origin/\(branch)", let remote = text(["remote", "get-url", "origin"], in: directory),
+            remote.contains(/(^|[@\/.])github\.com[:\/]/)
+        else { return false }
+        return Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)"], in: directory) != nil
     }
 
     /// The remote `git push` would push to, by name or URL, and the branch

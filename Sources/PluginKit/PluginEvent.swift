@@ -100,12 +100,22 @@ public struct PluginContext: Codable, Equatable, Sendable {
         public var state: State
         /// The working trees its session works in, the present one first.
         public var folders: [Folder]
+        /// The URLs of the pull requests of its sessions, and which of them it
+        /// waits for news of. Only for a plugin that provides `pulls`, and of
+        /// every platform's: another's are not its to look up.
+        public var pulls: [String]?
+        public var awaitedPulls: [String]?
 
-        public init(id: String, session: String? = nil, state: State, folders: [Folder] = []) {
+        public init(
+            id: String, session: String? = nil, state: State, folders: [Folder] = [], pulls: [String]? = nil,
+            awaitedPulls: [String]? = nil
+        ) {
             self.id = id
             self.session = session
             self.state = state
             self.folders = folders
+            self.pulls = pulls
+            self.awaitedPulls = awaitedPulls
         }
     }
 
@@ -116,6 +126,13 @@ public struct PluginContext: Codable, Equatable, Sendable {
     public init(isInFront: Bool = false, agents: [Agent] = []) {
         self.isInFront = isInFront
         self.agents = agents
+    }
+
+    /// Without what only a plugin that provides `pulls` is told.
+    public var withoutPulls: PluginContext {
+        var context = self
+        for index in agents.indices { (context.agents[index].pulls, context.agents[index].awaitedPulls) = (nil, nil) }
+        return context
     }
 }
 

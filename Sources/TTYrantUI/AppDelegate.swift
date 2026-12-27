@@ -2,6 +2,7 @@ import AppKit
 import DatabaseDriver
 import GitHubAPI
 import TerminalEngine
+import PluginHost
 import TTYrantKit
 import UniformTypeIdentifiers
 
@@ -71,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showSession: { [weak self] in self?.show(session: $0) },
         showSettings: { [weak self] in self?.showSettings(page: $0) ?? false },
         showPullRequest: { [weak self] in self?.show(pullRequest: $0) },
+        pullURLs: { [plugins] in plugins.pullURLs.find(in: $0) },
         showTicket: { [weak self] in self?.show(ticket: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
     private lazy var welcome = Welcome(
@@ -104,9 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.macros = macros
         self.panels = panels
         self.plugins = plugins
-        let client = accounts.client { [appearanceStore] in appearanceStore.appearance.gitHubFallsBackToCLI }
         self.agents = agents ?? AgentStore(
-            defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder(), client: client)
+            defaults: .standard, archive: TurnArchive.standardDirectory, usage: UsageRecorder())
         tickets = AgentTickets(finder: self.agents.tickets)
         super.init()
     }
@@ -140,7 +141,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if gitHubFellBack != appearance.gitHubFallsBackToCLI {
                 gitHubFellBack = appearance.gitHubFallsBackToCLI
                 plugins.accountsChanged()
-                agents.signInChanged()
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -167,10 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .gitHub: if let refusal = try? refusal.decoded(as: GitHubRefusal.self) { accounts.note(refusal) }
             }
         }
-        accounts.onTokenChanged = { [plugins, agents] in
-            plugins.accountsChanged()
-            agents.signInChanged()
-        }
+        accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }
+        agents.onCLIReady = { [plugins] in plugins.accountsChanged() }
         if accounts.canSignIn { agents.showSignIn = { [weak self] in _ = self?.showSettings(page: "accounts") } }
         agents.signInTrouble = { [accounts] in accounts.trouble }
         agents.tickets.signInTrouble = { [accounts, plugins] id in
@@ -190,6 +188,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         agents.feed.onEvent = { [plugins] in plugins.send($0) }
         agents.feed.onContext = { [plugins] in plugins.update($0) }
+        agents.refreshPulls = { [plugins] in await plugins.refreshPulls(of: $0) }
+        plugins.onUpdate = { [plugins, agents] id, update in
+            guard update.role == PullSource.role, let entry = plugins.entries.first(where: { $0.id == id }) else { return }
+            do { try agents.take(update, from: id, name: entry.name) } catch {
+                entry.supervisor?.log.note("TTYrant could not read what it told of pull requests: \(error)")
+            }
+        }
+        plugins.onPullPluginsChanged = { [plugins, agents] in agents.set(pullPlugins: plugins.pullPlugins) }
         plugins.start()
         accounts.onSignedIn = { [weak self] place in
             // The browser is in front, and the user is done there. Activating
@@ -679,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     for controller in controllers where controller.reveal(range, of: line, in: pane) { return }
                 },
-            ])
+            ], pullURLs: { [urls = plugins.pullURLs] in urls.find(in: $0) })
         searchPanel.show(model, over: controller?.window)
     }
 

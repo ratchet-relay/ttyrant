@@ -45,12 +45,6 @@ public struct AgentEvent: Equatable, Sendable {
     public var backgroundTasks: [Agent.BackgroundTask]?
     /// Background work a tool call started, on `PostToolUse`.
     public var startedTask: Agent.BackgroundTask?
-    /// The pull requests a `gh pr create` printed, on `PostToolUse`.
-    public var pullRequestURLs: [String] = []
-    /// Whether a command that may change how a pull request stands has run,
-    /// such as `git push`, on `PostToolUse`.
-    public var changesPullRequests = false
-
     /// The shell command that is over, whole, on `PostToolUse` and `PostToolUseFailure`.
     public var command: String?
     /// What it printed, its errors after the rest; why it failed when it did.
@@ -127,16 +121,6 @@ public struct AgentEvent: Equatable, Sendable {
         }
         if name == "PostToolUse", let response = json["tool_response"] as? [String: Any] {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
-            if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String {
-                changesPullRequests = ShellText.changesPullRequest(command)
-            }
-            // Only what it opened: other commands print pull requests it
-            // merely looked at, or name the command without running it.
-            if toolName == "Bash", let command = (json["tool_input"] as? [String: Any])?["command"] as? String,
-                ShellText.opensPullRequest(command), let output = response["stdout"] as? String
-            {
-                pullRequestURLs = PullRequest.urls(in: output)
-            }
             if let id = response["backgroundTaskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "shell", description: description)
             } else if let id = response["taskId"] as? String {
@@ -388,6 +372,10 @@ public struct Agent: Equatable, Identifiable, Sendable {
     public var pullRequests: [String] {
         get { sessionPullRequests[sessionID ?? ""] ?? [] }
         set { sessionPullRequests[sessionID ?? ""] = newValue.isEmpty ? nil : newValue }
+    }
+    /// What the pull requests of all its sessions were last called, by URL.
+    public var pullRequestTitles: [String: String] {
+        sessionDetails.values.reduce(into: [:]) { $0.merge($1.pullRequestTitles) { $1 } }
     }
     /// Those of `pullRequests` to show: without any the user has removed.
     public var listedPullRequests: [String] { listedPullRequests(of: sessionID ?? "") }
@@ -749,7 +737,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
 
     /// Takes what is done off the lists, in this session and those before a
-    /// `/clear`, and keeps which they were. The titles are kept, as GitHub may
+    /// `/clear`, and keeps which they were. The titles are kept, as their platform may
     /// no longer be asked for them.
     mutating func clearDone(pullRequests: Set<String>, tickets: Set<AgentTicket.ID>, titles: [String: String]) {
         guard !pullRequests.isEmpty || !tickets.isEmpty else { return }
@@ -795,7 +783,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
     }
 
     /// A session's turns no longer say they opened what is removed from it.
-    private mutating func dropRemovedPullRequests(of session: String) {
+    mutating func dropRemovedPullRequests(of session: String) {
         guard let removed = sessionDetails[session]?.removedPullRequests, !removed.isEmpty else { return }
         for index in turns.indices where (turns[index].sessionID ?? "") == session {
             guard let opened = turns[index].openedPullRequests else { continue }
@@ -812,16 +800,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Keeps the pull requests a call opened with its turn: a subagent's own,
-    /// which need not be the latest, else the one its prompt began.
-    mutating func note(opened urls: [String], by event: AgentEvent) {
-        guard !urls.isEmpty else { return }
+    /// The turn an event is work for: a subagent's own, which need not be the
+    /// latest, else the one its prompt began.
+    func turn(of event: AgentEvent) -> Int? {
         let owner = event.subagentID.flatMap { id in turns.lastIndex { $0.subagents.contains { $0.id == id } } }
             ?? event.promptID.flatMap { prompt in turns.lastIndex { $0.promptID == prompt } } ?? turns.indices.last
-        guard let owner else { return }
-        let known = turns[owner].openedPullRequests ?? []
-        turns[owner].openedPullRequests = known + urls.filter { !known.contains($0) }
-        dropRemovedPullRequests(of: turns[owner].sessionID ?? "")
+        return owner.map { turns[$0].id }
     }
 
     /// The working trees whose branches are the current session's work: the
@@ -1152,7 +1136,36 @@ public struct AgentRoster: Equatable, Sendable {
         agents[agent].remove(pullRequest: url, earlier: earlier)
     }
 
-    /// GitHub has these pull requests at other URLs now, by their old ones,
+    /// The turn that an event of a pane's agent is work for, to say later what came of it.
+    public func turn(of event: AgentEvent) -> Int? { self[event.paneID]?.turn(of: event) }
+
+    /// A command has opened these pull requests. That is known a moment after
+    /// it has ended: its session may have been cleared since, and its turn too.
+    /// One a subagent opened is the session's as well.
+    public mutating func note(opened urls: [String], session: String, turn: Int?, paneID: String) {
+        guard let agent = agents.firstIndex(where: { $0.paneID == paneID }) else { return }
+        // The pane may have another Claude by now, whose turns have the same numbers.
+        let known = agents[agent]
+        guard known.sessionID == session || known.sessionPullRequests[session] != nil
+            || (known.turns + known.clearedTurns).contains(where: { $0.sessionID == session })
+        else { return }
+        for url in urls {
+            if agents[agent].sessionPullRequests[session]?.contains(url) != true {
+                agents[agent].sessionPullRequests[session, default: []].append(url)
+            }
+            agents[agent].sessionDetails[session, default: .init()].openedPullRequests[url] = true
+        }
+        if let turn {
+            _ = change(turn: turn, of: agent) {
+                guard $0.sessionID == session else { return }
+                let known = $0.openedPullRequests ?? []
+                $0.openedPullRequests = known + urls.filter { !known.contains($0) }
+            }
+        }
+        agents[agent].dropRemovedPullRequests(of: session)
+    }
+
+    /// Their platform has these pull requests at other URLs now, by their old ones,
     /// as when their repository was moved: the new take the old ones' place
     /// in every session, those before a `/clear` too.
     public mutating func follow(movedPullRequests moves: [String: String]) {
@@ -1520,9 +1533,6 @@ public struct AgentRoster: Equatable, Sendable {
             if event.name == "PostToolUseFailure" {
                 agent.fail(tool: event.toolName, subagentID: event.subagentID)
             }
-            // One a subagent opened is the session's as well.
-            agent.note(pullRequests: event.pullRequestURLs, opened: true)
-            agent.note(opened: event.pullRequestURLs, by: event)
             if event.subagentID == nil {
                 agent.toolName = nil
                 agent.toolDetail = nil

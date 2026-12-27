@@ -1,15 +1,23 @@
 {
-  "id": "github-issues",
-  "name": "GitHub Integration",
+  "id": "github",
+  "name": "GitHub",
   "version": "0.0.0",
   "description": "Integrates GitHub with TTYrant. It brings the work you track there together with your agents and terminals, so that you can follow it and act on it without leaving the app.",
   "maker": "TTYrant",
   "logo": "logo.png",
   "mark": "mark.svg",
   "api": 1,
-  "program": "github-issues",
+  "program": "github",
   "accounts": ["github"],
+  "events": [
+    "session.started", "command.finished", "turn.ended", "agent.idle", "app.activated", "system.woke"
+  ],
   "provides": {
+    "pulls": {
+      "patterns": [
+        { "match": "https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+" }
+      ]
+    },
     "tickets": {
       "capabilities": ["search", "comments.read", "comments.add", "status.change"],
       "patterns": [

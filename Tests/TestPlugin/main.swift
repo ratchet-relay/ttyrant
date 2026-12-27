@@ -38,6 +38,10 @@ PluginServer(
         "test/echo": { params, _ in params },
         "test/settings": { _, call in call.settings },
         "test/token": { _, call in call.token(for: "github").map(JSON.string) ?? .null },
+        "test/renewed": { _, call in
+            await call.app.renewAccounts()
+            return call.token(for: "github").map(JSON.string) ?? .null
+        },
         "test/refused": { params, call in
             call.refused(params["account"]?.text ?? "", params["refusal"] ?? .null)
             return .null
@@ -127,5 +131,8 @@ PluginServer(
     },
     onContext: { context, app in
         record("context \(context.isInFront) \(context.agents.map(\.id).joined(separator: ","))", in: app)
+        for agent in context.agents where agent.pulls != nil {
+            record("pulls \(agent.id) \((agent.pulls ?? []).joined()) \((agent.awaitedPulls ?? []).joined())", in: app)
+        }
     }
 ).run()

@@ -4,7 +4,7 @@ import GitHubAPI
 import os
 import PluginKit
 import Testing
-@testable import github_issues
+@testable import github
 
 /// The answers are as GitHub gave them on 2026-12-24, but for the refusals of organizations.
 @Suite(.timeLimit(.minutes(1))) struct GitHubIssuesTests {

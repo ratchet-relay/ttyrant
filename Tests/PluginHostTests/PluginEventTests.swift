@@ -11,8 +11,10 @@ import Testing
         let supervisor: PluginSupervisor
         private let news = OSAllocatedUnfairLock(initialState: [PluginUpdate]())
 
-        init(events: [JSON]) throws {
-            let plugin = try Rig.makePlugin(in: root, manifest: ["events": .array(events)])
+        init(events: [JSON], provides: JSON? = nil) throws {
+            var manifest: [String: JSON] = ["events": .array(events)]
+            if let provides { manifest["provides"] = provides }
+            let plugin = try Rig.makePlugin(in: root, manifest: manifest)
             supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0",
                 onUpdate: { [news] update in news.withLock { $0.append(update) } })
@@ -74,6 +76,36 @@ import Testing
         // The second answer comes after whatever the update would have sent.
         _ = try await fed.supervisor.call(method("echo"))
         #expect(!fed.record.contains { $0.hasPrefix("context") })
+    }
+
+    /// It needs no events for that, and no other plugin is told of them.
+    @Test func onlyAPluginWithPullRequestsIsToldOfThem() async throws {
+        let agent = PluginContext.Agent(id: "a", state: .idle, pulls: ["u"], awaitedPulls: ["u"])
+        let context = PluginContext(agents: [agent])
+        #expect(context.withoutPulls == PluginContext(agents: [.init(id: "a", state: .idle)]))
+        for (events, provides, expected) in [
+            ([], ["test": [:], "pulls": [:]], "pulls a u u"), (["session.started"], nil, "context false a"),
+        ] as [([JSON], JSON?, String)] {
+            let fed = try Fed(events: events, provides: provides)
+            fed.supervisor.update(context)
+            _ = try await fed.supervisor.call(method("echo"))
+            #expect(await eventually { fed.record.contains(expected) })
+            #expect(fed.record.contains { $0.hasPrefix("pulls") } == (provides != nil))
+        }
+    }
+
+    /// They are kept up with also while nothing happens, and once it is turned on again.
+    @Test func pullRequestsStartAPluginThatHasThem() async throws {
+        let fed = try Fed(events: [], provides: ["pulls": [:]])
+        fed.supervisor.update(PluginContext(agents: [.init(id: "a", state: .idle, pulls: [])]))
+        #expect(!fed.supervisor.isUp)
+        fed.supervisor.update(PluginContext(agents: [.init(id: "a", state: .idle, pulls: ["u"])]))
+        #expect(await eventually { fed.record.filter { $0 == "pulls a u " }.count == 1 })
+        fed.supervisor.turn(on: false)
+        fed.supervisor.update(PluginContext(agents: [.init(id: "b", state: .idle, pulls: ["u"])]))
+        #expect(!fed.supervisor.isUp)
+        fed.supervisor.turn(on: true)
+        #expect(await eventually { fed.record.contains("pulls b u ") })
     }
 
     @Test func aChangedContextIsSentAndTheSameOneIsNot() async throws {

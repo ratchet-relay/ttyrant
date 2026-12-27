@@ -53,7 +53,7 @@ import Testing
         let archive = TurnArchive(sessionID: "s1", transcriptPath: "/t.jsonl", turns: [turn(1, "one", at: 100), turn(2, "two", at: 200)])
         try archive.save(in: dir)
         let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("s1.json"))) as? [String: Any]
-        #expect(raw?["version"] as? Int == 10)
+        #expect(raw?["version"] as? Int == 11)
         #expect(TurnArchive.load(sessionID: "s1", from: dir) == archive)
         #expect(TurnArchive.load(sessionID: "s2", from: dir) == nil)
         // No turns left: no file.
@@ -117,7 +117,7 @@ import Testing
     @Test func aVersion1FileIsUpgraded() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(TurnArchive.format.currentVersion == 10)
+        #expect(TurnArchive.format.currentVersion == 11)
         let url = dir.appendingPathComponent("s1.json")
         try Data(Self.version1.utf8).write(to: url)
         let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
@@ -128,7 +128,7 @@ import Testing
         #expect(saved.turns[0].parts.first?.reverted == nil)
         #expect(saved.turns[0].parts.first?.files?.first?.path == "a")
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object["version"] as? Int == 10)
+        #expect(object["version"] as? Int == 11)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 1)) == Data(Self.version1.utf8))
     }
 
@@ -225,6 +225,22 @@ import Testing
         #expect(saved.branches == ["b"])
         #expect(saved.worktrees == nil)
         #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 9)) == Data(Self.version9.utf8))
+    }
+
+    /// Version 10, as builds wrote it whose GitHub plugin had another id:
+    /// frozen, never to be edited.
+    static let version10 = #"{"name":"n","sessionID":"s1","ticketQuestions":[{"plugin":"github-issues","reason":"branch","text":"12"},{"plugin":"jira","reason":"branch","text":"A-1"}],"tickets":[{"isRemoved":false,"key":"o/r 12","plugin":"github-issues","progress":"toDo","reason":"branch","status":"Open","ticket":"o/r/12","title":"T","url":"https://github.com/o/r/issues/12"}],"turns":[],"version":10}"#
+
+    @Test func aVersion10FileHasItsTicketsAtTheNewPluginId() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("s1.json")
+        try Data(Self.version10.utf8).write(to: url)
+        let saved = try #require(TurnArchive.load(sessionID: "s1", from: dir))
+        #expect(saved.tickets?.map(\.plugin) == ["github"])
+        #expect(saved.tickets?.first?.ticket == "o/r/12")
+        #expect(saved.ticketQuestions?.map(\.plugin) == ["github", "jira"])
+        #expect(try Data(contentsOf: FileFormat.backupURL(of: url, version: 10)) == Data(Self.version10.utf8))
     }
 
     @Test func theLatestWorktreeStaysLastWhenMerged() {

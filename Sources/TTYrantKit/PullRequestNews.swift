@@ -16,7 +16,7 @@ public struct PullRequestNews: Equatable, Sendable {
         public var hasEnded = false
         /// The commit whose checks failed.
         public var failedCommit: String?
-        /// GitHub's id for its last removal from the merge queue.
+        /// The id of its last removal from the merge queue.
         public var removal: String?
 
         public init() {}

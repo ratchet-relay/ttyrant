@@ -1,16 +1,17 @@
 import Foundation
+import PluginKit
 import TTYrantKit
 
 /// Tells idle Claude sessions what became of the pull requests they opened.
 /// Each has a hook on the line, waiting since its last turn ended; what it is
-/// answered wakes Claude. It goes by what `PullRequestMonitor` finds out.
+/// answered wakes Claude. It goes by what the plugins tell of them.
 @MainActor
 final class PullRequestWatch {
     private struct Waiter {
         var session: String
         var reply: AgentReply
         /// Since when its agent has been idle; nil while it is not. What
-        /// GitHub said before that may be of what the agent did itself.
+        /// was said before that may be of what the agent did itself.
         var idleSince: Date?
     }
 
@@ -25,10 +26,8 @@ final class PullRequestWatch {
     }
     /// The agent in a pane, as it is now.
     var agent: (String) -> Agent? = { _ in nil }
-    /// What GitHub last said of a pull request, by its URL.
-    var answer: (String) -> PullRequestMonitor.Answer? = { _ in nil }
-    /// Called with the URLs GitHub is to be asked about now.
-    var ask: ([String]) -> Void = { _ in }
+    /// What was last said of a pull request, by its URL.
+    var answer: (String) -> PullRequestReport.Answer? = { _ in nil }
     /// Called when `awaited` may be another.
     var onChange: () -> Void = {}
 
@@ -52,8 +51,8 @@ final class PullRequestWatch {
 
     var waitingPanes: Set<String> { Set(waiters.keys) }
 
-    /// The URLs of the pull requests a session waits for news of.
-    var awaited: Set<String> { Set(waiters.keys.compactMap(agent).flatMap(open)) }
+    /// The URLs of the pull requests that a pane's session waits for news of.
+    func awaited(in pane: String) -> [String] { waiters[pane] == nil ? [] : agent(pane).map(open) ?? [] }
 
     /// A session has just opened these: all that becomes of them is news.
     func opened(_ urls: [String]) {
@@ -61,7 +60,7 @@ final class PullRequestWatch {
         for url in urls where told[url] == nil { told[url] = .init() }
     }
 
-    /// GitHub has moved a pull request to another URL.
+    /// A pull request is at another URL now.
     func moved(_ old: String, to new: String) {
         guard old != new, let known = told.removeValue(forKey: old) else { return }
         told[new] = told[new] ?? known
@@ -81,8 +80,7 @@ final class PullRequestWatch {
     }
 
     /// Hangs up on the hooks whose session is gone: after a `/clear` the hook
-    /// lives on, and would wake the new session with the old one's news. For
-    /// an agent that has become idle GitHub is asked anew.
+    /// lives on, and would wake the new session with the old one's news.
     func agentsChanged() {
         for (pane, waiter) in waiters {
             guard let agent = agent(pane), agent.sessionID == waiter.session else {
@@ -93,12 +91,11 @@ final class PullRequestWatch {
                 waiters[pane]?.idleSince = nil
             } else if waiter.idleSince == nil {
                 waiters[pane]?.idleSince = Date()
-                ask(open(agent))
             }
         }
     }
 
-    /// GitHub has said how some pull requests stand.
+    /// A plugin has said how some pull requests stand.
     func answered() {
         for pane in waiters.keys { look(pane) }
     }
