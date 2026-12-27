@@ -340,7 +340,10 @@ extension SwiftTermEngine: TerminalViewDelegate {
 }
 
 /// SwiftTerm's view, which can copy a selection the moment the mouse makes it.
-final class SelectingTerminalView: TerminalView {
+final class SelectingTerminalView: TerminalView, OptionTyping {
+    /// Meta is on at first; SwiftTerm turns it off and on with Option-Cmd-O.
+    var optionTypesCharacters: Bool { !optionAsMetaKey }
+
     var copiesOnSelect = false
     /// Finds the file a path in the output means, before SwiftTerm's own
     /// lookup in the shell's folder.

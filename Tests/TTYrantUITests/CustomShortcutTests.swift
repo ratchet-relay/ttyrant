@@ -1,5 +1,7 @@
 import AppKit
 import SwiftUI
+import SwiftTermEngine
+import TerminalEngine
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -67,20 +69,59 @@ import TTYrantKit
         #expect(!AppDelegate.type("no", into: nil))
     }
 
-    /// Option-5 shows a panel, but on a German keyboard it types a bracket.
-    @Test func aDefaultOptionShortcutLeavesPlainCharactersToAText() throws {
-        func press(_ typed: String, _ plain: String = "5", flags: NSEvent.ModifierFlags = .option) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                characters: typed, charactersIgnoringModifiers: plain, isARepeat: false, keyCode: 23))
-        }
-        let editor = NSTextView()
-        let option = try #require(KeyChord("opt+5"))
-        #expect(AppDelegate.isTyping(try press("["), option, into: editor))
-        #expect(!AppDelegate.isTyping(try press("∞"), option, into: editor))
-        #expect(!AppDelegate.isTyping(try press("["), option, into: NSView()))
-        #expect(!AppDelegate.isTyping(try press("5", flags: .command), try #require(KeyChord("cmd+5")), into: editor))
+    private func press(_ typed: String, _ plain: String, _ code: UInt16, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: typed, charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code))
+    }
+
+    /// Option-5 shows a panel, but on a German keyboard it types a bracket in a text.
+    @Test(arguments: [("[", "5", 23 as UInt16), ("|", "7", 26), ("€", "2", 19)])
+    func aDefaultOptionShortcutLeavesTypingToAText(typed: String, plain: String, code: UInt16) throws {
+        let app = AppDelegate()
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let window = NSWindow(contentRect: editor.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor
+        window.makeFirstResponder(editor)
+        editor.inputContext?.activate()
+        defer { editor.inputContext?.deactivate() }
+        #expect(try press(typed, plain, code, in: window).window === window)
+        // Taken, so that the menu does not get it, and typed once.
+        let chord = try #require(KeyChord("opt+\(plain)"))
+        #expect(app.take(try press(typed, plain, code, in: window), chord))
+        #expect(editor.string == typed)
+
         editor.isEditable = false
-        #expect(!AppDelegate.isTyping(try press("["), option, into: editor))
+        #expect(!AppDelegate.isTyping(try press(typed, plain, code, in: window), chord, into: editor))
+    }
+
+    /// What a US keyboard types with Option and 1 to 7 gives way to the panels.
+    @Test func aDefaultOptionShortcutWorksInATextOnAUSKeyboard() throws {
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        for (place, typed) in "¡™£¢∞§¶".enumerated() {
+            let chord = try #require(KeyChord("opt+\(place + 1)"))
+            #expect(Keybindings.defaults[chord] != nil)
+            let event = try press(String(typed), "\(place + 1)", 18, in: window)
+            #expect(!AppDelegate.isTyping(event, chord, into: NSTextView()))
+        }
+    }
+
+    /// Option is Meta in a terminal, so the shortcut works there, until the
+    /// user turns Meta off to type the keyboard's characters.
+    @Test func aDefaultOptionShortcutWorksInATerminalWhileOptionIsMeta() throws {
+        final class Typist: NSView, OptionTyping { var optionTypesCharacters = false }
+        let view = Typist()
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let event = try press("[", "5", 23, in: window)
+        let chord = try #require(KeyChord("opt+5"))
+        #expect(!AppDelegate.isTyping(event, chord, into: view))
+        view.optionTypesCharacters = true
+        #expect(AppDelegate.isTyping(event, chord, into: view))
+
+        let terminal = SwiftTermEngine().view
+        #expect((terminal as? any OptionTyping)?.optionTypesCharacters == false)
     }
 }
