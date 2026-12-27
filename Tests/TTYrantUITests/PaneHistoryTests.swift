@@ -275,6 +275,77 @@ private final class NoSecrets: SecretStore {
         #expect(controller.layout.selected?.panes.count == 2 && shown(controller) == [Window.connectionsPanel])
     }
 
+    @Test func backRightAfterAStepReturnsToWhereItWasFrom() {
+        let (app, controller, panes) = open(tabs: 3)
+        defer { controller.window?.close() }
+        _ = app
+        let both = shown(controller)
+        controller.showTab(at: 0)
+        controller.selectTab(offset: 1)
+        controller.hidePanel(Window.agentsPanel)
+        controller.goBack()
+        #expect(active(controller) == panes[0] && shown(controller) == both)
+        controller.goForward()
+        #expect(active(controller) == panes[1] && shown(controller) == [Window.connectionsPanel])
+        controller.goBack()
+        controller.goBack()
+        #expect(active(controller) == panes[2] && !controller.history.canGoBack)
+        // Stepped to where the last move was from.
+        controller.showTab(at: 0)
+        controller.selectTab(offset: -1)
+        #expect(active(controller) == panes[2])
+        controller.goBack()
+        #expect(active(controller) == panes[0])
+    }
+
+    @Test func forwardAfterAStepStillGoesOn() {
+        let (app, controller, panes) = open(tabs: 4)
+        defer { controller.window?.close() }
+        _ = app
+        controller.showTab(at: 0)
+        controller.showTab(at: 2)
+        controller.goBack()
+        controller.selectTab(offset: 1)
+        controller.goForward()
+        #expect(active(controller) == panes[2])
+        controller.goBack()
+        #expect(active(controller) == panes[1])
+        controller.goBack()
+        #expect(active(controller) == panes[0])
+    }
+
+    @Test func closingTheTabJustOpenedLeavesNothingBehind() throws {
+        let (app, controller, panes) = open(tabs: 1)
+        defer { controller.window?.close() }
+        _ = app
+        controller.newTab(directory: "/tmp")
+        #expect(controller.tabBar.backButton.isEnabled)
+        controller.remove(try #require(active(controller)))
+        #expect(active(controller) == panes[0])
+        #expect(!controller.tabBar.backButton.isEnabled && AppDelegate.isAtAnEnd(.goBack, of: controller))
+        // Moved to another window is the same.
+        controller.newTab(directory: "/tmp")
+        let tab = try #require(controller.layout.selectedTab)
+        let moved = try #require(controller.detach(tab))
+        moved.panes.values.forEach { $0.terminate() }
+        #expect(active(controller) == panes[0] && !controller.history.canGoBack)
+    }
+
+    @Test func aTabClosedAfterGoingBackKeepsWhatIsAhead() {
+        let (app, controller, panes) = open(tabs: 3)
+        defer { controller.window?.close() }
+        _ = app
+        controller.showTab(at: 0)
+        controller.showTab(at: 1)
+        controller.goBack()
+        controller.remove(panes[0])
+        #expect(!controller.layout.panes.contains(panes[0]))
+        // One of the two others is on show now, and the other is one press away.
+        let now = active(controller)
+        if controller.history.canGoForward { controller.goForward() } else { controller.goBack() }
+        #expect(active(controller) != now)
+    }
+
     @Test func aPanelMovedOrTurnedOffSince() {
         let (app, controller, _) = open(tabs: 2)
         defer { controller.window?.close() }

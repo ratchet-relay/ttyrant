@@ -252,12 +252,10 @@ import TTYrantKit
         #expect(key(controller) == nil && !controller.history.canGoBack)
     }
 
-    /// In the order they were opened, and in the other.
-    @Test(arguments: [0, 1]) func backClosesTheTicketOfEachAgentOnceItIsOnShow(_ first: Int) throws {
+    @Test func backGoesToTheAgentSteppedFromBeforeItClosesItsTicket() throws {
         let (app, controller, panes) = try open(agents: 2)
         defer { controller.window?.close() }
         _ = app
-        // Stepping is no move, so Back does not switch the tabs here.
         func step(to index: Int) {
             if controller.layout.tabs[index].id != controller.layout.selectedTab { controller.selectTab(offset: 1) }
         }
@@ -265,13 +263,13 @@ import TTYrantKit
             step(to: index)
             controller.agentsModel.onShowTicket(panes[index], Self.ticket("T-\(index)"))
         }
-        for index in [first, 1 - first] {
-            step(to: index)
-            #expect(key(controller) == "T-\(index)" && !AppDelegate.isAtAnEnd(.goBack, of: controller))
+        step(to: 0)
+        var seen: [String?] = []
+        while controller.history.canGoBack {
             controller.goBack()
-            #expect(key(controller) == nil)
+            seen.append(key(controller))
         }
-        #expect(!controller.history.canGoBack)
+        #expect(seen == ["T-1", nil, "T-0", nil])
     }
 
     /// An agent pinned in one window, with its tab in another.
@@ -499,7 +497,7 @@ import TTYrantKit
         copy.selectTab(offset: 1)
         #expect(key(copy) == "A-1")
         copy.goBack()
-        #expect(key(copy) == nil)
+        #expect(key(copy) == "B-1")
     }
 
     /// Claude could not be resumed and was started afresh, or was late.

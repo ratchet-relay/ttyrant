@@ -18,8 +18,8 @@ public enum PanelStep: Sendable {
 public struct PanelHistory<Place: Equatable> {
     public struct Move: Equatable {
         public let panel: String
-        public let from: Place
-        public let to: Place
+        public internal(set) var from: Place
+        public internal(set) var to: Place
         /// The panels on show before the move and after it. Nil when not known.
         public internal(set) var before: ShownPanels?
         public internal(set) var after: ShownPanels?
@@ -50,6 +50,75 @@ public struct PanelHistory<Place: Equatable> {
 
     /// Corrects where a panel is. This is no move.
     public mutating func settle(at place: Place, in panel: String) { places[panel] = place }
+
+    /// Whether a place is where a panel's last move was from, or where its
+    /// next one goes.
+    public func isNextTo(_ place: Place, in panel: String) -> Bool {
+        moves[..<position].last { $0.panel == panel }?.from == place
+            || moves[position...].first { $0.panel == panel }?.to == place
+    }
+
+    /// Notes that a panel got somewhere by no move of the user's, before it
+    /// goes on from there. Going back undoes that first, and what was ahead
+    /// stays ahead, now from the new place. `shown` is what was on show when
+    /// the place before was left.
+    public mutating func step(to place: Place, in panel: String, showing shown: ShownPanels? = nil) {
+        guard let from = places.updateValue(place, forKey: panel), from != place else { return }
+        leave(showing: shown)
+        if let next = moves[position...].firstIndex(where: { $0.panel == panel }) {
+            moves[next].from = place
+            if moves[next].to == place { moves.remove(at: next) }
+        }
+        insertBehind(Move(panel: panel, from: from, to: place, before: shown))
+    }
+
+    /// Takes the places that are gone out of a panel's moves: the moves to one
+    /// and on from it become one move. `now` is where the panel is, which
+    /// takes the place of one that went while the panel was there.
+    public mutating func forget(placesIn panel: String, nowAt now: Place, where isGone: (Place) -> Bool) {
+        guard places[panel].map(isGone) == true
+            || moves.contains(where: { $0.panel == panel && (isGone($0.from) || isGone($0.to)) })
+        else { return }
+        var kept: [Move] = []
+        var behind = 0
+        // A move to a place that is gone, until it is known where it goes instead.
+        var open: Move?
+        func close(at place: Place) {
+            if var move = open, move.from != place {
+                move.to = place
+                move.after = nil
+                kept.append(move)
+            }
+            open = nil
+        }
+        for index in 0...moves.count {
+            if index == position {
+                close(at: now)
+                behind = kept.count
+            }
+            guard index < moves.count else { break }
+            var move = moves[index]
+            guard move.panel == panel else {
+                kept.append(move)
+                continue
+            }
+            if !isGone(move.from) {
+                close(at: move.from)
+            } else if let before = open {
+                (move.from, move.before) = (before.from, before.before)
+                open = nil
+            } else if index >= position {
+                move.from = now
+            } else {
+                // It was where the panel started.
+                continue
+            }
+            if isGone(move.to) { open = move } else if move.from != move.to { kept.append(move) }
+        }
+        moves = kept
+        position = behind
+        if places[panel].map(isGone) == true { places[panel] = now }
+    }
 
     /// Notes which panels are on show as the place the window is at is left.
     public mutating func leave(showing shown: ShownPanels?) {
@@ -85,7 +154,11 @@ public struct PanelHistory<Place: Equatable> {
     /// what was ahead stays ahead.
     public mutating func noteBehind(from: Place, to: Place, in panel: String) {
         guard from != to else { return }
-        moves.insert(Move(panel: panel, from: from, to: to), at: position)
+        insertBehind(Move(panel: panel, from: from, to: to))
+    }
+
+    private mutating func insertBehind(_ move: Move) {
+        moves.insert(move, at: position)
         position += 1
         if moves.count > Self.limit {
             moves.removeFirst()

@@ -200,4 +200,41 @@ import Testing
         forward(from: [:])
         #expect(seen == [tree, agents, [:], both])
     }
+
+    // MARK: Steps, and places that are gone
+
+    @Test func aStepIsUndoneFirstAndKeepsWhatIsAhead() {
+        var (history, panels) = visited([("tree", "A"), ("tree", "B"), ("tree", "C")])
+        history.goBack(panels.go)
+        history.step(to: "X", in: "tree")
+        panels.at["tree"] = "X"
+        history.goForward(panels.go)
+        #expect(panels.at["tree"] == "C" && !history.canGoForward)
+        var seen: [String?] = []
+        while history.goBack(panels.go) { seen.append(panels.at["tree"]) }
+        #expect(seen == ["X", "B", "A"])
+        // A step to what was ahead is that move made.
+        history.step(to: "B", in: "tree")
+        panels.at["tree"] = "B"
+        #expect(history.moves.map(\.to) == ["B", "X", "C"] && history.position == 1)
+    }
+
+    /// Each of A, B and C gone, with the panel at each of them, and D what shows instead.
+    @Test(arguments: ["A", "B", "C"], [0, 1, 2]) func aPlaceGoneLeavesTheOthersInOrder(_ gone: String, _ at: Int) {
+        var (history, panels) = visited([("tree", "A"), ("other", "1"), ("tree", "B"), ("other", "2"), ("tree", "C")])
+        let places = ["A", "B", "C"]
+        while panels.at["tree"] != places[at] { history.goBack(panels.go) }
+        let now = places[at] == gone ? "D" : places[at]
+        history.forget(placesIn: "tree", nowAt: now) { $0 == gone }
+        panels.at["tree"] = now
+        #expect(history.place(in: "tree") == now)
+        let expected = places.enumerated().compactMap { $1 != gone ? $1 : $0 == at ? "D" : nil }
+        while history.goForward(panels.go) {}
+        #expect(!history.canGoForward)
+        var seen = [panels.at["tree"]]
+        while history.goBack(panels.go) {
+            if seen.last != panels.at["tree"] { seen.append(panels.at["tree"]) }
+        }
+        #expect(seen == expected.reversed() && !history.canGoBack)
+    }
 }

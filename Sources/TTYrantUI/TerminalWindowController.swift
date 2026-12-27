@@ -1722,12 +1722,15 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
 
     /// Notes a pane that is about to be left, or in which something else is
     /// about to move. It may have been reached by no move, such as a step.
-    /// Going between the splits of a tab is none either way.
+    /// Going between the splits of a tab is none either way, but for one
+    /// that a move went to or from: that move could not be made otherwise.
     private func note(pane: PaneID, showing shown: [DockPlace: String]?) {
-        if isInKnownTab(pane) {
+        if history.place(in: Self.panesInHistory) == nil
+            || isInKnownTab(pane) && !history.isNextTo(pane, in: Self.panesInHistory)
+        {
             history.settle(at: pane, in: Self.panesInHistory)
         } else {
-            history.visit(pane, in: Self.panesInHistory, showing: shown)
+            history.step(to: pane, in: Self.panesInHistory, showing: shown)
         }
     }
 
@@ -1760,6 +1763,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private typealias Go = (String, AnyHashable, [DockPlace: String]?) -> PanelStep
 
     private func travel(_ step: (inout PanelHistory<AnyHashable>, Go) -> Bool) {
+        notePane()
         // On a copy, as a panel may look at the history while it goes.
         var traveled = history
         traveled.leave(showing: layout.shownPanels)
@@ -2200,6 +2204,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func refresh() {
         guard let tab = layout.selected else { return }
         layout.noteShown()
+        let there = Set(layout.panes)
+        history.forget(placesIn: Self.panesInHistory, nowAt: tab.activePane) { place in
+            (place.base as? PaneID).map { !there.contains($0) } ?? false
+        }
         if tab.activePane != lastPane {
             if let lastPane, isInKnownTab(lastPane) { shownWithLastPane = layout.shownPanels }
             lastPane = tab.activePane
