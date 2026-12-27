@@ -15,9 +15,11 @@ import TTYrantKit
         let host: NSHostingView<CodeEditorPane>
         let window: NSWindow
         private let folder: URL
+        private let languages: EditorLanguages
 
         init(languages: EditorLanguages = .standard) throws {
             _ = NSApplication.shared
+            self.languages = languages
             folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             store = AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true })
@@ -44,8 +46,9 @@ import TTYrantKit
             return views(in: host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }
         }
 
-        /// What is drawn: each language's pick, and its width.
-        var picks: [String] { views(in: host).compactMap { ($0 as? NSPopUpButton)?.title } }
+        /// Each language's pick, as the page hands it to its picker: how SwiftUI draws a picker differs from
+        /// one macOS to the next, so what is drawn is not read. The widths are those drawn.
+        var picks: [String] { languages.listed.map { pane.usesSpaces(of: $0.id).wrappedValue ? "Spaces" : "Tabs" } }
         var widths: [String] { fields.map { $0.stringValue } }
 
         /// Types a width and takes it. No key is pressed: the text goes to the field's editor.
