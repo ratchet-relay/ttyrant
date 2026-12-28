@@ -1,6 +1,9 @@
 #!/bin/sh
 # Builds the Release app and installs it over /Applications/TTYrant.app.
 # Quit TTYrant first: run this from another terminal, not from one of its panes.
+#
+# With TTYRANT_GITHUB_CLIENT_SECRET set (see Tools/release.sh) and a Developer ID, the app can
+# sign in to GitHub.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -26,6 +29,15 @@ if [ -n "$identity" ]; then
         DEVELOPMENT_TEAM="$(printf '%s\n' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
 fi
 
+# Out of the environment, as in Tools/release.sh.
+github_secret=${TTYRANT_GITHUB_CLIENT_SECRET:-}
+unset TTYRANT_GITHUB_CLIENT_SECRET
+if [ -z "$github_secret" ]; then
+    echo "Without TTYRANT_GITHUB_CLIENT_SECRET, this build cannot sign in to GitHub." >&2
+elif [ -z "$identity" ]; then
+    echo "Without a Developer ID, this build cannot sign in to GitHub." >&2
+fi
+
 # X.Y.999, from the latest vX.Y.0 tag this commit has: above that version and its patches,
 # which the updater would otherwise offer though they are behind main, and below the next
 # minor version, which it still offers. Without a tag the build keeps the project's 0.0.0.
@@ -43,7 +55,11 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \
     | grep -E "error:|warning: unable|BUILD" || true
 [ -d "$built" ] || { echo "No build at $built" >&2; exit 1; }
-if [ -n "$identity" ]; then Tools/sign-sparkle.sh "$built" "$identity"; fi
+if [ -n "$identity" ]; then
+    # Before the last signing, which covers it.
+    [ -z "$github_secret" ] || TTYRANT_GITHUB_CLIENT_SECRET="$github_secret" Tools/write-github-client.sh "$built"
+    Tools/sign-sparkle.sh "$built" "$identity"
+fi
 
 rm -rf "$app"
 cp -R "$built" "$app"

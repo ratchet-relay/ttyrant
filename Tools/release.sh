@@ -40,6 +40,10 @@ if [ -z "${TTYRANT_GITHUB_CLIENT_SECRET:-}" ]; then
     [ -z "${TTYRANT_VERSION:-}" ] || { echo "TTYRANT_GITHUB_CLIENT_SECRET is not set." >&2; exit 1; }
     echo "Without TTYRANT_GITHUB_CLIENT_SECRET, this build cannot sign in to GitHub." >&2
 fi
+# Out of the environment, so that only what writes it into the app is given it: a build can
+# print its settings, and takes them from the environment too.
+github_secret=${TTYRANT_GITHUB_CLIENT_SECRET:-}
+unset TTYRANT_GITHUB_CLIENT_SECRET
 derived=.build/release-$chip
 app=$derived/Build/Products/Release/TTYrant.app
 
@@ -58,7 +62,6 @@ xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$derived" ARCHS="$archs" ONLY_ACTIVE_ARCH=NO \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp${keychain:+ --keychain $keychain}" \
-    TTYRANT_GITHUB_CLIENT_SECRET="${TTYRANT_GITHUB_CLIENT_SECRET:-}" \
     ${TTYRANT_VERSION:+MARKETING_VERSION="$TTYRANT_VERSION"} -quiet build
 [ -d "$app" ] || { echo "No build at $app" >&2; exit 1; }
 if [ -n "${TTYRANT_VERSION:-}" ]; then
@@ -68,9 +71,14 @@ if [ -n "${TTYRANT_VERSION:-}" ]; then
             { echo "The app's $key is $built, not $TTYRANT_VERSION." >&2; exit 1; }
     done
 fi
-[ "$(/usr/libexec/PlistBuddy -c "Print :TTYrantGitHubClientSecret" "$app/Contents/Info.plist")" = "${TTYRANT_GITHUB_CLIENT_SECRET:-}" ] ||
-    { echo "The app does not have the client secret for GitHub it was given." >&2; exit 1; }
+# Before the last signing, which covers it.
+[ -z "$github_secret" ] || TTYRANT_GITHUB_CLIENT_SECRET="$github_secret" Tools/write-github-client.sh "$app"
 Tools/sign-sparkle.sh "$app" "$identity" "$keychain"
+if [ -n "$github_secret" ]; then
+    client=$app/Contents/Resources/Plugins/github/client.json
+    [ "$(plutil -extract secret raw -o - "$client" 2>/dev/null)" = "$github_secret" ] ||
+        { echo "The app does not have the client secret for GitHub it was given." >&2; exit 1; }
+fi
 
 # lipo checks one architecture a call.
 for one in $archs; do

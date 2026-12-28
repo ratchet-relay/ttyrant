@@ -25,12 +25,10 @@ public struct GitHubApp: Equatable, Sendable {
         self.api = api
     }
 
-    public static let secretKey = "TTYrantGitHubClientSecret"
-
-    /// A release has the secret in its Info.plist, from `Tools/release.sh`.
-    /// A debug build takes it from the environment.
+    /// A release has the secret in the folder of its GitHub plugin. A debug
+    /// build without it there takes it from the environment.
     public static let standard: GitHubApp = {
-        var secret = Bundle.main.object(forInfoDictionaryKey: secretKey) as? String ?? ""
+        var secret = Bundle.main.resourceURL.map { ClientFile.secret(in: $0.appending(path: "Plugins/github")) } ?? ""
         #if DEBUG
         if secret.isEmpty { secret = ProcessInfo.processInfo.environment["TTYRANT_GITHUB_CLIENT_SECRET"] ?? "" }
         #endif
