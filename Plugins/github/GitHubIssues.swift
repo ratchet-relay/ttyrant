@@ -8,17 +8,23 @@ struct GitHubIssues: TicketReader {
     let client: GitHubClient
     /// What the issues it read can be moved by, so that the moves of one take no question to GitHub.
     let memory: Memory
+    /// Why there was no token to ask with, as the sign-in says it.
+    let lack: @Sendable () -> GitHubAccess.Lack?
 
-    init(client: GitHubClient, memory: Memory = Memory()) {
+    init(client: GitHubClient, memory: Memory = Memory(), lack: @escaping @Sendable () -> GitHubAccess.Lack? = { nil }) {
         self.client = client.asking(for: "Reading and changing tickets")
         self.memory = memory
+        self.lack = lack
     }
 
     /// The plugin's own, for as long as it runs.
     static let memory = Memory()
 
     static var handlers: [String: PluginServer.Handler] {
-        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues { GitHubIssues(client: GitHub.shared(call.app).client, memory: memory) }
+        @Sendable func issues(_ call: PluginServer.Call) -> GitHubIssues {
+            let gitHub = GitHub.shared(call.app)
+            return GitHubIssues(client: gitHub.client, memory: memory, lack: { gitHub.access.lack })
+        }
         @Sendable func repository(_ params: JSON) -> GitHubRepository? {
             params["remote"]?.text.flatMap(GitHubRepository.init(remote:))
         }
@@ -588,7 +594,7 @@ struct GitHubIssues: TicketReader {
         switch error {
         case .signedOut:
             // Why, where the plugin knows; the command to run has no place in a ticket's standing.
-            let lack = GitHubAccess.lack.withLock { $0 }
+            let lack = lack()
             return TicketStanding(
                 .signedOut,
                 message: lack.flatMap { $0.command == nil ? $0.message : nil }

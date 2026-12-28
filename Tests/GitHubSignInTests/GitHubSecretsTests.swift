@@ -38,10 +38,7 @@ struct GitHubSecretsTests {
     @Test func nothingSecretLeavesForAnywhereButGitHubAndTheKeychain() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-secrets-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: folder)
-            GitHubAccess.lack.withLock { $0 = nil }
-        }
+        defer { try? FileManager.default.removeItem(at: folder) }
         let seen = Seen()
         let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
         @Sendable func tokens(_ letter: String) -> FakeGitHub.Reply {
@@ -64,7 +61,7 @@ struct GitHubSecretsTests {
         let access = GitHubAccess(account: account, cli: GitHubCLI(places: [folder.path]), now: { clock.withLock { $0 } })
         func look(_ what: String) async {
             seen.note(what, "\(await access.status())")
-            seen.note(what, "\(GitHubAccess.lack.withLock { $0 }.map { "\($0)" } ?? "")")
+            seen.note(what, "\(access.lack.map { "\($0)" } ?? "")")
             seen.note(what, "\((try? await account.known()).map { "\($0)" } ?? "")")
         }
 

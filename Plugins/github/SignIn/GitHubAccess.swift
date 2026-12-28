@@ -49,8 +49,8 @@ actor GitHubAccess {
     }
 
     /// As it was when a token was last asked for, for those who report trouble.
-    static let lack = OSAllocatedUnfairLock<Lack?>(initialState: nil)
-    static var presentLack: Lack { lack.withLock { $0 } ?? .signedOut }
+    private nonisolated let lastLack = OSAllocatedUnfairLock<Lack?>(initialState: nil)
+    nonisolated var lack: Lack? { lastLack.withLock { $0 } }
 
     nonisolated let account: GitHubAccount
     private let cli: GitHubCLI
@@ -58,6 +58,10 @@ actor GitHubAccess {
     private var fallsBack = true
     /// Whose the GitHub CLI's token is, asked once for each token.
     private var cliOwner: (token: String, owner: (login: String, id: Int))?
+    /// The token of the GitHub CLI's that GitHub no longer takes, until `gh` has another.
+    private var refusedCLIToken: String?
+    /// The GitHub CLI's token, when that was what was last given to ask with.
+    private var givenCLIToken: String?
     private var refusals: [(refusal: GitHubRefusal, at: Date)] = []
 
     init(account: GitHubAccount, cli: GitHubCLI = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -79,16 +83,27 @@ actor GitHubAccess {
     /// What to ask GitHub with; nil when there is nothing, and `lack` then says why.
     func token() async -> String? {
         let (token, lack) = await tokenOrLack()
-        Self.lack.withLock { $0 = lack }
+        lastLack.withLock { $0 = lack }
         return token
     }
 
+    /// For when GitHub did not take the token it was asked with: another, if
+    /// there is one. Of the GitHub CLI's, GitHub is asked whether it is still
+    /// good, and one that is not is not given again.
+    func tokenAfterRefusal() async -> String? {
+        if let given = givenCLIToken { _ = await owner(of: given, again: true) }
+        return await token()
+    }
+
     private func tokenOrLack() async -> (String?, Lack?) {
+        givenCLIToken = nil
         do {
             return (try await account.token(), nil)
         } catch AccountError.signedOut {
-            if let token = await cliToken() { return (token, nil) }
-            return (nil, signedOutLack)
+            guard let token = await cliToken() else { return (nil, signedOutLack) }
+            guard token != refusedCLIToken else { return (nil, refusedCLILack) }
+            givenCLIToken = token
+            return (token, nil)
         } catch AccountError.unreadable {
             return await standingIn(for: .unreadable)
         } catch AccountError.notInThisBuild {
@@ -111,6 +126,14 @@ actor GitHubAccess {
         return Lack(
             message: "Sign in to GitHub on the Accounts page in Settings. Or \(hasTool ? "sign in to" : "install") the GitHub CLI:",
             command: hasTool ? GitHubCLI.signInCommand : "brew install gh")
+    }
+
+    private var refusedCLILack: Lack {
+        Lack(
+            message: account.app.canSignIn
+                ? "GitHub no longer takes the GitHub CLI’s sign-in. Sign in to GitHub on the Accounts page in Settings, or sign in to the GitHub CLI again:"
+                : "GitHub no longer takes the GitHub CLI’s sign-in. Sign in to it again:",
+            command: GitHubCLI.signInCommand)
     }
 
     private func standingIn(for error: AccountError) async -> (String?, Lack?) {
@@ -136,14 +159,20 @@ actor GitHubAccess {
         case otherUser(login: String)
         /// GitHub did not say whose the GitHub CLI's is.
         case unreachable
+        /// GitHub no longer takes the GitHub CLI's.
+        case refused
     }
 
     private func standIn() async -> StandIn {
         guard fallsBack else { return .off }
         guard let user = await account.knownUser, !user.expired, let id = user.id else { return .unknownUser }
         guard let token = await cliToken() else { return .noCLI }
-        guard let owner = await owner(of: token) else { return .unreachable }
-        return owner.id == id ? .used(token: token, login: owner.login) : .otherUser(login: owner.login)
+        switch await owner(of: token) {
+        case .known(let login, id): return .used(token: token, login: login)
+        case .known(let login, _): return .otherUser(login: login)
+        case .refused: return .refused
+        case .unknown: return .unreachable
+        }
     }
 
     /// Not kept: `gh` may put another in its place at any time.
@@ -151,10 +180,19 @@ actor GitHubAccess {
         await Task.detached { [cli] in cli.token() }.value
     }
 
-    private func owner(of token: String) async -> (login: String, id: Int)? {
-        if let cliOwner, cliOwner.token == token { return cliOwner.owner }
-        guard let owner = await account.owner(ofOther: token) else { return nil }
-        cliOwner = (token, owner)
+    /// Whose the GitHub CLI's token is, asked once for each token, or once more with `again`:
+    /// one that was good may have been revoked since.
+    private func owner(of token: String, again: Bool = false) async -> GitHubAccount.OtherOwner {
+        if token == refusedCLIToken { return .refused }
+        if !again, let cliOwner, cliOwner.token == token { return .known(login: cliOwner.owner.login, id: cliOwner.owner.id) }
+        let owner = await account.owner(ofOther: token)
+        switch owner {
+        case .known(let login, let id): cliOwner = (token, (login, id))
+        case .refused:
+            refusedCLIToken = token
+            if cliOwner?.token == token { cliOwner = nil }
+        case .unknown: break
+        }
         return owner
     }
 
@@ -193,6 +231,7 @@ actor GitHubAccess {
             case .noCLI: "The GitHub CLI is not signed in either."
             case .otherUser(let login): "The GitHub CLI is signed in as \(login), which is another user, so its sign-in is not used."
             case .unreachable: "GitHub did not say whose the GitHub CLI's sign-in is, so it is not used."
+            case .refused: "GitHub no longer takes the GitHub CLI's sign-in either."
             }
         return [what, more].compactMap(\.self).joined(separator: " ")
     }
@@ -205,8 +244,11 @@ actor GitHubAccess {
         var isProblem = false
         var needsSignIn = false
         var link: JSON?
+        // Whether there is a sign-in of the plugin's to end, also one that is of no use any more.
+        var canSignOut = false
         switch try? await account.known() {
         case .signedIn(let login):
+            canSignOut = true
             if failure == .notInThisBuild {
                 let standIn = await standIn()
                 sentences.append(Self.words(.notInThisBuild, standIn))
@@ -238,12 +280,20 @@ actor GitHubAccess {
             sentences.append(Self.expired(login))
             isProblem = true
             needsSignIn = true
+            canSignOut = true
         case .signedOut:
             sentences.append(account.app.canSignIn ? "Not signed in" : "This build of TTYrant cannot sign in to GitHub")
             if let token = await cliToken() {
-                let login = await owner(of: token)?.login
-                sentences.append("Using the GitHub CLI's sign-in\(login.map { ", as \($0)" } ?? "")")
-                sentences.append("To end that too, run gh auth logout")
+                let owner = await owner(of: token, again: true)
+                if owner == .refused {
+                    sentences.append("GitHub no longer takes the GitHub CLI's sign-in: run \(GitHubCLI.signInCommand) to sign in to it again")
+                    isProblem = true
+                } else {
+                    var login: String?
+                    if case .known(let name, _) = owner { login = name }
+                    sentences.append("Using the GitHub CLI's sign-in\(login.map { ", as \($0)" } ?? "")")
+                    sentences.append("To end that too, run gh auth logout")
+                }
             }
         case nil:
             let standIn = await standIn()
@@ -255,7 +305,7 @@ actor GitHubAccess {
             ? sentences[0] : sentences.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
         var row: [String: JSON] = [
             "text": .string(text), "problem": .bool(isProblem), "signIn": .bool(needsSignIn),
-            "canSignIn": .bool(account.app.canSignIn),
+            "canSignIn": .bool(account.app.canSignIn), "signOut": .bool(canSignOut),
         ]
         row["link"] = link
         return ["account": .object(row)]

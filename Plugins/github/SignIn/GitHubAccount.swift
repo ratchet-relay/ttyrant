@@ -219,10 +219,25 @@ actor GitHubAccount {
         await save()
     }
 
-    /// Whose token of the GitHub CLI's it is; nil when GitHub does not say.
-    nonisolated func owner(ofOther token: String) async -> (login: String, id: Int)? {
-        guard let owner = try? await calls.owner(of: token, isOther: true), let id = owner.id else { return nil }
-        return (owner.login, id)
+    /// What GitHub says of a token of the GitHub CLI's.
+    enum OtherOwner: Equatable, Sendable {
+        case known(login: String, id: Int)
+        /// GitHub does not take the token any more.
+        case refused
+        /// GitHub did not say.
+        case unknown
+    }
+
+    /// Whose token of the GitHub CLI's it is.
+    nonisolated func owner(ofOther token: String) async -> OtherOwner {
+        do {
+            let owner = try await calls.owner(of: token, isOther: true)
+            return owner.id.map { .known(login: owner.login, id: $0) } ?? .unknown
+        } catch AccountError.expired {
+            return .refused
+        } catch {
+            return .unknown
+        }
     }
 
     /// A token that works, renewed first when its time is nearly up.

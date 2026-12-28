@@ -33,12 +33,13 @@ struct GitHub: Sendable {
                 open: { page in (try? await app.open(page: page.absoluteString)) ?? false })
             let access = GitHubAccess(account: account)
             let client = GitHubClient(
-                token: { await access.token() }, fallback: { await access.fallback() }, budget: GitHubBudget(),
+                token: { await access.token() }, renewed: { await access.tokenAfterRefusal() },
+                fallback: { await access.fallback() }, budget: GitHubBudget(),
                 onRefused: { refusal in Task { await access.note(refusal) } }, log: RequestLog(counter: counter))
             let made = GitHub(
-                client: client, desk: PullRequestDesk(client: client, rules: settings.pulls, counter: counter) { app.send($0) },
+                client: client, desk: PullRequestDesk(client: client, rules: settings.pulls, counter: counter, lack: { access.lack }) { app.send($0) },
                 tickets: TicketDesk(
-                    pace: settings.tickets, counter: counter, reader: { GitHubIssues(client: client, memory: GitHubIssues.memory) }
+                    pace: settings.tickets, counter: counter, reader: { GitHubIssues(client: client, memory: GitHubIssues.memory, lack: { access.lack }) }
                 ) { app.send($0) }, counter: counter, access: access)
             kept = made
             Task {

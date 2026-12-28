@@ -16,11 +16,13 @@ final class GitHubInProcess {
     private let inputs: AsyncStream<Input>.Continuation
     private let updates: AsyncStream<PluginUpdate>.Continuation
 
-    fileprivate init(_ store: AgentStore, _ client: GitHubClient, _ pace: PullRequestMonitor.Pace) {
+    fileprivate init(
+        _ store: AgentStore, _ client: GitHubClient, _ pace: PullRequestMonitor.Pace, _ lack: @escaping @Sendable () -> GitHubAccess.Lack?
+    ) {
         let (stream, inputs) = AsyncStream.makeStream(of: Input.self)
         let (news, updates) = AsyncStream.makeStream(of: PluginUpdate.self)
         (self.inputs, self.updates) = (inputs, updates)
-        let desk = PullRequestDesk(client: client, rules: .init(pace: pace)) { updates.yield($0) }
+        let desk = PullRequestDesk(client: client, rules: .init(pace: pace), lack: lack) { updates.yield($0) }
         Task.detached {
             for await input in stream {
                 switch input {
@@ -64,12 +66,16 @@ final class GitHubInProcess {
 extension AgentStore {
     /// Has the plugin keep up with this store's pull requests. `change` is for
     /// a pace other than the usual one, which gathers only for a moment here.
+    /// `lack` is what the sign-in says of why there is no token.
     @discardableResult
-    func connect(_ client: GitHubClient, _ change: (inout PullRequestMonitor.Pace) -> Void = { _ in }) -> GitHubInProcess {
+    func connect(
+        _ client: GitHubClient, _ change: (inout PullRequestMonitor.Pace) -> Void = { _ in },
+        lack: @escaping @Sendable () -> GitHubAccess.Lack? = { nil }
+    ) -> GitHubInProcess {
         var pace = PullRequestMonitor.Pace()
         pace.gathering = 0.1
         change(&pace)
-        let made = GitHubInProcess(self, client, pace)
+        let made = GitHubInProcess(self, client, pace, lack)
         // For as long as the store is there.
         let refresh = refreshPulls
         refreshPulls = { agent in

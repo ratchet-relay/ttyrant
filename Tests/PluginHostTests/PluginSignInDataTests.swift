@@ -115,6 +115,9 @@ import Testing
         let good = try #require(answer(["label": "Approve", "url": "https://example.com/orgs/o/approve"]))
         #expect(good.link == .init(label: "Approve", url: try #require(URL(string: "https://example.com/orgs/o/approve"))))
         #expect(good.isProblem && good.needsSignIn && good.text == "Kept out")
+        // Whether there is a sign-in to end is the plugin's to say, and it has to say so.
+        #expect(!good.canSignOut)
+        #expect(form.answers(["account": ["text": "Expired", "signOut": true]], pages: pages)["account"]?.canSignOut == true)
         // The row is still shown, without the link.
         for bad: JSON in [
             ["label": "Approve", "url": "https://evil.test/"], ["label": "Approve", "url": "http://example.com/"],

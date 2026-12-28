@@ -136,12 +136,18 @@ final class AgentStore {
     @ObservationIgnored var showAccounts: (() -> Void)?
     /// Why a plugin with pull requests was not given its sign-in, though the user is signed in.
     @ObservationIgnored var signInTrouble: () -> SignInTrouble? = { nil }
-    /// The messages of the troubles whose note the user has dismissed: the
-    /// want of a sign-in, and each organization's refusal.
+    /// The messages of the organizations' refusals whose note the user has dismissed.
     private var dismissedTroubles: Set<String> {
         didSet { defaults?.set(dismissedTroubles.sorted(), forKey: Self.dismissedTroublesKey) }
     }
     private static let dismissedTroublesKey = "dismissedPullRequestTroubles"
+    /// The messages of the notes on a sign-in that is wanting which the user has
+    /// dismissed. Apart from the refusals: these end when pull requests load
+    /// again, whatever this run saw before.
+    private var dismissedSignInNotes: Set<String> {
+        didSet { defaults?.set(dismissedSignInNotes.sorted(), forKey: Self.dismissedSignInNotesKey) }
+    }
+    private static let dismissedSignInNotesKey = "dismissedSignInNotes"
     /// Every window's workspaces, as the Agents panel groups by them.
     private(set) var groups: [PaneGroup] = []
     /// Whether the Agents panels list the agents under their workspaces: they
@@ -179,6 +185,7 @@ final class AgentStore {
         pullWatch = PullRequestWatch(defaults: defaults)
         tickets = TicketFinder(defaults: defaults)
         dismissedTroubles = Self.dismissedTroubles(in: defaults)
+        dismissedSignInNotes = Set(defaults?.stringArray(forKey: Self.dismissedSignInNotesKey) ?? [])
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         foldedGroups = Set(defaults?.stringArray(forKey: Self.foldedGroupsKey) ?? [])
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
@@ -1025,11 +1032,11 @@ final class AgentStore {
         if trouble == nil, let facts = git[agent.paneID], facts.pull != nil, facts.pullTrouble?.kind == .signedOut {
             trouble = facts.pullTrouble
         }
-        guard let trouble, !dismissedTroubles.contains(trouble.message) else { return nil }
+        guard let trouble, !dismissedSignInNotes.contains(trouble.message) else { return nil }
         return trouble
     }
 
-    func dismissSignInNote(_ trouble: PullRequestReport.Trouble) { dismissedTroubles.insert(trouble.message) }
+    func dismissSignInNote(_ trouble: PullRequestReport.Trouble) { dismissedSignInNotes.insert(trouble.message) }
 
     /// Who keeps an agent's pull requests from showing or from being kept
     /// current, but for those the user has dismissed.
@@ -1059,12 +1066,14 @@ final class AgentStore {
         if let session, pushedSessions.contains(session) != isPushed {
             if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
         }
-        if let session, signedOutSessions[session] != signedOut {
-            // One that has ended is news if it comes back.
-            if signedOut == nil, let before = signedOutSessions[session], dismissedTroubles.contains(before.message) {
-                dismissedTroubles.remove(before.message)
-            }
-            signedOutSessions[session] = signedOut
+        if let session, signedOutSessions[session] != signedOut { signedOutSessions[session] = signedOut }
+        // The want of a sign-in has ended, so it is news if it comes back: also when it was
+        // an earlier run that saw it. Only by pull requests that did load, with nothing left
+        // unsaid and no session still wanting: where nothing is asked, nothing is wanting.
+        if signedOut == nil, !isUnsure, !(found.isEmpty && earlier.isEmpty), signedOutSessions.isEmpty,
+            !dismissedSignInNotes.isEmpty
+        {
+            dismissedSignInNotes = []
         }
         if let session {
             let before = refusals[session] ?? []

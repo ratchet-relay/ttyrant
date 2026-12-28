@@ -13,11 +13,13 @@ import TTYrantKit
 
     private let state = OSAllocatedUnfairLock(initialState: "OPEN")
     private let token = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// What the sign-in says of why there is no token: each test's own.
+    private let lack = OSAllocatedUnfairLock<GitHubAccess.Lack?>(initialState: nil)
 
     private func store(defaults: UserDefaults? = nil) -> AgentStore {
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
         let store = AgentStore(defaults: defaults)
-        store.connect(gitHub.client { [token] in token.withLock { $0 } })
+        store.connect(gitHub.client { [token] in token.withLock { $0 } }, lack: { [lack] in lack.withLock { $0 } })
         return store
     }
 
@@ -47,8 +49,7 @@ import TTYrantKit
 
     /// The words are the plugin's own, with the command it gives to copy.
     @Test func aSessionWithAPullRequestSaysWhatKeepsItFromShowing() async throws {
-        GitHubAccess.lack.withLock { $0 = .init(message: "Sign in somewhere:", command: "gh auth login") }
-        defer { GitHubAccess.lack.withLock { $0 = nil } }
+        lack.withLock { $0 = .init(message: "Sign in somewhere:", command: "gh auth login") }
         let store = store()
         try start(store)
         // Nothing to show, so nothing is missed.
@@ -87,10 +88,7 @@ import TTYrantKit
     @Test func aDismissedNoteStaysAwayUntilTheTroubleIsAnother() async throws {
         let suite = "ttyrant-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            GitHubAccess.lack.withLock { $0 = nil }
-        }
+        defer { defaults.removePersistentDomain(forName: suite) }
         let first = store(defaults: defaults)
         try start(first)
         try openPullRequest(first)
@@ -107,9 +105,33 @@ import TTYrantKit
         #expect(try note(second) == nil)
 
         // Other trouble with the sign-in is news.
-        GitHubAccess.lack.withLock { $0 = .init(message: "The sign-in has expired.") }
+        lack.withLock { $0 = .init(message: "The sign-in has expired.") }
         second.signInChanged()
         try await wait { try note(second)?.message == "The sign-in has expired." }
+    }
+
+    /// Dismissed, then signed in to in a later run, which never saw the trouble: the next
+    /// time the sign-in is wanting, the same words are news again.
+    @Test func aDismissedNoteComesBackOnceTheTroubleHasEndedInALaterRun() async throws {
+        let suite = "ttyrant-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = store(defaults: defaults)
+        try start(first)
+        try openPullRequest(first)
+        try await wait { try note(first) != nil }
+        first.dismissSignInNote(try #require(try note(first)))
+        #expect(try note(first) == nil)
+
+        token.withLock { $0 = "ours" }
+        let second = store(defaults: defaults)
+        try start(second)
+        try openPullRequest(second)
+        try await wait { second.pulls[url] != nil }
+
+        token.withLock { $0 = nil }
+        second.signInChanged()
+        try await wait { try note(second) != nil }
     }
 
     /// Signing out takes nothing off the list, and is said at once.
