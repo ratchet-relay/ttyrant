@@ -20,7 +20,7 @@ final class GitHubInProcess {
         let (stream, inputs) = AsyncStream.makeStream(of: Input.self)
         let (news, updates) = AsyncStream.makeStream(of: PluginUpdate.self)
         (self.inputs, self.updates) = (inputs, updates)
-        let desk = PullRequestDesk(client: client, pace: pace) { updates.yield($0) }
+        let desk = PullRequestDesk(client: client, rules: .init(pace: pace)) { updates.yield($0) }
         Task.detached {
             for await input in stream {
                 switch input {

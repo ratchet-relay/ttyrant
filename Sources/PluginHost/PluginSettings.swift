@@ -321,7 +321,8 @@ extension PluginSettings {
         }
         var field = SettingField(
             id: id, label: label, kind: kind, placeholder: json["placeholder"]?.text ?? "", range: least...most,
-            step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true)
+            step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true,
+            unit: json["unit"]?.text ?? "")
         if let given = json["default"] {
             field.standard = try standard(given, for: field, wrong)
             // An empty field shows what it stands for, and needs nothing typed in.

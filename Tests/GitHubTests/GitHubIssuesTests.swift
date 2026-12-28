@@ -614,4 +614,43 @@ import Testing
         call.cancel()
         await #expect(throws: CancellationError.self) { try await call.value }
     }
+
+    // MARK: Several in one query
+
+    private static func holder(_ number: String, in repository: String) -> String {
+        "{\"issueOrPullRequest\":{\"__typename\":\"Issue\",\"number\":\(number),\"title\":\"T\",\"url\":\"https://example.com\","
+            + "\"state\":\"OPEN\",\"repository\":{\"nameWithOwner\":\"\(repository)\"}}}"
+    }
+
+    @Test func severalIssuesAreOneQuery() async throws {
+        let gitHub = FakeGitHub { request in
+            FakeGitHub.batch(request, errors: ",\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"p2\"],\"message\":\"No.\"}]") { part in
+                part["number"] == "3" ? "{\"issueOrPullRequest\":null}" : Self.holder(part["number"] ?? "0", in: "\(part["owner"] ?? "")/\(part["name"] ?? "")")
+            }
+        }
+        let ids = ["o/r#1", "p/s#2", "o/r#3"]
+        let found = try await GitHubIssues(client: gitHub.client()).tickets(ids)
+        #expect(gitHub.requests.count == 1)
+        #expect(try ids.map { try found[$0]?.get().ticket?.id } == ["o/r#1", "p/s#2", nil])
+    }
+
+    /// One organization's refusal of the whole query is not the others'.
+    @Test func aRefusalOfTheWholeQueryIsOnlyItsOwners() async throws {
+        let gitHub = FakeGitHub { request in
+            if request.parts.contains(where: { $0["owner"] == "acme" }) {
+                return .init(status: 403, body: "{\"message\":\"Resource protected by organization SAML enforcement.\"}")
+            }
+            return FakeGitHub.batch(request) { Self.holder($0["number"] ?? "0", in: "o/r") }
+        }
+        let found = try await GitHubIssues(client: gitHub.client()).tickets(["o/r#1", "acme/r#2"])
+        #expect(try found["o/r#1"]?.get().ticket?.id == "o/r#1")
+        #expect(try found["acme/r#2"]?.get().standing?.state == .notAuthorized)
+    }
+
+    @Test func withoutANetworkEachIsToldOf() async throws {
+        let gitHub = FakeGitHub { _ in .init(isOffline: true) }
+        let found = try await GitHubIssues(client: gitHub.client()).tickets(["o/r#1", "o/r#2"])
+        #expect(gitHub.requests.count == 1)
+        #expect(try found.values.allSatisfy { try $0.get().standing?.state == .unreachable } && found.count == 2)
+    }
 }

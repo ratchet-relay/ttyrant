@@ -11,6 +11,7 @@ import Testing
             var standing: TicketStanding?
             var error: PluginServer.Refusal?
             var delay = Duration.zero
+            var most = 1
             var comments = [TicketComment(id: "1", body: "One")]
         }
         let state = OSAllocatedUnfairLock(initialState: State())
@@ -29,6 +30,14 @@ import Testing
             if let standing = try await ask(id) { return TicketAnswer(standing: standing) }
             return TicketAnswer(ticket: Ticket(
                 id: id, key: id, title: "T", url: "https://example.com", status: .init(name: "Open", category: .toDo)))
+        }
+        var most: Int { state.withLock { $0.most } }
+        func tickets(_ ids: [String]) async throws -> [String: Result<TicketAnswer, any Error>] {
+            let standing = try await ask(ids.sorted().joined(separator: "+"))
+            return Dictionary(uniqueKeysWithValues: ids.map { id in
+                (id, .success(standing.map { TicketAnswer(standing: $0) } ?? TicketAnswer(ticket: Ticket(
+                    id: id, key: id, title: "T", url: "https://example.com", status: .init(name: "Open", category: .toDo)))))
+            })
         }
         func comments(on id: String) async throws -> TicketComments { 
             let standing = try await ask("\(id) comments")
@@ -261,5 +270,94 @@ import Testing
         _ = try await next()
         platform.state.withLock { $0.standing = nil }
         #expect(try await next() == ["1", "2"])
+    }
+
+    // MARK: What the user has set
+
+    @Test func anotherPaceHoldsAtOnceAndReadsNothingThatIsNotDue() async throws {
+        let desk = desk()
+        await desk.take(context(shown: ["a", "b"]))
+        try await wait { asked.count == 2 }
+        var pace = TicketDesk.Pace()
+        (pace.shown, pace.gathering) = (500, 0.05)
+        await desk.set(pace)
+        try await settle()
+        #expect(asked.count == 2)
+        pace.shown = 0.05
+        await desk.set(pace)
+        try await wait { asked.count >= 6 }
+    }
+
+    @Test func turnedOffItReadsOnlyWhatTheUserWants() async throws {
+        let desk = desk { ($0.isAutomatic, $0.shown) = (false, 0.05) }
+        await desk.take(context(shown: ["a", "b"]))
+        await desk.take(context(.done, shown: ["a", "b"]))
+        try await settle()
+        #expect(asked.isEmpty)
+        _ = try await desk.ticket("a")
+        try await settle()
+        #expect(asked == ["a"])
+    }
+
+    @Test func theEndOfATurnIsNoReasonToReadWhenTheUserSaysSo() async throws {
+        let desk = desk { $0.followsAgents = false }
+        await desk.take(context())
+        try await wait { asked.count == 1 }
+        await desk.take(context(.done))
+        try await settle()
+        #expect(asked == ["a"])
+    }
+
+    @Test func atTheUsersLimitOnlyTheyAreAnswered() async throws {
+        let counter = RequestCounter()
+        counter.count("Tickets")
+        counter.set(limit: 1)
+        var pace = TicketDesk.Pace()
+        pace.gathering = 0.05
+        let desk = TicketDesk(pace: pace, counter: counter, reader: { [platform] in platform }) { _ in }
+        await desk.take(context())
+        try await settle()
+        #expect(asked.isEmpty)
+        _ = try await desk.ticket("b")
+        #expect(asked == ["b"])
+        counter.set(limit: nil)
+        await desk.set(pace)
+        try await wait { asked == ["b", "a"] }
+    }
+
+    // MARK: Several in one request
+
+    @Test func thoseThatAreDueAreReadTogether() async throws {
+        platform.state.withLock { $0.most = 3 }
+        let desk = desk()
+        await desk.take(context(shown: ["a", "b", "c", "d", "e"], open: ["e"]))
+        try await wait { readings.count == 5 }
+        // An open one goes by itself, with what only it needs.
+        #expect(asked == ["e", "e comments", "e moves", "a+b+c", "d"])
+        #expect(readings.allSatisfy { $0.answer.ticket?.id == $0.id })
+    }
+
+    @Test func thoseThatSoonWillBeDueFillTheRequest() async throws {
+        platform.state.withLock { $0.most = 3 }
+        // Found earlier than the others, "a" is due first.
+        let desk = desk { $0.shown = 4 }
+        let began = Date()
+        for (id, age) in [("a", 3.5), ("b", 2.5), ("c", 2.5)] {
+            let ticket = Ticket(id: id, key: id, title: "T", url: "https://example.com", status: .init(name: "Open", category: .toDo))
+            await desk.found(TicketAnswer(ticket: ticket), asked: began - age)
+        }
+        await desk.take(context(shown: ["a", "b", "c"]))
+        try await wait { !asked.isEmpty }
+        #expect(asked.first == "a+b+c")
+    }
+
+    @Test func troubleWithThemAllIsOneTrouble() async throws {
+        platform.state.withLock { ($0.most, $0.standing) = (3, TicketStanding(.unreachable, message: "Down.", retryAfter: 600)) }
+        let desk = desk()
+        await desk.take(context(shown: ["a", "b", "c"]))
+        try await wait { readings.count == 3 }
+        try await settle()
+        #expect(asked == ["a+b+c"])
+        #expect(readings.allSatisfy { $0.answer.standing?.message == "Down." })
     }
 }

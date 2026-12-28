@@ -112,13 +112,13 @@ package final class FakeGitHub: Sendable {
 
     package func client(
         fallback: String? = nil, budget: GitHubBudget? = nil, token: @escaping @Sendable () -> String? = { "token" },
-        onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in }
+        onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in }, log: (any GitHubRequestLog)? = nil
     ) -> GitHubClient {
         let configuration = GitHubClient.configuration
         configuration.protocolClasses = [Wire.self]
         return GitHubClient(
             api: URL(string: "https://\(host)")!, session: URLSession(configuration: configuration), token: token,
-            fallback: { fallback }, budget: budget, onRefused: onRefused)
+            fallback: { fallback }, budget: budget, onRefused: onRefused, log: log)
     }
 
     private final class Wire: URLProtocol, @unchecked Sendable {

@@ -7,7 +7,12 @@ import PluginKit
 struct GitHubIssues: TicketReader {
     let client: GitHubClient
     /// What the issues it read can be moved by, so that the moves of one take no question to GitHub.
-    var memory = Memory()
+    let memory: Memory
+
+    init(client: GitHubClient, memory: Memory = Memory()) {
+        self.client = client.asking(for: "Tickets")
+        self.memory = memory
+    }
 
     /// The plugin's own, for as long as it runs.
     static let memory = Memory()
@@ -96,36 +101,84 @@ struct GitHubIssues: TicketReader {
     /// No ticket for what is not there, what the user may not see, and a pull request.
     func find(_ text: String, in repository: GitHubRepository?) async throws -> TicketAnswer {
         guard let reference = IssueReference(text, in: repository) else { return TicketAnswer() }
-        struct Answer: Decodable {
-            struct Repository: Decodable {
-                var issueOrPullRequest: Found?
-                var planningStatuses: Issue.List<Issue.Status>?
-            }
-            var repository: Repository?
-        }
+        struct Answer: Decodable { var repository: Holder? }
         do {
             let answer: Answer = try await withStatuses { statuses in
                 try await client.query(
                     """
                     query($owner: String!, $name: String!, $number: Int!) {
-                      repository(owner: $owner, name: $name) {
-                        \(statuses ? "planningStatuses(first: 50) { nodes { id name category { key } } }" : "")
-                        issueOrPullRequest(number: $number) { \(Self.fields(statuses: statuses)) body } }
-                      }
+                      \(Self.question(statuses: statuses))
                     }
                     """,
                     ["owner": reference.repository.owner, "name": reference.repository.name],
                     numbers: ["number": reference.number])
             }
-            guard let issue = answer.repository?.issueOrPullRequest?.issue else { return TicketAnswer() }
-            let ticket = issue.ticket
-            memory.keep(issue, statuses: (answer.repository?.planningStatuses?.nodes ?? []).compactMap { $0 }, as: ticket.id)
-            return TicketAnswer(ticket: ticket)
+            return take(answer.repository)
         } catch GitHubError.notFound {
             return TicketAnswer()
         } catch let error as GitHubError {
             return TicketAnswer(standing: try standing(error, owner: reference.repository.owner))
         }
+    }
+
+    /// A repository, with the issue asked for.
+    private struct Holder: Decodable {
+        var issueOrPullRequest: Found?
+        var planningStatuses: Issue.List<Issue.Status>?
+    }
+
+    private static func question(statuses: Bool) -> String {
+        """
+        repository(owner: $owner, name: $name) {
+          \(statuses ? "planningStatuses(first: 50) { nodes { id name category { key } } }" : "")
+          issueOrPullRequest(number: $number) { \(fields(statuses: statuses)) body } }
+        }
+        """
+    }
+
+    private func take(_ holder: Holder?) -> TicketAnswer {
+        guard let issue = holder?.issueOrPullRequest?.issue else { return TicketAnswer() }
+        let ticket = issue.ticket
+        memory.keep(issue, statuses: (holder?.planningStatuses?.nodes ?? []).compactMap { $0 }, as: ticket.id)
+        return TicketAnswer(ticket: ticket)
+    }
+
+    /// Twenty cost GitHub's least, one point, as one does.
+    var most: Int { 20 }
+
+    func tickets(_ ids: [String]) async throws -> [String: Result<TicketAnswer, any Error>] {
+        let asked = ids.compactMap { id in IssueReference(id, in: nil).map { (id: id, reference: $0) } }
+        var answers: [String: Result<TicketAnswer, any Error>] = [:]
+        for id in ids { answers[id] = .success(TicketAnswer()) }
+        func answer(_ error: GitHubError, _ owner: String) -> Result<TicketAnswer, any Error> {
+            if error == .notFound { return .success(TicketAnswer()) }
+            return Result { TicketAnswer(standing: try standing(error, owner: owner)) }
+        }
+        do {
+            let found: [Result<Holder, GitHubError>] = try await withStatuses { statuses in
+                try await client.batch(asked.map {
+                    .init(
+                        Self.question(statuses: statuses),
+                        ["owner": $0.reference.repository.owner, "name": $0.reference.repository.name],
+                        numbers: ["number": $0.reference.number])
+                })
+            }
+            for (one, result) in zip(asked, found) {
+                switch result {
+                case .success(let holder): answers[one.id] = .success(take(holder))
+                case .failure(let error): answers[one.id] = answer(error, one.reference.repository.owner)
+                }
+            }
+        } catch GitHubError.refused {
+            // Of several owners, it is not known whose refusal it is.
+            // It is thrown only for those, so this ends with each by itself.
+            for (_, some) in Dictionary(grouping: asked, by: { $0.reference.repository.owner.lowercased() }) {
+                answers.merge(try await tickets(some.map(\.id))) { $1 }
+            }
+        } catch let error as GitHubError {
+            for one in asked { answers[one.id] = answer(error, one.reference.repository.owner) }
+        }
+        return answers
     }
 
     /// Without a repository, only among the issues that have to do with the

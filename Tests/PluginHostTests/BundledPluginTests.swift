@@ -2,6 +2,8 @@ import Foundation
 import PluginKit
 import Security
 import Testing
+@testable import github
+@testable import jira
 @testable import PluginHost
 
 private final class Here {}
@@ -112,5 +114,21 @@ private final class Here {}
             return await group.reduce(into: [PluginObjection]()) { if let problem = $1 { $0.append(problem) } }
         }
         #expect(problems.isEmpty)
+    }
+
+    /// The manifest shows the user a default, and the plugin goes by its own when it is given none.
+    @Test func theDefaultsOfTheSettingsAreThoseOfThePlugins() throws {
+        func defaults(_ id: String) throws -> JSON {
+            let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Plugins/\(id)")
+            let form = try #require(try Plugin(folder: folder).manifest.settings)
+            #expect(form.fields.filter { $0.kind == .number }.allSatisfy { !$0.unit.isEmpty || $0.id == "hourlyLimit" })
+            return .object(form.handed([:]))
+        }
+        let gitHub = try defaults("github"), jira = try defaults("jira")
+        #expect(gitHub["runningSeconds"] == 30 && gitHub["ticketMinutes"] == 5 && gitHub["automatic"] == true)
+        #expect(GitHubSettings(gitHub) == GitHubSettings([:]))
+        #expect(jira["ticketMinutes"] == 5)
+        #expect(Jira.pace(jira) == Jira.pace([:]) && Jira.limit(jira) == nil)
     }
 }

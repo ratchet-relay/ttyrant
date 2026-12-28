@@ -56,6 +56,12 @@ public final class PluginServer: @unchecked Sendable {
         public func send(_ update: PluginUpdate) {
             server.write(.notification(PluginMessage.update, update.params))
         }
+
+        /// Tells the app what the plugin has asked of its platform.
+        public func send(_ usage: PluginUsage) {
+            guard let content = try? JSON(encoding: usage) else { return }
+            send(PluginUpdate(role: PluginUsage.role, content: content))
+        }
     }
 
     /// The call a handler is answering.

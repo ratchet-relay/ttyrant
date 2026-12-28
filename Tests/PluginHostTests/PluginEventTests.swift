@@ -244,4 +244,12 @@ import Testing
     ]) func aDefaultTheFieldCannotHaveIsRefused(_ field: String) {
         #expect(throws: PluginManifest.Problem.self) { try settings(field) }
     }
+
+    /// Any plugin may say what it has asked of its platform.
+    @Test func itsUsageIsHeardWithoutAPlaceInTheManifest() async throws {
+        let fed = try Fed(events: [])
+        _ = try await fed.supervisor.call(method("update"), ["role": "usage", "content": ["n": 1]])
+        #expect(await eventually { !fed.updates.isEmpty })
+        #expect(fed.updates.map(\.role) == [PluginUsage.role])
+    }
 }

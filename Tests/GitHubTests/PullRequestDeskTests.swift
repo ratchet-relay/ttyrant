@@ -22,12 +22,20 @@ import Testing
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
+    private func rules(_ pace: PullRequestMonitor.Pace, _ change: (inout PullRequestDesk.Rules) -> Void) -> PullRequestDesk.Rules {
+        var rules = PullRequestDesk.Rules(pace: pace)
+        change(&rules)
+        return rules
+    }
+
     /// One that asks only when something happens.
-    private func desk(token: @escaping @Sendable () -> String? = { "token" }) -> PullRequestDesk {
+    private func desk(
+        token: @escaping @Sendable () -> String? = { "token" }, rules change: (inout PullRequestDesk.Rules) -> Void = { _ in }
+    ) -> PullRequestDesk {
         var pace = PullRequestMonitor.Pace()
         (pace.active, pace.settled, pace.background, pace.rare, pace.retry) = (600, 600, 600, 600, 600)
         (pace.gathering, pace.afterPush) = (0.1, [])
-        return PullRequestDesk(client: gitHub.client(budget: budget, token: token), pace: pace) { [told] update in
+        return PullRequestDesk(client: gitHub.client(budget: budget, token: token), rules: rules(pace, change)) { [told] update in
             guard let read = try? PullRequestUpdate(update.content), update.role == "pulls" else { return }
             told.withLock { $0.append((update.cause, read)) }
         }
@@ -178,5 +186,33 @@ import Testing
         await desk.accountsChanged()
         try await wait { report?.pulls[url]?.pull != nil }
         #expect(report?.pulls[url]?.trouble == nil)
+    }
+
+    // MARK: What the user has set
+
+    @Test func whatAgentsDoIsNoReasonToLookWhenTheUserSaysSo() async throws {
+        let desk = desk(rules: { $0.followsAgents = false })
+        await desk.take(context(pulls: [url]))
+        try await wait { report?.pulls[url] != nil }
+        let count = gitHub.requests.count
+        for name in [PluginEvent.Name.sessionStarted, .turnEnded, .agentIdle] {
+            await desk.take(PluginEvent(name, agent: "p", session: "s"))
+        }
+        await desk.take(context(pulls: [url], awaited: [url]))
+        try await settle()
+        #expect(gitHub.requests.count == count)
+        try await desk.check(agent: "p")
+        #expect(gitHub.requests.count == count + 1)
+    }
+
+    @Test func checkNowWorksWithEverythingElseOff() async throws {
+        let desk = desk(rules: { $0.pace.isAutomatic = false })
+        await desk.take(context(pulls: [url]))
+        await desk.take(PluginEvent(.turnEnded, agent: "p", session: "s"))
+        try await settle()
+        #expect(gitHub.requests.isEmpty)
+        try await desk.check(agent: "p")
+        #expect(gitHub.requests.count == 1)
+        #expect(report?.pulls[url]?.pull?.number == 7)
     }
 }

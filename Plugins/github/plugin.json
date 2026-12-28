@@ -48,5 +48,86 @@
         }
       ]
     }
+  },
+  "settings": {
+    "groups": [
+      {
+        "title": "Checking",
+        "description": "With automatic checks off, nothing is checked until you choose Check Now, and an agent that waits for a pull request gets no news of it. At the most requests in an hour, it does the same until there is room. What you do yourself always goes through and is counted.",
+        "fields": [
+          {
+            "id": "automatic",
+            "type": "switch",
+            "label": "Check automatically",
+            "default": true
+          },
+          {
+            "id": "runningSeconds",
+            "type": "number",
+            "label": "While checks run or it is in a merge queue, every",
+            "default": 30,
+            "unit": "seconds",
+            "min": 10,
+            "max": 3600,
+            "step": 10,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "openSeconds",
+            "type": "number",
+            "label": "Other open pull requests, every",
+            "default": 60,
+            "unit": "seconds",
+            "min": 10,
+            "max": 3600,
+            "step": 10,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "backgroundMinutes",
+            "type": "number",
+            "label": "While TTYrant is in the background, every",
+            "default": 3,
+            "unit": "minutes",
+            "min": 1,
+            "max": 1440,
+            "step": 1,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "ticketMinutes",
+            "type": "number",
+            "label": "Tickets on screen, every",
+            "default": 5,
+            "unit": "minutes",
+            "min": 1,
+            "max": 1440,
+            "step": 1,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "followAgents",
+            "type": "switch",
+            "label": "Check when an agent does something",
+            "default": true,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "findByBranch",
+            "type": "switch",
+            "label": "Find pull requests by branch",
+            "default": true
+          },
+          {
+            "id": "hourlyLimit",
+            "type": "number",
+            "label": "Most requests in an hour",
+            "placeholder": "No limit",
+            "min": 1,
+            "max": 100000
+          }
+        ]
+      }
+    ]
   }
 }

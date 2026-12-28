@@ -94,6 +94,8 @@ public struct SettingField: Equatable, Sendable {
     public var placeholder: String
     /// The value of a field that is not set; empty for none.
     public var standard: String
+    /// What a number counts, such as "seconds", shown after it.
+    public var unit: String
     /// What a number may be.
     public var range: ClosedRange<Int>
     /// How far the arrows beside a number take it; nil is no arrows.
@@ -106,8 +108,9 @@ public struct SettingField: Equatable, Sendable {
 
     public init(
         id: String, label: String, kind: Kind = .text, placeholder: String = "", standard: String = "", range: ClosedRange<Int> = 0...Int.max,
-        step: Int? = nil, rule: Rule = Rule(), condition: Condition? = nil, isRequired: Bool = false
+        step: Int? = nil, rule: Rule = Rule(), condition: Condition? = nil, isRequired: Bool = false, unit: String = ""
     ) {
+        self.unit = unit
         self.id = id
         self.label = label
         self.kind = kind

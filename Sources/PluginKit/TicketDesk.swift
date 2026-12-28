@@ -6,6 +6,27 @@ public protocol TicketReader: Sendable {
     func ticket(_ id: String) async throws -> TicketAnswer
     func comments(on id: String) async throws -> TicketComments
     func moves(of id: String) async throws -> TicketMoves
+
+    /// How many tickets it can read with one request.
+    var most: Int { get }
+    /// Reads as many as that. Throws only a `CancellationError`: trouble is each ticket's own.
+    func tickets(_ ids: [String]) async throws -> [String: Result<TicketAnswer, any Error>]
+}
+
+extension TicketReader {
+    public var most: Int { 1 }
+
+    public func tickets(_ ids: [String]) async throws -> [String: Result<TicketAnswer, any Error>] {
+        var answers: [String: Result<TicketAnswer, any Error>] = [:]
+        for id in ids {
+            do { answers[id] = .success(try await ticket(id)) } catch let error as CancellationError {
+                throw error
+            } catch {
+                answers[id] = .failure(error)
+            }
+        }
+        return answers
+    }
 }
 
 /// Decides when a plugin reads tickets again, from how things stand in the
@@ -15,14 +36,20 @@ public protocol TicketReader: Sendable {
 /// What the user asks for goes through it too, and at once, so that a ticket
 /// just read for them is not read again.
 public actor TicketDesk {
-    /// How long to wait, in seconds.
-    public struct Pace: Sendable {
+    /// How long to wait, in seconds, and what for.
+    public struct Pace: Equatable, Sendable {
+        /// Whether tickets are read unasked at all.
+        public var isAutomatic = true
+        /// Whether an agent's tickets are read when its turn is over.
+        public var followsAgents = true
         /// Between two readings of a ticket on screen.
         public var shown: TimeInterval = 300
         /// The same when something may have happened to it.
         public var recent: TimeInterval = 30
-        /// After the platform could not be reached; each time after that twice as long, up to `shown`.
+        /// After the platform could not be reached; each time after that twice as long, up to
+        /// `longestRetry`, or `shown` when that is less.
         public var retry: TimeInterval = 10
+        public var longestRetry: TimeInterval = 300
         /// What comes to be due within this time is read together.
         public var gathering: TimeInterval = 1
 
@@ -42,7 +69,8 @@ public actor TicketDesk {
         var sentComments: TicketComments?
     }
 
-    private let pace: Pace
+    private var pace: Pace
+    private let counter: RequestCounter?
     private let reader: @Sendable () -> any TicketReader
     private let send: @Sendable (PluginUpdate) -> Void
 
@@ -60,11 +88,14 @@ public actor TicketDesk {
     private var alarm: Task<Void, Never>?
     private var alarmDate: Date?
 
-    /// `reader` is made for each question, as the sign-in may be another by then.
+    /// `reader` is made for each question, as the sign-in may be another by
+    /// then. While `counter` is at the user's limit, nothing is read unasked.
     public init(
-        pace: Pace = Pace(), reader: @escaping @Sendable () -> any TicketReader, send: @escaping @Sendable (PluginUpdate) -> Void
+        pace: Pace = Pace(), counter: RequestCounter? = nil, reader: @escaping @Sendable () -> any TicketReader,
+        send: @escaping @Sendable (PluginUpdate) -> Void
     ) {
         self.pace = pace
+        self.counter = counter
         self.reader = reader
         self.send = send
     }
@@ -81,7 +112,7 @@ public actor TicketDesk {
         open = Set(context.openTickets ?? [])
         shown = Set(context.shownTickets ?? []).union(open)
         if cameToFront { want(context.agents.flatMap { $0.tickets ?? [] } + open) }
-        for agent in context.agents where [.idle, .done].contains(agent.state) {
+        for agent in context.agents where pace.followsAgents && [.idle, .done].contains(agent.state) {
             // Its turn is over: it may have worked on them.
             if let state = before[agent.id], [.working, .blocked].contains(state) { want(agent.tickets ?? []) }
         }
@@ -89,6 +120,14 @@ public actor TicketDesk {
         entries = entries.filter { id, entry in
             shown.contains(id) || entry.questions > 0 || entry.asked.map { now.timeIntervalSince($0) < pace.shown } ?? false
         }
+        schedule()
+    }
+
+    /// The user has changed a setting. Only when tickets are read next
+    /// depends on it: none is read for the change itself, unless its time is up now.
+    public func set(_ pace: Pace) {
+        self.pace = pace
+        // The limit is the counter's, and may be another too.
         schedule()
     }
 
@@ -162,7 +201,7 @@ public actor TicketDesk {
         if let seconds = standing.retryAfter, seconds > 0 {
             pause = (now + seconds, true)
         } else {
-            pause = (now + min(pace.retry * pow(2, Double(min(troubles, 20) - 1)), pace.shown), false)
+            pause = (now + min(pace.retry * pow(2, Double(min(troubles, 20) - 1)), pace.longestRetry, pace.shown), false)
         }
         return false
     }
@@ -179,11 +218,12 @@ public actor TicketDesk {
         let planned = alarmDate
         alarm?.cancel()
         (alarm, alarmDate) = (nil, nil)
-        guard !isReading, var next = shown.compactMap(due).min() else { return }
+        guard pace.isAutomatic, !isReading, var next = shown.compactMap(due).min() else { return }
         let now = Date()
         // More that comes to be due does not put off what was planned.
         next = max(next, min(now + pace.gathering, planned ?? .distantFuture))
         if let pause { next = max(next, pause.until) }
+        if let pause = counter?.pause { next = max(next, pause) }
         alarmDate = next
         alarm = Task { [weak self] in
             // Also runs on while the Mac sleeps.
@@ -208,13 +248,68 @@ public actor TicketDesk {
     }
 
     private func readAllDue() async {
-        let ids = shown.compactMap { id in due(id).map { (id: id, date: $0) } }.filter { $0.date <= Date() }
+        let (now, most) = (Date(), max(reader().most, 1))
+        let known = shown.compactMap { id in due(id).map { (id: id, date: $0) } }
             .sorted { (open.contains($0.id) ? 0 : 1, $0.date, $0.id) < (open.contains($1.id) ? 0 : 1, $1.date, $1.id) }
-        for (id, _) in ids {
-            // Things may be otherwise since the one before was asked about.
-            guard shown.contains(id), let date = due(id), date <= Date(), pause.map({ $0.until <= Date() }) ?? true else { continue }
-            await read(id)
+        var ids = known.filter { $0.date <= now }.map(\.id)
+        // An open one is read by itself, with its comments and moves.
+        for id in ids where open.contains(id) && mayRead(id, by: Date()) { await read(id) }
+        ids.removeAll(where: open.contains)
+        // Room in the last request is for those that soon will be due, so that they come to go together.
+        if !ids.isEmpty {
+            let soon = known.filter { $0.date > now && $0.date <= now + pace.shown / 2 && !open.contains($0.id) }.map(\.id)
+            ids += soon.prefix((most - ids.count % most) % most)
         }
+        while !ids.isEmpty {
+            let some = ids.prefix(most).filter { mayRead($0, by: Date() + (most > 1 ? pace.shown / 2 : 0)) }
+            ids.removeFirst(min(most, ids.count))
+            if some.count > 1 { await read(together: some) } else if let id = some.first { await read(id) }
+        }
+    }
+
+    /// Things may be otherwise since the one before was asked about.
+    private func mayRead(_ id: String, by date: Date) -> Bool {
+        guard pace.isAutomatic, shown.contains(id), let due = due(id), due <= date, counter?.pause == nil else { return false }
+        return pause.map { $0.until <= Date() } ?? true
+    }
+
+    private func read(together ids: [String]) async {
+        let (began, before) = (Date(), entries)
+        for id in ids {
+            entries[id, default: Entry()].asked = began
+            entries[id]?.isWanted = false
+            entries[id]?.isComplete = false
+            entries[id]?.sentComments = nil
+        }
+        let answers: [String: Result<TicketAnswer, any Error>]
+        do { answers = try await reader().tickets(ids) } catch {
+            // Nobody has said anything of them.
+            for id in ids {
+                entries[id]?.asked = before[id]?.asked
+                entries[id]?.isWanted = true
+            }
+            return
+        }
+        var readings: [TicketReading] = []
+        var trouble: TicketStanding?
+        for id in ids {
+            guard let answer = answers[id] else { continue }
+            var reading = TicketReading(id: id, asked: began)
+            switch answer {
+            case .success(let answer):
+                reading.answer = answer
+                if let standing = answer.standing, standing.state == .unreachable {
+                    trouble = trouble ?? standing
+                    entries[id]?.asked = nil
+                }
+            case .failure(let error): reading.answer.standing = Self.standing(error)
+            }
+            readings.append(reading)
+        }
+        // Once for them all, as it was one request.
+        note(trouble)
+        guard let content = try? JSON(encoding: TicketUpdate(tickets: readings)) else { return }
+        send(PluginUpdate(role: "tickets", content: content))
     }
 
     private func read(_ id: String) async {

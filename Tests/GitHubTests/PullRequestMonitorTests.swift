@@ -116,6 +116,21 @@ import Testing
         #expect(history.allSatisfy { $0.error == nil })
     }
 
+    /// What happens in the app just as a question begins does not cancel it, nor put it off for good.
+    @Test func whatHappensAsAQuestionBeginsDoesNotCancelIt() async throws {
+        let monitor = monitor { ($0.settled, $0.retry, $0.gathering) = (0.001, 0.001, 0.001) }
+        monitor.track([place(1)])
+        let end = Date() + 2
+        while Date() < end {
+            // Enough to keep it busy, and no more than it can take in.
+            for _ in 0..<50 { monitor.isInFront(true) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await wait { history.count > 20 }
+        monitor.track([])
+        #expect(history.filter { $0.error != nil }.isEmpty)
+    }
+
     /// Found by its branch, a pull request is listed by its URL a moment later.
     @Test func whatABranchHasJustToldIsNotAskedForAgain() async throws {
         let monitor = monitor()
@@ -321,5 +336,62 @@ import Testing
         try note([:], at: now)
         try note([:], isLimited: true, at: now)
         #expect(budget.pause(at: now) == now + 60)
+    }
+
+    // MARK: What the user has set
+
+    private func monitor(
+        _ counter: RequestCounter, _ change: (inout PullRequestMonitor.Pace) -> Void = { _ in }
+    ) -> (PullRequestMonitor, PullRequestMonitor.Pace) {
+        var pace = PullRequestMonitor.Pace()
+        (pace.active, pace.settled, pace.background, pace.rare, pace.retry, pace.gathering) = (600, 600, 600, 600, 600, 0.05)
+        change(&pace)
+        return (PullRequestMonitor(client: gitHub.client(), pace: pace, counter: counter) { [weak self] in await self?.take($0) }, pace)
+    }
+
+    @Test func anotherPaceHoldsAtOnceAndAsksForNothingThatIsNotDue() async throws {
+        var (monitor, pace) = monitor(RequestCounter())
+        monitor.track([place(1)])
+        try await wait { history.count == 1 }
+        pace.settled = 500
+        monitor.set(pace)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(history.count == 1)
+        pace.settled = 0.05
+        monitor.set(pace)
+        try await wait { history.count >= 4 }
+    }
+
+    @Test func turnedOffItAsksOnlyForWhatTheUserWants() async throws {
+        var (monitor, pace) = monitor(RequestCounter()) { ($0.isAutomatic, $0.settled) = (false, 0.05) }
+        monitor.track([place(1), place(2)])
+        monitor.refresh([place(1)])
+        monitor.refresh()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(asked.isEmpty)
+        monitor.refresh([place(1)], byUser: true)
+        try await wait { history.count == 1 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(asked == [["1"]])
+        // On again, it catches up.
+        pace.isAutomatic = true
+        monitor.set(pace)
+        try await wait { answers.count == 2 }
+    }
+
+    @Test func atTheUsersLimitOnlyTheyAreAnswered() async throws {
+        let counter = RequestCounter()
+        counter.count("Tickets")
+        counter.set(limit: 1)
+        let (monitor, pace) = monitor(counter)
+        monitor.track([place(1), place(2)])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(asked.isEmpty)
+        monitor.refresh([place(1)], byUser: true)
+        try await wait { history.count == 1 }
+        #expect(asked == [["1"]])
+        counter.set(limit: nil)
+        monitor.set(pace)
+        try await wait { answers.count == 2 }
     }
 }

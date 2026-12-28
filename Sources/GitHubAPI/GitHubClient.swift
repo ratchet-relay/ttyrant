@@ -1,6 +1,14 @@
 import Foundation
 import os
 
+/// Hears of each request as it is sent, whatever comes of it.
+public protocol GitHubRequestLog: Sendable {
+    /// `isOther` says that it goes with the other sign-in.
+    func sent(for purpose: String, isOther: Bool)
+    /// GitHub has said what is left for that sign-in.
+    func left(_ quota: GitHubBudget.Quota, isOther: Bool)
+}
+
 /// Asks GitHub's GraphQL API, as the user whose token it is given.
 public struct GitHubClient: Sendable {
     private let api: URL
@@ -14,6 +22,8 @@ public struct GitHubClient: Sendable {
     /// The same for the other sign-in, which may be another user's: its limits are not the first's.
     private let otherBudget: GitHubBudget?
     private let pairs = TokenPairs()
+    private let log: (any GitHubRequestLog)?
+    private var purpose = ""
 
     /// `token` is asked at each request, as a renewed one ends the one before.
     /// `renewed` is asked when there was none or GitHub did not take it, for
@@ -27,8 +37,10 @@ public struct GitHubClient: Sendable {
         api: URL = URL(string: "https://api.github.com")!, session: URLSession = GitHubClient.session,
         token: @escaping @Sendable () async -> String?, renewed: (@Sendable () async -> String?)? = nil,
         fallback: @escaping @Sendable () async -> String? = { nil },
-        budget: GitHubBudget? = nil, onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in }
+        budget: GitHubBudget? = nil, onRefused: @escaping @Sendable (GitHubRefusal) -> Void = { _ in },
+        log: (any GitHubRequestLog)? = nil
     ) {
+        self.log = log
         self.api = api
         self.session = session
         self.token = token
@@ -38,6 +50,16 @@ public struct GitHubClient: Sendable {
         otherBudget = budget.map { _ in GitHubBudget() }
         self.onRefused = onRefused
     }
+
+    /// The same client, whose requests are logged as being for this.
+    public func asking(for purpose: String) -> GitHubClient {
+        var client = self
+        client.purpose = purpose
+        return client
+    }
+
+    /// What finding out whose a token is counts as.
+    public static let signIn = "Sign-in"
 
     public static let session = URLSession(configuration: configuration)
 
@@ -240,7 +262,7 @@ public struct GitHubClient: Sendable {
         }
         let body = try JSONEncoder().encode(Question(query: "{ viewer { id } }", texts: [:], numbers: [:]))
         do {
-            let reply: Reply<Answer> = try await send(body, token, isOther: isOther)
+            let reply: Reply<Answer> = try await asking(for: Self.signIn).send(body, token, isOther: isOther)
             return reply.answer?.viewer.id
         } catch is GitHubError {
             return nil
@@ -299,7 +321,11 @@ public struct GitHubClient: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
+        // A canceled one is not sent.
+        try Task.checkCancellation()
+        log?.sent(for: purpose, isOther: isOther)
         let (data, response) = try await load(request)
+        defer { if let quota = budget?.quota { log?.left(quota, isOther: isOther) } }
 
         let app = response.value(forHTTPHeaderField: "X-OAuth-Client-Id")
         let problems = try? JSONDecoder().decode(Problems.self, from: data)

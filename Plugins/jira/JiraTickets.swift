@@ -293,7 +293,7 @@ struct JiraTickets: TicketReader {
             // An end to it, should Jira never call a page the last.
             for _ in 0..<200 {
                 let page: Page = try await client.get(
-                    ["project", "search"], ["startAt": String(start), "maxResults": "50", "expand": "projectKeys"], as: signIn)
+                    ["project", "search"], ["startAt": String(start), "maxResults": "50", "expand": "projectKeys"], as: signIn, for: "Projects")
                 for project in page.values { keys.formUnion([project.key] + (project.projectKeys ?? [])) }
                 start += page.values.count
                 if page.isLast ?? true || page.values.isEmpty { break }
@@ -353,7 +353,8 @@ struct JiraTickets: TicketReader {
             TicketStanding(.signedOut, message: words + " Create a new one and sign in again" + place, url: tokenPage)
         case .noSite: TicketStanding(.signedOut, message: words + " Sign in again" + place)
         case .notAllowed: TicketStanding(.notAuthorized, message: words)
-        case .limited, .unreachable: TicketStanding(.unreachable, message: words)
+        case .limited(let seconds): TicketStanding(.unreachable, message: words, retryAfter: seconds)
+        case .unreachable: TicketStanding(.unreachable, message: words)
         case .notFound: TicketStanding(.ready)
         case .other: throw PluginServer.Refusal(words)
         }

@@ -26,7 +26,9 @@ actor PullRequestMonitor {
     }
 
     /// How long to wait between two looks, in seconds.
-    struct Pace: Sendable {
+    struct Pace: Equatable, Sendable {
+        /// Whether anything is asked that the user did not ask for.
+        var isAutomatic = true
         /// Its checks run, or it is in the merge queue.
         var active: TimeInterval = 30
         var settled: TimeInterval = 60
@@ -47,14 +49,17 @@ actor PullRequestMonitor {
 
     private enum Input: Sendable {
         case track(Set<PullRequestPlace>, awaited: Set<PullRequestPlace>)
-        case refresh(Set<PullRequestPlace>?, since: Date, pushed: Bool)
+        case refresh(Set<PullRequestPlace>?, since: Date, pushed: Bool, byUser: Bool)
         case front(Bool)
+        case pace(Pace)
     }
 
     private struct Entry {
         var answer: Answer?
         /// To be asked about now, whatever its state.
         var isWanted = true
+        /// The user asked for that: it waits for no setting of theirs.
+        var isByUser = false
         var looks: [Date] = []
         /// How often in a row GitHub did not say.
         var failures = 0
@@ -64,7 +69,8 @@ actor PullRequestMonitor {
     private static let most = 20
 
     private let client: GitHubClient
-    private let pace: Pace
+    private var pace: Pace
+    private let counter: RequestCounter?
     private let tell: @Sendable ([PullRequestPlace: Answer]) async -> Void
     private nonisolated let inputs: AsyncStream<Input>.Continuation
 
@@ -78,12 +84,15 @@ actor PullRequestMonitor {
     private var alarm: Task<Void, Never>?
     private var alarmDate: Date?
 
-    /// `tell` is given each answer as it comes, also one like the last.
+    /// `tell` is given each answer as it comes, also one like the last. While
+    /// `counter` is at the user's limit, only what they ask for is asked.
     init(
-        client: GitHubClient, pace: Pace = Pace(), tell: @escaping @Sendable ([PullRequestPlace: Answer]) async -> Void
+        client: GitHubClient, pace: Pace = Pace(), counter: RequestCounter? = nil,
+        tell: @escaping @Sendable ([PullRequestPlace: Answer]) async -> Void
     ) {
         self.client = client
         self.pace = pace
+        self.counter = counter
         self.tell = tell
         // A stream, as what it is told must be taken in its order.
         let (stream, inputs) = AsyncStream.makeStream(of: Input.self)
@@ -107,9 +116,15 @@ actor PullRequestMonitor {
     /// Something may have happened to these at `date`: asks about them, unless
     /// that was done since. Nil is all that have not ended. After a push it looks a few
     /// more times.
-    nonisolated func refresh(_ places: Set<PullRequestPlace>? = nil, since date: Date = Date(), pushed: Bool = false) {
-        inputs.yield(.refresh(places, since: date, pushed: pushed))
+    nonisolated func refresh(
+        _ places: Set<PullRequestPlace>? = nil, since date: Date = Date(), pushed: Bool = false, byUser: Bool = false
+    ) {
+        inputs.yield(.refresh(places, since: date, pushed: pushed, byUser: byUser))
     }
+
+    /// Goes by this from now on. Nothing is asked for the change itself, but
+    /// for what is due by it already.
+    nonisolated func set(_ pace: Pace) { inputs.yield(.pace(pace)) }
 
     /// Whether the app is in front, where what it shows is looked at.
     nonisolated func isInFront(_ isInFront: Bool) { inputs.yield(.front(isInFront)) }
@@ -121,15 +136,20 @@ actor PullRequestMonitor {
             for place in places where entries[place] == nil { entries[place] = Entry() }
             takeOver(places)
             entries = entries.filter { places.contains($0.key) }
-        case .refresh(let places, let date, let pushed):
+        case .refresh(let places, let date, let pushed, let byUser):
             for place in places ?? Set(entries.filter { due($0.key, $0.value) != nil }.keys) {
                 guard var entry = entries[place] else { continue }
-                if entry.answer.map({ $0.asked < date }) ?? true { entry.isWanted = true }
+                if entry.answer.map({ $0.asked < date }) ?? true {
+                    entry.isWanted = true
+                    entry.isByUser = entry.isByUser || byUser
+                }
                 if pushed { entry.looks = pace.afterPush.map { date + $0 } }
                 entries[place] = entry
             }
         case .front(let isInFront):
             self.isInFront = isInFront
+        case .pace(let pace):
+            self.pace = pace
         }
         schedule()
     }
@@ -170,14 +190,15 @@ actor PullRequestMonitor {
         default: return min(pace.retry * pow(2, Double(max(entry.failures - 1, 0))), pace.rare)
         }
         let quiet = isInFront || awaited.contains(place) ? pace.settled : pace.background
-        if case .branch = place { return answer.pull == nil ? quiet : pace.rare }
-        guard let pull = answer.pull else { return pace.rare }
+        if case .branch = place { return answer.pull == nil ? quiet : max(pace.rare, quiet) }
+        guard let pull = answer.pull else { return max(pace.rare, quiet) }
         guard pull.state == .open else { return nil }
         return pull.checks == .running || pull.queue != nil ? pace.active : quiet
     }
 
-    /// When a place is to be asked about next, and whether that is on request.
+    /// When a place is to be asked about next, and whether that is on request. Nil for never.
     private func due(_ place: PullRequestPlace, _ entry: Entry) -> (date: Date, isWanted: Bool)? {
+        guard pace.isAutomatic || entry.isByUser else { return nil }
         if entry.isWanted { return (.distantPast, true) }
         let own = interval(place, entry).map { (entry.answer?.asked ?? .distantPast) + $0 }
         if let look = entry.looks.first, own.map({ look < $0 }) ?? true { return (look, true) }
@@ -191,11 +212,13 @@ actor PullRequestMonitor {
         alarmDate = nil
         guard !isAsking else { return }
         let now = Date()
+        let limited = counter?.pause ?? .distantPast
         var next: Date?
         for (place, entry) in entries {
             guard let due = due(place, entry) else { continue }
             // What nobody waits for makes the points last.
-            let date = due.isWanted ? due.date : max(due.date, lastAsked + (client.budget?.spacing(at: now) ?? 0))
+            var date = due.isWanted ? due.date : max(due.date, lastAsked + (client.budget?.spacing(at: now) ?? 0))
+            if !entry.isByUser { date = max(date, limited) }
             next = next.map { min($0, date) } ?? date
         }
         guard var next else { return }
@@ -214,8 +237,9 @@ actor PullRequestMonitor {
 
     /// Those due, and those that soon will be, so that they come to go together.
     private func batch(at now: Date) -> [PullRequestPlace] {
+        let isLimited = counter?.pause != nil
         let due = entries.compactMap { place, entry -> (place: PullRequestPlace, date: Date)? in
-            guard let due = self.due(place, entry) else { return nil }
+            guard entry.isByUser || !isLimited, let due = self.due(place, entry) else { return nil }
             let slack = due.isWanted ? 0 : (interval(place, entry) ?? 0) / 2
             return due.date <= now + slack ? (place, due.date) : nil
         }
@@ -224,19 +248,28 @@ actor PullRequestMonitor {
 
     private func ask() async {
         guard !isAsking else { return }
-        let now = Date()
-        // GitHub may have said to stop since this was planned.
-        guard client.budget?.pause(at: now) == nil else { return schedule() }
-        let places = batch(at: now)
-        guard !places.isEmpty else { return schedule() }
         isAsking = true
-        // This runs in the alarm's task: canceled by what comes meanwhile, the question would be too.
+        // Another may have been planned while this was on its way here.
+        alarm?.cancel()
         alarm = nil
         alarmDate = nil
+        // In a task of its own: the alarm's may be canceled already, and the question would be too.
+        await Task { await askAllDue() }.value
+        isAsking = false
+        schedule()
+    }
+
+    private func askAllDue() async {
+        let now = Date()
+        // GitHub may have said to stop since this was planned.
+        guard client.budget?.pause(at: now) == nil else { return }
+        let places = batch(at: now)
+        guard !places.isEmpty else { return }
         lastAsked = now
         for place in places {
             // A request that comes while GitHub is answering is for another look.
             entries[place]?.isWanted = false
+            entries[place]?.isByUser = false
             entries[place]?.looks.removeAll { $0 <= now }
         }
         var outcomes: [PullRequestPlace: PullRequestLookup.Outcome] = [:]
@@ -270,7 +303,5 @@ actor PullRequestMonitor {
         }
         askBranches(ofGone: answers)
         await tell(answers)
-        isAsking = false
-        schedule()
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PluginKit
 
 @testable import jira
 
@@ -9,6 +10,7 @@ final class FakeJira: Sendable {
         var status = 200
         var body = "{}"
         var location: String?
+        var retryAfter: String?
         var isOffline = false
     }
 
@@ -42,11 +44,11 @@ final class FakeJira: Sendable {
     var requests: [Request] { state.withLock { $0.seen } }
     func use(_ token: Token) { state.withLock { $0.token = token } }
 
-    func client(clock: @escaping @Sendable () -> Date = { Date() }) -> JiraClient {
+    func client(counter: RequestCounter? = nil, clock: @escaping @Sendable () -> Date = { Date() }) -> JiraClient {
         let configuration = JiraClient.configuration
         configuration.protocolClasses = [Wire.self]
         configuration.httpAdditionalHeaders = ["X-Fake": id]
-        return JiraClient(session: URLSession(configuration: configuration), clock: clock)
+        return JiraClient(session: URLSession(configuration: configuration), counter: counter, clock: clock)
     }
 
     private func reply(to request: Request) -> Reply {
@@ -104,7 +106,8 @@ final class FakeJira: Sendable {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return
             }
-            let headers = reply.location.map { ["Location": $0] } ?? [:]
+            var headers: [String: String] = [:]
+            (headers["Location"], headers["Retry-After"]) = (reply.location, reply.retryAfter)
             let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
