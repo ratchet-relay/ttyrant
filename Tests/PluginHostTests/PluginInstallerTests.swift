@@ -7,11 +7,14 @@ import Testing
 @Suite(.endsWhenStuck) struct PluginInstallerTests {
     /// A folder to make plugins in, their archives, and where they are installed.
     private final class Bench {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-installer-\(UUID().uuidString)")
+        let root: URL
         var installer: PluginInstaller
         var source: URL { root.appendingPathComponent("source/plugin") }
 
-        init(script: String? = nil, manifest: [String: JSON] = [:]) throws {
+        init(
+            script: String? = nil, manifest: [String: JSON] = [:], in parent: URL = FileManager.default.temporaryDirectory
+        ) throws {
+            root = parent.appendingPathComponent("plugin-installer-\(UUID().uuidString)")
             installer = PluginInstaller(folders: PluginFolders(root: root.appendingPathComponent("state")))
             try make(script: script, manifest: manifest)
         }
@@ -116,19 +119,30 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: evil))
     }
 
+    /// Not in the temporary folder, whose path is itself through a link: there
+    /// a link that is not resolved seems to lead out, whatever the check does.
     @Test func refusesALinkThatLeadsOutAndTakesOneThatStaysIn() throws {
-        let bench = try Bench(script: "exit 0")
+        let caches = try #require(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        let bench = try Bench(script: "exit 0", in: caches)
         let link = bench.source.appendingPathComponent("link")
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "program")
-        #expect(bench.problem(try bench.archive()) == nil)
-        try FileManager.default.removeItem(at: link)
-        // Out of the plugin's folder, but not of the one it is unpacked in.
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../beside")
-        #expect(bench.problem(try bench.archive()) == "The archive has a link to something outside its own folder, link.")
-        try FileManager.default.removeItem(at: link)
-        // On some versions of macOS `unzip` refuses this one, and does not name it.
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
-        #expect(bench.problem(try bench.archive())?.hasPrefix("The archive has a link to something outside its own folder") == true)
+        func problem(linkingTo target: String) throws -> String? {
+            try? FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: target)
+            return bench.problem(try bench.archive())
+        }
+        #expect(try problem(linkingTo: "program") == nil)
+        // The last leads back in by the name of the folder in the archive, which is not the one it is installed as.
+        for target in ["../beside", "../other-plugin/program", "nothere", "../plugin/program"] {
+            #expect(
+                try problem(linkingTo: target) == "The archive has a link to something that is not in its own folder, link.",
+                "\(target)")
+        }
+        // On some versions of macOS `unzip` refuses these, and does not name them.
+        for target in ["/etc", "/missing"] {
+            #expect(
+                try problem(linkingTo: target)?.hasPrefix("The archive has a link to something that is not in its own folder") == true,
+                "\(target)")
+        }
         #expect(bench.isTidy)
     }
 
