@@ -2329,6 +2329,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tabBar.update(items: tabItems(), selected: layout.selectedTab)
         showBadge()
         window?.title = activePane?.title ?? "TTYrant"
+        // A new title moves the window buttons at once. Moved back only
+        // later, they can be drawn out of place, which looks like a bounce.
+        centerWindowButtons()
         // Which pane types go to is marked only where there is a choice.
         showFocusRings()
         showBroadcast()
@@ -3200,8 +3203,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     /// Moved back once the title bar's layout is done, not in the middle of
-    /// it: moved then, it moves them again, back and forth. Still before the
-    /// window is drawn, so they are never seen out of place.
+    /// it: moved then, it moves them again, back and forth. The window may be
+    /// drawn before this runs, so what is known to move them, such as a new
+    /// title, puts them back itself.
     @objc private func windowButtonMoved(_ notification: Notification) {
         guard !windowButtonsPending else { return }
         windowButtonsPending = true
