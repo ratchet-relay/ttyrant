@@ -322,7 +322,7 @@ public struct ShellIntegration: Sendable {
         IFS=$old_ifs
 
         if [ -z "$real" ]; then
-            echo "ttyrant: there is no claude on PATH" >&2
+            echo "ttyrant: Claude Code is not installed. To install it: brew install --cask claude-code" >&2
             exit 127
         fi
 
