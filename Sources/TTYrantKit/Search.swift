@@ -470,6 +470,13 @@ extension SessionRecord {
     }
 }
 
+extension Agent {
+    /// What was asked, said and changed in the turns it still has, those
+    /// before a `/clear` too, with no names, so that a word in one is still
+    /// looked for in the turns.
+    public var turnTexts: SessionRecord { SessionRecord(title: "", turns: turns) }
+}
+
 extension AgentRoster {
     /// The panes of the agents that opened a pull request, those seen to do
     /// so before the likely ones.

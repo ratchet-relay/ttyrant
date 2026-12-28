@@ -40,6 +40,8 @@ It is written in Swift with AppKit, and it runs only on macOS.
   ended. It also finds saved connections, and the databases, schemas, tables, views and
   functions the Connections panel has read, and shows them there. Last come
   matches in the output of every open terminal: Return selects one where it is.
+  In a fullscreen Claude session, Cmd-F finds what is on the screen, and its
+  "Search turns" button searches the turns in the agent's detail.
 - **Tabs, splits and docks.** Its own tab bar, with drag to reorder and tear-off
   to a new window. Each tab is a tree of split panes. Docks on the left, right
   and bottom hold panels and stay put when you switch tabs. The Tools menu turns

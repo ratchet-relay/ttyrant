@@ -1004,6 +1004,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             guard let self, let pane else { return }
             commandChanged(in: id, pane)
         }
+        pane.knowsSession = { [weak self] in self?.app?.agents.roster[id.rawValue.uuidString]?.sessionID != nil }
+        pane.onSearchTurns = { [weak self] text in self?.searchTurns(ofPane: id.rawValue.uuidString, for: text) }
     }
 
     // MARK: Broadcast
@@ -1286,6 +1288,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// for a window with nothing in it.
     /// The panes restored with a Claude session to resume, as they were saved.
     private var resuming: [PaneID: SavedState.Pane] = [:]
+    /// The latest search that the find bar's button asked for.
+    private var turnSearch: Task<Void, Never>?
     private var resumeDeadline = Date.distantPast
 
     /// `logging` is for the save at quit: the ones made while running would
@@ -2869,6 +2873,35 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         // Closes what is over the detail, too.
         showPanel(Self.agentDetailPanel)
         agentsModel.show(found)
+    }
+
+    /// Finds the latest of the turns in a pane's detail that answers some words, and
+    /// shows it in the detail panel. The find bar says when there is none.
+    func searchTurns(ofPane name: String, for text: String) {
+        guard let app, let agent = app.agents.roster[name] else { return NSSound.beep() }
+        let query = SearchQuery(text) { [urls = app.plugins.pullURLs] in urls.find(in: $0) }
+        guard !query.isEmpty else { return NSSound.beep() }
+        let turns = agent.turnTexts
+        turnSearch?.cancel()
+        turnSearch = Task { [weak self] in
+            let search = Task.detached(priority: .userInitiated) { turns.matchTexts(query)?.turn }
+            let turn = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            guard app.agents.roster[name]?.sessionID == agent.sessionID else { return NSSound.beep() }
+            guard let turn else {
+                terminalPane(named: name)?.engine.setFindNote("Not found in the turns in Agent Detail: prompts, final replies and changed files.")
+                return
+            }
+            // The button can be pressed in a pane without the keyboard.
+            if activePaneName != name { _ = reveal(pane: name) }
+            show(FoundTurn(pane: name, turn: turn, query: query))
+        }
+    }
+
+    /// Called whenever an agent changes: a find bar may be open by the time
+    /// the session is known.
+    func updateFindButtons() {
+        for case let pane as TerminalPane in panes.values { pane.updateFindButton() }
     }
 
     /// Shows what the search found in a past session, now or as soon as the

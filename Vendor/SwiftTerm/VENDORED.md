@@ -41,6 +41,12 @@ upstream has no public API for.
 - The built-in find bar can be used by views that are not terminals:
   `TerminalView.ttyrantFindBar(options:)`, in `Mac/MacFindBarView.swift`.
   Upstream keeps the bar internal.
+- The built-in find bar can have a button of the app's, in a row of its own,
+  and a line of text under it: `TerminalView.ttyrantSetFindBarButton(_:action:)`,
+  `ttyrantSetFindBarNote(_:)` and `ttyrantShowsFindBar`, in `Mac/MacFindBarView.swift`. Upstream's bar takes no more controls.
+- The view says whether a program has the alternate screen, and a subclass is
+  told when that may have changed: `TerminalView.ttyrantIsOnAlternateScreen` and
+  `ttyrantScreenSwitched()`. Upstream keeps both to itself.
 - Making the scrollback smaller leaves the saved cursor's row alone and counts
   the dropped lines as trimmed (`Buffer.changeHistorySize`). Upstream moves
   the saved cursor up, so leaving a full-screen program put it on the wrong row.

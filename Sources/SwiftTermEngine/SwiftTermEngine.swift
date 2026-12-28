@@ -35,6 +35,10 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         // relative path is one in the shell's directory, not the app's.
         terminalView.linkHighlightMode = .hoverWithModifier
         terminalView.resolvesLinksAgainstShellDirectory = true
+        terminalView.onScreenSwitch = { [weak self] in
+            guard let self else { return }
+            delegate?.terminalEngineDidSwitchScreen(self)
+        }
         terminalView.menuProvider = { [weak self] point in self?.menu(at: point) }
         // Find (cmd+F) uses SwiftTerm's own find bar; every match on screen is marked, not only the current one.
         terminalView.highlightsAllSearchMatches = true
@@ -122,6 +126,16 @@ public final class SwiftTermEngine: NSObject, TerminalEngine {
         item.tag = action.rawValue
         terminalView.performTextFinderAction(item)
     }
+
+    public var isFinding: Bool { terminalView.ttyrantShowsFindBar }
+
+    public func setFindButton(_ title: String?, action: @escaping (String) -> Void) {
+        terminalView.ttyrantSetFindBarButton(title, action: action)
+    }
+
+    public func setFindNote(_ text: String?) { terminalView.ttyrantSetFindBarNote(text) }
+
+    public var isFullScreen: Bool { terminalView.ttyrantIsOnAlternateScreen }
 
     public func scrollToPrompt(forward: Bool) -> Bool { terminalView.ttyrantScrollToPrompt(forward: forward) }
 
@@ -347,6 +361,9 @@ extension SwiftTermEngine: TerminalViewDelegate {
 final class SelectingTerminalView: TerminalView, OptionTyping {
     /// Meta is on at first; SwiftTerm turns it off and on with Option-Cmd-O.
     var optionTypesCharacters: Bool { !optionAsMetaKey }
+
+    var onScreenSwitch: (() -> Void)?
+    override func ttyrantScreenSwitched() { onScreenSwitch?() }
 
     var copiesOnSelect = false
     /// Finds the file a path in the output means, before SwiftTerm's own
