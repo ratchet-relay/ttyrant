@@ -81,8 +81,10 @@ struct PluginKeptSecretTests {
         return (store, entry)
     }
 
+    /// With far more time than any of it takes: in CI all the tests run at once on few cores, and a
+    /// hundred saves have taken more than a minute there. None of these tests is about how long a call takes.
     private func call(_ entry: PluginStore.Entry, _ name: String, _ params: JSON = [:]) async throws -> JSON {
-        try await #require(entry.supervisor).call(PluginMethod(role: "test", name: name, timeLimit: 60), params)
+        try await #require(entry.supervisor).call(PluginMethod(role: "test", name: name, timeLimit: 600), params)
     }
 
     private func signIn(_ store: PluginStore, _ entry: PluginStore.Entry) async throws {
