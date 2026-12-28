@@ -228,9 +228,7 @@ import TTYrantKit
     }
 
     @Test func foldedGroupsAreRemembered() throws {
-        let name = "agents-panel-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = MemoryDefaults()
         let groups = ["One", "Two"].map { PaneGroup(id: WorkspaceID(), title: $0, tabs: []) }
         let store = AgentStore(defaults: defaults)
         store.setGroups(groups)
@@ -247,9 +245,7 @@ import TTYrantKit
     }
 
     @Test func groupingIsRemembered() throws {
-        let name = "agents-panel-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = MemoryDefaults()
         let model = AgentsPanelModel(store: AgentStore(defaults: defaults))
         // On until it is turned off.
         #expect(model.groupsByWorkspace)

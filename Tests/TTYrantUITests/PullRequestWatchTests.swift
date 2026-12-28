@@ -167,9 +167,7 @@ import Testing
     }
 
     @Test func newsNobodyHeardIsKeptAlsoOverARestart() async throws {
-        let name = "ttyrant-watch-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = MemoryDefaults()
         gitHub(says: "MERGED")
         try finishATurn()
         let before = watch(defaults: defaults)

@@ -132,7 +132,7 @@ import Testing
         }
         #expect(try problem(linkingTo: "program") == nil)
         // The last leads back in by the name of the folder in the archive, which is not the one it is installed as.
-        for target in ["../beside", "../other-plugin/program", "nothere", "../plugin/program"] {
+        for target in ["..", "../beside", "../other-plugin/program", "nothere", "../plugin/program"] {
             #expect(
                 try problem(linkingTo: target) == "The archive has a link to something that is not in its own folder, link.",
                 "\(target)")
