@@ -123,7 +123,13 @@ import Testing
         #expect(bench.problem(try bench.archive()) == nil)
         try FileManager.default.removeItem(at: link)
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
-        #expect(bench.problem(try bench.archive()) == "The archive has a link to something outside its own folder, link.")
+        // Some versions of macOS have an `unzip` that does not make such a link, and fails.
+        let refusals = [
+            "The archive has a link to something outside its own folder, link.",
+            "The archive could not be unpacked. It may be damaged or have a password.",
+        ]
+        let problem = try #require(bench.problem(try bench.archive()))
+        #expect(refusals.contains(problem))
         #expect(bench.isTidy)
     }
 
