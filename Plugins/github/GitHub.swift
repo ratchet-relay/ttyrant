@@ -29,9 +29,11 @@ struct GitHub: Sendable {
             let account = GitHubAccount(
                 vault: AppVault(app: app), file: GitHubUserFile(folder: app.dataFolder),
                 count: { counter.count($0.rawValue, account: RequestLog.names[$1 ? 1 : 0]) },
+                // From the start, so that no change goes untold. There is nobody to tell before this is kept.
+                onChange: { Task { await existing?.signInChanged() } },
                 // Only opened while the user's press of the button is being handled: the app sees to that.
                 open: { page in (try? await app.open(page: page.absoluteString)) ?? false })
-            let access = GitHubAccess(account: account)
+            let access = GitHubAccess(account: account, fallsBack: settings.fallsBackToCLI)
             let client = GitHubClient(
                 token: { await access.token() }, renewed: { await access.tokenAfterRefusal() },
                 fallback: { await access.fallback() }, budget: GitHubBudget(),
@@ -42,10 +44,6 @@ struct GitHub: Sendable {
                     pace: settings.tickets, counter: counter, reader: { GitHubIssues(client: client, memory: GitHubIssues.memory, lack: { access.lack }) }
                 ) { app.send($0) }, counter: counter, access: access)
             kept = made
-            Task {
-                await access.set(fallsBack: settings.fallsBackToCLI)
-                await account.onChange { Task { await made.signInChanged() } }
-            }
             return made
         }
     }
@@ -55,10 +53,9 @@ struct GitHub: Sendable {
         counter.set(limit: settings.limit)
         await desk.set(settings.pulls)
         await tickets.set(settings.tickets)
-        let isAnother = await access.set(fallsBack: settings.fallsBackToCLI)
-        let couldNotRead = (try? await access.account.known()) == nil
-        await access.account.readAgain()
-        if isAnother || couldNotRead { await signInChanged() }
+        // A sign-in that the app could not read before and has now tells of the change itself.
+        if await access.set(fallsBack: settings.fallsBackToCLI) { await signInChanged() }
+        _ = try? await access.account.known()
     }
 
     /// The user signed in or out, there is another token, or another sign-in may be used now.

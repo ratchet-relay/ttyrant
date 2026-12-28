@@ -55,7 +55,7 @@ actor GitHubAccess {
     nonisolated let account: GitHubAccount
     private let cli: GitHubCLI
     private let now: @Sendable () -> Date
-    private var fallsBack = true
+    private var fallsBack: Bool
     /// Whose the GitHub CLI's token is, asked once for each token.
     private var cliOwner: (token: String, owner: (login: String, id: Int))?
     /// The token of the GitHub CLI's that GitHub no longer takes, until `gh` has another.
@@ -64,8 +64,12 @@ actor GitHubAccess {
     private var givenCLIToken: String?
     private var refusals: [(refusal: GitHubRefusal, at: Date)] = []
 
-    init(account: GitHubAccount, cli: GitHubCLI = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
+    /// `fallsBack` is given here and not set afterward: the first token may be asked for at once.
+    init(
+        account: GitHubAccount, cli: GitHubCLI = .standard, fallsBack: Bool = true, now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.account = account
+        self.fallsBack = fallsBack
         self.cli = cli
         self.now = now
     }

@@ -371,18 +371,24 @@ struct GitHubTokenTests {
         #expect(gitHub.requests.last?.body.contains("token2") == true)
     }
 
-    @Test func keychainThatRefusesIsAskedOnceUntilChecked() async throws {
+    /// Whoever asks first after the app has read it gets it, without waiting to be told that the
+    /// app has: the account's row is asked for right after a Try Again. That is a change, told once.
+    @Test func aSignInTheAppCouldNotReadIsUsedAsSoonAsItCan() async throws {
         let gitHub = FakeGitHub()
         let vault = signedIn(life: 5000)
         vault.refuse(reads: true)
         let account = account(gitHub, vault)
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        await account.onChange { told.withLock { $0 += 1 } }
         for _ in 0..<3 { await #expect(throws: AccountError.unreadable) { try await account.token() } }
-        #expect(vault.reads == 1)
+        #expect(told.withLock { $0 } == 0)
         vault.refuse()
-        // Not before the app says that it has it now.
-        await #expect(throws: AccountError.unreadable) { try await account.token() }
-        await account.readAgain()
         #expect(try await account.check() == .signedIn(login: "octocat"))
+        #expect(told.withLock { $0 } == 1)
+        // Read, it is not looked for again.
+        let reads = vault.reads
+        #expect(try await account.token() == "token1")
+        #expect(vault.reads == reads && told.withLock { $0 } == 1)
     }
 
     /// The old pair is dead, so the new one is used, and saved when it can be.

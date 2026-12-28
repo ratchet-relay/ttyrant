@@ -16,9 +16,9 @@ protocol AccountVault: Sendable {
 
 /// The plugin's one GitHub account: signs in and out, and gives a token that works.
 ///
-/// The app is asked for the sign-in once, and again only after it could not
-/// read it. From then on this goes by what it has: what the app says later
-/// may be older than a renewal made here.
+/// The app's copy of the sign-in is taken once: until it could be read, it is
+/// looked at each time, and from then on this goes by what it has. What the
+/// app says later may be older than a renewal made here.
 actor GitHubAccount {
     enum Standing: Equatable, Sendable {
         case signedOut
@@ -48,6 +48,7 @@ actor GitHubAccount {
     private var user: GitHubUser?
     private var onChange: @Sendable () -> Void = {}
     private var isRead = false
+    /// Whether the app could not read the sign-in when it was last looked at.
     private var couldNotRead = false
     private var renewing: Task<GitHubSignIn, any Error>?
     /// False while the Keychain lacks what is in memory.
@@ -65,9 +66,11 @@ actor GitHubAccount {
     init(
         app: GitHubApp = .standard, vault: any AccountVault, file: GitHubUserFile,
         count: @escaping @Sendable (GitHubSignInCalls.Purpose, _ isOther: Bool) -> Void = { _, _ in },
-        open: @escaping @Sendable (URL) async -> Bool
+        onChange: @escaping @Sendable () -> Void = {}, open: @escaping @Sendable (URL) async -> Bool
     ) {
-        self.init(app: app, vault: vault, file: file, configuration: GitHubSignInCalls.configuration, count: count, open: open)
+        self.init(
+            app: app, vault: vault, file: file, configuration: GitHubSignInCalls.configuration, count: count, onChange: onChange,
+            open: open)
     }
 
     init(
@@ -75,9 +78,10 @@ actor GitHubAccount {
         patience: TimeInterval = 5 * 60, now: @escaping @Sendable () -> Date = { Date() },
         pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
         count: @escaping @Sendable (GitHubSignInCalls.Purpose, _ isOther: Bool) -> Void = { _, _ in },
-        open: @escaping @Sendable (URL) async -> Bool
+        onChange: @escaping @Sendable () -> Void = {}, open: @escaping @Sendable (URL) async -> Bool
     ) {
         self.app = app
+        self.onChange = onChange
         self.vault = vault
         self.file = file
         self.patience = patience
@@ -88,7 +92,8 @@ actor GitHubAccount {
         user = file.read()
     }
 
-    /// `tell` hears of every change to `known` and of every new token, also when nobody asked, such as a renewal GitHub refused.
+    /// `tell` hears of every change to `known` and of every new token, also when nobody asked, such as a renewal
+    /// GitHub refused. Given when it is made where a change must not be missed: one made before this is told to nobody.
     func onChange(_ tell: @escaping @Sendable () -> Void) { onChange = tell }
 
     // MARK: Signing in and out
@@ -182,11 +187,6 @@ actor GitHubAccount {
 
     /// Whether the Keychain lacks the sign-in that is used.
     var isUnsaved: Bool { signIn != nil && !isSaved }
-
-    /// The app may have the sign-in now that it could not read before.
-    func readAgain() {
-        if !isRead { couldNotRead = false }
-    }
 
     /// Asks GitHub how the account stands.
     func check() async throws -> Standing {
@@ -338,10 +338,10 @@ actor GitHubAccount {
     // MARK: Keeping it
 
     /// The sign-in, as the app gave it the first time. One that the app could
-    /// not read is not asked for again until `readAgain`.
+    /// not read is looked for again each time: what the app has is at hand,
+    /// and it may have read it since. That it then can be is a change.
     private func current() throws -> GitHubSignIn? {
         if isRead { return signIn }
-        if couldNotRead { throw AccountError.unreadable }
         let found: GitHubSignIn?
         do {
             found = try read()
@@ -350,6 +350,10 @@ actor GitHubAccount {
             throw AccountError.unreadable
         }
         isRead = true
+        if couldNotRead {
+            couldNotRead = false
+            onChange()
+        }
         guard let found else {
             // Signed out, or removed by the app while the plugin could not.
             // One that expired stays, to say who has to sign in again.

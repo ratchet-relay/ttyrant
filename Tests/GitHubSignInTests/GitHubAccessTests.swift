@@ -53,9 +53,8 @@ final class GitHubAccessTests {
         let account = GitHubAccount(
             app: app, vault: vault, file: file, configuration: FakeGitHub.configuration, patience: 20, now: { start },
             pause: { _ in try? await Task.sleep(for: .seconds(3600)) }, open: { _ in false })
-        let access = GitHubAccess(account: account, cli: cli, now: { start })
-        await access.set(fallsBack: fallsBack)
-        return access
+        // Given when it is made: nothing may come between that and the first token.
+        return GitHubAccess(account: account, cli: cli, fallsBack: fallsBack, now: { start })
     }
 
     private func row(_ access: GitHubAccess) async -> JSON { await access.status()["account"] ?? .null }
