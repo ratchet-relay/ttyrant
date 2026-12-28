@@ -59,7 +59,7 @@ public struct GitHubClient: Sendable {
     }
 
     /// What finding out whose a token is counts as.
-    public static let signIn = "Sign-in"
+    public static let signIn = "Verifying the sign-in"
 
     public static let session = URLSession(configuration: configuration)
 

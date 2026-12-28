@@ -10,7 +10,7 @@ struct GitHubIssues: TicketReader {
     let memory: Memory
 
     init(client: GitHubClient, memory: Memory = Memory()) {
-        self.client = client.asking(for: "Tickets")
+        self.client = client.asking(for: "Reading and changing tickets")
         self.memory = memory
     }
 
