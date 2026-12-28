@@ -94,8 +94,12 @@ public struct PluginInstaller: Sendable {
             throw PluginManifest.Problem("The archive tries to write outside its own folder.")
         }
         // An empty password, or it asks for one.
-        let unpacked = try Tool.run("/usr/bin/unzip", ["-qq", "-o", "-P", "", archive.path, "-d", staging.path])
+        let unpacked = try Tool.run("/usr/bin/unzip", ["-qq", "-o", "-P", "", archive.path, "-d", staging.path], keepsErrors: true)
         guard unpacked.status == 0 else {
+            // On some versions of macOS (seen on 27.3.1) `unzip` itself refuses a link that leads out of the staging folder. It does not say which.
+            if unpacked.output.contains("symlink error") {
+                throw PluginManifest.Problem("The archive has a link to something outside its own folder.")
+            }
             throw PluginManifest.Problem("The archive could not be unpacked. It may be damaged or have a password.")
         }
         // A folder without the first could be neither checked nor removed. The rest is as for all the app keeps.

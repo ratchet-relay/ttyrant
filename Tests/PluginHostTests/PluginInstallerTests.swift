@@ -122,8 +122,13 @@ import Testing
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "program")
         #expect(bench.problem(try bench.archive()) == nil)
         try FileManager.default.removeItem(at: link)
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
+        // Out of the plugin's folder, but not of the one it is unpacked in.
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../beside")
         #expect(bench.problem(try bench.archive()) == "The archive has a link to something outside its own folder, link.")
+        try FileManager.default.removeItem(at: link)
+        // On some versions of macOS `unzip` refuses this one, and does not name it.
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
+        #expect(bench.problem(try bench.archive())?.hasPrefix("The archive has a link to something outside its own folder") == true)
         #expect(bench.isTidy)
     }
 
