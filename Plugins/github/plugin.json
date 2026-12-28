@@ -54,7 +54,7 @@
       {
         "title": "Checking",
         "pace": true,
-        "description": "With automatic checks off, nothing is checked until you choose Check Now, and an agent that waits for a pull request gets no news of it. At the most requests in an hour, it does the same until there is room. What you do yourself always goes through and is counted.",
+        "description": "With automatic checks off, nothing is checked until you choose Check Now, and an agent that waits for a pull request gets no news of it. At the hourly limit, it does the same until there is room. What you do yourself always goes through and is counted.",
         "fields": [
           {
             "id": "automatic",
@@ -63,9 +63,37 @@
             "default": true
           },
           {
+            "id": "followAgents",
+            "type": "switch",
+            "label": "After agent activity",
+            "default": true,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "findByBranch",
+            "type": "switch",
+            "label": "Find by branch",
+            "default": true
+          },
+          {
+            "id": "hourlyLimit",
+            "type": "number",
+            "label": "Hourly request limit",
+            "placeholder": "No limit",
+            "min": 1,
+            "max": 100000
+          }
+        ]
+      },
+      {
+        "title": "Check every",
+        "pace": true,
+        "description": "Running checks include a merge queue. Only tickets on screen are checked. A pull request that an agent waits for is checked as often in the background as in front.",
+        "fields": [
+          {
             "id": "runningSeconds",
             "type": "number",
-            "label": "While checks run or it is in a merge queue, every",
+            "label": "Running checks",
             "default": 30,
             "unit": "seconds",
             "min": 10,
@@ -76,7 +104,7 @@
           {
             "id": "openSeconds",
             "type": "number",
-            "label": "Other open pull requests, every",
+            "label": "Open pull requests",
             "default": 60,
             "unit": "seconds",
             "min": 10,
@@ -87,7 +115,7 @@
           {
             "id": "backgroundMinutes",
             "type": "number",
-            "label": "While TTYrant is in the background, every",
+            "label": "In app background",
             "default": 3,
             "unit": "minutes",
             "min": 1,
@@ -98,34 +126,13 @@
           {
             "id": "ticketMinutes",
             "type": "number",
-            "label": "Tickets on screen, every",
+            "label": "Tickets",
             "default": 5,
             "unit": "minutes",
             "min": 1,
             "max": 1440,
             "step": 1,
             "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
-          },
-          {
-            "id": "followAgents",
-            "type": "switch",
-            "label": "Check when an agent does something",
-            "default": true,
-            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
-          },
-          {
-            "id": "findByBranch",
-            "type": "switch",
-            "label": "Find pull requests by branch",
-            "default": true
-          },
-          {
-            "id": "hourlyLimit",
-            "type": "number",
-            "label": "Most requests in an hour",
-            "placeholder": "No limit",
-            "min": 1,
-            "max": 100000
           }
         ]
       }

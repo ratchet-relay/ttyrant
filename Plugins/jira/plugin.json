@@ -89,7 +89,7 @@
       {
         "title": "Checking",
         "pace": true,
-        "description": "With automatic checks off, a ticket is read only when you open or change it. At the most requests in an hour, it does the same until there is room. What you do yourself always goes through and is counted.",
+        "description": "With automatic checks off, a ticket is read only when you open or change it. At the hourly limit, it does the same until there is room. What you do yourself always goes through and is counted.",
         "fields": [
           {
             "id": "automatic",
@@ -98,30 +98,37 @@
             "default": true
           },
           {
-            "id": "ticketMinutes",
-            "type": "number",
-            "label": "Tickets on screen, every",
-            "default": 5,
-            "unit": "minutes",
-            "min": 1,
-            "max": 1440,
-            "step": 1,
-            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
-          },
-          {
             "id": "followAgents",
             "type": "switch",
-            "label": "Check when an agent does something",
+            "label": "After agent activity",
             "default": true,
             "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
           },
           {
             "id": "hourlyLimit",
             "type": "number",
-            "label": "Most requests in an hour",
+            "label": "Hourly request limit",
             "placeholder": "No limit",
             "min": 1,
             "max": 100000
+          }
+        ]
+      },
+      {
+        "title": "Check every",
+        "pace": true,
+        "description": "Only tickets on screen are checked.",
+        "fields": [
+          {
+            "id": "ticketMinutes",
+            "type": "number",
+            "label": "Tickets",
+            "default": 5,
+            "unit": "minutes",
+            "min": 1,
+            "max": 1440,
+            "step": 1,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
           }
         ]
       }
