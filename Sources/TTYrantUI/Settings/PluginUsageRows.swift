@@ -6,14 +6,19 @@ struct PluginUsageRows: View {
     let usage: PluginUsage
 
     var body: some View {
-        Section("Usage") {
-            ForEach(Self.rows(usage), id: \.label) { row in
-                LabeledContent(row.label) {
-                    Text(row.text).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                }
-            }
+        Section("Requests in the last hour") {
+            list(Self.lastHour(usage))
             if let date = Self.pause(usage) {
-                Text("Your limit is reached. The plugin checks by itself again at \(Self.time(date)).")
+                Text("Your limit is reached. Automatic updates resume at \(Self.time(date)).")
+            }
+        }
+        Section { list(Self.rows(usage)) }
+    }
+
+    private func list(_ rows: [Row]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            LabeledContent(row.label) {
+                Text(row.text).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             }
         }
     }
@@ -23,24 +28,25 @@ struct PluginUsageRows: View {
         var text: String
     }
 
+    /// What they were for, each in the plugin's words, and how many in all.
+    static func lastHour(_ usage: PluginUsage) -> [Row] {
+        usage.purposes.map { Row(label: name($0.name), text: count($0.count)) } + [Row(label: "Total", text: count(usage.lastHour))]
+    }
+
     /// `now` is for the tests, as is the time zone.
     static func rows(_ usage: PluginUsage, at now: Date = Date(), in zone: TimeZone = .current) -> [Row] {
-        var rows = [Row(label: "Last hour", text: requests(usage.lastHour))]
-        if !usage.purposes.isEmpty {
-            let purposes = usage.purposes.prefix(20).map { "\(name($0.name)) \($0.count.formatted(.number.locale(english)))" }
-            rows.append(Row(label: "Used for", text: purposes.joined(separator: ", ")))
-        }
-        rows.append(Row(
-            label: "Since the plugin started, \(time(Date(timeIntervalSince1970: usage.started), at: now, in: zone))",
-            text: requests(usage.sinceStart)))
-        for account in usage.accounts.prefix(10) {
-            var text = "\(requests(account.lastHour)) in the last hour"
+        var rows = [Row(
+            label: "Requests since \(time(Date(timeIntervalSince1970: usage.started), at: now, in: zone))", text: count(usage.sinceStart))]
+        for account in usage.accounts {
+            // With a single sign-in they are the total.
+            var lines = usage.accounts.count > 1 ? ["\(requests(account.lastHour)) in the last hour"] : []
+            var label = name(account.name)
             // One that has started over since says nothing of now.
             if let quota = account.quota, quota.resets > now.timeIntervalSince1970 {
-                let (left, limit) = (quota.remaining.formatted(.number.locale(english)), quota.limit.formatted(.number.locale(english)))
-                text += "\n\(left) of \(limit) \(name(quota.unit)) left until \(time(Date(timeIntervalSince1970: quota.resets), at: now, in: zone))"
+                label = "Limit for \(label)"
+                lines.append("\(count(quota.remaining)) of \(count(quota.limit)) \(name(quota.unit)) left until \(time(Date(timeIntervalSince1970: quota.resets), at: now, in: zone))")
             }
-            rows.append(Row(label: name(account.name), text: text))
+            if !lines.isEmpty { rows.append(Row(label: label, text: lines.joined(separator: "\n"))) }
         }
         return rows
     }
@@ -52,8 +58,10 @@ struct PluginUsageRows: View {
     private static let english = Locale(identifier: "en_US")
 
     private static func requests(_ count: Int) -> String {
-        count == 1 ? "1 request" : "\(count.formatted(.number.locale(english))) requests"
+        count == 1 ? "1 request" : "\(self.count(count)) requests"
     }
+
+    private static func count(_ count: Int) -> String { count.formatted(.number.locale(english)) }
 
     /// A plugin's words are its own, but not at any length.
     private static func name(_ text: String) -> String { String(text.prefix(60)) }

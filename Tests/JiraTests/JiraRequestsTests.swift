@@ -19,7 +19,7 @@ import Testing
         _ = try await tickets.find("PROJ-7")
         _ = try? await tickets.blanks()
         #expect(counter.usage.sinceStart == jira.requests.count)
-        #expect(counter.usage.purposes == [.init(name: "Sign-in", count: 4), .init(name: "Tickets", count: 2), .init(name: "Projects", count: 1)])
+        #expect(counter.usage.purposes == [.init(name: "Verifying the sign-in", count: 4), .init(name: "Reading and changing tickets", count: 2), .init(name: "Listing projects", count: 1)])
         #expect(counter.usage.accounts.isEmpty)
     }
 

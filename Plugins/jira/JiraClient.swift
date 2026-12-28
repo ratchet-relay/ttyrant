@@ -57,7 +57,7 @@ actor JiraClient {
 
     /// The answer to a GET. Throws a `JiraError` or a `CancellationError`.
     func get<Answer: Decodable & Sendable>(
-        _ path: [String], _ query: [String: String] = [:], as signIn: JiraSignIn, for purpose: String = "Tickets",
+        _ path: [String], _ query: [String: String] = [:], as signIn: JiraSignIn, for purpose: String = JiraClient.tickets,
         _ type: Answer.Type = Answer.self
     ) async throws -> Answer {
         let route = try await route(for: signIn)
@@ -79,7 +79,7 @@ actor JiraClient {
         let data: Data
         let status: Int
         do {
-            (data, status) = try await load(Self.url(route.base, path), signIn, for: "Tickets", sending: body)
+            (data, status) = try await load(Self.url(route.base, path), signIn, for: Self.tickets, sending: body)
         } catch JiraError.unreachable {
             return false
         }
@@ -180,7 +180,8 @@ actor JiraClient {
     // MARK: Requests
 
     /// What finding out where a sign-in works counts as.
-    private static let checking = "Sign-in"
+    static let tickets = "Reading and changing tickets"
+    private static let checking = "Verifying the sign-in"
 
     private static func api(at root: URL) -> URL { root.appending(path: "rest/api/3") }
 

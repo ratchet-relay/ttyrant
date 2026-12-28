@@ -52,33 +52,33 @@
   "settings": {
     "groups": [
       {
-        "title": "Checking",
+        "title": "Pull requests and tickets",
         "pace": true,
-        "description": "With automatic checks off, nothing is checked until you choose Check Now, and an agent that waits for a pull request gets no news of it. At the hourly limit, it does the same until there is room. What you do yourself always goes through and is counted.",
+        "description": "With automatic updates off, a pull request updates only when you choose Check Now, a ticket only when you open or change it, and an agent waiting for a pull request hears nothing. The same goes once the requests per hour are used up, until there is room. What you do yourself always goes through and is counted. GitHub counts its own limit in points, usually one per request.",
         "fields": [
           {
             "id": "automatic",
             "type": "switch",
-            "label": "Check automatically",
+            "label": "Update automatically",
             "default": true
           },
           {
             "id": "followAgents",
             "type": "switch",
-            "label": "After agent activity",
+            "label": "Update after agent activity",
             "default": true,
             "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
           },
           {
             "id": "findByBranch",
             "type": "switch",
-            "label": "Find by branch",
+            "label": "Find pull requests by branch",
             "default": true
           },
           {
             "id": "hourlyLimit",
             "type": "number",
-            "label": "Hourly request limit",
+            "label": "GitHub requests per hour",
             "placeholder": "No limit",
             "min": 1,
             "max": 100000
@@ -86,14 +86,14 @@
         ]
       },
       {
-        "title": "Check every",
+        "title": "Update pull requests every",
         "pace": true,
-        "description": "Running checks include a merge queue. Only tickets on screen are checked. A pull request that an agent waits for is checked as often in the background as in front.",
+        "description": "A pull request in a merge queue counts as one with running checks. One that an agent waits for updates as often in the background as in front.",
         "fields": [
           {
             "id": "runningSeconds",
             "type": "number",
-            "label": "Running checks",
+            "label": "With running checks",
             "default": 30,
             "unit": "seconds",
             "min": 10,
@@ -104,7 +104,7 @@
           {
             "id": "openSeconds",
             "type": "number",
-            "label": "Open pull requests",
+            "label": "Other open ones",
             "default": 60,
             "unit": "seconds",
             "min": 10,
@@ -122,11 +122,17 @@
             "max": 1440,
             "step": 1,
             "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
-          },
+          }
+        ]
+      },
+      {
+        "title": "Update tickets every",
+        "pace": true,
+        "fields": [
           {
             "id": "ticketMinutes",
             "type": "number",
-            "label": "Tickets",
+            "label": "On screen",
             "default": 5,
             "unit": "minutes",
             "min": 1,

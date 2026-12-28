@@ -25,7 +25,7 @@ import Testing
         }
         #expect(counter.usage.sinceStart == 4 && gitHub.requests.count == 4)
         #expect(counter.usage.purposes == [
-            .init(name: "Pull requests", count: 2), .init(name: "Branches", count: 1), .init(name: "Tickets", count: 1),
+            .init(name: "Updating pull requests", count: 2), .init(name: "Finding pull requests for branches", count: 1), .init(name: "Reading and changing tickets", count: 1),
         ])
     }
 
@@ -44,7 +44,7 @@ import Testing
         _ = try await GitHubIssues(client: client(gitHub, fallback: "gh")).find("acme/r#1", in: nil)
         let usage = counter.usage
         // The issue with each of them, and whose each of them is.
-        #expect(usage.purposes == [.init(name: "Sign-in", count: 2), .init(name: "Tickets", count: 2)])
+        #expect(usage.purposes == [.init(name: "Reading and changing tickets", count: 2), .init(name: "Verifying the sign-in", count: 2)])
         #expect(usage.accounts.map(\.name) == RequestLog.names.sorted())
         #expect(usage.accounts.map(\.lastHour) == [2, 2])
         #expect(usage.accounts.map(\.quota?.remaining) == [100, 4000])
