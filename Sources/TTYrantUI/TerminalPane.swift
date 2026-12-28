@@ -29,6 +29,10 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     var onTerminate: (() -> Void)?
     /// A command started or ended.
     var onCommandChange: (() -> Void)?
+    /// Whether the app knows the session of the Claude in this pane.
+    var knowsSession: (() -> Bool)?
+    /// The user asked to search that whole session for the find bar's text.
+    var onSearchSession: ((_ text: String) -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
     private let padded = PaddedView()
@@ -68,6 +72,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onPromptStarted = nil
         onTerminate = nil
         onCommandChange = nil
+        knowsSession = nil
+        onSearchSession = nil
         onBroadcastChipClick = nil
     }
 
@@ -285,6 +291,20 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     /// What to draw again when its tab is closed and reopened.
     var historyToReopen: String? { engine.transcript(maxLines: Self.closedTabLines, beforePrompt: runsClaude) }
 
+    func find(_ action: NSTextFinder.Action) {
+        engine.performFind(action)
+        engine.setFindNote(nil)
+        updateFindButton()
+    }
+
+    /// A full-screen Claude keeps its history to itself, so Find sees only the
+    /// screen: its find bar has a button that searches the session instead.
+    func updateFindButton() {
+        guard engine.isFinding else { return }
+        let isOffered = engine.isFullScreen && runsClaude && knowsSession?() == true
+        engine.setFindButton(isOffered ? "Search whole session" : nil) { [weak self] in self?.onSearchSession?($0) }
+    }
+
     func send(text: String) {
         process?.write(Array(text.utf8)[...])
     }
@@ -358,6 +378,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
             onCommandChange?()
         }
     }
+
+    func terminalEngineDidSwitchScreen(_ engine: any TerminalEngine) { updateFindButton() }
 
     func terminalEngineDidRingBell(_ engine: any TerminalEngine) {
         NSSound.beep()

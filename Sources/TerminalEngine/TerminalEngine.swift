@@ -30,6 +30,15 @@ public protocol TerminalEngine: AnyObject, Sendable {
     /// search for the selection. Called directly, not through the responder chain,
     /// because the find bar's own text field would take the action for itself.
     func performFind(_ action: NSTextFinder.Action)
+    /// Whether the find bar shows.
+    var isFinding: Bool { get }
+    /// Puts a button in the find bar that shows, which is given the bar's
+    /// text; none for a nil title.
+    func setFindButton(_ title: String?, action: @escaping (String) -> Void)
+    /// Says something under that button until the bar's text changes; nil for nothing.
+    func setFindNote(_ text: String?)
+    /// Whether a program has the alternate screen, which has no scrollback.
+    var isFullScreen: Bool { get }
     /// Scrolls the prompt before (or after) the top of the view to the top,
     /// by the marks shell integration leaves. False when there is none that way.
     func scrollToPrompt(forward: Bool) -> Bool
@@ -162,6 +171,8 @@ public protocol TerminalEngineDelegate: AnyObject {
     /// The shell reported a prompt or a command with OSC 133.
     func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent)
     func terminalEngineDidRingBell(_ engine: any TerminalEngine)
+    /// A program took the alternate screen, or left it.
+    func terminalEngineDidSwitchScreen(_ engine: any TerminalEngine)
     /// The user Command-clicked a directory in the output.
     func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String)
     /// The user right-clicked: the menu to show, or nil for none.

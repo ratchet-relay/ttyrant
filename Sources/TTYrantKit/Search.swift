@@ -470,6 +470,14 @@ extension SessionRecord {
     }
 }
 
+extension Agent {
+    /// What was asked, said and changed in the session the pane has now, with
+    /// no names, so that a word in one is still looked for in the turns.
+    public var sessionTexts: SessionRecord {
+        SessionRecord(title: "", turns: turns.filter { $0.sessionID == sessionID })
+    }
+}
+
 extension AgentRoster {
     /// The panes of the agents that opened a pull request, those seen to do
     /// so before the likely ones.

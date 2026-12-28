@@ -211,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for controller in self?.controllers ?? [] {
                 controller.showAgentStatus()
                 controller.showAwaitedTurn()
+                controller.updateFindButtons()
             }
             if let self { tickets.keep { [roster = self.agents.roster] in roster[$0] != nil } }
         }
@@ -1033,7 +1034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// anything else (the query editor) gets it through the responder chain.
     private func finderAction(_ action: NSTextFinder.Action) {
         if let pane = activePane {
-            pane.engine.performFind(action)
+            pane.find(action)
             return
         }
         // A review and a subagent's tab find for themselves. Their fields, once

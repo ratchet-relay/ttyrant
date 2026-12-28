@@ -3316,6 +3316,9 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         return findBar
     }
 
+    // TTYrant: for `ttyrantSetFindBarButton`, in another file.
+    var ttyrantVisibleFindBar: (any TerminalFindBar)? { visibleFindBar }
+
     private func performFind(next: Bool) {
         let bar = visibleFindBar
         guard let term = bar?.searchText ?? findPasteboardString(), !term.isEmpty else {
@@ -4980,6 +4983,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         switch event {
         case .bufferActivated:
             updateScroller()
+            ttyrantScreenSwitched() // TTYrant
         case .mouseModeChanged:
             if currentMouseMode == .anyEvent {
                 startTracking()
@@ -4995,6 +4999,12 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             terminalDelegate?.programStatusChanged(source: self, records: programStatusRecords)
         }
     }
+
+    // TTYrant: a program took the alternate screen or left it. For a subclass.
+    open func ttyrantScreenSwitched() {}
+
+    /// TTYrant: whether a program has the alternate screen.
+    public var ttyrantIsOnAlternateScreen: Bool { withTerminal { $0.isCurrentBufferAlternate } }
 
     private func deliverBell () {
         // The policy drops each bell when the style is `.none`.

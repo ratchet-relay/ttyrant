@@ -25,6 +25,7 @@ import TerminalEngine
         }
         func terminalEngine(_ engine: any TerminalEngine, didReceive event: ShellEvent) {}
         func terminalEngineDidRingBell(_ engine: any TerminalEngine) { note(); bells += 1 }
+        func terminalEngineDidSwitchScreen(_ engine: any TerminalEngine) { note() }
         func terminalEngine(_ engine: any TerminalEngine, didRequestOpenDirectory path: String) { directories.append(path) }
         var menus: [TerminalMenuContext] = []
         func terminalEngine(_ engine: any TerminalEngine, menuFor context: TerminalMenuContext) -> NSMenu? {
