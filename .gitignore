@@ -6,3 +6,5 @@ xcuserdata/
 .DS_Store
 spikes/*/state/
 dist/
+# Has the OAuth client secret. Only Tools/write-github-client.sh writes it, into a built app.
+Plugins/*/client.json

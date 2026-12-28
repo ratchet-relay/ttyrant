@@ -132,6 +132,14 @@ app's. To start a development build from your own settings, copy the folder once
 connections and the secrets of plugins are not shared either: enter those again
 in a development build.
 
+Signing in to GitHub needs the client secret of an OAuth app, which is not in the
+source; without it, TTYrant uses the sign-in of `gh`. A development build takes it
+from `TTYRANT_GITHUB_CLIENT_SECRET` in its own environment when it starts, not when
+it is built. A Debug `TTYrant.app` opened from the Finder does not get it, so start
+the program in it from a shell that has the variable:
+`TTYrant.app/Contents/MacOS/TTYrant`. `Tools/install.sh` puts the secret into the app
+when the variable is set and you have a Developer ID.
+
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
 
