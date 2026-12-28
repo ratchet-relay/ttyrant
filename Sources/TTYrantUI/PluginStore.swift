@@ -572,7 +572,7 @@ final class PluginStore {
             guard value != entry.values[field.id] ?? "" else { return }
             entry.store(value, for: field)
         }
-        changed(entry, onlyPace: entry.isOfPace(field))
+        changed(entry, onlyPace: entry.form?.paceFields.contains(field.id) == true)
     }
 
     /// Reads the secrets for the form to show, which may wait for macOS's
@@ -777,13 +777,9 @@ extension PluginStore.Entry {
         return true
     }
 
-    /// Numbers and switches say how a plugin goes about it, such as how often
-    /// it looks: a change of one has it ask for nothing anew.
-    fileprivate func isOfPace(_ field: SettingField) -> Bool { [.number, .toggle].contains(field.kind) }
-
     /// The values that can have to do with what its patterns look for, or with who is signed in.
     fileprivate func finds(with values: [String: String]) -> [String: String] {
-        let others = Set((form?.fields ?? []).filter(isOfPace).map(\.id))
+        let others = form?.paceFields ?? []
         return values.filter { !others.contains($0.key) }
     }
 

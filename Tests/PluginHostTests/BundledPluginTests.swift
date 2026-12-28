@@ -123,6 +123,8 @@ private final class Here {}
                 .deletingLastPathComponent().appendingPathComponent("Plugins/\(id)")
             let form = try #require(try Plugin(folder: folder).manifest.settings)
             #expect(form.fields.filter { $0.kind == .number }.allSatisfy { !$0.unit.isEmpty || $0.id == "hourlyLimit" })
+            // None of them has to do with who is signed in or what is found.
+            #expect(form.paceFields == Set(form.groups.flatMap(\.items).map(\.id)) && !form.paceFields.isEmpty)
             return .object(form.handed([:]))
         }
         let gitHub = try defaults("github"), jira = try defaults("jira")

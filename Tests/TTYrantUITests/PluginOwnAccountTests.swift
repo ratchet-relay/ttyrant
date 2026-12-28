@@ -196,12 +196,13 @@ struct PluginOwnAccountTests {
         #expect(await waitUntil { finds(entry) })
     }
 
-    /// How often a plugin looks has nothing to do with what it looks for.
-    @Test func aChangedPaceIsHandedOverAndFindsNothingAnew() async throws {
+    /// How often a plugin looks has nothing to do with what it looks for,
+    /// but only the plugin can say that a number is no more than that.
+    @Test(arguments: [true, false]) func onlyAChangedPaceFindsNothingAnew(_ isPace: Bool) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try leave(site: "example", blanksOf: "example")
         let store = try makeStore(groups: """
-            , "groups": [{"title": "Checking", "fields": [{"id": "every", "type": "number", "label": "Every", "default": 5, "unit": "minutes"}]}]
+            , "groups": [{"title": "Checking", "pace": \(isPace), "fields": [{"id": "every", "type": "number", "label": "Every", "default": 5, "unit": "minutes"}]}]
             """)
         defer { store.stopForQuit() }
         let entry = try #require(store.entries.first)
@@ -212,8 +213,12 @@ struct PluginOwnAccountTests {
         let every = try #require(entry.form?.fields.first { $0.id == "every" })
         #expect(every.unit == "minutes")
         store.set("7", for: every, of: entry)
-        #expect(finds(entry))
         #expect(await waitUntil { got.contains(#""every":7"#) })
+        guard isPace else {
+            #expect(await waitUntil { finds(entry) && asks() == 2 })
+            #expect(await waitUntil { got.components(separatedBy: "settings/status").count == 3 })
+            return
+        }
         try await Task.sleep(for: .milliseconds(300))
         #expect(finds(entry) && asks() == 1)
         // Nor with who is signed in, which costs the platform a request to say.
