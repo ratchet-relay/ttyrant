@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 entry.supervisor?.log.note("TTYrant could not read what it told of its \(update.role): \(error)")
             }
         }
-        plugins.onPullPluginsChanged = { [plugins, agents] in agents.set(pullPlugins: plugins.pullPlugins) }
+        plugins.onPullPluginsChanged = { [plugins, agents] in agents.set(pullPlugins: plugins.pullPlugins, commands: plugins.pullCommands) }
         plugins.start()
         accounts.onSignedIn = { [weak self] place in
             // The browser is in front, and the user is done there. Activating

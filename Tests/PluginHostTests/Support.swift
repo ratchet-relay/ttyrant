@@ -19,22 +19,63 @@ final class Rig: Sendable {
     let connection: PluginConnection
     private let log = OSAllocatedUnfairLock(initialState: Data())
     private let endings = OSAllocatedUnfairLock(initialState: [PluginEnding]())
+    /// What the plugin asked to have kept, as `field=value`, in the order it was received.
+    let keeps = OSAllocatedUnfairLock(initialState: [String]())
+    /// What it is answered: nil for kept, or why not.
+    let keepProblem = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// While true, saves are not answered: as while the Keychain is being written.
+    let holdsAnswers = OSAllocatedUnfairLock(initialState: false)
+    /// The pages it had opened.
+    let pages = OSAllocatedUnfairLock(initialState: [URL]())
+
+    /// An account with a button, a secret only the plugin writes, and a host it may open pages on.
+    static let account: [String: JSON] = [
+        "pages": ["example.com"],
+        "settings": [
+            "account": [
+                "name": "Test", "button": ["id": "signIn", "label": "Sign In"],
+                "fields": [["id": "session", "type": "kept", "label": "Session"]],
+            ]
+        ],
+    ]
 
     /// With a `script`, the plugin is that, run by `sh`; otherwise it is the test plugin.
     init(
         script: String? = nil, manifest changes: [String: JSON] = [:],
+        settings: PluginSettingValues = .init(),
         limits change: (inout PluginConnection.Limits) -> Void = { _ in }
     ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-host-\(UUID().uuidString)")
         let plugin = try Self.makePlugin(in: root, script: script, manifest: changes)
         var limits = PluginConnection.Limits()
+        // One a test has frozen is not left behind for long when the tests end.
+        limits.finish = 1
         change(&limits)
+        var events = PluginConnection.Events(
+            // Kept to its end only: a flood of errors must not fill the tests' memory either.
+            log: { [log] more in log.withLock { $0 = ($0 + more).suffix(1 << 16) } },
+            ended: { [endings] ending in endings.withLock { $0.append(ending) } })
+        events.keep = { [keeps, keepProblem, holdsAnswers] field, value, done in
+            keeps.withLock { $0.append("\(field)=\(value ?? "nil")") }
+            Task {
+                while holdsAnswers.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+                done(keepProblem.withLock { $0 })
+            }
+        }
+        events.open = { [pages] url in
+            pages.withLock { $0.append(url) }
+            return true
+        }
         connection = PluginConnection(
             plugin, dataFolder: root.appendingPathComponent("data"), appVersion: "0.0.0", limits: limits,
-            // Kept to its end only: a flood of errors must not fill the tests' memory either.
-            events: .init(
-                log: { [log] more in log.withLock { $0 = ($0 + more).suffix(1 << 16) } },
-                ended: { [endings] ending in endings.withLock { $0.append(ending) } }))
+            settings: { settings }, events: events)
+    }
+
+    /// Leaves the test plugin a file in its data folder, which tells it how to behave.
+    func leave(_ text: String, as name: String) throws {
+        let folder = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: folder.appendingPathComponent(name))
     }
 
     /// The test plugin runs from where it was built, unless it `hasOwnProgram`: a copy

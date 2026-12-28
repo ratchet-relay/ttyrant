@@ -69,17 +69,22 @@ struct PluginStoreTests {
 
     @Test func thePluginsWithPullRequestsAreThoseThatAreOn() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        try addPlugin("one", name: "One", provides: #"{"pulls": {"patterns": [{"match": "https://one/[0-9]+"}]}}"#)
+        try addPlugin(
+            "one", name: "One",
+            provides: #"{"pulls": {"patterns": [{"match": "https://one/[0-9]+"}], "commands": [["one", "open"]]}}"#)
         try addPlugin("two", name: "Two")
         let store = makeStore()
         var heard: [Set<String>] = []
         store.onPullPluginsChanged = { [weak store] in heard.append(store?.pullPlugins ?? []) }
         store.start()
         #expect(heard.last == ["one"])
+        // The commands that publish from a tree are those of the plugins that are on.
+        #expect(store.pullCommands == [["one", "open"]])
         let entry = try #require(store.entries.first)
         #expect(entry.abilities.contains("Find your agents’ pull requests and follow them"))
         store.turn(entry, on: false)
         #expect(await eventually { heard.last == [] })
+        #expect(store.pullCommands.isEmpty)
         // A link still names one.
         #expect(store.pullURLs.find(in: "https://one/7") == ["https://one/7"])
     }
@@ -324,6 +329,12 @@ struct PluginStoreTests {
             #expect(manifest.id == source.folder.lastPathComponent)
             #expect(BundledPlugins.ids.contains(manifest.id))
         }
+    }
+
+    /// The app no longer spells out `gh pr create`: the GitHub plugin lists it.
+    @Test func theGitHubPluginListsTheCommandThatOpensAPullRequest() throws {
+        let source = try #require(PluginStore.bundled.first { $0.folder.lastPathComponent == "github" })
+        #expect(try Plugin(folder: source.folder).manifest.pullCommands == [["gh", "pr", "create"]])
     }
 
     @Test func showsThatAPluginStoppedWorking() async throws {

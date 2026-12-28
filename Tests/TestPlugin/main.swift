@@ -32,6 +32,20 @@ func record(_ line: String, in app: PluginServer.App) {
 
 func milliseconds(_ params: JSON) -> Duration { .milliseconds(params["ms"]?.integer ?? 0) }
 
+/// A file the tests put in the plugin's data folder to have it behave some way; nil without one.
+func note(_ name: String, in app: PluginServer.App) -> String? {
+    try? String(contentsOfFile: app.dataFolder + "/" + name, encoding: .utf8)
+}
+
+/// What the app answered to a page the plugin asked to have opened, in a word.
+func open(_ url: String, in app: PluginServer.App) async -> String {
+    do { return try await app.open(page: url) ? "opened" : "not opened" } catch let refusal as PluginServer.Refusal {
+        return "refused \(refusal.code)"
+    } catch {
+        return "failed"
+    }
+}
+
 PluginServer(
     id: "test-plugin", version: "1.0.0",
     handlers: [
@@ -61,7 +75,74 @@ PluginServer(
             }
         },
         "settings/status": { _, call in
-            ["account": ["text": .string("Signed in to \(call.settings["site"]?.text ?? "nothing")")]]
+            // What a test wants answered, or how the account stands.
+            if let wanted = note("status", in: call.app), let answer = try? JSONDecoder().decode(JSON.self, from: Data(wanted.utf8)) {
+                return answer
+            }
+            if !call.app.unreadable.isEmpty { return ["account": ["text": "Unreadable, using another", "problem": true]] }
+            // Once it runs it goes by what it has, not by what the app last told it.
+            if let session = note("session", in: call.app) ?? call.settings["session"]?.text, !session.isEmpty {
+                return ["account": ["text": .string("Session \(session)")]]
+            }
+            return ["account": ["text": .string("Signed in to \(call.settings["site"]?.text ?? "nothing")")]]
+        },
+        "settings/press": { params, call in
+            switch params["button"]?.text {
+            // Asks for each of the pages, and says what came of it.
+            case "open":
+                guard case .array(let urls) = params["urls"] else { return [] }
+                var answers: [JSON] = []
+                for url in urls { answers.append(.string(await open(url.text ?? "", in: call.app))) }
+                return .array(answers)
+            // As a sign-in in the browser goes: a page, and then a secret to keep.
+            case "signIn":
+                record(await open("https://example.com/login?state=1", in: call.app), in: call)
+                let token = note("token", in: call.app) ?? "token-1"
+                try await call.app.keep(token, for: "session")
+                try? token.write(toFile: call.app.dataFolder + "/session", atomically: true, encoding: .utf8)
+                record("signed in", in: call)
+                return .null
+            default:
+                do { try await Task.sleep(for: .seconds(600)) } catch {
+                    record("press canceled", in: call)
+                    throw error
+                }
+                return .null
+            }
+        },
+        "settings/signOut": { _, call in
+            if note("stubborn", in: call.app) != nil { throw PluginServer.Refusal("Not signing out.") }
+            try? "".write(toFile: call.app.dataFolder + "/session", atomically: true, encoding: .utf8)
+            try await call.app.keep(nil, for: "session")
+            record("signed out", in: call)
+            return .null
+        },
+        "test/keep": { params, call in
+            try await call.app.keep(params["value"]?.text, for: params["field"]?.text ?? "")
+            return "kept"
+        },
+        // Many saves of one field without waiting, and then one that is waited for.
+        "test/keepMany": { params, call in
+            let field = params["field"]?.text ?? ""
+            let count = params["count"]?.integer ?? 0
+            for number in 0..<count { call.app.keepUnanswered("value-\(number)", for: field) }
+            try await call.app.keep("value-\(count)", for: field)
+            return "kept"
+        },
+        "test/open": { params, call in .string(await open(params["url"]?.text ?? "", in: call.app)) },
+        "test/unreadable": { _, call in .array(call.app.unreadable.sorted().map(JSON.string)) },
+        // Far too much that nobody asked for and, behind it in the same write, a secret to keep.
+        "test/floodThenKeep": { params, _ in
+            let junk = String(repeating: "not a message\n", count: params["lines"]?.integer ?? 0)
+            let keep = #"{"jsonrpc":"2.0","id":900,"method":"secret/keep","params":{"field":"session","value":"late"}}"#
+            let bytes = Array((junk + keep + "\n").utf8)
+            var written = 0
+            while written < bytes.count {
+                let count = bytes[written...].withUnsafeBytes { write(1, $0.baseAddress, $0.count) }
+                guard count > 0 else { break }
+                written += count
+            }
+            while true { sleep(1) }
         },
         "test/pid": { _, _ in .integer(Int(getpid())) },
         "test/environment": { _, _ in .object(ProcessInfo.processInfo.environment.mapValues(JSON.string)) },
@@ -138,5 +219,14 @@ PluginServer(
         for agent in context.agents where agent.pulls != nil {
             record("pulls \(agent.id) \((agent.pulls ?? []).joined()) \((agent.awaitedPulls ?? []).joined())", in: app)
         }
+    },
+    // What a test wants done as the plugin is stopped, a line each: `keep <field> <value>` and `sleep <ms>`.
+    onStop: { app in
+        for line in (note("last-words", in: app) ?? "").split(separator: "\n") {
+            let words = line.split(separator: " ").map(String.init)
+            if words.first == "keep", words.count == 3 { app.keepUnanswered(words[2], for: words[1]) }
+            if words.first == "sleep", words.count == 2 { try? await Task.sleep(for: .milliseconds(Int(words[1]) ?? 0)) }
+        }
+        if note("last-words", in: app) != nil { record("stopped", in: app) }
     }
 ).run()

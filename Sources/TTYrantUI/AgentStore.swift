@@ -109,6 +109,8 @@ final class AgentStore {
     /// The plugins that keep up with pull requests now, by their ids. Without
     /// any, those listed stay, and nothing is said of how they stand.
     private(set) var pullPlugins: Set<String>?
+    /// The commands that publish from a working tree besides git's own, as those plugins' manifests list them.
+    private(set) var publishCommands: [[String]] = []
     var keepsPulls: Bool { pullPlugins?.isEmpty != true }
     /// Has the plugins look at all the pull requests of a pane's agent, and
     /// returns once they have.
@@ -440,10 +442,13 @@ final class AgentStore {
             if let count = commands[pane]?.count, count > Self.commandLimit {
                 commands[pane]?.removeFirst(count - Self.commandLimit)
             }
+            let publishing = publishCommands
             enqueueSnapshot(pane: pane) { [weak self] in
                 guard let known = await self?.roster[pane]?.turns.first(where: { $0.id == turn.id }) else { return nil }
                 let named = known.snapshots.map(\.root).filter { !known.touched.contains($0) && GitSnapshot.names($0, in: input) }
-                let published = known.snapshots.map(\.root).filter { GitSnapshot.publishes(from: $0, in: input) }
+                let published = known.snapshots.map(\.root).filter {
+                    GitSnapshot.publishes(from: $0, in: input, commands: publishing)
+                }
                 guard !named.isEmpty || !published.isEmpty else { return nil }
                 let linked = published.filter(GitSnapshot.isLinked)
                 return { roster in
@@ -583,6 +588,7 @@ final class AgentStore {
     /// any working tree made since it began.
     private func enqueueChanges(pane: String, turn: Int) {
         let commands = self.commands[pane] ?? []
+        let publishing = publishCommands
         enqueueSnapshot(pane: pane) { [weak self] in
             // The turn's parts are known by now: the snapshots run in order.
             guard let started = await self?.roster[pane].flatMap({ agent in
@@ -632,7 +638,7 @@ final class AgentStore {
             let added = made
             // Its commands ran before it was known to be there.
             let published = Set(made.map(\.root)).filter { root in
-                commands.contains { GitSnapshot.publishes(from: root, in: $0) }
+                commands.contains { GitSnapshot.publishes(from: root, in: $0, commands: publishing) }
             }
             return { roster in
                 for part in added {
@@ -872,7 +878,8 @@ final class AgentStore {
 
     /// The plugins that are on and have pull requests. What one that is off
     /// told would only grow old.
-    func set(pullPlugins ids: Set<String>) {
+    func set(pullPlugins ids: Set<String>, commands: [[String]] = []) {
+        publishCommands = commands
         guard ids != pullPlugins else { return }
         pullPlugins = ids
         for id in reports.keys where !ids.contains(id) { reports[id] = nil }

@@ -16,7 +16,8 @@
     "pulls": {
       "patterns": [
         { "match": "https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+" }
-      ]
+      ],
+      "commands": [["gh", "pr", "create"]]
     },
     "tickets": {
       "capabilities": ["search", "comments.read", "comments.add", "status.change"],

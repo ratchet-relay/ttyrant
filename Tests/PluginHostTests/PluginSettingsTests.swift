@@ -183,9 +183,12 @@ import Testing
     /// Settings that wait until they are let through, as behind a Keychain prompt.
     private final class Gate: Sendable {
         let isOpen = OSAllocatedUnfairLock(initialState: false)
-        func settings() async -> [String: JSON] {
+        /// What they are now. A reading that began before a change has the old ones.
+        let latest = OSAllocatedUnfairLock(initialState: ["site": JSON.string("old")])
+        func settings() async -> PluginSettingValues {
+            let read = latest.withLock { $0 }
             while !isOpen.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
-            return ["site": "old"]
+            return PluginSettingValues(read)
         }
     }
 
@@ -200,7 +203,7 @@ import Testing
     @Test func comeWithTheGreetingAndAgainWhenTheyChange() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let latest = OSAllocatedUnfairLock(initialState: ["site": JSON.string("one")])
-        let supervisor = try makeSupervisor(root) { latest.withLock { $0 } }
+        let supervisor = try makeSupervisor(root) { PluginSettingValues(latest.withLock { $0 }) }
         defer { supervisor.turn(on: false) }
         #expect(!supervisor.isUp)
         let pid = try await supervisor.call(method("pid"))
@@ -208,7 +211,7 @@ import Testing
         #expect(try await supervisor.call(method("settings")) == ["site": "one"])
 
         latest.withLock { $0 = ["site": "two"] }
-        supervisor.update(["site": "two"])
+        supervisor.update(PluginSettingValues(["site": "two"]))
         #expect(try await supervisor.call(method("settings")) == ["site": "two"])
         #expect(try await supervisor.call(method("pid")) == pid)
 
@@ -225,10 +228,39 @@ import Testing
         let call = Task { try await supervisor.call(method("settings")) }
         #expect(await eventually { supervisor.isUp })
         try await Task.sleep(for: .milliseconds(50))
-        supervisor.update(["site": "new"])
+        gate.latest.withLock { $0 = ["site": "new"] }
+        supervisor.update(PluginSettingValues(["site": "new"]))
         try await Task.sleep(for: .milliseconds(50))
         gate.isOpen.withLock { $0 = true }
+        // The greeting has what was read. What it was told meanwhile is not kept for it, as that may be
+        // older than what the run before this one had kept last: they are read again once it has started,
+        // and the call that waited goes to it only behind them.
         #expect(try await call.value == ["site": "new"])
+    }
+
+    /// As a status asked right after a sign-in, of a plugin that is just starting.
+    @Test func aCallMadeAfterAChangeNeverGetsThereAheadOfIt() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = Gate()
+        let supervisor = try makeSupervisor(root) {
+            // The reading after the greeting takes a while too.
+            let read = await gate.settings()
+            try? await Task.sleep(for: .milliseconds(200))
+            return read
+        }
+        defer { supervisor.turn(on: false) }
+        let first = Task { try await supervisor.call(method("pid")) }
+        #expect(await eventually { supervisor.isUp })
+        try await Task.sleep(for: .milliseconds(50))
+        gate.latest.withLock { $0 = ["site": "new"] }
+        supervisor.update(PluginSettingValues(["site": "new"]))
+        let asked = Task { try await supervisor.call(method("settings")) }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.isOpen.withLock { $0 = true }
+        _ = try await first.value
+        #expect(try await asked.value == ["site": "new"])
+        // And those made while they were read again.
+        #expect(try await supervisor.call(method("settings")) == ["site": "new"])
     }
 
     /// The user may take a while over the Keychain's prompt, which is not the plugin's doing.

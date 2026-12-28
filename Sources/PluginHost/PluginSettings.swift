@@ -59,7 +59,15 @@ public struct PluginSettings: Equatable, Sendable {
         public var description: String?
         /// Where to get what the fields ask for.
         public var link: Link?
+        /// What the user types in to sign in. Empty for one with a button.
         public var fields: [SettingField]
+        /// Starts a sign-in the plugin does by itself, as in the browser. Pressed as any button is,
+        /// and it may take as long.
+        public var button: Request?
+        /// The secrets of such a sign-in: never drawn, and written only when the plugin asks for it
+        /// with `secret/keep`. With any one of them set, the account counts as signed in to: a
+        /// plugin may keep a second one that is not always there, such as a token to renew with.
+        public var kept: [SettingField] = []
     }
 
     public struct Link: Equatable, Sendable {
@@ -75,9 +83,12 @@ public struct PluginSettings: Equatable, Sendable {
 
     public var items: [Item] {
         guard let account else { return groups.flatMap(\.items) }
-        return account.fields.map(Item.field) + [.status(Request(id: Self.accountStatus, label: account.name))]
-            + groups.flatMap(\.items)
+        return (account.fields + account.kept).map(Item.field) + (account.button.map { [.button($0)] } ?? [])
+            + [.status(Request(id: Self.accountStatus, label: account.name))] + groups.flatMap(\.items)
     }
+
+    /// The fields that hold a secret, the kept ones too.
+    public var secretFields: [SettingField] { fields.filter { $0.kind == .secret } }
 
     public var fields: [SettingField] {
         items.compactMap { if case .field(let field) = $0 { field } else { nil } }
@@ -94,10 +105,12 @@ public struct PluginSettings: Equatable, Sendable {
 
     /// Whether every field the account insists on has a value it can use.
     public func isSignedIn(_ values: [String: String]) -> Bool {
-        account?.fields.allSatisfy { field in
+        guard let account else { return false }
+        let hasFields = account.fields.allSatisfy { field in
             let value = values[field.id] ?? ""
             return value.isEmpty ? !field.isRequired : field.refusal(of: value) == nil
-        } ?? false
+        }
+        return hasFields && (account.kept.isEmpty || account.kept.contains { values[$0.id]?.isEmpty == false })
     }
 
     // MARK: Values
@@ -184,25 +197,42 @@ extension PluginSettings {
     public static let status = PluginMethod(role: role, name: "status")
     /// A button was pressed. Signing in can take the user a while.
     public static let press = PluginMethod(role: role, name: "press", timeLimit: 10 * 60, changes: true)
+    /// The user signs out of an account that has a button. The plugin forgets the sign-in and asks for its
+    /// kept secrets to be removed. If it cannot, the app stops it and removes them once it is gone.
+    public static let signOut = PluginMethod(role: role, name: "signOut", changes: true)
 
     /// What the plugin says for a status row.
     public struct Answer: Equatable, Sendable {
         public var text: String
         /// Whether something is wrong that the user should see to.
         public var isProblem: Bool
+        /// Whether signing in again is what it takes, for an account's row.
+        public var needsSignIn: Bool
+        /// Where the user can see to it, such as the page on which an organization approves an app.
+        public var link: Link?
 
-        public init(text: String, isProblem: Bool = false) {
+        public init(text: String, isProblem: Bool = false, needsSignIn: Bool = false, link: Link? = nil) {
             self.text = text
             self.isProblem = isProblem
+            self.needsSignIn = needsSignIn
+            self.link = link
         }
     }
 
-    /// The rows the plugin answered, out of those it declared.
-    public func answers(_ result: JSON) -> [String: Answer] {
+    /// The rows the plugin answered, out of those it declared. A row's link
+    /// is held to the rules of a page the plugin has opened: one that breaks
+    /// them is left out, and the rest of the row is shown.
+    public func answers(_ result: JSON, pages: PluginPages = PluginPages()) -> [String: Answer] {
         var answers: [String: Answer] = [:]
         for case .status(let row) in items {
-            guard let text = result[row.id]?["text"]?.text else { continue }
-            answers[row.id] = Answer(text: String(text.prefix(500)), isProblem: result[row.id]?["problem"] == true)
+            guard let given = result[row.id], let text = given["text"]?.text else { continue }
+            var link: Link?
+            if let label = given["link"]?["label"]?.text, !label.isEmpty, let url = given["link"]?["url"]?.text.flatMap(pages.address) {
+                link = Link(label: String(label.prefix(100)), url: url)
+            }
+            answers[row.id] = Answer(
+                text: String(text.prefix(500)), isProblem: given["problem"] == true, needsSignIn: given["signIn"] == true,
+                link: link)
         }
         return answers
     }
@@ -241,19 +271,49 @@ extension PluginSettings {
             throw PluginManifest.Problem("Its account \"\(name)\" has no list of \"fields\".")
         }
         var fields: [SettingField] = []
+        var kept: [SettingField] = []
         for entry in entries {
+            // Never drawn, so it needs no more than an id and a label for the log.
+            let isKept = entry["type"]?.text == "kept"
+            var entry = entry
+            if isKept, case .object(var parts) = entry {
+                parts["type"] = "secret"
+                entry = .object(parts.filter { ["id", "type", "label"].contains($0.key) })
+            }
             // The page draws these as a sign-in form, which has no room for more.
             guard case .field(let field) = try item(entry), [.text, .secret].contains(field.kind), field.condition == nil else {
-                throw PluginManifest.Problem("Its account \"\(name)\" may only have plain text and secret fields.")
+                throw PluginManifest.Problem("Its account \"\(name)\" may only have plain text, secret and kept fields.")
             }
-            guard field.id != accountStatus, !fields.contains(where: { $0.id == field.id }) else {
+            guard field.id != accountStatus, !(fields + kept).contains(where: { $0.id == field.id }) else {
                 throw PluginManifest.Problem("It has two settings with the id \"\(field.id)\".")
             }
-            fields.append(field)
+            if isKept { kept.append(field) } else { fields.append(field) }
         }
-        // Signing out takes the secrets away, so without one there would be no signing out.
-        guard fields.contains(where: { $0.kind == .secret && $0.isRequired }) else {
-            throw PluginManifest.Problem("Its account \"\(name)\" has no secret that is required.")
+        var button: Request?
+        if let given = json["button"] {
+            guard let id = given["id"]?.text, !id.isEmpty, let label = given["label"]?.text, !label.isEmpty else {
+                throw PluginManifest.Problem("The button of its account \"\(name)\" needs an id and a label.")
+            }
+            guard id != accountStatus, !(fields + kept).contains(where: { $0.id == id }) else {
+                throw PluginManifest.Problem("It has two settings with the id \"\(id)\".")
+            }
+            button = Request(id: id, label: label)
+        }
+        // A kept secret is only ever written by a sign-in the button starts, and such a sign-in has
+        // nowhere else to go.
+        guard (button != nil) == !kept.isEmpty else {
+            throw PluginManifest.Problem("Its account \"\(name)\" needs a button and a kept field, or neither.")
+        }
+        if button != nil {
+            // The button is all the page draws of such an account: a field would have nowhere to be typed.
+            guard fields.isEmpty else {
+                throw PluginManifest.Problem("Its account \"\(name)\" has a button, and so cannot have fields that are typed in.")
+            }
+        } else {
+            // Signing out takes the secrets away, so without one there would be no signing out.
+            guard fields.contains(where: { $0.kind == .secret && $0.isRequired }) else {
+                throw PluginManifest.Problem("Its account \"\(name)\" has no secret that is required.")
+            }
         }
         var link: Link?
         if let given = json["link"] {
@@ -262,7 +322,8 @@ extension PluginSettings {
             else { throw PluginManifest.Problem("The link of its account \"\(name)\" needs a label and an https address.") }
             link = Link(label: label, url: url)
         }
-        return Account(name: name, description: json["description"]?.text, link: link, fields: fields)
+        return Account(
+            name: name, description: json["description"]?.text, link: link, fields: fields, button: button, kept: kept)
     }
 
     /// Adds a group. Ids are one of a kind across all of them, and a condition

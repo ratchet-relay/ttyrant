@@ -81,6 +81,12 @@ public struct PluginManifest: Equatable, Sendable {
     public var ticketPatterns: [TicketPattern]
     /// What the URLs of its pull requests look like, for a plugin that provides them.
     public var pullPatterns: [String]
+    /// The commands that publish from a working tree to where its pull
+    /// requests are, such as `gh pr create`: each a tool and the words that
+    /// follow it at once. Data, as the patterns are, so no plugin has to run for it.
+    public var pullCommands: [[String]]
+    /// Where the app may open pages for it, and link to.
+    public var pages: PluginPages
     /// The app's accounts it needs. Only for the plugins that come with the app.
     public var accounts: [PluginAccount]
     /// Nil when there is nothing to set.
@@ -129,6 +135,8 @@ public struct PluginManifest: Equatable, Sendable {
         do {
             ticketPatterns = try TicketPattern.read(fields.provides?[PluginRole.tickets.rawValue]?["patterns"])
             pullPatterns = try PullURLs.read(fields.provides?[PluginRole.pulls.rawValue]?["patterns"])
+            pullCommands = try Self.commands(fields.provides?[PluginRole.pulls.rawValue]?["commands"])
+            pages = try PluginPages.read(fields.pages)
             settings = try fields.settings.map(PluginSettings.init)
             try check()
         } catch let problem as Problem {
@@ -167,7 +175,25 @@ public struct PluginManifest: Equatable, Sendable {
         var provides: [String: JSON]?
         var accounts: [String]?
         var events: [String]?
+        var pages: JSON?
         var settings: JSON?
+    }
+
+    /// The commands in a manifest: a list of lists of words, the tool first.
+    private static func commands(_ json: JSON?) throws -> [[String]] {
+        guard let json else { return [] }
+        guard case .array(let entries) = json else {
+            throw Problem("The \"commands\" of its pull requests are not a list.")
+        }
+        return try entries.map { entry in
+            guard case .array(let words) = entry, !words.isEmpty, words.count <= 8,
+                case let texts = words.compactMap(\.text), texts.count == words.count,
+                texts.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isWhitespace) })
+            else {
+                throw Problem("Each of the \"commands\" of its pull requests is a list of words, such as [\"gh\", \"pr\", \"create\"].")
+            }
+            return texts
+        }
     }
 
     /// Nil for a field that is there and says nothing.

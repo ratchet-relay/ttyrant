@@ -4,11 +4,15 @@ import Foundation
 /// commits in or pushes from. Not a shell: what it cannot follow, such as a
 /// folder in a variable, it takes to be any tree the command names.
 enum ShellCommandReader {
-    /// Whether a command commits, pushes or opens a pull request from the
-    /// working tree at `root`, by going there (`cd`) or naming it
-    /// (`git -C`). Reading a tree is not working in it, and neither is
-    /// writing about it in a message or a file.
-    static func publishes(from root: String, in command: String) -> Bool {
+    /// Whether a command commits or pushes from the working tree at `root`,
+    /// or publishes from it in one of the other ways `commands` lists, by
+    /// going there (`cd`) or naming it (`git -C`). Reading a tree is not
+    /// working in it, and neither is writing about it in a message or a file.
+    ///
+    /// Each of `commands` is a tool and the words that follow it at once,
+    /// such as `gh pr create`. They are data from the manifests of the
+    /// plugins that have pull requests: what opens one is theirs to know.
+    static func publishes(from root: String, in command: String, commands: [[String]] = []) -> Bool {
         let name = (root as NSString).lastPathComponent
         guard !name.isEmpty, command.contains(name) else { return false }
         let code = withoutHeredocs(command)
@@ -19,7 +23,8 @@ enum ShellCommandReader {
             while let word = words.first, leading.contains(word) || isAssignment(word) { words.removeFirst() }
             guard let tool = words.popFirst() else { continue }
             var place = folder
-            switch (tool as NSString).lastPathComponent {
+            let program = (tool as NSString).lastPathComponent
+            switch program {
             case "cd", "pushd":
                 folder = words.first { !$0.hasPrefix("-") }.map { joined(folder, $0) }
                 continue
@@ -30,10 +35,8 @@ enum ShellCommandReader {
                     if option == "-C" { place = joined(place, value) }
                 }
                 guard let verb = words.first, ["commit", "push"].contains(verb) else { continue }
-            case "gh":
-                guard words.starts(with: ["pr", "create"]) else { continue }
             default:
-                continue
+                guard commands.contains(where: { $0.first == program && words.starts(with: $0.dropFirst()) }) else { continue }
             }
             guard let place else { continue }
             if place.contains("$") || place.contains("`") {

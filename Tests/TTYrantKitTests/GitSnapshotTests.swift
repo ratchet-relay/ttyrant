@@ -133,7 +133,28 @@ import Testing
         "cd ../repo-b1 && # don't wait\ngit push",
     ])
     func aCommandPublishesFromATree(command: String) {
-        #expect(GitSnapshot.publishes(from: "/p/repo-b1", in: command))
+        #expect(GitSnapshot.publishes(from: "/p/repo-b1", in: command, commands: [["gh", "pr", "create"]]))
+    }
+
+    /// What opens a pull request is data from a plugin's manifest: the app knows of git alone.
+    /// The commands listed are given here with a comma between them.
+    @Test(arguments: [
+        "cd ../repo-b1; gh pr create --fill|gh pr create|yes",
+        "cd ../repo-b1; /opt/homebrew/bin/gh pr create|gh pr create|yes",
+        "cd ../repo-b1 && glab mr create|gh pr create,glab mr create|yes",
+        "cd ../repo-b1 && publish|publish|yes",
+        "cd ../repo-b1; gh pr create --fill||no",
+        "cd ../repo-b1; gh pr create --fill|glab mr create|no",
+        "cd ../repo-b1; gh pr view|gh pr create|no",
+        "cd ../repo-b1; gh --repo o/r pr create|gh pr create|no",
+        "cd ../repo-b1; echo gh pr create|gh pr create|no",
+        "cd ../repo-b1; git status|git status|no",
+        "cd ../repo-b1 && git push||yes",
+    ])
+    func whatElsePublishesIsListedByThePlugins(example: String) {
+        let parts = example.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let commands = parts[1].split(separator: ",").map { $0.split(separator: " ").map(String.init) }
+        #expect(GitSnapshot.publishes(from: "/p/repo-b1", in: parts[0], commands: commands) == (parts[2] == "yes"))
     }
 
     @Test(arguments: [
@@ -151,7 +172,7 @@ import Testing
         "/p/repo-b1/Sources/a.swift",
     ])
     func aCommandThatOnlyReadsOrMentionsATreeDoesNot(command: String) {
-        #expect(!GitSnapshot.publishes(from: "/p/repo-b1", in: command))
+        #expect(!GitSnapshot.publishes(from: "/p/repo-b1", in: command, commands: [["gh", "pr", "create"]]))
     }
 
     @Test func outsideARepositoryThereIsNoRoot() throws {

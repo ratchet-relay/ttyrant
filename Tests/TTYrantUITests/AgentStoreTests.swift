@@ -864,6 +864,37 @@ import TTYrantKit
         return event
     }
 
+    /// One session did the work in a worktree and was quit. A new one, which was never in that tree,
+    /// only opens the pull request from it. What opens one is listed by a plugin that has pull requests:
+    /// with none that is on, the app knows of no such command.
+    @Test(arguments: [true, false]) func aSessionThatOnlyOpensAPullRequestFromATreeHasItNoted(pluginIsOn: Bool) async throws {
+        let names = ["done", "mentioned", "first", "second"]
+        let (repo, tree) = try await repository(withWorktrees: names)
+        defer { for url in [repo] + names.map(tree) { try? FileManager.default.removeItem(at: url) } }
+        let store = AgentStore()
+        store.set(pullPlugins: pluginIsOn ? ["host"] : [], commands: pluginIsOn ? [["gh", "pr", "create"]] : [])
+        func name(_ of: String) -> String { tree(of).lastPathComponent }
+        func worked() -> [String] {
+            (store.roster["pane-1"]?.worktrees ?? []).map { ($0 as NSString).lastPathComponent }
+        }
+        /// A commit there, which is the app's own to know: all that came before it has been looked at by then.
+        func commit(in tree: String) async throws {
+            store.apply(bash("git -C ../\(name(tree)) commit -am x", cwd: repo.path))
+            try await wait { worked().last == name(tree) }
+        }
+        store.apply(event("UserPromptSubmit", cwd: repo.path))
+        try await wait { store.roster["pane-1"]?.turns.last?.looked == true }
+
+        // Only named in a text.
+        store.apply(bash("echo 'cd ../\(name("mentioned")) && gh pr create' > notes.txt", cwd: repo.path))
+        try await commit(in: "first")
+        #expect(worked() == [name("first")])
+
+        store.apply(bash("cd ../\(name("done")) && gh pr create --fill", cwd: repo.path))
+        try await commit(in: "second")
+        #expect(worked() == (pluginIsOn ? [name("first"), name("done"), name("second")] : [name("first"), name("second")]))
+    }
+
     /// Issue 468: the session never leaves the main checkout, and works in
     /// worktrees by their paths.
     @Test func gitIsAskedAboutTheWorktreeAnAgentWorksInLast() async throws {

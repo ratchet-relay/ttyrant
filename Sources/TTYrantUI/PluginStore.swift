@@ -54,6 +54,8 @@ final class PluginStore {
         @ObservationIgnored fileprivate var asks = 0
         /// The button whose work is under way.
         fileprivate(set) var pressed: String?
+        /// That work, for the user to cancel.
+        @ObservationIgnored fileprivate var pressing: Task<Void, Never>?
         /// What came of the last button, when it failed.
         fileprivate(set) var pressProblem: PressProblem?
 
@@ -117,6 +119,13 @@ final class PluginStore {
     @ObservationIgnored private let settingsFolder: URL
     @ObservationIgnored private let patience: PluginSupervisor.Patience
     @ObservationIgnored private let secrets: SecretCache
+    /// The one path every write of a kept secret takes, by its name in the
+    /// Keychain: the plugin's saves, in the order they were received, and the
+    /// app's own removal behind them. A secret the user types in never goes
+    /// this way, and no plugin can have one of those kept.
+    @ObservationIgnored private let saves = InOrder<String>()
+    /// Opens a page in the browser for a plugin that may have it opened: whether it did.
+    @ObservationIgnored private let openPage: @Sendable (URL) async -> Bool
 
     /// Does nothing until `start`.
     init(
@@ -124,7 +133,8 @@ final class PluginStore {
         folders: PluginFolders = PluginFolders(root: ShellIntegration.standard.root.appendingPathComponent("plugins")),
         settingsFolder: URL = ShellIntegration.configFolder.appendingPathComponent("plugins"),
         patience: PluginSupervisor.Patience = .init(),
-        secrets: SecretStore = KeychainSecrets(service: KeychainSecrets.pluginService)
+        secrets: SecretStore = KeychainSecrets(service: KeychainSecrets.pluginService),
+        openPage: @escaping @Sendable (URL) async -> Bool = { url in await MainActor.run { NSWorkspace.shared.open(url) } }
     ) {
         self.sources = sources
         self.folders = folders
@@ -132,6 +142,7 @@ final class PluginStore {
         self.settingsFolder = settingsFolder
         self.patience = patience
         self.secrets = SecretCache(secrets)
+        self.openPage = openPage
     }
 
     /// The plugins that come with the app. Goes by their ids, so another put
@@ -369,9 +380,8 @@ final class PluginStore {
         let installer = PluginInstaller(folders: folders)
         let id = entry.id
         try await change(id) { try installer.remove(id) }
-        for field in entry.form?.fields ?? [] where field.kind == .secret {
-            secrets.set(nil, for: Self.account(entry, field))
-        }
+        // Its process is gone by now. Behind what it had kept last, or that would come back.
+        for field in entry.form?.secretFields ?? [] { await remove(field, of: entry) }
         try? FileManager.default.removeItem(at: settingsFolder.appendingPathComponent(id))
     }
 
@@ -386,7 +396,10 @@ final class PluginStore {
         let supervisor = old?.supervisor
         let result = await Task.detached {
             if let supervisor {
-                PluginSupervisor.stopForQuit([supervisor], within: 2)
+                // Until its process is gone, so that what it has kept by then is not lost, and
+                // nothing of it is left to run from files that change under it.
+                supervisor.turn(on: false)
+                await supervisor.gone()
                 // What it still had to write to its log is written before that goes.
                 await supervisor.log.prepareToShow()
             }
@@ -407,6 +420,7 @@ final class PluginStore {
             }
             // Told of changes on any thread; what the status is by then is read on this one.
             let owner = Owner()
+            let (saves, id, openPage) = (saves, plugin.manifest.id, openPage)
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
             let supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
@@ -414,6 +428,9 @@ final class PluginStore {
                 accounts: { await owner.accounts() },
                 onRefused: { account, refusal in Task { @MainActor in owner.store?.onRefused(account, refusal) } },
                 onUpdate: { update in Task { @MainActor in owner.updated(update) } },
+                // On the plugin's queue, as the line is received: under way from here on.
+                onKeep: { field, value, done in saves.add("\(id)/\(field)") { done(await owner.keep(value, in: field)) } },
+                onOpen: openPage,
                 onChange: { Task { @MainActor in owner.showStatus() } })
             let entry = Entry(id: plugin.manifest.id, supervisor: supervisor, problem: nil)
             owner.entry = entry
@@ -450,9 +467,15 @@ final class PluginStore {
             store?.onUpdate(entry.id, update)
         }
 
-        func settings() async -> [String: JSON] {
-            guard let entry, let store else { return [:] }
+        func settings() async -> PluginSettingValues {
+            guard let entry, let store else { return .init() }
             return await store.handed(to: entry)
+        }
+
+        /// Why it was not kept; nil when it was.
+        func keep(_ value: String?, in field: String) async -> String? {
+            guard let entry, let store else { return "TTYrant no longer has this plugin." }
+            return await store.write(value, to: field, of: entry)
         }
 
         func accounts() async -> [String: JSON] {
@@ -495,6 +518,12 @@ final class PluginStore {
     /// Those that are on and have pull requests, by their ids.
     var pullPlugins: Set<String> {
         Set(entries.filter { $0.isOn && $0.supervisor?.plugin.manifest.declares(nil, for: PullSource.role) == true }.map(\.id))
+    }
+
+    /// The commands that publish from a working tree, as the manifests of those plugins list them.
+    var pullCommands: [[String]] {
+        let ids = pullPlugins
+        return entries.filter { ids.contains($0.id) }.flatMap { $0.supervisor?.plugin.manifest.pullCommands ?? [] }
     }
 
     /// Finds the URLs of the plugins' pull requests, also of those that are
@@ -585,7 +614,7 @@ final class PluginStore {
         keepFilled(entry)
         // What was waiting for them can be asked now.
         onTicketsReady()
-        if entry.isSignedIn || entry.standing != nil { await ask(entry) }
+        if entry.isSignedIn || entry.standing != nil || entry.hasButtonAccount { await ask(entry) }
     }
 
     /// Why a plugin, by its id, was not given a secret of its own that may well be there.
@@ -596,7 +625,7 @@ final class PluginStore {
             isBusy: entry.isReadingAgain, tryAgain: { Task { await self.readAgain(entry) } })
     }
 
-    private func readAgain(_ entry: Entry) async {
+    func readAgain(_ entry: Entry) async {
         guard !entry.isReadingAgain else { return }
         entry.isReadingAgain = true
         await loadSecrets(of: entry)
@@ -604,8 +633,14 @@ final class PluginStore {
     }
 
     private func readSecrets(of entry: Entry) async {
-        for field in entry.form?.fields ?? [] where field.kind == .secret {
+        for field in entry.form?.secretFields ?? [] {
             do {
+                // What the plugin has asked to have kept is written first. A save that comes
+                // after this bumps the revision, and the values are gathered again. Looked at
+                // before waiting: with nothing under way, this must not let go of the main actor,
+                // as callers count on reading secrets that are known already without a pause.
+                let name = Self.account(entry, field)
+                if saves.isUnderWay(name) { await saves.settle(name) }
                 let value = try await secrets.secret(Self.account(entry, field)) ?? ""
                 entry.unreadable.remove(field.id)
                 if entry.secrets[field.id] != value { entry.secrets[field.id] = value }
@@ -638,12 +673,86 @@ final class PluginStore {
 
     /// Forgets the secrets. The rest stays, for the next sign-in.
     func signOut(of entry: Entry) async {
+        if entry.hasButtonAccount { return await signOutByPlugin(of: entry) }
         for field in entry.form?.account?.fields ?? [] where field.kind == .secret {
             entry.unreadable.remove(field.id)
             entry.secrets[field.id] = ""
             _ = secrets.set(nil, for: Self.account(entry, field))
         }
         await accountChanged(entry)
+    }
+
+    /// Of an account with a button, the plugin signs out: it forgets the
+    /// sign-in, asks for its secrets to be removed and revokes the token. If
+    /// it cannot, the app stops it and removes them itself, so that signing
+    /// out always works. The token is then not revoked.
+    private func signOutByPlugin(of entry: Entry) async {
+        guard let supervisor = entry.supervisor else { return }
+        let kept = entry.form?.account?.kept ?? []
+        do {
+            _ = try await supervisor.call(PluginSettings.signOut)
+            // Behind all that it asked to have kept. It knows that it signed out.
+            for field in kept { await remove(field, of: entry) }
+        } catch {
+            supervisor.log.note("It did not sign out, so TTYrant removes the sign-in itself: \(Self.describe(error, entry))")
+            // Off, so that nothing starts it again before the secrets are gone: a new run would
+            // be given them, and is told nothing of their removal. And only once its process is
+            // gone: a save that comes late would bring the sign-in back. One that is off or has
+            // stopped for good has no process, and cannot be started by a call.
+            let runs: Bool
+            switch supervisor.status {
+            case .off, .stopped: runs = false
+            case .idle, .starting, .running, .waiting: runs = true
+            }
+            if runs { supervisor.turn(on: false) }
+            await supervisor.gone()
+            for field in kept { await remove(field, of: entry) }
+            if runs, entry.isOn { supervisor.turn(on: true) }
+        }
+        await ask(entry)
+    }
+
+    /// The app's own removal of a secret, by the path the plugin's saves take.
+    private func remove(_ field: SettingField, of entry: Entry) async {
+        let name = Self.account(entry, field)
+        saves.add(name) { [weak self, weak entry] in
+            guard let self, let entry else { return }
+            _ = await self.write(nil, to: field.id, of: entry)
+        }
+        await saves.settle(name)
+    }
+
+    /// Writes a secret field, or removes it with no value, and waits for the
+    /// Keychain. Why it was not written; nil when it was. Only ever called
+    /// through `saves`, which keeps the order.
+    fileprivate func write(_ value: String?, to id: String, of entry: Entry) async -> String? {
+        guard let field = entry.form?.secretFields.first(where: { $0.id == id }) else {
+            return "That is not a secret field of this plugin's."
+        }
+        let value = value.flatMap { $0.isEmpty ? nil : $0 }
+        let wasSignedIn = entry.isSignedIn
+        do {
+            _ = try await secrets.write(value, for: Self.account(entry, field))
+        } catch {
+            entry.supervisor?.log.note("TTYrant could not write \"\(field.label)\" to the Keychain.")
+            return "TTYrant could not write it to the Keychain."
+        }
+        // Values being gathered for the plugin are gathered again.
+        entry.revision += 1
+        entry.unreadable.remove(field.id)
+        entry.secrets[field.id] = value ?? ""
+        // A renewed token changes nothing for the rest of the app. The plugin is not told
+        // of its own save either: once it runs, it goes by what it has.
+        guard entry.isSignedIn != wasSignedIn else { return nil }
+        let wasShown = entry.standing != nil
+        entry.standing = nil
+        // Another user of the same site can see other projects.
+        folders.save(nil, of: entry.id)
+        keepFilled(entry)
+        onAccountChanged(entry.id)
+        onTicketsReady()
+        if wasShown, entry.pressed == nil { Task { await ask(entry) } }
+        return nil
     }
 
     private func accountChanged(_ entry: Entry) async {
@@ -653,21 +762,24 @@ final class PluginStore {
         folders.save(nil, of: entry.id)
         if let supervisor = entry.supervisor, supervisor.isUp { supervisor.update(await handed(to: entry)) }
         keepFilled(entry)
-        if entry.isSignedIn { await ask(entry) }
+        if entry.isSignedIn || entry.hasButtonAccount { await ask(entry) }
         // What was waiting for it can be asked now.
         onAccountChanged(entry.id)
         onTicketsReady()
     }
 
-    /// The values the plugin is given: its own only, each checked.
-    private func handed(to entry: Entry) async -> [String: JSON] {
-        guard let form = entry.form else { return [:] }
+    /// The values the plugin is given: its own only, each checked. With
+    /// them, the secrets that could not be read: those are not the same as
+    /// none, and a plugin that took them for that might sign in some other way.
+    private func handed(to entry: Entry) async -> PluginSettingValues {
+        guard let form = entry.form else { return .init() }
         while true {
             let revision = entry.revision
             await readSecrets(of: entry)
             // Changed while the Keychain was read: gather them again.
             guard revision == entry.revision else { continue }
-            return form.handed(entry.allValues)
+            return PluginSettingValues(
+                form.handed(entry.allValues), unreadable: form.secretFields.map(\.id).filter(entry.unreadable.contains))
         }
     }
 
@@ -697,7 +809,8 @@ final class PluginStore {
         entry.isAsking = true
         let standing: Result<[String: PluginSettings.Answer], StandingProblem>
         do {
-            standing = .success(form.answers(try await supervisor.call(PluginSettings.status)))
+            standing = .success(
+                form.answers(try await supervisor.call(PluginSettings.status), pages: supervisor.plugin.manifest.pages))
         } catch {
             standing = .failure(.init(text: Self.describe(error, entry)))
         }
@@ -712,15 +825,34 @@ final class PluginStore {
         guard entry.pressed == nil, let supervisor = entry.supervisor else { return }
         entry.pressed = button.id
         entry.pressProblem = nil
-        Task {
+        let signsIn = entry.form?.account?.button?.id == button.id
+        entry.pressing = Task {
+            var isDone = false
             do {
                 _ = try await supervisor.call(PluginSettings.press, ["button": .string(button.id)])
+                isDone = true
+            } catch PluginError.canceled where Task.isCancelled {
+                // The user's own doing, and no news to them.
             } catch {
                 entry.pressProblem = PressProblem(button: button.id, text: Self.describe(error, entry))
             }
             entry.pressed = nil
-            await ask(entry)
+            entry.pressing = nil
+            if isDone, signsIn {
+                // It may be another user now, who can see other projects.
+                folders.save(nil, of: entry.id)
+                keepFilled(entry)
+                onAccountChanged(entry.id)
+                onTicketsReady()
+            }
+            // In a task of its own: one that was canceled would not be answered.
+            await Task { await ask(entry) }.value
         }
+    }
+
+    /// Gives up on the button being handled, which cancels the plugin's work on it.
+    func cancelPress(of entry: Entry) {
+        entry.pressing?.cancel()
     }
 
     struct PressProblem: Equatable {
@@ -818,15 +950,21 @@ extension PluginStore.Entry {
     /// The account it adds to the Accounts page.
     var ownAccount: PluginSettings.Account? { isOn ? form?.account : nil }
 
+    /// Whether its account is signed in to with a button. How such an account stands, the plugin
+    /// is asked in any case: without a sign-in of its own it may be using another one.
+    var hasButtonAccount: Bool { form?.account?.button != nil }
+
     /// Whether there is all it takes to sign in to its account. Known once the secrets were read.
     var isSignedIn: Bool { form?.isSignedIn(allValues) ?? false }
 
     /// What can be said of that without reading a secret. True of a plugin without an account.
     fileprivate var mayBeSignedIn: Bool {
-        form?.account?.fields.allSatisfy { field in
+        guard let account = form?.account else { return true }
+        let hasFields = account.fields.allSatisfy { field in
             if field.kind == .secret { return !hasReadSecrets || !field.isRequired || secrets[field.id]?.isEmpty == false }
             return !field.isRequired || values[field.id]?.isEmpty == false
-        } ?? true
+        }
+        return hasFields && (account.kept.isEmpty || !hasReadSecrets || account.kept.contains { secrets[$0.id]?.isEmpty == false })
     }
 
     /// Whether the user should look at it.
@@ -877,6 +1015,10 @@ extension PluginManifest {
         guard program != nil else { return [] }
         // True of every program, whatever the plugin declares: nothing holds it back.
         var abilities = ["Read and change your files, and use the network"] + eventAbilities
+        if !pages.hosts.isEmpty {
+            let hosts = pages.hosts.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            abilities.append("Open pages on \(hosts) in your browser")
+        }
         if declares(nil, for: PullSource.role) { abilities.append("Find your agents’ pull requests and follow them") }
         guard declares(nil, for: "tickets") else { return abilities }
         // One with events or pull requests is told more, which is listed already.

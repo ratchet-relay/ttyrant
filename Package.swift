@@ -100,7 +100,7 @@ let package = Package(
         .testTarget(name: "GrammarSyntaxTests", dependencies: ["GrammarSyntax", "TTYrantKit", "TestGrammars"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "github", "FakeGitHubAPI", "TestGrammars"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "github", "FakeGitHubAPI", "TestGrammars", "test-plugin"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github", "jira"]),

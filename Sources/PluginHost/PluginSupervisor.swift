@@ -63,12 +63,16 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let objection: @Sendable () -> PluginObjection?
     private let onRefused: @Sendable (PluginAccount, JSON) -> Void
     private let onUpdate: @Sendable (PluginUpdate) -> Void
+    private let onKeep: Keep?
+    private let onOpen: @Sendable (URL) async -> Bool
     /// Called when `status` may have changed, on any thread.
     private let onChange: @Sendable () -> Void
 
     private struct State {
         var status: Status
         var connection: PluginConnection?
+        /// The last run there was, over or not: the next one waits for its process to be gone.
+        var last: PluginConnection?
         /// How things stand in the app, for one that lists events.
         var context: PluginContext?
         /// Tells what an earlier run still has to say from the present one's.
@@ -79,16 +83,22 @@ public final class PluginSupervisor: @unchecked Sendable {
     }
     private let state: OSAllocatedUnfairLock<State>
 
+    /// Has a secret field of the plugin's kept, or removed with no value. See `PluginConnection.Events.keep`.
+    public typealias Keep = @Sendable (_ field: String, _ value: String?, _ done: @escaping @Sendable (String?) -> Void) -> Void
+
     /// `objection` is asked before each start, off the main thread: why the
     /// plugin must not be started, or nil. `onRefused` hears, on any thread, of
     /// what the plugin says an account was kept out of, and `onUpdate` of its news.
+    /// `onKeep` is called on the plugin's queue as it asks to have a secret
+    /// kept, and must not wait. `onOpen` opens a page the plugin may have opened.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> PluginObjection? = { nil },
-        settings: @escaping PluginConnection.Settings = { [:] },
+        settings: @escaping PluginConnection.Settings = { .init() },
         accounts: @escaping PluginConnection.Accounts = { [:] },
         onRefused: @escaping @Sendable (PluginAccount, JSON) -> Void = { _, _ in },
         onUpdate: @escaping @Sendable (PluginUpdate) -> Void = { _ in },
+        onKeep: Keep? = nil, onOpen: @escaping @Sendable (URL) async -> Bool = { _ in false },
         onChange: @escaping @Sendable () -> Void = {}
     ) {
         self.plugin = plugin
@@ -101,6 +111,8 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.objection = objection
         self.onRefused = onRefused
         self.onUpdate = onUpdate
+        self.onKeep = onKeep
+        self.onOpen = onOpen
         self.onChange = onChange
         log = PluginLog(url: folders.log(plugin.manifest.id))
         state = OSAllocatedUnfairLock(uncheckedState: State(status: isOn ? .idle : .off))
@@ -135,10 +147,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         state.run += 1
         let run = state.run
         let unknownEvents = plugin.manifest.unknownEvents
-        let connection = PluginConnection(
-            plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
-            objection: objection, settings: settings, accounts: accounts,
-            events: .init(
+        var events = PluginConnection.Events(
                 log: { [log] in log.add($0) },
                 started: { [weak self, folders, log] pid in
                     folders.runs.add(pid)
@@ -156,8 +165,15 @@ public final class PluginSupervisor: @unchecked Sendable {
                 },
                 refused: onRefused,
                 updated: onUpdate,
-                exited: { [folders] pid in folders.runs.remove(pid) }))
+                exited: { [folders] pid in folders.runs.remove(pid) })
+        if let onKeep { events.keep = onKeep }
+        events.open = onOpen
+        // After the last run, whose process may still be there: see `PluginConnection.init`.
+        let connection = PluginConnection(
+            plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
+            objection: objection, settings: settings, accounts: accounts, events: events, after: state.last)
         state.connection = connection
+        state.last = connection
         if let context = state.context { connection.update(context) }
         return connection
     }
@@ -212,7 +228,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     /// Whether it runs or is about to, so that it has to hear of changed settings.
     public var isUp: Bool { state.withLock { $0.connection != nil } }
 
-    public func update(_ settings: [String: JSON]) {
+    public func update(_ settings: PluginSettingValues) {
         state.withLock { $0.connection }?.update(settings)
     }
 
@@ -273,7 +289,17 @@ public final class PluginSupervisor: @unchecked Sendable {
         await state.withLock { $0.connection }?.updateAccounts()
     }
 
-    /// At the user's word: forgets the crashes and starts it, also when it is running.
+    /// Returns once no process of the plugin's is left from a run that was
+    /// stopped or has ended, and all such a run had to say has been taken.
+    /// A run that goes on is not waited for: to have none left at all, turn
+    /// the plugin off first, which also keeps a new one from starting meanwhile.
+    public func gone() async {
+        let (last, current) = state.withLock { ($0.last, $0.connection) }
+        if let last, last !== current { await last.gone() }
+    }
+
+    /// At the user's word: forgets the crashes and starts it, also when it is
+    /// running. The new run starts once the process of the old one is gone.
     public func restart() {
         guard plugin.manifest.program != nil else { return }
         let (old, new) = state.withLock { state -> (PluginConnection?, PluginConnection?) in

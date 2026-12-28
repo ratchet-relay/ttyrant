@@ -19,7 +19,9 @@ struct PluginAccountSection: View {
     @State private var wasTried = false
 
     private var use: PluginStore.AccountUse { entry.accountUse }
-    private var showsForm: Bool { entry.hasReadSecrets && (use.needsSignIn || signsInAgain) }
+    private var showsForm: Bool { account.button == nil && entry.hasReadSecrets && (use.needsSignIn || signsInAgain) }
+    /// The button that signs in, while the plugin is handling it.
+    private var isSigningIn: Bool { account.button.map { entry.pressed == $0.id } ?? false }
 
     var body: some View {
         Section {
@@ -31,9 +33,13 @@ struct PluginAccountSection: View {
                         .font(.callout)
                         .foregroundStyle(use.isProblem ? .red : .secondary)
                         .textSelection(.enabled)
+                    if let link = use.link { Link(link.label, destination: link.url).font(.callout) }
+                    if let button = account.button, let problem = entry.pressProblem, problem.button == button.id {
+                        ProblemText(problem.text)
+                    }
                 }
                 Spacer()
-                if isWorking || entry.isAsking { ProgressView().controlSize(.small) }
+                if isWorking || entry.isAsking || isSigningIn { ProgressView().controlSize(.small) }
                 buttons
             }
             .padding(.vertical, 2)
@@ -51,7 +57,19 @@ struct PluginAccountSection: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        if !use.needsSignIn {
+        if let button = account.button {
+            if isSigningIn {
+                // The plugin waits for the browser, which the user may have closed.
+                Button("Cancel") { store.cancelPress(of: entry) }
+            } else {
+                if !entry.unreadable.isEmpty {
+                    Button("Try Again") { run { await store.readAgain(entry) } }.disabled(isWorking || entry.isReadingAgain)
+                }
+                if use.needsSignIn { Button(button.label) { store.press(button, of: entry) }.disabled(isWorking) }
+                Button("Check Again") { Task { await store.ask(entry) } }.disabled(isWorking || entry.isAsking)
+                if entry.isSignedIn { Button("Sign Out") { run { await store.signOut(of: entry) } }.disabled(isWorking) }
+            }
+        } else if !use.needsSignIn {
             if use.isProblem, !signsInAgain { Button("Sign In Again") { signsInAgain = true } }
             Button("Check Again") { Task { await store.ask(entry) } }.disabled(isWorking || entry.isAsking)
             Button("Sign Out") {
@@ -139,12 +157,15 @@ extension PluginStore {
         var text: String
         var isProblem = false
         var needsSignIn = false
+        /// Where the user can see to what the text says, as the plugin gave it.
+        var link: PluginSettings.Link?
     }
 }
 
 extension PluginStore.Entry {
     var accountUse: PluginStore.AccountUse {
         guard hasReadSecrets else { return .init(text: "Checking…") }
+        if hasButtonAccount { return buttonAccountUse }
         if !unreadable.isEmpty {
             return .init(text: "The sign-in could not be read from the Keychain. Sign in again.", isProblem: true, needsSignIn: true)
         }
@@ -153,9 +174,30 @@ extension PluginStore.Entry {
         switch standing {
         case .success(let answers):
             guard let answer = answers[PluginSettings.accountStatus] else { return .init(text: "Unknown") }
-            return .init(text: answer.text, isProblem: answer.isProblem)
+            return .init(text: answer.text, isProblem: answer.isProblem, link: answer.link)
         case .failure(let problem): return .init(text: problem.text, isProblem: true)
         case nil: return .init(text: isAsking ? "Checking…" : "Unknown")
+        }
+    }
+
+    /// Of an account with a button. The words are the plugin's in any case: with no sign-in of
+    /// its own, or one that could not be read, it may be using another, and has to say whose.
+    private var buttonAccountUse: PluginStore.AccountUse {
+        let needsSignIn = !isSignedIn
+        // What there is to say until the plugin has answered, or when it leaves the row out.
+        let known =
+            !unreadable.isEmpty ? "The sign-in could not be read from the Keychain." : needsSignIn ? "Not signed in" : "Unknown"
+        if canRestart { return .init(text: statusText, isProblem: true, needsSignIn: needsSignIn) }
+        switch standing {
+        case .success(let answers):
+            guard let answer = answers[PluginSettings.accountStatus] else {
+                return .init(text: known, isProblem: !unreadable.isEmpty, needsSignIn: needsSignIn)
+            }
+            return .init(
+                text: answer.text, isProblem: answer.isProblem, needsSignIn: needsSignIn || answer.needsSignIn, link: answer.link)
+        case .failure(let problem): return .init(text: problem.text, isProblem: true, needsSignIn: needsSignIn)
+        case nil:
+            return .init(text: isAsking ? "Checking…" : known, isProblem: !isAsking && !unreadable.isEmpty, needsSignIn: needsSignIn)
         }
     }
 }
