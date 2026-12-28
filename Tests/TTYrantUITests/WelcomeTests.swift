@@ -9,8 +9,7 @@ private final class Here {}
 /// With the test plugin as one that came with the app and has an account with a button.
 @MainActor
 final class WelcomeTests {
-    private let suite = "ttyrant-welcome-\(UUID().uuidString)"
-    private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
+    private let defaults = MemoryDefaults()
     private var isClear = true
     private let host = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -23,7 +22,6 @@ final class WelcomeTests {
     }
 
     deinit {
-        UserDefaults.standard.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: root)
     }
 
