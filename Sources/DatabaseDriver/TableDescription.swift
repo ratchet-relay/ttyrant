@@ -355,6 +355,8 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var duplicateParts: [TableDuplicate.Part]?
     /// What it can do to keep a table in shape, in the order it is offered.
     public var maintenance: [TableMaintenance]
+    /// Whether databases can be made and dropped on its servers.
+    public var canChangeDatabases: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -367,7 +369,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
-        maintenance: [TableMaintenance] = []
+        maintenance: [TableMaintenance] = [], canChangeDatabases: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -397,6 +399,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasOverloads = hasOverloads
         self.duplicateParts = duplicateParts
         self.maintenance = maintenance
+        self.canChangeDatabases = canChangeDatabases
     }
 }
 

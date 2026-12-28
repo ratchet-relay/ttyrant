@@ -2150,3 +2150,26 @@ struct MySQLRenameTests {
         await connection.close()
     }
 }
+
+/// Making and dropping databases on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct MySQLDatabaseTests {
+    @Test func aDatabaseIsMadeUnderItsExactNameAndDropped() async throws {
+        let driver = MySQLDriver()
+        var settings = try #require(TestServer.shared).settings
+        // As the app connects to make one: on no database.
+        settings["database"] = nil
+        let connection = try await driver.connect(settings)
+        for name in ["made_here", "Made \"Here`; x", "select"] {
+            _ = try await connection.run(try driver.statement(creatingDatabase: name), rowLimit: 1)
+            #expect(try await connection.databases().contains(name))
+            // Taken.
+            await #expect(throws: DatabaseError.self) {
+                try await connection.run(try driver.statement(creatingDatabase: name), rowLimit: 1)
+            }
+            _ = try await connection.run(driver.statement(droppingDatabase: name), rowLimit: 1)
+            #expect(try await !connection.databases().contains(name))
+        }
+        await connection.close()
+    }
+}

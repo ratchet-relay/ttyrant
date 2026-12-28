@@ -1,0 +1,215 @@
+import DatabaseDriver
+import Foundation
+import os
+import Testing
+import TTYrantKit
+@testable import TTYrantUI
+
+private final class NoSecrets: SecretStore {
+    func secret(_ account: String) -> String? { nil }
+    func setSecret(_ value: String?, for account: String) {}
+}
+
+/// A server that refuses what a real one does: connecting to a database that
+/// is not there, making one twice, and dropping one somebody is on.
+private struct ServerDriver: DatabaseDriver {
+    struct State {
+        var databases = ["app", "other", "postgres"]
+        var sessions: [String] = []
+        var ran: [String] = []
+        var waits = false
+        var isStopped = false
+    }
+    let id = "server"
+    let name = "Server"
+    let dialect = SQLDialect(keywords: [])
+    let connectionFields = [ConnectionField(id: "db", label: "Database")]
+    let databaseField: String? = "db"
+    var serverDatabase: String? = "postgres"
+    let capabilities = DriverCapabilities(canChangeDatabases: true)
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
+        let database = settings["db"] ?? ""
+        try state.withLock {
+            guard database.isEmpty || $0.databases.contains(database) else {
+                throw DatabaseError(kind: .connection, message: "no database \(database)")
+            }
+            $0.sessions.append(database)
+        }
+        return Connection(state: state, database: database)
+    }
+
+    struct Connection: DatabaseConnection {
+        let state: OSAllocatedUnfairLock<State>
+        let summary = "Server"
+        let database: String?
+        func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
+            while state.withLock({ $0.waits }) {
+                if state.withLock({ $0.isStopped }) { throw DatabaseError(kind: .canceled, message: "stopped") }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            try state.withLock {
+                $0.ran.append("\(database ?? ""): \(sql)")
+                let name = sql.split(separator: " ").last.map(String.init) ?? ""
+                if sql.hasPrefix("CREATE") {
+                    guard !$0.databases.contains(name) else { throw DatabaseError(kind: .query, message: "taken") }
+                    $0.databases = ($0.databases + [name]).sorted()
+                } else {
+                    guard !$0.sessions.contains(name) else { throw DatabaseError(kind: .query, message: "in use") }
+                    $0.databases.removeAll { $0 == name }
+                }
+            }
+            return []
+        }
+        func cancel() { state.withLock { $0.isStopped = true } }
+        func databases() async throws -> [String] { state.withLock { $0.databases } }
+        func catalog() async throws -> [CatalogNode] { [] }
+        func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
+        func ddl(for object: CatalogObject) async throws -> String { "" }
+        func close() async {
+            state.withLock { state in
+                if let place = state.sessions.firstIndex(of: database ?? "") { state.sessions.remove(at: place) }
+            }
+        }
+    }
+}
+
+/// A query tab connected to a database.
+@MainActor
+private final class Tab: SavedConnectionUser {
+    let savedConnectionID: String? = "s"
+    var connectedDatabase: String?
+    let state: OSAllocatedUnfairLock<ServerDriver.State>
+    init(on database: String, _ driver: ServerDriver) {
+        connectedDatabase = database
+        state = driver.state
+        state.withLock { $0.sessions.append(database) }
+    }
+    func letGoOfConnection() {
+        let database = connectedDatabase
+        connectedDatabase = nil
+        state.withLock { $0.sessions.removeAll { $0 == database } }
+    }
+}
+
+@MainActor
+@Suite struct DatabaseChangeTests {
+    private func waitFor(_ condition: () -> Bool) async {
+        await waitUntil(condition)
+        #expect(condition())
+    }
+
+    private func store(_ driver: ServerDriver, saved: String = "app", connects: Bool = true) async -> ConnectionStore {
+        let store = ConnectionStore(registry: DriverRegistry([driver]), secrets: NoSecrets(), fileURL: nil)
+        store.save(SavedConnection(id: "s", name: "S", driver: "server", values: ["db": saved]))
+        guard connects else { return store }
+        store.connect("s")
+        await waitFor { listed(store) != nil }
+        return store
+    }
+
+    private func listed(_ store: ConnectionStore) -> [String]? {
+        if case .connected(_, let databases, _) = store.state("s") { databases } else { nil }
+    }
+
+    @Test func aNewDatabaseIsListedAndSelected() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        let name = try await store.createDatabase("s", named: "new")
+        #expect(name == "new")
+        #expect(listed(store) == ["app", "new", "other", "postgres"])
+        let panel = ConnectionsPanelModel(store: store)
+        panel.showDatabase(name, on: "s")
+        #expect(panel.selectedRow?.name == "new")
+        #expect(driver.state.withLock { $0.sessions.isEmpty && $0.ran == ["postgres: CREATE DATABASE new"] })
+    }
+
+    /// The one the settings name is the one that is missing.
+    @Test func oneCanBeMadeWhileTheConnectionCannotOpen() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver, saved: "gone", connects: false)
+        store.connect("s")
+        await waitFor { if case .failed = store.state("s") { true } else { false } }
+        #expect(try await store.createDatabase("s", named: "gone") == nil)
+        ConnectionsPanelModel(store: store).showDatabase(nil, on: "s")
+        await waitFor { listed(store)?.contains("gone") == true }
+    }
+
+    @Test func tabsLetGoBeforeADropAndOthersStay() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        let (on, beside) = (Tab(on: "app", driver), Tab(on: "other", driver))
+        store.register(on)
+        store.register(beside)
+        store.loadCatalog("s", database: "app")
+        await waitFor { store.catalog("s", database: "app") == .loaded([]) }
+        try await store.dropDatabase("s", named: "app")
+        #expect(on.connectedDatabase == nil && beside.connectedDatabase == "other")
+        // Still on, though the connection's own database is what went.
+        #expect(listed(store) == ["other", "postgres"])
+        #expect(store.catalog("s", database: "app") == nil)
+        #expect(driver.state.withLock { $0.sessions } == ["other"])
+    }
+
+    @Test func aRefusedDropLeavesTheTreeAsItWas() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        // Somebody else's.
+        driver.state.withLock { $0.sessions = ["app"] }
+        await #expect(throws: DatabaseError.self) { try await store.dropDatabase("s", named: "app") }
+        #expect(listed(store) == ["app", "other", "postgres"])
+        #expect(driver.state.withLock { $0.sessions } == ["app"])
+    }
+
+    /// Without one every server has, as on MySQL, it connects to none.
+    @Test func noDatabaseIsNamedWhereNoneIsNeeded() async throws {
+        let driver = ServerDriver(serverDatabase: nil)
+        let store = await store(driver)
+        try await store.dropDatabase("s", named: "app")
+        #expect(driver.state.withLock { $0.ran } == [": DROP DATABASE app"])
+    }
+
+    @Test func theSheetNeedsANameAndTheExactOneToDrop() async {
+        let driver = ServerDriver()
+        let create = DatabaseChangeModel(change: .create, place: "", driver: driver)
+        #expect(!create.canRun && create.sql == nil && create.nameProblem == nil)
+        create.typedName = " new "
+        #expect(create.canRun && create.sql == "CREATE DATABASE new")
+
+        let drop = DatabaseChangeModel(change: .drop("app"), place: "", driver: driver, isSavedWithConnection: true)
+        var ran = 0
+        drop.perform = { _, _ in ran += 1 }
+        for name in ["", "App", "app ", "ap"] {
+            drop.typedName = name
+            drop.run()
+            #expect(!drop.canRun && drop.phase == .asking)
+        }
+        drop.typedName = "app"
+        drop.run()
+        await waitFor { ran == 1 }
+        #expect(drop.sql == "DROP DATABASE app" && drop.isSavedWithConnection)
+    }
+
+    @Test func aFailureStaysOnTheSheetAndCancelStopsIt() async {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        let model = DatabaseChangeModel(change: .create, place: "", driver: driver)
+        var closed = 0
+        model.perform = { _ = try await store.createDatabase("s", named: $0, willSend: $1) }
+        model.onClose = { closed += 1 }
+        model.typedName = "app"
+        model.run()
+        await waitFor { model.failure == "taken" }
+        #expect(closed == 0 && model.phase == .asking)
+
+        driver.state.withLock { $0.waits = true }
+        model.typedName = "new"
+        model.run()
+        await waitFor { model.phase == .running }
+        model.cancel()
+        #expect(model.phase == .stopping && closed == 0)
+        await waitFor { closed == 1 }
+        #expect(listed(store) == ["app", "other", "postgres"])
+    }
+}

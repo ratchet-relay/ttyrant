@@ -60,6 +60,13 @@ public protocol DatabaseDriver: Sendable {
     /// a name the server would not refuse but change.
     func statement(renaming table: CatalogObject, to name: String) throws -> String
 
+    /// The statement that makes a database, with the server's defaults. Throws
+    /// for a name the server would not refuse but change.
+    func statement(creatingDatabase name: String) throws -> String
+
+    /// The statement that drops a database and all it holds.
+    func statement(droppingDatabase name: String) -> String
+
     /// The statements that put an edited definition in the place of a function
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
@@ -107,6 +114,12 @@ extension DatabaseDriver {
     }
     public func statement(renaming table: CatalogObject, to name: String) throws -> String {
         dialect.statement(renaming: table, to: name)
+    }
+    public func statement(creatingDatabase name: String) throws -> String {
+        "CREATE DATABASE \(dialect.identifier(name))"
+    }
+    public func statement(droppingDatabase name: String) -> String {
+        "DROP DATABASE \(dialect.identifier(name))"
     }
 
     public func script(changing routine: CatalogObject, to definition: String) -> TableScript {

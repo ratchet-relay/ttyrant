@@ -248,6 +248,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
             await self?.renameTable($0, database: $1, table: $2, to: $3) ?? false
         }
         connectionsModel.onChangeTable = { [weak self] in self?.showTableChangeSheet($0, database: $1, table: $2, change: $3) }
+        connectionsModel.onNewDatabase = { [weak self] in self?.showDatabaseSheet($0, .create) }
+        connectionsModel.onDropDatabase = { [weak self] in self?.showDatabaseSheet($0, .drop($1)) }
         connectionsModel.onDuplicateTable = { [weak self] in
             self?.showTableDuplicateSheet($0, database: $1, table: $2)
         }
@@ -2653,6 +2655,30 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         tableChangeSheet = nil
         window?.endSheet(sheet)
         if sheet.isVisible { sheet.orderOut(nil) }
+    }
+
+    /// New Database and Drop Database in the Connections panel.
+    func showDatabaseSheet(_ id: String, _ change: DatabaseChange) {
+        guard let store = app?.connections,
+            let connection = store.saved.connection(id), let driver = store.driver(of: connection)
+        else { return NSSound.beep() }
+        let model = DatabaseChangeModel(
+            change: change, place: "On \(connection.name)", driver: driver,
+            isSavedWithConnection: driver.databaseField.flatMap { connection.values[$0] } == change.dropped)
+        model.perform = { [weak self] name, willSend in
+            switch change {
+            case .create:
+                let listed = try await store.createDatabase(id, named: name, willSend: willSend)
+                self?.connectionsModel.showDatabase(listed, on: id)
+            case .drop(let database):
+                try await store.dropDatabase(id, named: database, willSend: willSend)
+                self?.connectionsModel.closeDatabase(id, database)
+                self?.connectionsModel.selected = id
+            }
+        }
+        guard let dialog = DialogSheet.show(DatabaseChangeSheet(model: model), titled: change.title, on: window)
+        else { return }
+        model.onClose = { dialog.close() }
     }
 
     /// Duplicate Table in the Connections panel.

@@ -2650,3 +2650,25 @@ struct PostgresRenameTests {
         await connection.close()
     }
 }
+
+/// Making and dropping databases on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct PostgresDatabaseTests {
+    @Test func aDatabaseIsMadeUnderItsExactNameAndDropped() async throws {
+        let driver = PostgresDriver()
+        let settings = try #require(TestServer.shared).settings
+        #expect(throws: DatabaseError.self) { try driver.statement(creatingDatabase: String(repeating: "é", count: 32)) }
+        let connection = try await driver.connect(settings)
+        for name in ["made_here", "Made \"Here`; x", "select"] {
+            _ = try await connection.run(try driver.statement(creatingDatabase: name), rowLimit: 1)
+            #expect(try await connection.databases().contains(name))
+            // Taken.
+            await #expect(throws: DatabaseError.self) {
+                try await connection.run(try driver.statement(creatingDatabase: name), rowLimit: 1)
+            }
+            _ = try await connection.run(driver.statement(droppingDatabase: name), rowLimit: 1)
+            #expect(try await !connection.databases().contains(name))
+        }
+        await connection.close()
+    }
+}

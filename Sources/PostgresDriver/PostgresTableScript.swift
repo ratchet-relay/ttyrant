@@ -8,10 +8,20 @@ extension PostgresDriver {
 
     /// The server cuts a longer name short, and only gives a notice of it.
     public func statement(renaming table: CatalogObject, to name: String) throws -> String {
+        try checkLength(of: name)
+        return dialect.statement(renaming: table, to: name)
+    }
+
+    public func statement(creatingDatabase name: String) throws -> String {
+        try checkLength(of: name)
+        return "CREATE DATABASE \(dialect.identifier(name))"
+    }
+
+    /// The server cuts a longer name short, and says so only in a notice.
+    private func checkLength(of name: String) throws {
         guard name.utf8.count <= 63 else {
             throw DatabaseError(kind: .query, message: "A PostgreSQL name can be at most 63 bytes long.")
         }
-        return dialect.statement(renaming: table, to: name)
     }
 }
 

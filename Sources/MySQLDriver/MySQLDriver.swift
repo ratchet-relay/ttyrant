@@ -101,7 +101,7 @@ public struct MySQLDriver: DatabaseDriver {
                         which needs room on the server's disk for a second copy.
                         """),
                 .init("Check", statement: "CHECK TABLE"),
-            ])
+            ], canChangeDatabases: true)
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {
