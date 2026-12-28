@@ -487,6 +487,30 @@ import TTYrantKit
             #expect(await settled(), "after the title became \(title): \(centers())")
         }
     }
+
+    /// Moved back only on a later turn of the main queue, the buttons could
+    /// be drawn out of place first: they bounced on the way to another tab.
+    @Test func theWindowButtonsAreNeverOutOfPlaceWhenAnotherTabIsSelected() throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        controller.newTab(directory: nil)
+        let window = try #require(controller.window)
+        let tabs = controller.layout.tabs
+        for (tab, title) in zip(tabs, ["one", "two"]) {
+            let pane = try #require(controller.panes[tab.activePane] as? TerminalPane)
+            pane.terminalEngine(pane.engine, didChangeTitle: title)
+        }
+        for (tab, title) in [(tabs[0], "one"), (tabs[1], "two"), (tabs[0], "one")] {
+            controller.tabBar(controller.tabBar, select: tab.id)
+            // Nothing here waits, so the title is the one just given.
+            #expect(window.title == title)
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                let button = try #require(window.standardWindowButton(kind))
+                let center = window.frame.height - button.convert(button.bounds, to: nil).midY
+                #expect(center == TabBarView.tabCenterFromTop, "with the title \(title)")
+            }
+        }
+    }
 }
 
 @MainActor
