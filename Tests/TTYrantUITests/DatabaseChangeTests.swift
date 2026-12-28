@@ -20,6 +20,13 @@ private struct ServerDriver: DatabaseDriver {
         var ran: [String] = []
         var waits = false
         var isStopped = false
+        /// What every connection is refused with.
+        var refusal: DatabaseError?
+        var connects = 0
+        var cannotList = false
+        var refusesDrops = false
+        /// Holds what a list read on `app` found until it is false.
+        var holdsList = false
     }
     let id = "server"
     let name = "Server"
@@ -34,8 +41,12 @@ private struct ServerDriver: DatabaseDriver {
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
         let database = settings["db"] ?? ""
         try state.withLock {
+            $0.connects += 1
+            if let refusal = $0.refusal { throw refusal }
             guard database.isEmpty || $0.databases.contains(database) else {
-                throw DatabaseError(kind: .connection, message: "no database \(database)")
+                var error = DatabaseError(kind: .connection, message: "no database \(database)")
+                error.refusesOnlyDatabase = true
+                throw error
             }
             $0.sessions.append(database)
         }
@@ -58,14 +69,19 @@ private struct ServerDriver: DatabaseDriver {
                     guard !$0.databases.contains(name) else { throw DatabaseError(kind: .query, message: "taken") }
                     $0.databases = ($0.databases + [name]).sorted()
                 } else {
-                    guard !$0.sessions.contains(name) else { throw DatabaseError(kind: .query, message: "in use") }
+                    guard !$0.sessions.contains(name), !$0.refusesDrops else { throw DatabaseError(kind: .query, message: "in use") }
                     $0.databases.removeAll { $0 == name }
                 }
             }
             return []
         }
         func cancel() { state.withLock { $0.isStopped = true } }
-        func databases() async throws -> [String] { state.withLock { $0.databases } }
+        func databases() async throws -> [String] {
+            let found = state.withLock { $0 }
+            if found.cannotList { throw DatabaseError(kind: .canceled, message: "stopped") }
+            while database == "app", state.withLock({ $0.holdsList }) { try? await Task.sleep(for: .milliseconds(5)) }
+            return found.databases
+        }
         func catalog() async throws -> [CatalogNode] { [] }
         func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] {
             [
@@ -96,10 +112,14 @@ private final class Tab: SavedConnectionUser {
         state = driver.state
         state.withLock { $0.sessions.append(database) }
     }
-    func letGoOfConnection() {
-        let database = connectedDatabase
+    /// As a real one, it takes a moment to close.
+    func letGoOfConnection() -> Task<Void, Never>? {
+        guard let database = connectedDatabase else { return nil }
         connectedDatabase = nil
-        state.withLock { $0.sessions.removeAll { $0 == database } }
+        return Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            state.withLock { $0.sessions.removeAll { $0 == database } }
+        }
     }
 }
 
@@ -170,6 +190,59 @@ private final class Tab: SavedConnectionUser {
         await #expect(throws: DatabaseError.self) { try await store.dropDatabase("s", named: "app") }
         #expect(listed(store) == ["app", "other", "postgres"])
         #expect(driver.state.withLock { $0.sessions } == ["app"])
+    }
+
+    @Test func aFailedDropSaysThatTheTabsWereDisconnected() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        let tab = Tab(on: "app", driver)
+        store.register(tab)
+        driver.state.withLock { $0.databases.append("beside") }
+        // Somebody else's, and no tab of the app's.
+        let other = try await driver.connect(ConnectionSettings(["db": "beside"]))
+        let error = await #expect(throws: DatabaseError.self) { try await store.dropDatabase("s", named: "beside") }
+        #expect(error?.message == "in use" && tab.connectedDatabase == "app")
+        await other.close()
+
+        driver.state.withLock { $0.refusesDrops = true }
+        let told = await #expect(throws: DatabaseError.self) { try await store.dropDatabase("s", named: "app") }
+        #expect(told?.message == "in use\nThe query tabs on “app” were disconnected.")
+    }
+
+    /// As when a cancel comes just after the statement is done.
+    @Test func aChangeShowsWhenTheListCannotBeReadAfterIt() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        driver.state.withLock { $0.cannotList = true }
+        #expect(try await store.createDatabase("s", named: "new") == "new")
+        #expect(listed(store) == ["app", "new", "other", "postgres"])
+        try await store.dropDatabase("s", named: "app")
+        #expect(listed(store) == ["new", "other", "postgres"])
+    }
+
+    @Test func aChangeShowsWhenTheConnectionWasStillOpening() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver, connects: false)
+        driver.state.withLock { $0.holdsList = true }
+        store.connect("s")
+        await waitFor { driver.state.withLock { $0.sessions } == ["app"] }
+        #expect(try await store.createDatabase("s", named: "new") == nil)
+        driver.state.withLock { $0.holdsList = false }
+        await waitFor { listed(store) == ["app", "new", "other", "postgres"] }
+    }
+
+    @Test func onlyAMissingDatabaseIsAReasonToTryAnother() async throws {
+        let driver = ServerDriver()
+        let store = await store(driver)
+        driver.state.withLock { $0.databases = ["app", "other"] }
+        #expect(try await store.createDatabase("s", named: "new") == "new")
+        #expect(driver.state.withLock { $0.ran } == ["app: CREATE DATABASE new"])
+        driver.state.withLock {
+            $0.refusal = DatabaseError(kind: .connection, message: "wrong password")
+            $0.connects = 0
+        }
+        await #expect(throws: DatabaseError.self) { try await store.createDatabase("s", named: "newer") }
+        #expect(driver.state.withLock { $0.connects } == 1)
     }
 
     /// Without one every server has, as on MySQL, it connects to none.

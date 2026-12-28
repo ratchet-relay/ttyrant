@@ -2702,4 +2702,19 @@ struct PostgresDatabaseTests {
                 == "CREATE DATABASE a OWNER me TEMPLATE app")
         await connection.close()
     }
+    /// What tells whether another database is worth trying.
+    @Test func aMissingDatabaseIsToldFromOtherFailures() async throws {
+        let driver = PostgresDriver()
+        let good = try #require(TestServer.shared).settings
+        func refusal(_ changes: [String: String]) async -> DatabaseError? {
+            var settings = good
+            for (field, value) in changes { settings[field] = value }
+            return await #expect(throws: DatabaseError.self) { _ = try await driver.connect(settings) }
+        }
+        #expect(await refusal(["dbname": "not_here"])?.refusesOnlyDatabase == true)
+        // Named like the database, which the server's answer then quotes too.
+        #expect(await refusal(["dbname": "postgres", "user": "not_here"])?.refusesOnlyDatabase == false)
+        #expect(await refusal(["dbname": "not_here", "user": "not_here"])?.refusesOnlyDatabase == false)
+        #expect(await refusal(["host": "127.0.0.1", "port": "1"])?.refusesOnlyDatabase == false)
+    }
 }

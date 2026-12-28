@@ -353,6 +353,10 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     public var position: Int?
     /// The database's own code for the error, such as a SQLSTATE.
     public var code: String?
+    /// For a connection that could not be made: the server answered, and it is
+    /// this one database it has not, or does not let the user into. Another
+    /// may work; for any other failure, trying again only repeats it.
+    public var refusesOnlyDatabase = false
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was

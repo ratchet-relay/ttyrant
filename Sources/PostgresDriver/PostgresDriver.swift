@@ -345,8 +345,14 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
         let opened = PQconnectdbParams(&keywords, &values, 1)
         guard let opened, PQstatus(opened) == CONNECTION_OK else {
             let message = opened.map { Self.text(PQerrorMessage($0)) } ?? "out of memory"
+            let name = opened.map { Self.text(PQdb($0)) } ?? ""
             PQfinish(opened)
-            throw DatabaseError(kind: .connection, message: message.isEmpty ? "could not connect" : message)
+            var error = DatabaseError(kind: .connection, message: message.isEmpty ? "could not connect" : message)
+            // libpq has no SQLSTATE for a failed connection, so this goes by
+            // the text. A server that speaks another language is not
+            // understood: its error is taken for one of the others.
+            error.refusesOnlyDatabase = !name.isEmpty && message.contains("database \"\(name)\"")
+            throw error
         }
         connection = opened
         let server = Self.text(PQparameterStatus(opened, "server_version"))
