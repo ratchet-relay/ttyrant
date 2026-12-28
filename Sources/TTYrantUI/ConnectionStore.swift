@@ -11,8 +11,10 @@ protocol SavedConnectionUser: AnyObject {
     var savedConnectionID: String? { get }
     /// The database its connection is on, while it has one.
     var connectedDatabase: String? { get }
-    /// Closes its connection; the next run connects again.
-    func letGoOfConnection()
+    /// Closes its connection; the next run connects again. What is returned
+    /// ends once it is closed; nil when it had none.
+    @discardableResult
+    func letGoOfConnection() -> Task<Void, Never>?
 }
 
 /// Where secrets are kept, by account name. The app uses the Keychain;
@@ -447,6 +449,123 @@ final class ConnectionStore {
         reread(id, database: database) { opened }
     }
 
+    /// Makes a database, then lists the server's again. Returns its name as
+    /// the server lists it, which may be in another case, or nil when the
+    /// connection is not on. `willSend` is as for `change`.
+    func createDatabase(
+        _ id: String, named name: String, options: [String: String] = [:], willSend: @MainActor () -> Void = {}
+    ) async throws -> String? {
+        let sql = try savedDriver(id).statement(creatingDatabase: name, options: options)
+        try await changeDatabases(id, sql: sql, created: name, willSend: willSend)
+        guard case .connected(_, let databases?, _) = state(id) else { return nil }
+        return databases.first { $0 == name } ?? databases.first { $0.lowercased() == name.lowercased() }
+    }
+
+    /// Drops a database, once the connections of the tabs on it are closed: a
+    /// server may refuse, or wait, while anyone is connected. A tab let go of
+    /// stays so when the drop then fails, and the error says that.
+    func dropDatabase(_ id: String, named name: String, willSend: @MainActor () -> Void = {}) async throws {
+        let sql = try savedDriver(id).statement(droppingDatabase: name)
+        var hasLetGo = false
+        do {
+            try await changeDatabases(id, sql: sql, dropped: name, willSend: willSend) {
+                let closing = dropUsers(id, database: name)
+                hasLetGo = !closing.isEmpty
+                for task in closing { await task.value }
+            }
+        } catch var error as DatabaseError where hasLetGo && error.kind != .canceled {
+            error.message += "\nThe query tabs on “\(name)” were disconnected."
+            throw error
+        }
+    }
+
+    /// What a new database's options can be set to, by their ids.
+    func databaseChoices(_ id: String) async throws -> [String: [ColumnChoices.TableOption.Value]] {
+        let opened = try await openServer(id, awayFrom: nil)
+        do {
+            let choices = try await opened.databaseChoices()
+            await opened.close()
+            return choices
+        } catch {
+            await opened.close()
+            throw error
+        }
+    }
+
+    private func savedDriver(_ id: String) throws -> any DatabaseDriver {
+        guard let connection = saved.connection(id), let driver = driver(of: connection) else {
+            throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
+        }
+        return driver
+    }
+
+    /// `prepare` is waited for once the server is reached, before anything is sent.
+    private func changeDatabases(
+        _ id: String, sql: String, created: String? = nil, dropped: String? = nil, willSend: @MainActor () -> Void,
+        prepare: @MainActor () async -> Void = {}
+    ) async throws {
+        let opened = try await openServer(id, awayFrom: dropped)
+        let databases: [String]?
+        do {
+            await prepare()
+            try Task.checkCancellation()
+            willSend()
+            try await Self.runStoppably(sql, on: opened)
+            // Here, and not on a new connection: the settings may name the
+            // database that is now gone.
+            databases = try? await opened.databases()
+        } catch {
+            await opened.close()
+            throw error
+        }
+        await opened.close()
+        guard case .connected(let summary, let known?, let current) = state(id) else {
+            // It may have read the list already, from before the change.
+            if state(id) == .connecting { connect(id) }
+            return
+        }
+        // A list being read since before the change does not know of it.
+        listRereads[id] = nil
+        // Not read, as when a late cancel stopped that instead of the
+        // statement: what is known, with the change made to it.
+        var listed = databases ?? known.filter { $0 != dropped }
+        if databases == nil, let created, !listed.contains(created) {
+            listed.insert(created, at: listed.firstIndex { $0 > created } ?? listed.endIndex)
+        }
+        states[id] = .connected(summary: summary, databases: listed, current: current == dropped ? nil : current)
+        if let dropped { catalogs[id]?[dropped] = nil }
+    }
+
+    /// A connection to the server for a statement about its databases, on
+    /// any but `dropped`. The one the settings name may not be there.
+    private func openServer(_ id: String, awayFrom dropped: String?) async throws -> any DatabaseConnection {
+        let driver = try savedDriver(id)
+        guard var settings = try await settings(for: id), let field = driver.databaseField else {
+            throw DatabaseError(kind: .connection, message: "The connection is no longer there.")
+        }
+        // Once for every try, as in `connectToBrowse`.
+        settings = try await driver.tunneled(settings)
+        // Without one that every server has, none needs to be named.
+        guard let everywhere = driver.serverDatabase else {
+            settings[field] = nil
+            return try await driver.open(settings)
+        }
+        var others = [everywhere, ownDatabase(of: id)].compactMap { $0 }
+        if case .connected(_, let databases?, _) = state(id) { others += databases }
+        var failure: DatabaseError?
+        var tried: Set<String> = []
+        for database in others where database != dropped && tried.count < 3 && tried.insert(database).inserted {
+            try Task.checkCancellation()
+            settings[field] = database
+            do {
+                return try await driver.open(settings)
+            } catch let error as DatabaseError where error.refusesOnlyDatabase {
+                failure = failure ?? error
+            }
+        }
+        throw failure ?? DatabaseError(kind: .connection, message: "There is no other database to connect to.")
+    }
+
     /// Runs a maintenance statement on a connection of its own, handing over
     /// what the server says as it comes. All of it has been handed over when
     /// this returns or throws. `willSend` is as for `change`.
@@ -735,10 +854,14 @@ final class ConnectionStore {
         if live[id]?.isEmpty == true { live[id] = nil }
     }
 
-    private func dropUsers(_ id: String, database: String?) {
+    /// Returns the closing of each connection there was.
+    @discardableResult
+    private func dropUsers(_ id: String, database: String?) -> [Task<Void, Never>] {
+        var closing: [Task<Void, Never>] = []
         for case let user as SavedConnectionUser in users.allObjects where user.savedConnectionID == id {
-            if database == nil || user.connectedDatabase == database { user.letGoOfConnection() }
+            if database == nil || user.connectedDatabase == database, let task = user.letGoOfConnection() { closing.append(task) }
         }
+        return closing
     }
 
     static func readCatalog(_ opened: any DatabaseConnection) async throws -> [CatalogNode] {

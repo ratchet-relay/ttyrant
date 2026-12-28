@@ -589,6 +589,26 @@ private func waitFor(_ condition: () -> Bool) async {
         #expect(try menu("a/app", in: model)[0] == "New Query, New Table…")
     }
 
+    @Test func databasesAreMadeAndDroppedWhereTheDriverCan() async throws {
+        #expect(try await !menu("a", in: openModel()).joined().contains("New Database…"))
+        let model = await openModel(TreeDriver(capabilities: DriverCapabilities(databaseOptions: [])))
+        #expect(try menu("a", in: model)[0] == "New Query, New Database…")
+        #expect(try menu("a/other", in: model)[1] == "Drop Database… ⌘⌫")
+        var done: [String] = []
+        model.onNewDatabase = { done.append("new \($0)") }
+        model.onDropDatabase = { done.append("drop \($0) \($1)") }
+        model.selected = "a/other"
+        #expect(model.press(.delete))
+        #expect(done == ["drop a other"])
+        // Those the server, or the app, cannot do without.
+        let real = ConnectionStore(secrets: NoSecrets(), fileURL: nil)
+        real.save(SavedConnection(id: "p", name: "P", driver: "postgres", values: [:]))
+        real.save(SavedConnection(id: "m", name: "M", driver: "mysql", values: [:]))
+        let panel = ConnectionsPanelModel(store: real)
+        #expect(panel.canDrop(database: "app", on: "p") && !panel.canDrop(database: "postgres", on: "p"))
+        #expect(panel.canDrop(database: "app", on: "m") && !panel.canDrop(database: "INFORMATION_SCHEMA", on: "m"))
+    }
+
     /// What it did before, under other names.
     @Test func aMenuActsOnItsOwnRowNotTheSelectedOne() async throws {
         let model = await openModel(TreeDriver(capabilities: Self.designing))

@@ -39,6 +39,40 @@ extension PostgresConnection {
             tableOptions: [.init(id: "tablespace", label: "Tablespace", values: (tablespaces ?? []).map { .init($0) })])
     }
 
+    func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] {
+        // The operating system's locales: before 10 there were no others.
+        let isSystems = serverVersion >= 100000 ? "collprovider = 'c'" : "true"
+        return try await onQueue {
+            func values(_ sql: String) throws -> [ColumnChoices.TableOption.Value] {
+                try self.rows(sql).compactMap { row in row[0].map { .init($0) } }
+            }
+            return [
+                // Those the user may give something to.
+                "owner": try values(
+                    """
+                    select rolname from pg_catalog.pg_roles
+                    where rolname !~ '^pg_' and pg_catalog.pg_has_role(current_user, oid, 'MEMBER') order by 1
+                    """),
+                "template": try values("select datname from pg_catalog.pg_database order by not datistemplate, datname"),
+                // Those after 34 are for clients only.
+                "encoding": try values(
+                    """
+                    select name from (select pg_catalog.pg_encoding_to_char(i) as name from pg_catalog.generate_series(0, 34) i) e
+                    where name <> '' order by 1
+                    """),
+                "locale": try self.rows(
+                    """
+                    select collcollate, case when count(distinct collencoding) = 1 and min(collencoding) >= 0
+                                             then pg_catalog.pg_encoding_to_char(min(collencoding)) end
+                    from pg_catalog.pg_collation where \(isSystems) and collcollate <> '' group by collcollate order by 1
+                    """
+                ).compactMap { row in
+                    row[0].map { .init($0, sets: row[1].map { ["encoding": $0] } ?? [:]) }
+                },
+            ]
+        }
+    }
+
     /// A table comes with the sequences its columns own and the functions
     /// its triggers run, without which it could not be made, and with its row
     /// security, without which it would show more than it should. What else

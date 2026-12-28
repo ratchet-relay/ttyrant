@@ -356,8 +356,10 @@ final class QueryPane: NSObject, Pane {
         dropConnection()
     }
 
-    /// Closes the connection, if there is one, and tells the store.
-    private func dropConnection() {
+    /// Closes the connection, if there is one, and tells the store. What is
+    /// returned ends once it is closed.
+    @discardableResult
+    private func dropConnection() -> Task<Void, Never>? {
         idleClose?.cancel()
         idleClose = nil
         if let database = reportedDatabase, let savedConnectionID {
@@ -366,10 +368,10 @@ final class QueryPane: NSObject, Pane {
         reportedDatabase = nil
         // Closing rolls it back.
         uncommitted = CatalogChanges()
-        guard let old = connection else { return }
+        guard let old = connection else { return nil }
         connection = nil
         connectedTo = nil
-        Task { await old.close() }
+        return Task { await old.close() }
     }
 
     /// After a run, or a connect: the connection closes once it has been
@@ -2152,11 +2154,13 @@ extension QueryPane: SavedConnectionUser {
     var connectedDatabase: String? { reportedDatabase ?? nil }
 
     /// Turned off in the Connections panel: stop, and close.
-    func letGoOfConnection() {
-        guard connection != nil else { return }
+    @discardableResult
+    func letGoOfConnection() -> Task<Void, Never>? {
+        guard connection != nil else { return nil }
         connection?.cancel()
         running?.cancel()
-        dropConnection()
+        let closing = dropConnection()
         sayStatus("Disconnected from the Connections panel; the next run connects again")
+        return closing
     }
 }

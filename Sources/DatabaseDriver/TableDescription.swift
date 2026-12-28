@@ -355,6 +355,10 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var duplicateParts: [TableDuplicate.Part]?
     /// What it can do to keep a table in shape, in the order it is offered.
     public var maintenance: [TableMaintenance]
+    /// What a new database can be given, in the order to show it, without the
+    /// values, which `DatabaseConnection.databaseChoices()` reads; nil where
+    /// databases cannot be made and dropped.
+    public var databaseOptions: [ColumnChoices.TableOption]?
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -367,7 +371,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
-        maintenance: [TableMaintenance] = []
+        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -397,6 +401,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasOverloads = hasOverloads
         self.duplicateParts = duplicateParts
         self.maintenance = maintenance
+        self.databaseOptions = databaseOptions
     }
 }
 
@@ -472,11 +477,15 @@ public struct ColumnChoices: Equatable, Sendable {
         public var id: String
         public var label: String
         public var values: [Value]
+        /// Whether there can be so many values that typing is the way to find
+        /// one. A new database's other options are picked from a menu.
+        public var isLongList: Bool
 
-        public init(id: String, label: String, values: [Value]) {
+        public init(id: String, label: String, values: [Value] = [], isLongList: Bool = false) {
             self.id = id
             self.label = label
             self.values = values
+            self.isLongList = isLongList
         }
     }
 

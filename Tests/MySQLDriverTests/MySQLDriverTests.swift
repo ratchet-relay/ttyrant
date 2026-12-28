@@ -2150,3 +2150,46 @@ struct MySQLRenameTests {
         await connection.close()
     }
 }
+
+/// Making and dropping databases on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct MySQLDatabaseTests {
+    @Test func aDatabaseIsMadeUnderItsExactNameAndDropped() async throws {
+        let driver = MySQLDriver()
+        var settings = try #require(TestServer.shared).settings
+        // As the app connects to make one: on no database.
+        settings["database"] = nil
+        let connection = try await driver.connect(settings)
+        for name in ["made_here", "Made \"Here`; x", "select"] {
+            _ = try await connection.run(try driver.statement(creatingDatabase: name, options: [:]), rowLimit: 1)
+            #expect(try await connection.databases().contains(name))
+            // Taken.
+            await #expect(throws: DatabaseError.self) {
+                try await connection.run(try driver.statement(creatingDatabase: name, options: [:]), rowLimit: 1)
+            }
+            _ = try await connection.run(driver.statement(droppingDatabase: name), rowLimit: 1)
+            #expect(try await !connection.databases().contains(name))
+        }
+        await connection.close()
+    }
+    @Test func aDatabaseTakesItsOptions() async throws {
+        let driver = MySQLDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        let choices = try await connection.databaseChoices()
+        #expect(Set(choices.keys) == Set(try #require(driver.capabilities.databaseOptions).map(\.id)))
+        #expect(choices["collation"]?.first { $0.name == "latin1_bin" }?.sets == ["charset": "latin1"])
+        func run(_ sql: String) async throws -> [[String?]] { try await connection.run(sql, rowLimit: 9).first?.rows ?? [] }
+        for options in [["charset": "latin1", "collation": "latin1_bin"], ["charset": "binary", "collation": "binary"]] {
+            _ = try await run("drop database if exists with_options")
+            _ = try await run(try driver.statement(creatingDatabase: "with_options", options: options))
+            let made = try await run(
+                """
+                select DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME from information_schema.SCHEMATA
+                where SCHEMA_NAME = 'with_options'
+                """)
+            #expect(made == [[options["charset"], options["collation"]]])
+        }
+        _ = try await run(driver.statement(droppingDatabase: "with_options"))
+        await connection.close()
+    }
+}

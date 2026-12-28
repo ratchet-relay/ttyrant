@@ -2650,3 +2650,71 @@ struct PostgresRenameTests {
         await connection.close()
     }
 }
+
+/// Making and dropping databases on a server.
+@Suite(.enabled(if: TestServer.shared != nil))
+struct PostgresDatabaseTests {
+    @Test func aDatabaseIsMadeUnderItsExactNameAndDropped() async throws {
+        let driver = PostgresDriver()
+        let settings = try #require(TestServer.shared).settings
+        #expect(throws: DatabaseError.self) { try driver.statement(creatingDatabase: String(repeating: "é", count: 32), options: [:]) }
+        let connection = try await driver.connect(settings)
+        for name in ["made_here", "Made \"Here`; x", "select"] {
+            _ = try await connection.run(try driver.statement(creatingDatabase: name, options: [:]), rowLimit: 1)
+            #expect(try await connection.databases().contains(name))
+            // Taken.
+            await #expect(throws: DatabaseError.self) {
+                try await connection.run(try driver.statement(creatingDatabase: name, options: [:]), rowLimit: 1)
+            }
+            _ = try await connection.run(driver.statement(droppingDatabase: name), rowLimit: 1)
+            #expect(try await !connection.databases().contains(name))
+        }
+        await connection.close()
+    }
+    @Test func aDatabaseTakesItsOptions() async throws {
+        let driver = PostgresDriver()
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        let choices = try await connection.databaseChoices()
+        #expect(Set(choices.keys) == Set(try #require(driver.capabilities.databaseOptions).map(\.id)))
+        func names(_ id: String) -> [String] { choices[id, default: []].map(\.name) }
+        #expect(names("template").prefix(2) == ["template0", "template1"])
+        #expect(names("encoding").contains("UTF8") && names("encoding").contains("LATIN1"))
+        #expect(names("locale").contains("C"))
+        #expect(!names("owner").isEmpty && !names("owner").contains { $0.hasPrefix("pg_") })
+        // A locale brings the encoding the server wants with it.
+        let latin = choices["locale"]?.first { $0.sets["encoding"] == "LATIN1" }
+
+        func run(_ sql: String) async throws -> [[String?]] { try await connection.run(sql, rowLimit: 9).first?.rows ?? [] }
+        _ = try await run("drop database if exists with_options")
+        _ = try? await run(#"create role "Odd Owner""#)
+        let options = ["owner": "Odd Owner", "encoding": "LATIN1", "locale": latin?.name ?? "C"]
+        _ = try await run(try driver.statement(creatingDatabase: "with_options", options: options))
+        let made = try await run(
+            """
+            select pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype
+            from pg_database where datname = 'with_options'
+            """)
+        #expect(made == [["Odd Owner", "LATIN1", options["locale"], options["locale"]]])
+        _ = try await run(driver.statement(droppingDatabase: "with_options"))
+        _ = try await run(#"drop role "Odd Owner""#)
+        #expect(
+            try driver.statement(creatingDatabase: "a", options: ["template": "app", "owner": "me"])
+                == "CREATE DATABASE a OWNER me TEMPLATE app")
+        await connection.close()
+    }
+    /// What tells whether another database is worth trying.
+    @Test func aMissingDatabaseIsToldFromOtherFailures() async throws {
+        let driver = PostgresDriver()
+        let good = try #require(TestServer.shared).settings
+        func refusal(_ changes: [String: String]) async -> DatabaseError? {
+            var settings = good
+            for (field, value) in changes { settings[field] = value }
+            return await #expect(throws: DatabaseError.self) { _ = try await driver.connect(settings) }
+        }
+        #expect(await refusal(["dbname": "not_here"])?.refusesOnlyDatabase == true)
+        // Named like the database, which the server's answer then quotes too.
+        #expect(await refusal(["dbname": "postgres", "user": "not_here"])?.refusesOnlyDatabase == false)
+        #expect(await refusal(["dbname": "not_here", "user": "not_here"])?.refusesOnlyDatabase == false)
+        #expect(await refusal(["host": "127.0.0.1", "port": "1"])?.refusesOnlyDatabase == false)
+    }
+}

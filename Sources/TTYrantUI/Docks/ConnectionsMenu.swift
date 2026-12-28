@@ -104,7 +104,8 @@ extension ConnectionsPanelModel {
         if case .connected = state { isConnected = true }
         let isOff = state == .disconnected && !store.isLive(id)
         return [
-            hasDriver ? [newQuery(row)] : [],
+            (hasDriver ? [newQuery(row)] : [])
+                + (canCreateDatabases(on: id) ? [.init("New Database…") { self.onNewDatabase(id) }] : []),
             [
                 .init("Edit Connection…", .edit) { self.onEdit(id) },
                 .init("Duplicate Connection") {
@@ -135,6 +136,7 @@ extension ConnectionsPanelModel {
         let makesTables = !hasSchemas(id) && creatable(in: .tables, database: name, schema: nil, on: id).contains(.table)
         return [
             [newQuery(row)] + (makesTables ? [new(.table, row)] : []),
+            canDrop(database: name, on: id) ? [.init("Drop Database…", .delete) { self.onDropDatabase(id, name) }] : [],
             [copyName(row)],
             [
                 isOff

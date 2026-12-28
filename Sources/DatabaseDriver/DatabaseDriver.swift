@@ -60,6 +60,15 @@ public protocol DatabaseDriver: Sendable {
     /// a name the server would not refuse but change.
     func statement(renaming table: CatalogObject, to name: String) throws -> String
 
+    /// The statement that makes a database. `options` has what was chosen of
+    /// `DriverCapabilities.databaseOptions`, by id; the server's default
+    /// stands for one left out. Throws for a name the server would not refuse
+    /// but change.
+    func statement(creatingDatabase name: String, options: [String: String]) throws -> String
+
+    /// The statement that drops a database and all it holds.
+    func statement(droppingDatabase name: String) -> String
+
     /// The statements that put an edited definition in the place of a function
     /// or a procedure there is.
     func script(changing routine: CatalogObject, to definition: String) -> TableScript
@@ -107,6 +116,12 @@ extension DatabaseDriver {
     }
     public func statement(renaming table: CatalogObject, to name: String) throws -> String {
         dialect.statement(renaming: table, to: name)
+    }
+    public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
+        "CREATE DATABASE \(dialect.identifier(name))"
+    }
+    public func statement(droppingDatabase name: String) -> String {
+        "DROP DATABASE \(dialect.identifier(name))"
     }
 
     public func script(changing routine: CatalogObject, to definition: String) -> TableScript {
@@ -163,6 +178,9 @@ public protocol DatabaseConnection: Sendable {
 
     /// What there is here for a column to be made with.
     func columnChoices() async throws -> ColumnChoices
+
+    /// What the server has for each of `DriverCapabilities.databaseOptions`, by id.
+    func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]]
 
     /// The statements that make an object as it is now, each ended with a
     /// semicolon: for a table, its indexes, constraints, triggers and
@@ -245,6 +263,7 @@ extension DatabaseConnection {
     public func currentSchema() async -> String? { nil }
     public func schemas() async throws -> [String] { [] }
     public func columnChoices() async throws -> ColumnChoices { ColumnChoices() }
+    public func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] { [:] }
     public func viewDefinition(of view: CatalogObject) async throws -> ViewDefinition {
         throw DatabaseError(kind: .query, message: "A \(view.kind.rawValue) cannot be edited here.")
     }
@@ -334,6 +353,10 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     public var position: Int?
     /// The database's own code for the error, such as a SQLSTATE.
     public var code: String?
+    /// For a connection that could not be made: the server answered, and it is
+    /// this one database it has not, or does not let the user into. Another
+    /// may work; for any other failure, trying again only repeats it.
+    public var refusesOnlyDatabase = false
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was

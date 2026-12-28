@@ -113,6 +113,25 @@ final class ConnectionsPanelModel: HistoryPanel {
         return database.map(driver.isSystemDatabase) != true && schema.map(driver.isSystemSchema) != true
     }
 
+    /// Whether New Database is offered on a connection.
+    func canCreateDatabases(on id: String) -> Bool {
+        guard let driver = driver(of: id) else { return false }
+        return driver.databaseField != nil && driver.capabilities.databaseOptions != nil
+    }
+
+    /// Not one that is the server's own, nor the one the app connects to when
+    /// it knows of no other.
+    func canDrop(database: String, on id: String) -> Bool {
+        guard canCreateDatabases(on: id), let driver = driver(of: id) else { return false }
+        return !driver.isSystemDatabase(database) && database != driver.serverDatabase
+    }
+
+    /// Selects a database just made, or turns on the connection it is on.
+    func showDatabase(_ name: String?, on id: String) {
+        guard let name else { return connect(id) }
+        show("\(id)/\(name)", under: [id])
+    }
+
     func hasSchemas(_ id: String) -> Bool { driver(of: id)?.hasSchemas ?? true }
 
     /// What the selected row is on: its connection, and its database and
@@ -172,6 +191,10 @@ final class ConnectionsPanelModel: HistoryPanel {
     @ObservationIgnored var onExport: (String, String?, CatalogObject, TableExport) -> Void = { _, _, _, _ in }
     /// A connection's id, its database, the table, view or function, and what to do to it once the user has confirmed.
     @ObservationIgnored var onChangeTable: (String, String?, CatalogObject, TableChange) -> Void = { _, _, _, _ in }
+    /// The id of the connection whose server gets a new database.
+    @ObservationIgnored var onNewDatabase: (String) -> Void = { _ in }
+    /// A connection's id and its database, to drop once the user has confirmed.
+    @ObservationIgnored var onDropDatabase: (String, String) -> Void = { _, _ in }
     /// A connection's id, its database, the table and the new name for it.
     /// False when it kept the old one, once the user has been told why.
     @ObservationIgnored var onRenameTable: (String, String?, CatalogObject, String) async -> Bool = { _, _, _, _ in true }

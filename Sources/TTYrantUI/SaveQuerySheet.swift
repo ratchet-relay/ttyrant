@@ -92,7 +92,7 @@ struct SaveQuerySheet: View {
     @FocusState private var nameHasFocus: Bool
 
     /// A text field's, which is as high: a combo box gives its own 4 points off.
-    private static let comboBaseline: CGFloat = {
+    static let comboBaseline: CGFloat = {
         let field = NSTextField(string: "")
         field.sizeToFit()
         return field.firstBaselineOffsetFromTop
