@@ -83,10 +83,11 @@ public enum GitSnapshot {
         return false
     }
 
-    /// Whether a command commits, pushes or opens a pull request from a
-    /// working tree other than by being in it already.
-    public static func publishes(from root: String, in command: String) -> Bool {
-        ShellCommandReader.publishes(from: root, in: command)
+    /// Whether a command commits or pushes from a working tree other than by
+    /// being in it already, or runs one of `commands` from it: each a tool
+    /// and the words that follow it, which publish in some other way.
+    public static func publishes(from root: String, in command: String, commands: [[String]] = []) -> Bool {
+        ShellCommandReader.publishes(from: root, in: command, commands: commands)
     }
 
     /// Whether a snapshot is still in the repository: git prunes trees no

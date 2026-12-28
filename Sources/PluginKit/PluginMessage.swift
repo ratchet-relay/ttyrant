@@ -10,8 +10,16 @@ public enum PluginAPI {
 
 /// One JSON-RPC 2.0 message. Each is a line of its own.
 ///
-/// The app asks and the plugin answers, in any order. Some messages have no
-/// answer. From the plugin:
+/// The app asks and the plugin answers, in any order. A plugin can ask the
+/// app too, with ids of its own, which never mix with the app's:
+/// - `secret/keep`, with a `field` and its `value`, to have a secret of its own kept; without a value it is
+///   removed. Only a secret field of its own manifest. Answered once it is written, or with why it was not.
+///   Saves are applied in the order the app received them
+/// - `page/open`, with a `url`, to have a page opened in the browser: `https`, on a host its manifest lists
+///   under `pages`, and only once while a button of its own that the user pressed is being handled.
+///   Answered with whether it `opened`
+///
+/// Some messages have no answer. From the plugin:
 /// - `stream`, with part of a result
 /// - `update`, with news of a `role` it has: see `PluginUpdate`. A plugin with `tickets` has to send these
 ///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`.
@@ -21,14 +29,16 @@ public enum PluginAPI {
 ///
 /// And from the app:
 /// - `cancel`
-/// - `settings`, with all of the plugin's settings when one was changed
+/// - `settings`, with all of the plugin's `settings` when one was changed, and the secret fields that are
+///   `unreadable`: the Keychain did not let the app read them, which is not the same as there being none
 /// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out, and when the plugin asks
 /// - `event`, when something happened that its manifest lists: see `PluginEvent`
 /// - `context`, to those that list events or provide `pulls` or `tickets`, after the greeting and when it changed: see `PluginContext`
 ///
 /// A canceled call is still answered, with
 /// `canceledCode` unless it was done by then. The end of its input tells a
-/// plugin to stop.
+/// plugin to stop. It gets no answers after that, but what it asks to have
+/// kept is still kept until its process is gone, unless the app is quitting.
 public struct PluginMessage: Codable, Equatable, Sendable {
     public struct Failure: Codable, Equatable, Sendable {
         public var code: Int
@@ -49,10 +59,17 @@ public struct PluginMessage: Codable, Equatable, Sendable {
     public static let event = "event"
     public static let context = "context"
     public static let update = "update"
+    public static let keepSecret = "secret/keep"
+    public static let openPage = "page/open"
 
     public static let methodNotFoundCode = -32601
     public static let internalErrorCode = -32603
     public static let canceledCode = -32800
+    public static let invalidParamsCode = -32602
+    /// The app does not do what was asked: not for this plugin, or not now.
+    public static let notAllowedCode = -32001
+    /// The app tried and could not, as when the Keychain refuses a write.
+    public static let failedCode = -32002
 
     public var jsonrpc = "2.0"
     public var id: Int?
@@ -118,15 +135,43 @@ public struct PluginGreeting: Codable, Equatable, Sendable {
     /// Mac, for when the first is refused. It may be another user's: a plugin
     /// must find out that it is not before it uses it.
     public var accounts: [String: JSON]
+    /// The secret fields the Keychain did not let the app read, which are
+    /// left out of `settings` like those that are not set. Nil when there are none.
+    public var unreadable: [String]?
 
     public init(
-        api: Int, app: String, dataFolder: String, settings: [String: JSON] = [:], accounts: [String: JSON] = [:]
+        api: Int, app: String, dataFolder: String, settings: PluginSettingValues = .init(), accounts: [String: JSON] = [:]
     ) {
         self.api = api
         self.app = app
         self.dataFolder = dataFolder
-        self.settings = settings
+        self.settings = settings.values
         self.accounts = accounts
+        unreadable = settings.unreadable.isEmpty ? nil : settings.unreadable
+    }
+}
+
+/// What a plugin is given of its settings, in the greeting and in each `settings` message.
+public struct PluginSettingValues: Codable, Equatable, Sendable {
+    /// What the user set, by the ids in the plugin's manifest.
+    public var values: [String: JSON]
+    /// The secret fields that could not be read, by their ids, in order.
+    public var unreadable: [String]
+
+    public init(_ values: [String: JSON] = [:], unreadable: [String] = []) {
+        self.values = values
+        self.unreadable = unreadable.sorted()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case values = "settings"
+        case unreadable
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        values = try container.decodeIfPresent([String: JSON].self, forKey: .values) ?? [:]
+        unreadable = try container.decodeIfPresent([String].self, forKey: .unreadable) ?? []
     }
 }
 

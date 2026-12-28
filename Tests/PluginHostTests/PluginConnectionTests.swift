@@ -53,7 +53,36 @@ import Testing
     @Test func keepsWhatThePluginPrints() async throws {
         let rig = try Rig()
         _ = try await rig.connection.call(method("print"))
-        #expect(await eventually { rig.logged.contains("trouble") && rig.logged.contains("a library says hello") })
+        #expect(await eventually { rig.logged.contains("trouble") && rig.logged.contains("Ignored: a line of 20 bytes.") })
+        #expect(rig.ended.isEmpty)
+    }
+
+    /// A line the app cannot use may hold a token: a `secret/keep` that is broken, or not a message at all.
+    @Test func theLogNeverShowsWhatAnIgnoredLineHolds() async throws {
+        let lines = [
+            #"{"jsonrpc":"2.0","id":1,"method":"secret/keep","params":{"field":"token","value":"MARKED-1"}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"secret/keep","params":{"field":"MARKED-2","value":"MARKED-3"}}"#,
+            #"{"jsonrpc":"2.0","method":"MARKED-4","params":{}}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"MARKED-5","params":{"value":"MARKED-6"}}"#,
+            #"{"jsonrpc":"2.0","id":77,"result":"MARKED-7"}"#,
+            #"{"jsonrpc":"2.0","method":"update","params":{"role":"MARKED-8"}}"#,
+            "MARKED-9",
+        ]
+        let script = """
+            read -r line
+            printf '%s\\n' '{"jsonrpc":"2.0","id":0,"result":{"api":1,"id":"test-plugin","version":"1"}}'
+            cat <<'EOF'
+            \(lines.joined(separator: "\n"))
+            EOF
+            cat > /dev/null
+            """
+        let rig = try Rig(script: script)
+        rig.connection.start()
+        #expect(await eventually { rig.logged.contains("Ignored: a line of 8 bytes.") })
+        #expect(!rig.logged.contains("MARKED"))
+        // What it was is still told, where the app has a name for it.
+        #expect(rig.logged.contains("Ignored: update, a line of \(lines[5].utf8.count) bytes."))
+        #expect(rig.logged.contains("Ignored: a line of \(lines[0].utf8.count) bytes."))
         #expect(rig.ended.isEmpty)
     }
 

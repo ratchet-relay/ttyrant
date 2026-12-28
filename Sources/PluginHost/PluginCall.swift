@@ -85,6 +85,8 @@ final class PendingCall: @unchecked Sendable {
     let isStream: Bool
 
     var isGivenUp = false
+    /// Whether the one page a pressed button may have opened was asked for.
+    var hasOpenedPage = false
     var timer: DispatchWorkItem?
     /// How it ended, once it has.
     private(set) var result: Result<JSON, PluginError>?
