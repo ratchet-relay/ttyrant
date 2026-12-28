@@ -140,8 +140,9 @@ enum PluginSignature {
 
 /// Runs one of macOS's own programs and waits for it. Not for the main thread.
 enum Tool {
+    /// `keepsErrors` puts what it says is wrong in the output too.
     static func run(
-        _ path: String, _ arguments: [String], timeLimit: TimeInterval? = nil
+        _ path: String, _ arguments: [String], timeLimit: TimeInterval? = nil, keepsErrors: Bool = false
     ) throws -> (status: Int32, output: String) {
         let process = Process()
         let output = Pipe()
@@ -149,7 +150,7 @@ enum Tool {
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        if keepsErrors { process.standardError = output } else { process.standardError = FileHandle.nullDevice }
         let exit = ProcessExit(of: process)
         try process.run()
         if let timeLimit {

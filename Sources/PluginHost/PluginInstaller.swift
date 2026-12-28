@@ -94,8 +94,12 @@ public struct PluginInstaller: Sendable {
             throw PluginManifest.Problem("The archive tries to write outside its own folder.")
         }
         // An empty password, or it asks for one.
-        let unpacked = try Tool.run("/usr/bin/unzip", ["-qq", "-o", "-P", "", archive.path, "-d", staging.path])
+        let unpacked = try Tool.run("/usr/bin/unzip", ["-qq", "-o", "-P", "", archive.path, "-d", staging.path], keepsErrors: true)
         guard unpacked.status == 0 else {
+            // On some versions of macOS (seen on 27.3.1) `unzip` itself refuses a link that leads out of the staging folder. It does not say which.
+            if unpacked.output.contains("symlink error") {
+                throw PluginManifest.Problem("The archive has a link to something that is not in its own folder.")
+            }
             throw PluginManifest.Problem("The archive could not be unpacked. It may be damaged or have a password.")
         }
         // A folder without the first could be neither checked nor removed. The rest is as for all the app keeps.
@@ -113,10 +117,15 @@ public struct PluginInstaller: Sendable {
         else {
             throw PluginManifest.Problem.invalid("There is no \(PluginManifest.fileName) at the top of the archive or in its only folder.")
         }
-        return folder
+        guard folder != staging else { return folder }
+        // It is installed under another name. With one the archive cannot know, no link gets out of the folder
+        // and back in by its name, only to lead into another plugin once installed.
+        let renamed = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.moveItem(at: folder, to: renamed)
+        return renamed
     }
 
-    /// Refuses links that lead out and native programs that are not signed, are
+    /// Refuses links that lead out or to nothing, and native programs that are not signed, are
     /// not trusted, were changed since, or could not be checked. Returns who made it, when Apple vouches for that.
     private func check(_ folder: URL, program: URL?, isScript: Bool) throws -> PluginDeveloper? {
         let root = folder.resolvingSymlinksInPath().path
@@ -126,8 +135,11 @@ public struct PluginInstaller: Sendable {
             let name = file.lastPathComponent
             let values = try file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
             if values.isSymbolicLink == true {
-                guard file.resolvingSymlinksInPath().path.hasPrefix(root + "/") else {
-                    throw PluginManifest.Problem("The archive has a link to something outside its own folder, \(name).")
+                // One that leads to nothing is not resolved, and would pass for being where the link is.
+                guard FileManager.default.fileExists(atPath: file.path),
+                    file.resolvingSymlinksInPath().path.hasPrefix(root + "/")
+                else {
+                    throw PluginManifest.Problem("The archive has a link to something that is not in its own folder, \(name).")
                 }
             } else if values.isRegularFile == true, try asked(of: file, { try PluginSignature.isNative(file) }) {
                 signers.append(try asked(of: file) { try signer(file) })
