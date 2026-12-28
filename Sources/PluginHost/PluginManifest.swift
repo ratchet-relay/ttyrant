@@ -1,17 +1,6 @@
 import Foundation
 import PluginKit
 
-/// An account the app is signed in to, which a plugin can ask for by this name.
-public enum PluginAccount: String, CaseIterable, Sendable {
-    case gitHub = "github"
-
-    public var name: String {
-        switch self {
-        case .gitHub: "GitHub"
-        }
-    }
-}
-
 /// What a plugin can be to the app, by its name in `provides`.
 public enum PluginRole: String, CaseIterable, Sendable {
     case tickets
@@ -54,6 +43,9 @@ public struct PluginManifest: Equatable, Sendable {
     public var version: String
     /// What it is for, in a sentence or a few.
     public var description: String?
+    /// What connecting its account gives the user, in one line, for the
+    /// screen that offers the accounts once. Without it, that row has only the name.
+    public var welcome: String?
     /// Who made it, as they call themselves: nothing checks it.
     public var maker: String?
     /// A picture in the plugin's folder. Every plugin has to have one: a
@@ -87,8 +79,6 @@ public struct PluginManifest: Equatable, Sendable {
     public var pullCommands: [[String]]
     /// Where the app may open pages for it, and link to.
     public var pages: PluginPages
-    /// The app's accounts it needs. Only for the plugins that come with the app.
-    public var accounts: [PluginAccount]
     /// Nil when there is nothing to set.
     public var settings: PluginSettings?
 
@@ -111,6 +101,7 @@ public struct PluginManifest: Equatable, Sendable {
         name = fields.name
         version = fields.version
         description = Self.text(fields.description)
+        welcome = Self.text(fields.welcome).map { String($0.prefix(200)) }
         maker = Self.text(fields.maker)
         guard let logo = Self.text(fields.logo) else { throw Self.noIcon }
         self.logo = logo
@@ -126,12 +117,6 @@ public struct PluginManifest: Equatable, Sendable {
             guard case .array(let names) = role["capabilities"] else { return [] }
             return Set(names.compactMap(\.text))
         }
-        accounts = try (fields.accounts ?? []).map {
-            guard let account = PluginAccount(rawValue: $0) else {
-                throw Problem("It needs an account this version of TTYrant does not have: \($0).")
-            }
-            return account
-        }
         do {
             ticketPatterns = try TicketPattern.read(fields.provides?[PluginRole.tickets.rawValue]?["patterns"])
             pullPatterns = try PullURLs.read(fields.provides?[PluginRole.pulls.rawValue]?["patterns"])
@@ -144,16 +129,10 @@ public struct PluginManifest: Equatable, Sendable {
         }
     }
 
-    /// Why it cannot be used, for one that did not come with the app and asks
-    /// for an account. The token can write to all of the user's code, and
-    /// nothing limits what a plugin does with it.
-    ///
-    /// Nor may it add one: the Accounts page does not say yet whose it is.
+    /// Why it cannot be used, for one that did not come with the app and adds
+    /// an account: the Accounts page does not say yet whose it is.
     public var accountProblem: Problem? {
-        if let account = accounts.first {
-            return Problem("It asks for your \(account.name) account, which only the plugins that come with TTYrant can use.")
-        }
-        return settings?.account.map { _ in
+        settings?.account.map { _ in
             Problem("It adds an account, which only the plugins that come with TTYrant can do.")
         }
     }
@@ -166,6 +145,7 @@ public struct PluginManifest: Equatable, Sendable {
         var name: String
         var version: String
         var description: String?
+        var welcome: String?
         var maker: String?
         var logo: String
         var mark: String?
@@ -173,7 +153,6 @@ public struct PluginManifest: Equatable, Sendable {
         var program: String?
         var interpreter: String?
         var provides: [String: JSON]?
-        var accounts: [String]?
         var events: [String]?
         var pages: JSON?
         var settings: JSON?
@@ -190,7 +169,7 @@ public struct PluginManifest: Equatable, Sendable {
                 case let texts = words.compactMap(\.text), texts.count == words.count,
                 texts.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isWhitespace) })
             else {
-                throw Problem("Each of the \"commands\" of its pull requests is a list of words, such as [\"gh\", \"pr\", \"create\"].")
+                throw Problem("Each of the \"commands\" of its pull requests is a list of words, such as [\"tool\", \"pr\", \"create\"].")
             }
             return texts
         }
@@ -222,7 +201,6 @@ public struct PluginManifest: Equatable, Sendable {
                 throw Problem("It names no program, which the status and buttons in its settings need.")
             }
             guard interpreter == nil else { throw Problem("It names an interpreter, but no program.") }
-            guard accounts.isEmpty else { throw Problem("It asks for an account, but names no program to use it.") }
             guard events.isEmpty, unknownEvents.isEmpty else {
                 throw Problem("It lists events, but names no program to send them to.")
             }

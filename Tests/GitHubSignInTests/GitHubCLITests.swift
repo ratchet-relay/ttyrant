@@ -1,7 +1,7 @@
 import Foundation
 import os
 import Testing
-@testable import TTYrantKit
+@testable import github
 
 @Suite struct GitHubCLITests {
     /// A folder with a `gh` that runs `script`; none when it is nil.
@@ -14,22 +14,6 @@ import Testing
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
         }
         return GitHubCLI(places: [folder.path], patience: patience)
-    }
-
-    private func standing(_ script: String?) throws -> GitHubCLI.Standing {
-        let cli = try cli(script)
-        defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
-        return cli.standing()
-    }
-
-    /// The exit codes and messages are those of `gh` 2.108.0.
-    @Test func tellsHowTheToolStands() throws {
-        #expect(try standing(nil) == .missing)
-        #expect(try standing("exit 0") == .ready)
-        #expect(try standing("echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4") == .signedOut)
-        #expect(try standing("echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1") == .signedOut)
-        // No network is not a reason to tell the user to sign in.
-        #expect(try standing("echo 'error connecting to api.github.com' >&2; exit 1") == .unreachable)
     }
 
     @Test func givesTheTokenItIsSignedInWith() throws {
@@ -65,41 +49,28 @@ import Testing
         let cli = try cli(#"while [ -e "$0" ] && [ ! -e "$0.go" ]; do sleep 0.05; done; head -c 300000 /dev/zero && touch "$0.done""#, patience: 0.2)
         let gh = cli.places[0] + "/gh"
         defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
-        #expect(cli.run(["pr"], in: "/") == nil)
         #expect(cli.token() == nil)
         try Data().write(to: URL(fileURLWithPath: gh + ".go"))
         try waitFor(gh + ".done")
     }
 
+    /// One that hangs is the only one: nobody starts another beside it.
     @Test func onesThatHangDoNotPileUp() throws {
         let cli = try cli(Self.hangs, patience: 0.5)
         defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
-        for _ in 0..<10 { #expect(cli.run(["pr"], in: "/") == nil) }
-        #expect(cli.standing() == .unreachable)
-        #expect(started(cli) <= 4)
-        // The token is asked for all the same, once.
-        let before = started(cli)
         for _ in 0..<5 { #expect(cli.token() == nil) }
-        #expect(started(cli) <= before + 1)
+        // On a busy Mac the one that was started may not have got to say so yet.
+        try waitFor(cli.places[0] + "/gh.started")
+        #expect(started(cli) == 1)
     }
 
-    @Test func lookupsGoOnOnceThoseThatHungHaveEnded() throws {
-        let cli = try cli(#"while [ -e "$0" ] && [ ! -e "$0.go" ]; do sleep 0.05; done; echo yes"#, patience: 2)
+    @Test func itIsAskedAgainOnceOneThatHungHasEnded() throws {
+        let cli = try cli(#"while [ -e "$0" ] && [ ! -e "$0.go" ]; do sleep 0.05; done; echo yes"#, patience: 0.3)
         defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
-        let hanging = DispatchGroup()
-        for _ in 0..<4 {
-            hanging.enter()
-            Thread.detachNewThread {
-                _ = cli.run(["pr"], in: "/")
-                hanging.leave()
-            }
-        }
         #expect(cli.token() == nil)
-        hanging.wait()
-        #expect(cli.run(["pr"], in: "/") == nil)
         try Data().write(to: URL(fileURLWithPath: cli.places[0] + "/gh.go"))
         let end = ContinuousClock.now + .seconds(60)
-        while cli.run(["pr"], in: "/") == nil || cli.token() != "yes" {
+        while cli.token() != "yes" {
             try #require(.now < end)
             usleep(20_000)
         }
@@ -130,10 +101,27 @@ import Testing
         #expect(started(cli) == 2)
     }
 
-    @Test func onlyWhatACommandPutsRightHasARemedy() {
-        #expect(GitHubCLI.Standing.missing.remedy == "brew install gh")
-        #expect(GitHubCLI.Standing.signedOut.remedy == "gh auth login")
-        #expect(GitHubCLI.Standing.ready.remedy == nil)
-        #expect(GitHubCLI.Standing.unreachable.remedy == nil)
+    /// A plugin that is stopping waits for a `gh` nobody waits for any more: killed with the
+    /// plugin while it renews its own token, it could lose the user's sign-in.
+    @Test func stoppingWaitsForOneThatStillRuns() throws {
+        let cli = try cli(#"while [ -e "$0" ] && [ ! -e "$0.go" ]; do sleep 0.05; done; touch "$0.done""#, patience: 0.2)
+        let gh = cli.places[0] + "/gh"
+        defer { try? FileManager.default.removeItem(atPath: cli.places[0]) }
+        #expect(cli.token() == nil)
+        let isFinished = OSAllocatedUnfairLock(initialState: false)
+        let finishing = DispatchGroup()
+        finishing.enter()
+        Thread.detachNewThread {
+            cli.finish()
+            isFinished.withLock { $0 = true }
+            finishing.leave()
+        }
+        usleep(300_000)
+        #expect(!isFinished.withLock { $0 })
+        try Data().write(to: URL(fileURLWithPath: gh + ".go"))
+        finishing.wait()
+        #expect(FileManager.default.fileExists(atPath: gh + ".done"))
+        // With none running there is nothing to wait for.
+        cli.finish()
     }
 }

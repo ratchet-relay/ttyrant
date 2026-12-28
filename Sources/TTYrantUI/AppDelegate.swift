@@ -1,6 +1,6 @@
 import AppKit
 import DatabaseDriver
-import GitHubAPI
+import PluginKit
 import TerminalEngine
 import PluginHost
 import TTYrantKit
@@ -50,8 +50,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The saved macros, for the Macros panel of each window.
     let macros: MacroStore
     let plugins: PluginStore
-    /// The accounts the user signs in to, for Settings.
-    let accounts = AccountStore()
     /// The panels every window has, and which of them are off.
     let panels: PanelStore
     /// What the open terminals show, saved for the next launch when the user wants that.
@@ -59,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let historySetting: HistorySetting
     private var ticksToHistory = 0
     private lazy var settings = SettingsWindowController(
-        keybindings: store, appearance: appearanceStore, accounts: accounts, agents: agents, plugins: plugins,
+        keybindings: store, appearance: appearanceStore, agents: agents, plugins: plugins,
         openFile: { [weak self] url in self?.openInTextEditor(url) },
         newShortcut: { [weak self] in self?.newShortcut() },
         scrollbackOver: { [weak self] limit in
@@ -76,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showTicket: { [weak self] in self?.show(ticket: $0) },
         newTab: { [weak self] in self?.newTab(in: $0, typing: $1, runs: $2) }))
     private lazy var welcome = Welcome(
-        defaults: .standard, accounts: accounts, agents: agents, plugins: plugins,
+        defaults: .standard, plugins: plugins, showAccounts: { [weak self] in _ = self?.showSettings(page: "accounts") },
         host: { [weak self] in
             guard let self, NSApp.modalWindow == nil, !links.isBusy, !searchPanel.isOpen, !Updater.shared.isShowingUpdate,
                 NSApp.windows.allSatisfy({ $0.attachedSheet == nil })
@@ -89,8 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try agents.listen(at: ShellIntegration.standard.agentSocket)
     }
     private var hasShownIntegrationProblem = false
-    /// `gitHubFallsBackToCLI` as the plugins were last told.
-    private var gitHubFellBack = true
     /// The docks of the window closed last, for the next window when none is open.
     private var lastDocks: [DockEdge: Dock]?
 
@@ -137,11 +133,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if historySetting.changed(to: appearance) { saveHistory(quitting: false) }
             agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
             EditorLanguages.standard.indents = appearance.editorIndents
-            // Turned off, a plugin that runs must not keep the token.
-            if gitHubFellBack != appearance.gitHubFallsBackToCLI {
-                gitHubFellBack = appearance.gitHubFallsBackToCLI
-                plugins.accountsChanged()
-            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -151,30 +142,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         appearanceStore.start()
-        gitHubFellBack = appearance.gitHubFallsBackToCLI
         agents.pullWatch.isOn = appearance.agentTellsPullRequestNews
         EditorLanguages.standard.indents = appearance.editorIndents
         applyDatabaseIdleTime()
         connections.start()
         macros.start()
-        plugins.tokens = { [accounts, appearanceStore] in
-            switch $0 {
-            case .gitHub: await accounts.tokens(withFallback: appearanceStore.appearance.gitHubFallsBackToCLI)
-            }
+        // What the app had for itself before it was a plugin's is in the settings file as it was found.
+        plugins.formerSetting = { [appearanceStore] in
+            (appearanceStore.appearance.kept($0.key, in: $0.group) as? Bool).map(JSON.bool)
         }
-        plugins.onRefused = { [accounts] account, refusal in
-            switch account {
-            case .gitHub: if let refusal = try? refusal.decoded(as: GitHubRefusal.self) { accounts.note(refusal) }
-            }
-        }
-        accounts.onTokenChanged = { [plugins] in plugins.accountsChanged() }
-        agents.onCLIReady = { [plugins] in plugins.accountsChanged() }
-        if accounts.canSignIn { agents.showSignIn = { [weak self] in _ = self?.showSettings(page: "accounts") } }
-        agents.signInTrouble = { [accounts] in accounts.trouble }
-        agents.tickets.signInTrouble = { [accounts, plugins] id in
-            let usesGitHub = plugins.entries.first { $0.id == id }?.accounts.contains(.gitHub) == true
-            return (usesGitHub ? accounts.trouble : nil) ?? plugins.signInTrouble(of: id)
-        }
+        agents.showAccounts = { [weak self] in _ = self?.showSettings(page: "accounts") }
+        agents.signInTrouble = { [plugins] in plugins.pullPlugins.lazy.compactMap { plugins.signInTrouble(of: $0) }.first }
+        agents.tickets.signInTrouble = { [plugins] in plugins.signInTrouble(of: $0) }
         agents.tickets.plugins = { [plugins] in plugins.ticketPlugins }
         agents.tickets.mark = { [plugins] id in plugins.entries.first { $0.id == id }?.mark }
         agents.tickets.isStarting = { [plugins] in plugins.isStartingTickets($0) }
@@ -201,13 +180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         plugins.onPullPluginsChanged = { [plugins, agents] in agents.set(pullPlugins: plugins.pullPlugins, commands: plugins.pullCommands) }
         plugins.start()
-        accounts.onSignedIn = { [weak self] place in
+        plugins.onSignedIn = { [weak self] _ in
             // The browser is in front, and the user is done there. Activating
             // raises only the key window, so the others are raised first.
             for window in NSApp.orderedWindows.reversed() where window.isVisible && window.isOnActiveSpace {
                 window.orderFrontRegardless()
             }
-            if let self, place != .welcome || !welcome.bringForward() { _ = settings.show(page: "accounts") }
+            if let self, !welcome.bringForward() { _ = settings.show(page: "accounts") }
             NSApp.activate(ignoringOtherApps: true)
         }
         panels.onChange = { [weak self] in self?.controllers.forEach { $0.panelsChanged() } }

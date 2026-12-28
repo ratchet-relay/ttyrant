@@ -64,10 +64,21 @@ public struct Appearance: Equatable, Sendable {
     /// opened is merged, closed, fails its checks or leaves the merge queue.
     public var agentTellsPullRequestNews = false
 
-    /// Whether the GitHub CLI's sign-in is used where an organization has not
-    /// approved TTYrant. It goes around what the organization decided, so it
-    /// can be turned off.
-    public var gitHubFallsBackToCLI = true
+    /// Groups of the file that this version has no settings in, though an
+    /// earlier one had: each as it was found, as JSON, and written back the
+    /// same. An earlier version that shares the file still reads them, and
+    /// what was in them is carried over to where it belongs now by whoever
+    /// knows what that is.
+    public private(set) var keptGroups: [String: Data] = [:]
+    /// The names of those groups.
+    static let keptGroupNames = ["accounts"]
+
+    /// A value in one of the kept groups, as the file has it; nil when it has none.
+    public func kept(_ key: String, in group: String) -> Any? {
+        guard let data = keptGroups[group], let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object[key]
+    }
 
     /// Whether the Connections panel lists a database's system schemas.
     public var connectionsShowSystemSchemas = false
@@ -317,8 +328,11 @@ public struct Appearance: Equatable, Sendable {
         if let tabs = object["tabs"] as? [String: Any] {
             if let returns = tabs["returnToLastUsed"] as? Bool { closingReturnsToLastTab = returns }
         }
-        if let accounts = object["accounts"] as? [String: Any], let falls = accounts["gitHubCLIFallback"] as? Bool {
-            gitHubFallsBackToCLI = falls
+        for name in Self.keptGroupNames {
+            guard let group = object[name] as? [String: Any], !group.isEmpty,
+                let data = try? JSONSerialization.data(withJSONObject: group, options: [.sortedKeys])
+            else { continue }
+            keptGroups[name] = data
         }
         if let agents = object["agents"] as? [String: Any] {
             if let percent = agents["clearAt"] as? Double {
@@ -619,8 +633,8 @@ public struct Appearance: Equatable, Sendable {
             agents["pullRequestNews"] = agentTellsPullRequestNews
         }
         if !agents.isEmpty { object["agents"] = agents }
-        if gitHubFallsBackToCLI != defaults.gitHubFallsBackToCLI {
-            object["accounts"] = ["gitHubCLIFallback": gitHubFallsBackToCLI]
+        for (name, data) in keptGroups {
+            if let group = try? JSONSerialization.jsonObject(with: data) { object[name] = group }
         }
         var connections: [String: Any] = [:]
         if connectionsShowSystemSchemas != defaults.connectionsShowSystemSchemas {

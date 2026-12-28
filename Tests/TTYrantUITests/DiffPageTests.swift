@@ -28,7 +28,7 @@ import TTYrantKit
     /// A window with a tab for each pane, all in the repository, the last on show.
     private func open(_ repo: URL, tabs count: Int = 1, agents: Bool = false) async throws -> (AppDelegate, Window, [String]) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-diffs-\(UUID().uuidString)")
-        let store = AgentStore(archive: folder, cli: GitHubCLI(places: ["/nonexistent"]))
+        let store = AgentStore(archive: folder)
         let plugin = TicketPlugin(
             id: "made-up", matcher: .init([]), resolve: { _, _, _ in TicketAnswer() }, ticket: { _ in TicketAnswer() })
         store.tickets.plugins = { [plugin] }

@@ -313,7 +313,7 @@ import TTYrantKit
         let file = folder.appendingPathComponent("state.json")
         let platform = Platform()
         func launch(_ reason: String) throws -> AppDelegate {
-            let store = AgentStore(archive: folder.appendingPathComponent("turns"), cli: GitHubCLI(places: ["/nonexistent"]))
+            let store = AgentStore(archive: folder.appendingPathComponent("turns"))
             store.tickets.plugins = { [platform.plugin] }
             let start = #"{"hook_event_name":"SessionStart","source":"\#(reason)","session_id":"s"}"#
             store.apply(try #require(AgentEvent(paneID: "p", payload: Data(start.utf8))))
@@ -366,7 +366,7 @@ import TTYrantKit
     @Test func aTicketWithoutASignInIsReadOnceThereIsOne() async throws {
         let platform = Platform()
         let model = open(platform)
-        model.finder.signInTrouble = { _ in SignInTrouble() }
+        model.finder.signInTrouble = { _ in SignInTrouble(message: "The GitHub sign-in could not be read from the Keychain.") }
         let signedOut = TicketStanding(.signedOut, message: "Sign in.")
         model.show(Self.listed("A-1"))
         await platform.answer(.success(TicketAnswer(standing: signedOut)), .success(TicketComments(standing: signedOut)))

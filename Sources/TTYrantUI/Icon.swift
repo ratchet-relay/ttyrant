@@ -57,7 +57,6 @@ enum Icon: String, CaseIterable {
     case folder = "files/folder/line"
     case folderSolid = "files/folder/solid"
     case function = "essential/square-function/solid"
-    case gitHub = "social/github/solid"
     case globe = "navigation/globe/solid"
     case hammer = "home/hammer/solid"
     case key = "security/key/solid"

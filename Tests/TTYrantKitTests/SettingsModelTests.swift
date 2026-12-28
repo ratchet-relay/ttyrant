@@ -381,13 +381,22 @@ import Testing
         #expect(Appearance(json: changed.encoded()) == changed)
     }
 
-    @Test func theGitHubCLIIsTheFallbackUntilTurnedOff() {
-        let plain = Appearance()
-        #expect(plain.gitHubFallsBackToCLI)
-        #expect(!String(decoding: plain.encoded(), as: UTF8.self).contains("\"accounts\""))
-        var changed = plain
-        changed.gitHubFallsBackToCLI = false
-        #expect(Appearance(json: changed.encoded()) == changed)
+    /// A setting an earlier version had there is a plugin's now. The group stays in the file as it
+    /// was found, for a build of that version that shares it, and whoever carries it over can read it.
+    @Test func aGroupOnlyAnEarlierVersionHadIsKeptAsItWasFound() throws {
+        #expect(!String(decoding: Appearance().encoded(), as: UTF8.self).contains("\"accounts\""))
+        var read = Appearance(json: Data(#"{"version": 1, "accounts": {"gitHubCLIFallback": false, "other": [1, "two"]}}"#.utf8))
+        #expect(read.problems.isEmpty)
+        #expect(read.kept("gitHubCLIFallback", in: "accounts") as? Bool == false)
+        #expect(read.kept("none", in: "accounts") == nil)
+        #expect(read.kept("gitHubCLIFallback", in: "agents") == nil)
+        // Any other setting is changed and saved: the group is still there, whole.
+        read.closingReturnsToLastTab.toggle()
+        let saved = try #require(try JSONSerialization.jsonObject(with: read.encoded()) as? [String: Any])
+        let accounts = try #require(saved["accounts"] as? [String: Any])
+        #expect(accounts["gitHubCLIFallback"] as? Bool == false)
+        #expect(accounts["other"] as? [AnyHashable] == [1, "two"] as [AnyHashable])
+        #expect(Appearance(json: read.encoded()) == read)
     }
 
     /// Settings once had a switch for the line under each workspace.

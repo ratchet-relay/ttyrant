@@ -1,6 +1,6 @@
 import Foundation
 
-/// A sign-in as it is kept in the Keychain.
+/// A sign-in as the app keeps it in the Keychain for the plugin.
 struct GitHubSignIn: Codable, Equatable, Sendable {
     static let version = 1
 
@@ -17,11 +17,25 @@ struct GitHubSignIn: Codable, Equatable, Sendable {
 
 /// The calls a sign-in takes. Knows nothing of where tokens are kept.
 struct GitHubSignInCalls: Sendable {
+    /// What a request is counted as, by what it is for.
+    enum Purpose: String, Sendable {
+        case signIn = "Signing in"
+        case renewal = "Renewing the sign-in"
+        case owner = "Verifying the sign-in"
+        case signOut = "Signing out"
+    }
+
     let app: GitHubApp
     let session: URLSession
+    /// Hears of each request as it is sent, and whether it goes with the GitHub CLI's sign-in.
+    let count: @Sendable (Purpose, _ isOther: Bool) -> Void
 
-    init(app: GitHubApp, configuration: URLSessionConfiguration) {
+    init(
+        app: GitHubApp, configuration: URLSessionConfiguration,
+        count: @escaping @Sendable (Purpose, _ isOther: Bool) -> Void = { _, _ in }
+    ) {
         self.app = app
+        self.count = count
         session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 
@@ -52,21 +66,21 @@ struct GitHubSignInCalls: Sendable {
     }
 
     func tokens(for code: String, returnedTo address: String, verifier: String) async throws -> Tokens {
-        try await tokens([("code", code), ("redirect_uri", address), ("code_verifier", verifier)])
+        try await tokens([("code", code), ("redirect_uri", address), ("code_verifier", verifier)], for: .signIn)
     }
 
     /// Uses `renewal` up. Throws `.expired` when GitHub does not take it.
     func tokens(renewing renewal: String) async throws -> Tokens {
-        try await tokens([("grant_type", "refresh_token"), ("refresh_token", renewal)])
+        try await tokens([("grant_type", "refresh_token"), ("refresh_token", renewal)], for: .renewal)
     }
 
-    private func tokens(_ fields: [(String, String)]) async throws -> Tokens {
+    private func tokens(_ fields: [(String, String)], for purpose: Purpose) async throws -> Tokens {
         var request = URLRequest(url: app.site.appending(path: "login/oauth/access_token"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(GitHubApp.form([("client_id", app.id), ("client_secret", app.secret)] + fields).utf8)
-        let (data, response) = try await send(request)
+        let (data, response) = try await send(request, for: purpose)
 
         struct Answer: Decodable {
             var access_token: String?
@@ -89,17 +103,22 @@ struct GitHubSignInCalls: Sendable {
     }
 
     /// Whose token it is and what it may do. Throws `.expired` when GitHub does not take it.
-    func owner(of token: String) async throws -> (login: String, scopes: [String]?) {
+    /// `isOther` says that it is the GitHub CLI's. The id is GitHub's number for the user,
+    /// which stays theirs when the login does not.
+    func owner(of token: String, isOther: Bool = false) async throws -> (login: String, id: Int?, scopes: [String]?) {
         var request = URLRequest(url: app.api.appending(path: "user"))
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await send(request)
+        let (data, response) = try await send(request, for: .owner, isOther: isOther)
         if response.statusCode == 401 { throw AccountError.expired }
-        struct User: Decodable { var login: String }
+        struct User: Decodable {
+            var login: String
+            var id: Int?
+        }
         guard response.statusCode == 200, let user = try? JSONDecoder().decode(User.self, from: data) else {
             throw AccountError.unreachable
         }
-        return (user.login, response.value(forHTTPHeaderField: "X-OAuth-Scopes").map(Self.scopes))
+        return (user.login, user.id, response.value(forHTTPHeaderField: "X-OAuth-Scopes").map(Self.scopes))
     }
 
     /// Has GitHub forget a token. Not knowing whether it did is no reason to stop.
@@ -111,10 +130,13 @@ struct GitHubSignInCalls: Sendable {
         let name = Data("\(app.id):\(app.secret)".utf8).base64EncodedString()
         request.setValue("Basic \(name)", forHTTPHeaderField: "Authorization")
         request.httpBody = try? JSONEncoder().encode(["access_token": token])
-        _ = try? await send(request)
+        _ = try? await send(request, for: .signOut)
     }
 
-    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func send(
+        _ request: URLRequest, for purpose: Purpose, isOther: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
+        count(purpose, isOther)
         do {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw AccountError.unreachable }

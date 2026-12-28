@@ -3,7 +3,7 @@ import AppKit
 // Draws the icon of a plugin that comes with the app: TTYrant's own with the platform's
 // mark in a corner, so that nobody takes the plugin for one the platform made. From the
 // root of the repository, with the mark, the file and a color for the mark if it has none:
-//   swift Tools/draw-plugin-logo.swift Sources/TTYrantUI/Resources/Icons/github_20_solid.svg Plugins/github/logo.png
+//   swift Tools/draw-plugin-logo.swift Plugins/github/mark.svg Plugins/github/logo.png
 //   swift Tools/draw-plugin-logo.swift Plugins/jira/mark.svg Plugins/jira/logo.png 1868db
 let arguments = CommandLine.arguments
 let size = 256.0

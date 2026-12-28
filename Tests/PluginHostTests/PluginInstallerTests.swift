@@ -148,8 +148,6 @@ import Testing
         #expect(bench.problem(text) == "It is not a zip archive, or it is damaged.")
         let archive = try bench.archive()
         #expect(bench.problem(archive, taken: ["test-plugin"])?.contains("already has a plugin with the id test-plugin") == true)
-        try bench.make(script: "exit 0", manifest: ["accounts": ["github"]])
-        #expect(bench.problem(try bench.archive())?.contains("only the plugins that come with TTYrant can use") == true)
         try bench.make(script: "exit 0", manifest: ["interpreter": "no-such-interpreter"])
         #expect(bench.problem(try bench.archive()) == "It needs no-such-interpreter, which was not found on this Mac.")
         try FileManager.default.removeItem(at: bench.source.appendingPathComponent("plugin.json"))

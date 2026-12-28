@@ -49,13 +49,11 @@ let package = Package(
         // Starts plugins, asks them things and stops them. No AppKit, and nothing of any one plugin.
         .target(name: "PluginHost", dependencies: ["PluginKit", "SettingFields", "TTYrantKit"]),
         // Asks GitHub's API, with a token it is given. No AppKit, and nothing of plugins.
-        .target(name: "GitHubAPI"),
+        .target(name: "GitHubAPI", path: "Plugins/GitHubAPI"),
         .executableTarget(
             name: "github", dependencies: ["PluginKit", "GitHubAPI", "LocalGit"], path: "Plugins/github", exclude: ["plugin.json", "logo.png", "mark.svg"]),
         .executableTarget(
             name: "jira", dependencies: ["PluginKit", .product(name: "Markdown", package: "swift-markdown")], path: "Plugins/jira", exclude: ["plugin.json", "logo.png", "mark.svg"]),
-        // The accounts the app signs in to: the browser's way back, tokens and their renewal. No AppKit.
-        .target(name: "Accounts"),
         // What the app knows of any database. No client library, no AppKit.
         .target(name: "DatabaseDriver", dependencies: ["SettingFields"]),
         // OpenSSL, static, for both chips, one copy for every client library
@@ -77,7 +75,7 @@ let package = Package(
             name: "TTYrantUI",
             dependencies: [
                 "TTYrantKit", "TerminalEngine", "SwiftTermEngine", "GrammarSyntax", "DatabaseDriver", "PostgresDriver",
-                "MySQLDriver", "PluginHost", "SettingFields", "Accounts", "GitHubAPI",
+                "MySQLDriver", "PluginHost", "SettingFields",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [.process("Resources")]
@@ -100,13 +98,14 @@ let package = Package(
         .testTarget(name: "GrammarSyntaxTests", dependencies: ["GrammarSyntax", "TTYrantKit", "TestGrammars"]),
         // Linked into the tests that show windows, to keep them out of the user's sight.
         .target(name: "HiddenWindows", path: "Tests/HiddenWindows"),
-        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "Accounts", "PluginHost", "PluginKit", "HiddenWindows", "github", "FakeGitHubAPI", "TestGrammars", "test-plugin"]),
+        .testTarget(name: "TTYrantUITests", dependencies: ["TTYrantUI", "PluginHost", "PluginKit", "HiddenWindows", "github", "GitHubAPI", "FakeGitHubAPI", "TestGrammars", "test-plugin"]),
         // A plugin that misbehaves on request. Never shipped.
         .executableTarget(name: "test-plugin", dependencies: ["PluginKit"], path: "Tests/TestPlugin"),
         .testTarget(name: "PluginHostTests", dependencies: ["PluginHost", "PluginKit", "TerminalEngine", "test-plugin", "github", "jira"]),
         .testTarget(name: "GitHubTests", dependencies: ["github", "GitHubAPI", "LocalGit", "PluginKit", "FakeGitHubAPI"]),
         .testTarget(name: "JiraTests", dependencies: ["jira", "PluginKit"]),
-        .testTarget(name: "AccountsTests", dependencies: ["Accounts"]),
+        // The plugin's own sign-in: the browser's way back, tokens and their renewal, and the GitHub CLI's.
+        .testTarget(name: "GitHubSignInTests", dependencies: ["github"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),

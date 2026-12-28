@@ -587,7 +587,12 @@ struct GitHubIssues: TicketReader {
     private func standing(_ error: GitHubError, owner: String?) throws -> TicketStanding {
         switch error {
         case .signedOut:
-            return TicketStanding(.signedOut, message: "TTYrant is not signed in to GitHub. Sign in on the Accounts page in Settings.")
+            // Why, where the plugin knows; the command to run has no place in a ticket's standing.
+            let lack = GitHubAccess.lack.withLock { $0 }
+            return TicketStanding(
+                .signedOut,
+                message: lack.flatMap { $0.command == nil ? $0.message : nil }
+                    ?? "TTYrant is not signed in to GitHub. Sign in on the Accounts page in Settings.")
         case .limited:
             return TicketStanding(
                 .unreachable, message: "GitHub was asked too much in a short time. TTYrant can try again later.",

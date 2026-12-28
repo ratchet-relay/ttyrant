@@ -210,12 +210,18 @@ extension PluginSettings {
         public var needsSignIn: Bool
         /// Where the user can see to it, such as the page on which an organization approves an app.
         public var link: Link?
+        /// False when the plugin says that it cannot sign anybody in with its button, as in a
+        /// build that was made without what that takes.
+        public var canSignIn: Bool
 
-        public init(text: String, isProblem: Bool = false, needsSignIn: Bool = false, link: Link? = nil) {
+        public init(
+            text: String, isProblem: Bool = false, needsSignIn: Bool = false, link: Link? = nil, canSignIn: Bool = true
+        ) {
             self.text = text
             self.isProblem = isProblem
             self.needsSignIn = needsSignIn
             self.link = link
+            self.canSignIn = canSignIn
         }
     }
 
@@ -232,7 +238,7 @@ extension PluginSettings {
             }
             answers[row.id] = Answer(
                 text: String(text.prefix(500)), isProblem: given["problem"] == true, needsSignIn: given["signIn"] == true,
-                link: link)
+                link: link, canSignIn: given["canSignIn"] != false)
         }
         return answers
     }

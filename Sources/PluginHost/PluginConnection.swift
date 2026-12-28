@@ -31,6 +31,9 @@ public final class PluginConnection: @unchecked Sendable {
         public var junkWindow: TimeInterval = 60
         /// The most of one stream that may wait to be taken.
         public var unread = 4 << 20
+        /// The folders it finds programs in, in place of the app's own and those of Homebrew. For a
+        /// test, whose plugin must not find what is installed on the Mac it runs on.
+        public var programFolders: [String]?
 
         public init() {}
     }
@@ -46,8 +49,6 @@ public final class PluginConnection: @unchecked Sendable {
         /// It takes no more calls. Once, and before the calls under way fail,
         /// so that one made in answer to that already goes to the next run.
         var ended: @Sendable (PluginEnding) -> Void = { _ in }
-        /// An account it asks for was kept out of something: which, and how.
-        var refused: @Sendable (PluginAccount, JSON) -> Void = { _, _ in }
         /// It has news of a role it has.
         var updated: @Sendable (PluginUpdate) -> Void = { _ in }
         /// Its process is gone.
@@ -64,7 +65,6 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     public typealias Settings = @Sendable () async -> PluginSettingValues
-    public typealias Accounts = @Sendable () async -> [String: JSON]
 
     private enum State {
         case idle, starting, ready
@@ -77,8 +77,6 @@ public final class PluginConnection: @unchecked Sendable {
     /// The plugin's settings, asked for as it starts: a secret may have to be
     /// read first, and macOS may ask the user about that.
     private let settings: Settings
-    /// The accounts its manifest asks for, as they are when this is called.
-    private let accounts: Accounts
     private let limits: Limits
     private let interpreters: PluginInterpreters
     private let events: Events
@@ -90,7 +88,6 @@ public final class PluginConnection: @unchecked Sendable {
     private static let greetingID = 0
     /// Marks the context among what waits to be written. No call has it.
     private static let contextID = -1
-    private let lastAccountsAsk = OSAllocatedUnfairLock(initialState: 0)
 
     // On `queue`:
     private var state = State.idle
@@ -112,10 +109,6 @@ public final class PluginConnection: @unchecked Sendable {
     /// Whether nothing more is read from it: it sent a line that is too long, or too much after its end.
     private var isDeaf = false
     private var bytesAfterEnd = 0
-    /// The accounts it has, or gets with the greeting.
-    private var knownAccounts: [String: JSON] = [:]
-    /// Which asking they came from: one begun earlier may be answered later.
-    private var accountsAsk = 0
     private var splitter: LineSplitter
     private var calls: [Int: PendingCall] = [:]
     /// Calls made before the plugin was ready, in order.
@@ -146,7 +139,7 @@ public final class PluginConnection: @unchecked Sendable {
     init(
         _ plugin: Plugin, dataFolder: URL, appVersion: String, limits: Limits = Limits(),
         interpreters: PluginInterpreters = .standard, objection: @escaping @Sendable () -> PluginObjection? = { nil },
-        settings: @escaping Settings = { .init() }, accounts: @escaping Accounts = { [:] }, events: Events = Events(),
+        settings: @escaping Settings = { .init() }, events: Events = Events(),
         after predecessor: PluginConnection? = nil
     ) {
         self.plugin = plugin
@@ -157,7 +150,6 @@ public final class PluginConnection: @unchecked Sendable {
         self.dataFolder = dataFolder
         self.appVersion = appVersion
         self.settings = settings
-        self.accounts = accounts
         self.objection = objection
         splitter = LineSplitter(limit: limits.line)
         queue = DispatchQueue(label: "ttyrant.plugin.\(plugin.manifest.id)", qos: .utility)
@@ -301,29 +293,6 @@ public final class PluginConnection: @unchecked Sendable {
         (process?.queuedBytes ?? 0) + held.reduce(0) { $0 + $1.line.count } + heldEvents.reduce(0) { $0 + $1.count }
     }
 
-    /// Tells it of its accounts if they are not what it was last told. A call
-    /// made after this gets to the plugin after them. One that asked is told in any case.
-    func updateAccounts(asAsked: Bool = false) async {
-        guard !plugin.manifest.accounts.isEmpty else { return }
-        let ask = lastAccountsAsk.withLock { last in
-            last += 1
-            return last
-        }
-        let accounts = await accounts()
-        queue.async {
-            guard !self.hasEnded else { return }
-            if ask > self.accountsAsk {
-                self.accountsAsk = ask
-                guard accounts != self.knownAccounts || asAsked else { return }
-                self.knownAccounts = accounts
-            } else if !asAsked {
-                return
-            }
-            let message = PluginMessage.notification(PluginMessage.accounts, .object(self.knownAccounts))
-            if let process = self.process, let line = try? message.line() { process.send(line, for: nil) }
-        }
-    }
-
     /// Ends the plugin: closes its input, then asks it to end, then makes it.
     /// It has `Limits.finish` to end by itself, and what it asks to have kept
     /// until its process is gone is kept.
@@ -433,7 +402,6 @@ public final class PluginConnection: @unchecked Sendable {
             // First, and the settings only then: they have what the last run had kept.
             await self?.runBeforeIsGone()
             let settings = await settings()
-            await self?.updateAccounts()
             queue.async { [weak self] in self?.launch(with: settings) }
         }
     }
@@ -450,11 +418,11 @@ public final class PluginConnection: @unchecked Sendable {
         do {
             let greeting = PluginGreeting(
                 api: plugin.manifest.api, app: appVersion, dataFolder: dataFolder.path,
-                settings: settings, accounts: knownAccounts)
+                settings: settings)
             let command = try plugin.command(interpreters: interpreters)
             try PrivateFiles.createFolder(at: dataFolder)
             let process = try PluginProcess(
-                command: command, environment: Self.environment(), directory: plugin.folder.path, queue: queue,
+                command: command, environment: environment(), directory: plugin.folder.path, queue: queue,
                 onOutput: { [weak self] in self?.received($0) },
                 onErrors: { [events] in events.log($0) },
                 onExit: { [weak self, events] exit, pid in
@@ -482,9 +450,10 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     /// The app's own, without what TTYrant sets for the shells in its panes.
-    private static func environment() -> [String: String] {
+    private func environment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("TTYRANT_") }
-        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
+        environment["PATH"] = limits.programFolders?.joined(separator: ":")
+            ?? (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
         return environment
     }
 
@@ -545,14 +514,6 @@ public final class PluginConnection: @unchecked Sendable {
             guard call.unreadBytes + line.count <= limits.unread else { return abandon(call) { .tooFarBehind($0) } }
             restartTimer(of: call)
             call.add(items, bytes: line.count)
-        } else if message.method == PluginMessage.refused {
-            guard let account = message.params?["account"]?.text.flatMap(PluginAccount.init(rawValue:)),
-                plugin.manifest.accounts.contains(account), let refusal = message.params?["refusal"]
-            else { return junk(line, message) }
-            events.refused(account, refusal)
-        } else if message.method == PluginMessage.accounts, !plugin.manifest.accounts.isEmpty {
-            guard isWithinLimit(line) else { return }
-            Task { [weak self] in await self?.updateAccounts(asAsked: true) }
         } else if message.method == PluginMessage.update {
             guard let update = PluginUpdate(message.params),
                 update.role == PluginUsage.role || plugin.manifest.provides[update.role] != nil
@@ -702,8 +663,7 @@ public final class PluginConnection: @unchecked Sendable {
 
     /// The names the log may show: the app's own, as a plugin's could be anything.
     private static let methods: Set<String> = [
-        PluginMessage.stream, PluginMessage.update, PluginMessage.refused, PluginMessage.accounts,
-        PluginMessage.keepSecret, PluginMessage.openPage,
+        PluginMessage.stream, PluginMessage.update, PluginMessage.keepSecret, PluginMessage.openPage,
     ]
 
     /// Logs that a line was ignored, and never what was in it: a broken

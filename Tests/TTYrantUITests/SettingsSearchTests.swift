@@ -91,7 +91,7 @@ import TTYrantKit
             .appendingPathComponent("Sources/TTYrantUI/Settings")
         // The terminals' background, font and cursor are on two pages, from one file.
         let pages: [(String, SettingsSection)] = [
-            ("GeneralPane", .general), ("AccountsPane", .accounts), ("ThemesPane+TerminalLookSections", .appearance),
+            ("GeneralPane", .general), ("ThemesPane+TerminalLookSections", .appearance),
             ("AppearancePane+TerminalLookSections", .terminal), ("GitPane", .git), ("AgentsPane", .agents), ("DatabasesPane", .databases),
             ("CodeEditorPane", .codeEditor),
         ]
@@ -104,7 +104,7 @@ import TTYrantKit
             #expect(!named.isEmpty, "\(file)")
             #expect(named.subtracting(indexed).isEmpty, "\(file) has settings the search does not find")
             // Not drawn by one of those controls.
-            let others: Set = ["Themes", "GitHub", "Use the GitHub CLI where TTYrant is not approved"]
+            let others: Set = ["Themes"]
             #expect(indexed.subtracting(named).subtracting(others).isEmpty, "The search finds settings \(file) does not have")
         }
     }

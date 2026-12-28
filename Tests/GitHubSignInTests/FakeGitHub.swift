@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-@testable import Accounts
+@testable import github
 
 /// Stands in for GitHub, at an address of its own for each test. The browser's
 /// way back goes over a real connection.
@@ -51,7 +51,7 @@ final class FakeGitHub: Sendable {
         Self.all.withLock { $0[host] = self }
     }
 
-    static let octocat = Reply(headers: ["X-OAuth-Scopes": "repo"], body: "{\"login\":\"octocat\"}")
+    static let octocat = Reply(headers: ["X-OAuth-Scopes": "repo"], body: "{\"login\":\"octocat\",\"id\":583231}")
 
     var app: GitHubApp {
         GitHubApp(id: "id", secret: "s&cret", site: URL(string: "https://\(host)")!, api: URL(string: "https://\(host)")!)
@@ -113,7 +113,7 @@ final class FakeGitHub: Sendable {
     }
 }
 
-/// A Keychain that can be made to refuse.
+/// The app with its Keychain, which can be made to refuse.
 final class FakeVault: AccountVault {
     struct Refused: Error {}
     private struct State {
@@ -121,6 +121,10 @@ final class FakeVault: AccountVault {
         var reads = 0
         var refusesReads = false
         var refusesWrites = false
+        /// Every write that was asked for, also those that were refused, in the order they came.
+        var asked: [Data?] = []
+        /// How many were sent without waiting for an answer.
+        var sent = 0
     }
     private let state: OSAllocatedUnfairLock<State>
 
@@ -144,10 +148,32 @@ final class FakeVault: AccountVault {
         }
     }
 
-    func write(_ data: Data?) throws {
-        try state.withLock {
-            if $0.refusesWrites { throw Refused() }
-            $0.data = data
+    var asked: [Data?] { state.withLock { $0.asked } }
+    var sent: Int { state.withLock { $0.sent } }
+
+    /// Taken at once, as the app takes a save from the moment its line is received.
+    func write(_ data: Data?) -> Task<Void, any Error> {
+        let isRefused = state.withLock {
+            $0.asked.append(data)
+            if !$0.refusesWrites { $0.data = data }
+            return $0.refusesWrites
+        }
+        return Task { if isRefused { throw Refused() } }
+    }
+
+    func send(_ data: Data?) {
+        state.withLock {
+            $0.asked.append(data)
+            $0.sent += 1
+            if !$0.refusesWrites { $0.data = data }
         }
     }
+}
+
+/// A folder of its own for the file that says who is signed in. Octocat, with the number GitHub
+/// has for them, unless told otherwise: an account that has it does not ask GitHub for it.
+func userFile(_ user: GitHubUser? = GitHubUser(login: "octocat", id: 583231)) -> GitHubUserFile {
+    let file = GitHubUserFile(folder: FileManager.default.temporaryDirectory.appending(path: "ttyrant-user-\(UUID().uuidString)").path)
+    file.write(user)
+    return file
 }

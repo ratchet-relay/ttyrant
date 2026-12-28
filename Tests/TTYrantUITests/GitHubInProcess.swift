@@ -46,8 +46,14 @@ final class GitHubInProcess {
         store.isInFront(true)
     }
 
-    /// As the app tells the plugin of its accounts.
+    /// As the plugin hears from its own account that the sign-in is another now.
     func signInChanged() { inputs.yield(.accounts) }
+
+    struct Weak {
+        weak var plugin: GitHubInProcess?
+    }
+    /// The one each store is connected to, by the store.
+    static var connected: [ObjectIdentifier: Weak] = [:]
 
     deinit {
         inputs.finish()
@@ -65,7 +71,15 @@ extension AgentStore {
         change(&pace)
         let made = GitHubInProcess(self, client, pace)
         // For as long as the store is there.
-        onCLIReady = { made.signInChanged() }
+        let refresh = refreshPulls
+        refreshPulls = { agent in
+            _ = made
+            await refresh(agent)
+        }
+        GitHubInProcess.connected[ObjectIdentifier(self)] = .init(plugin: made)
         return made
     }
+
+    /// As the plugin hears that its sign-in is another now.
+    func signInChanged() { GitHubInProcess.connected[ObjectIdentifier(self)]?.plugin?.signInChanged() }
 }

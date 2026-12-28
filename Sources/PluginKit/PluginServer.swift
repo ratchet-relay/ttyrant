@@ -14,8 +14,6 @@ public final class PluginServer: @unchecked Sendable {
 
     /// Hears that the user has changed a setting, which may be its sign-in.
     public typealias SettingsHandler = @Sendable (_ app: App) async -> Void
-    /// Hears that an account is another now, or has another token.
-    public typealias AccountsHandler = @Sendable (_ app: App) async -> Void
     /// Hears that the app has closed the plugin's input, and finishes what must not be cut off. The plugin
     /// exits when this returns. The app answers nothing any more: see `App.keepUnanswered`.
     public typealias StopHandler = @Sendable (_ app: App) async -> Void
@@ -46,10 +44,20 @@ public final class PluginServer: @unchecked Sendable {
         /// `kept` field of its account; nil removes it. Returns once it is written, and throws a
         /// `Refusal` when it was not, or when the app no longer answers.
         public func keep(_ value: String?, for field: String) async throws {
-            _ = try await server.ask(PluginMessage.keepSecret, Self.secret(value, field))
-            // Written by now, so it is no longer one that could not be read. The app does
-            // not say so: of its own saves a plugin is told nothing.
-            server.wasKept(field)
+            try await keeping(value, for: field).value
+        }
+
+        /// As `keep`, sent before this returns: saves made one after another
+        /// reach the app in that order, which those of tasks that each wait
+        /// in `keep` may not. The task ends once the app has answered.
+        public func keeping(_ value: String?, for field: String) -> Task<Void, any Error> {
+            let answer = server.request(PluginMessage.keepSecret, Self.secret(value, field))
+            return Task { [server] in
+                _ = try await answer.value
+                // Written by now, so it is no longer one that could not be read. The app does
+                // not say so: of its own saves a plugin is told nothing.
+                server.wasKept(field)
+            }
         }
 
         /// As `keep`, without waiting: for a plugin that was told to stop,
@@ -71,22 +79,6 @@ public final class PluginServer: @unchecked Sendable {
         public func open(page url: String) async throws -> Bool {
             try await server.ask(PluginMessage.openPage, ["url": .string(url)])["opened"] == true
         }
-        /// The token of an account the manifest asks for, as it is now: a call
-        /// that takes long asks again, as a renewed one ends the one before.
-        /// Nil when the user is not signed in.
-        public func token(for account: String) -> String? { server.accounts[account]?["token"]?.text }
-
-        /// The token of another sign-in, for when the first is refused. It may be another user's.
-        public func fallbackToken(for account: String) -> String? { server.accounts[account]?["fallbackToken"]?.text }
-
-        /// Tells the app that the account's first token was refused, for Settings to say so.
-        public func refused(_ account: String, _ refusal: JSON) {
-            server.write(.notification(PluginMessage.refused, ["account": .string(account), "refusal": refusal]))
-        }
-
-        /// Has the app say what its accounts are now, and waits for that, ten
-        /// seconds at most: a token may have run out since it was given.
-        public func renewAccounts() async { await server.renewAccounts() }
 
         /// Tells the app news of a role the plugin's manifest has.
         public func send(_ update: PluginUpdate) {
@@ -108,9 +100,6 @@ public final class PluginServer: @unchecked Sendable {
         public let app: App
 
         public subscript<Value>(dynamicMember path: KeyPath<App, Value>) -> Value { app[keyPath: path] }
-        public func token(for account: String) -> String? { app.token(for: account) }
-        public func fallbackToken(for account: String) -> String? { app.fallbackToken(for: account) }
-        public func refused(_ account: String, _ refusal: JSON) { app.refused(account, refusal) }
 
         /// Sends part of the result ahead of the answer.
         public func send(_ items: [JSON]) {
@@ -124,10 +113,9 @@ public final class PluginServer: @unchecked Sendable {
     private let onEvent: EventHandler?
     private let onContext: ContextHandler?
     private let onSettings: SettingsHandler?
-    private let onAccounts: AccountsHandler?
     private let onStop: StopHandler?
     private enum News {
-        case event(PluginEvent), context(PluginContext), settings, accounts
+        case event(PluginEvent), context(PluginContext), settings
     }
     private let news = AsyncStream.makeStream(of: News.self)
     private let lock = NSLock()
@@ -135,10 +123,9 @@ public final class PluginServer: @unchecked Sendable {
     private var running: [Int: Task<Void, Never>] = [:]
     private var folder = ""
     private var values: JSON = [:]
-    private var signIns: JSON = [:]
     private var unreadable: Set<String> = []
     /// What the plugin has asked the app and has no answer to yet, by the plugin's own ids.
-    private var asked: [Int: CheckedContinuation<JSON, any Error>] = [:]
+    private var asked: [Int: Pending] = [:]
     private var lastAsked = 0
     /// Whether the app has closed the input, and answers nothing more.
     private var isStopping = false
@@ -146,8 +133,7 @@ public final class PluginServer: @unchecked Sendable {
     /// Without a version it answers with the app's, as the plugins that come with the app do.
     public init(
         id: String, version: String? = nil, handlers: [String: Handler], onEvent: EventHandler? = nil,
-        onContext: ContextHandler? = nil, onSettings: SettingsHandler? = nil, onAccounts: AccountsHandler? = nil,
-        onStop: StopHandler? = nil
+        onContext: ContextHandler? = nil, onSettings: SettingsHandler? = nil, onStop: StopHandler? = nil
     ) {
         self.id = id
         self.version = version
@@ -155,7 +141,6 @@ public final class PluginServer: @unchecked Sendable {
         self.onEvent = onEvent
         self.onContext = onContext
         self.onSettings = onSettings
-        self.onAccounts = onAccounts
         self.onStop = onStop
     }
 
@@ -170,40 +155,56 @@ public final class PluginServer: @unchecked Sendable {
         }
     }
 
+    /// The app's answer to something the plugin asked, for whoever waits for it.
+    fileprivate final class Pending: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<JSON, any Error>?
+        private var waiting: CheckedContinuation<JSON, any Error>?
+
+        func resume(with result: Result<JSON, any Error>) {
+            let waiting = lock.withLock {
+                self.result = result
+                defer { self.waiting = nil }
+                return self.waiting
+            }
+            waiting?.resume(with: result)
+        }
+
+        var value: JSON {
+            get async throws {
+                try await withCheckedThrowingContinuation { continuation in
+                    let result = lock.withLock {
+                        if self.result == nil { waiting = continuation }
+                        return self.result
+                    }
+                    if let result { continuation.resume(with: result) }
+                }
+            }
+        }
+    }
+
+    /// Asks the app, and has sent the question when it returns.
+    fileprivate func request(_ method: String, _ params: JSON) -> Pending {
+        let pending = Pending()
+        let id: Int? = lock.withLock {
+            guard !isStopping else { return nil }
+            lastAsked += 1
+            asked[lastAsked] = pending
+            return lastAsked
+        }
+        if let id { write(.request(id, method, params)) } else { pending.resume(with: .failure(Self.noAnswer)) }
+        return pending
+    }
+
     /// Asks the app and waits for its answer.
     fileprivate func ask(_ method: String, _ params: JSON) async throws -> JSON {
-        try await withCheckedThrowingContinuation { continuation in
-            let id: Int? = lock.withLock {
-                guard !isStopping else { return nil }
-                lastAsked += 1
-                asked[lastAsked] = continuation
-                return lastAsked
-            }
-            guard let id else { return continuation.resume(throwing: Self.noAnswer) }
-            write(.request(id, method, params))
-        }
+        try await request(method, params).value
     }
 
     private static let noAnswer = Refusal(code: PluginMessage.failedCode, "TTYrant no longer answers.")
 
-    /// Who waits to be told of the accounts.
-    private var renewals: [UUID: CheckedContinuation<Void, Never>] = [:]
-
-    fileprivate func renewAccounts() async {
-        let id = UUID()
-        await withCheckedContinuation { continuation in
-            lock.withLock { renewals[id] = continuation }
-            write(.notification(PluginMessage.accounts, [:]))
-            Task { [self] in
-                try? await Task.sleep(for: .seconds(10))
-                lock.withLock { renewals.removeValue(forKey: id) }?.resume()
-            }
-        }
-    }
-
     var dataFolder: String { lock.withLock { folder } }
     var settings: JSON { lock.withLock { values } }
-    var accounts: JSON { lock.withLock { signIns } }
     var unreadableFields: Set<String> { lock.withLock { unreadable } }
 
     /// Answers calls until the app closes the plugin's input, then exits,
@@ -215,7 +216,6 @@ public final class PluginServer: @unchecked Sendable {
                 case .event(let event): await onEvent?(event, App(server: self))
                 case .context(let context): await onContext?(context, App(server: self))
                 case .settings: await onSettings?(App(server: self))
-                case .accounts: await onAccounts?(App(server: self))
                 }
             }
         }
@@ -225,9 +225,9 @@ public final class PluginServer: @unchecked Sendable {
                 // The app's answer to something the plugin asked.
                 guard let id = message.id, let waiting = lock.withLock({ asked.removeValue(forKey: id) }) else { continue }
                 if let error = message.error {
-                    waiting.resume(throwing: Refusal(code: error.code, error.message))
+                    waiting.resume(with: .failure(Refusal(code: error.code, error.message)))
                 } else {
-                    waiting.resume(returning: message.result ?? .null)
+                    waiting.resume(with: .success(message.result ?? .null))
                 }
                 continue
             }
@@ -244,13 +244,6 @@ public final class PluginServer: @unchecked Sendable {
                     return values != new || unreadable != unread
                 }
                 if isNew { news.continuation.yield(.settings) }
-            } else if method == PluginMessage.accounts {
-                let (isNew, waiting) = lock.withLock {
-                    defer { (signIns, renewals) = (params, [:]) }
-                    return (signIns != params, Array(renewals.values))
-                }
-                for one in waiting { one.resume() }
-                if isNew { news.continuation.yield(.accounts) }
             } else if method == PluginMessage.event {
                 // One of a name this plugin was not built with is left out.
                 if let event = try? params.decoded(as: PluginEvent.self) { news.continuation.yield(.event(event)) }
@@ -263,7 +256,7 @@ public final class PluginServer: @unchecked Sendable {
             defer { asked = [:] }
             return Array(asked.values)
         }
-        for one in waiting { one.resume(throwing: Self.noAnswer) }
+        for one in waiting { one.resume(with: .failure(Self.noAnswer)) }
         if let onStop {
             let isDone = DispatchSemaphore(value: 0)
             Task.detached { [self] in
@@ -280,7 +273,6 @@ public final class PluginServer: @unchecked Sendable {
             lock.withLock {
                 folder = params["dataFolder"]?.text ?? ""
                 values = params["settings"] ?? [:]
-                signIns = params["accounts"] ?? [:]
                 if case .array(let fields) = params["unreadable"] { unreadable = Set(fields.compactMap(\.text)) }
             }
             let introduction = PluginIntroduction(

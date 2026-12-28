@@ -63,7 +63,7 @@ import Testing
         let settings = SettingsWindowController(
             keybindings: KeybindingStore(),
             appearance: AppearanceStore(fileURL: folder.appendingPathComponent("config.json"), isDark: { true }),
-            accounts: AccountStore(), agents: AgentStore(), plugins: PluginStore(sources: { [] }),
+            agents: AgentStore(), plugins: PluginStore(sources: { [] }),
             openFile: { _ in }, newShortcut: {}, scrollbackOver: { _ in 0 })
         let window = try #require(settings.window)
         window.orderBack(nil)

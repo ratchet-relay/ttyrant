@@ -175,7 +175,8 @@ private final class Here {}
         #expect(TicketSource.withoutCredentials(remote) == expected)
     }
 
-    /// The real program, as far as it gets without an account.
+    /// The real program, as far as it gets without an account. It is kept from the GitHub CLI on
+    /// this Mac: it would run it, and ask GitHub as whoever is signed in to it.
     @Test func gitHubIssuesSaysThatNobodyIsSignedIn() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let sources = URL(fileURLWithPath: #filePath)
@@ -183,7 +184,10 @@ private final class Here {}
         let plugin = try Plugin(
             folder: sources.appendingPathComponent("Plugins/github"),
             programFolder: Bundle(for: Here.self).bundleURL.deletingLastPathComponent())
-        let supervisor = PluginSupervisor(plugin, isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0")
+        var limits = PluginConnection.Limits()
+        limits.programFolders = ["/usr/bin", "/bin"]
+        let supervisor = PluginSupervisor(
+            plugin, isOn: true, folders: PluginFolders(root: root), appVersion: "0.0.0", limits: limits)
         defer { supervisor.turn(on: false) }
         let source = try #require(TicketSource(supervisor))
         #expect(try await source.standing(remote: nil).state == .signedOut)

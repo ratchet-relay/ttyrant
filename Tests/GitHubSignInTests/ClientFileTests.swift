@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Accounts
+@testable import github
 
 @Suite struct ClientFileTests {
     /// What is read from a folder whose file has this in it; nil for no file.

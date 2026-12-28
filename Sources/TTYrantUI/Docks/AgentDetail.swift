@@ -1,4 +1,5 @@
 import AppKit
+import PluginKit
 import SwiftUI
 import TTYrantKit
 
@@ -65,11 +66,8 @@ struct AgentDetailView: View {
                             session: agent.listedPullRequests, earlier: agent.earlierPullRequests,
                             branch: model.store.git[agent.paneID]?.pull, known: model.store.pulls,
                             titles: model.store.keepsPulls ? nil : agent.pullRequestTitles),
-                        gitHubNote: model.store.gitHubNote(for: agent),
+                        signInNote: model.store.signInNote(for: agent),
                         pullRefusals: model.store.pullRefusals(for: agent),
-                        isCheckingGitHub: model.store.isCheckingGitHub,
-                        checkGitHub: { model.store.checkGitHub() },
-                        dismissGitHubNote: { model.store.dismissGitHubNote() },
                         dueClear: model.dueClear(agent), meter: model.meter(agent, keepsCountRoom: true),
                         removePull: { model.store.remove(pullRequest: $0, earlier: $1, paneID: agent.paneID) },
                         // The plugins look at their own pace: a tab that comes on show is no news.
@@ -279,19 +277,16 @@ struct AgentDetailBody: View {
     let store: AgentStore
     let git: AgentGit?
     var pulls = AgentPulls()
-    /// How `gh` stands, when there is no sign-in to GitHub to look them up with.
-    var gitHubNote: GitHubCLI.Standing?
+    /// What the plugin says of the sign-in it lacks, when there is none to look them up with.
+    var signInNote: PullRequestReport.Trouble?
     /// The organizations that keep some of them from being looked up.
     var pullRefusals: [PullRequestRefusal] = []
-    var isCheckingGitHub = false
-    var checkGitHub: () -> Void = {}
-    var dismissGitHubNote: () -> Void = {}
     let dueClear: ClearMark.Due?
     var meter: ContextMeter?
     /// Removes a pull request, by its URL, from the session, or from those
     /// before a `/clear`.
     var removePull: (String, Bool) -> Void = { _, _ in }
-    /// Asks GitHub again how the pull requests stand.
+    /// Has the plugins ask again how the pull requests stand.
     var refreshPulls: () -> Void = {}
     /// The same because the user wants it, who is shown that it is under way.
     var checkPulls: (() -> Void)?
@@ -419,8 +414,8 @@ struct AgentDetailBody: View {
                 }
             }
             let work = SessionWork(agent: agent, pulls: pulls)
-            let showsPulls = !work.shownPulls.isEmpty || !work.donePulls.isEmpty || gitHubNote != nil || !pullRefusals.isEmpty
-            let trouble = PullRequestTrouble(isSignedOut: gitHubNote != nil, refusals: pullRefusals.map(\.trouble))
+            let showsPulls = !work.shownPulls.isEmpty || !work.donePulls.isEmpty || signInNote != nil || !pullRefusals.isEmpty
+            let trouble = PullRequestTrouble(isSignedOut: signInNote != nil, refusals: pullRefusals.map(\.trouble))
             let mark = { PullRequestMark(url: $0, checks: store.checks, trouble: trouble) }
             if showsPulls {
                 block("Pull Requests", accessory: {
@@ -441,12 +436,14 @@ struct AgentDetailBody: View {
                             .padding(.top, work.pulls.isEmpty && work.donePulls.isEmpty ? 0 : 4)
                         PullRequestRow(pull: pull, mark: mark(pull.url), isKept: pulls.areKept)
                     }
-                    if gitHubNote != nil, let trouble = store.signInTrouble() {
-                        SignInTroubleNote(trouble: trouble, dismiss: dismissGitHubNote)
-                    } else if let gitHubNote {
-                        GitHubNote(
-                            standing: gitHubNote, signIn: store.showSignIn, hasPulls: !pulls.isEmpty,
-                            isChecking: isCheckingGitHub, check: checkGitHub, dismiss: dismissGitHubNote)
+                    if let signInNote {
+                        if let trouble = store.signInTrouble() {
+                            SignInTroubleNote(trouble: trouble) { store.dismissSignInNote(signInNote) }
+                        } else {
+                            SignInNote(message: signInNote.message, command: signInNote.command, showAccounts: store.showAccounts) {
+                                store.dismissSignInNote(signInNote)
+                            }
+                        }
                     }
                     ForEach(pullRefusals, id: \.trouble.message) { refused in
                         AccessNote(

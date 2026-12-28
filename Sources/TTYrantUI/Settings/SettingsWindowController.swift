@@ -227,7 +227,6 @@ struct SettingsView: View {
 
     let keybindings: KeybindingStore
     let appearance: AppearanceStore
-    let accounts: AccountStore
     let agents: AgentStore
     let plugins: PluginStore
     let openFile: (URL) -> Void
@@ -250,7 +249,7 @@ struct SettingsView: View {
             Group {
                 switch section {
                 case .general: GeneralPane(store: appearance)
-                case .accounts: AccountsPane(store: accounts, agents: agents, appearance: appearance, plugins: plugins)
+                case .accounts: AccountsPane(plugins: plugins)
                 case .appearance: AppearancePane(store: appearance, openFile: openFile)
                 case .terminal:
                     TerminalSettingsPane(store: appearance, openFile: openFile, linesOver: scrollbackOver)
@@ -260,7 +259,7 @@ struct SettingsView: View {
                 case .codeEditor: CodeEditorPane(store: appearance, openFile: openFile)
                 case .plugins:
                     PluginsPane(
-                        store: plugins, accounts: accounts, agents: agents, showAccounts: { section = .accounts },
+                        store: plugins, showAccounts: { section = .accounts },
                         openFile: openFile, chosen: $place.plugin)
                 case .keybindings:
                     KeybindingsPane(
@@ -328,7 +327,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let place = SettingsPlace()
 
     init(
-        keybindings: KeybindingStore, appearance: AppearanceStore, accounts: AccountStore, agents: AgentStore,
+        keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore,
         plugins: PluginStore, openFile: @escaping (URL) -> Void, newShortcut: @escaping () -> Void,
         scrollbackOver: @escaping (Int) -> Int
     ) {
@@ -339,7 +338,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             defer: false)
         let host = NSHostingController(
             rootView: SettingsView(
-                keybindings: keybindings, appearance: appearance, accounts: accounts, agents: agents, plugins: plugins,
+                keybindings: keybindings, appearance: appearance, agents: agents, plugins: plugins,
                 openFile: openFile, newShortcut: newShortcut, scrollbackOver: scrollbackOver, place: place))
         window.contentViewController = host
         window.title = "Settings"

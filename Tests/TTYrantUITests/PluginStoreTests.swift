@@ -9,14 +9,12 @@ import Testing
 struct PluginStoreTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-store-\(UUID().uuidString)")
 
-    private func addPlugin(_ id: String, name: String, api: Int = 1, script: String = "", provides: String = #"{"test": {}}"#,
-        accounts: String = "[]"
-    ) throws {
+    private func addPlugin(_ id: String, name: String, api: Int = 1, script: String = "", provides: String = #"{"test": {}}"#) throws {
         let folder = root.appendingPathComponent("source/\(id)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let manifest = """
             {"id": "\(id)", "name": "\(name)", "version": "1.2.0", "api": \(api), "program": "run.sh", "logo": "logo.svg", "interpreter": "sh",
-             "provides": \(provides), "accounts": \(accounts)}
+             "provides": \(provides)}
             """
         try Data(manifest.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         try Data(script.utf8).write(to: folder.appendingPathComponent("run.sh"))
@@ -287,38 +285,6 @@ struct PluginStoreTests {
         answer.withLock { $0 = nil }
         #expect(await eventually { entry.isOurs && entry.status == .running && recoveries == 1 })
         #expect(!entry.needsAttention)
-    }
-
-    @Test func onlyABundledPluginGetsTheUsersAccounts() async throws {
-        defer { try? FileManager.default.removeItem(at: root) }
-        // Keeps what the app says first, which is where the token is.
-        let keep = "read -r line; printf '%s' \"$line\" > \"$(dirname \"$0\")/greeting\""
-        try addPlugin("one", name: "One", script: keep, accounts: #"["github"]"#)
-        try addPlugin("two", name: "Two", script: keep)
-        let source = root.appendingPathComponent("source")
-        func greeting(_ id: String) -> String? {
-            try? String(contentsOf: source.appendingPathComponent("\(id)/greeting"), encoding: .utf8)
-        }
-        func start(_ store: PluginStore) async {
-            store.tokens = { _ in .init(token: "s3cret") }
-            store.start()
-            for entry in store.entries { _ = try? await entry.supervisor?.call(PluginMethod(role: "test", name: "anything")) }
-        }
-
-        let added = makeStore()
-        await start(added)
-        #expect(added.entries.map(\.supervisor?.plugin.manifest.id) == [nil, "two"])
-        #expect(added.entries.first?.statusText
-            == "It asks for your GitHub account, which only the plugins that come with TTYrant can use.")
-        #expect(await eventually { greeting("two")?.hasSuffix("}") == true })
-        #expect(greeting("two")?.contains("s3cret") == false)
-        #expect(greeting("one") == nil)
-
-        let bundled = makeStore([.init(folder: source.appendingPathComponent("one"), isBundled: true)])
-        await start(bundled)
-        #expect(await eventually { greeting("one")?.contains("s3cret") == true })
-        added.stopForQuit()
-        bundled.stopForQuit()
     }
 
     /// What `swift run` finds: the manifests in the sources.

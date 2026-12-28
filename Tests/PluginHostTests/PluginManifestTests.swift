@@ -123,9 +123,6 @@ import Testing
         }
         #expect(
             problem(["program": nil, "provides": nil, "interpreter": "node"]) == "It names an interpreter, but no program.")
-        #expect(
-            problem(["program": nil, "provides": nil, "accounts": ["github"]])
-                == "It asks for an account, but names no program to use it.")
     }
 
     @Test func aRoleThatIsNotKnownNeedsANewerAppOnlyWithoutAProgram() throws {

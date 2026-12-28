@@ -112,7 +112,7 @@ import TTYrantKit
     /// A window with a tab for each agent, the last one on show.
     private func open(agents count: Int = 1, hasPlugin: Bool = true) throws -> (AppDelegate, TerminalWindowController, [String]) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-pages-\(UUID().uuidString)")
-        let store = AgentStore(archive: folder, cli: GitHubCLI(places: ["/nonexistent"]))
+        let store = AgentStore(archive: folder)
         let plugin = TicketPlugin(
             id: "made-up", matcher: .init([]), resolve: { _, _, _ in TicketAnswer() }, ticket: { _ in TicketAnswer() })
         store.tickets.plugins = { hasPlugin ? [plugin] : [] }
@@ -345,7 +345,7 @@ import TTYrantKit
     /// The app as it is after a launch, before Claude is back in any pane.
     private func relaunched(with plugins: [TicketPlugin]) -> AppDelegate {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-pages-\(UUID().uuidString)")
-        let store = AgentStore(archive: folder, cli: GitHubCLI(places: ["/nonexistent"]))
+        let store = AgentStore(archive: folder)
         store.tickets.plugins = { plugins }
         let app = AppDelegate(connections: ConnectionStore(fileURL: nil), panels: PanelStore(), agents: store)
         app.tickets.openInBrowser = { _ in Issue.record("The browser was asked to open a ticket.") }

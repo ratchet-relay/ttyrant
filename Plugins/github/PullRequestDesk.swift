@@ -239,7 +239,7 @@ extension PullRequestMonitor.Answer {
 extension GitHubError {
     fileprivate func trouble(owner: String?) -> PullRequestReport.Trouble? {
         switch self {
-        case .signedOut: .init(.signedOut, "You are not signed in to GitHub.")
+        case .signedOut: .init(.signedOut, GitHubAccess.presentLack.message, command: GitHubAccess.presentLack.command)
         case .refused(let refusal):
             .init(
                 .refused, refusal.need, owner: refusal.organization ?? owner, url: refusal.page?.absoluteString,

@@ -225,7 +225,7 @@ import Testing
 
         // Another user has limits of their own.
         reply.withLock { $0 = Self.found("MERGED") }
-        store.onCLIReady()
+        store.signInChanged()
         try #require(await waitUntil { store.pulls[url]?.state == .merged })
         #expect(store.checks.checks[url]?.limit == nil)
     }
@@ -289,7 +289,7 @@ import Testing
         store.set(pullPlugins: [])
         #expect(!store.keepsPulls && store.checks.checks.isEmpty)
         let agent = try #require(store.roster["p"])
-        #expect(store.pullRefusals(for: agent).isEmpty && store.gitHubNote(for: agent) == nil)
+        #expect(store.pullRefusals(for: agent).isEmpty && store.signInNote(for: agent) == nil)
         let listed = AgentPulls(
             session: agent.listedPullRequests, earlier: [], branch: nil, known: [:], titles: agent.pullRequestTitles)
         #expect(!listed.areKept)

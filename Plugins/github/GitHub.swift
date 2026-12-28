@@ -11,8 +11,12 @@ struct GitHub: Sendable {
     let desk: PullRequestDesk
     let tickets: TicketDesk
     let counter: RequestCounter
+    let access: GitHubAccess
 
     private static let kept = OSAllocatedUnfairLock<GitHub?>(initialState: nil)
+
+    /// Nil until something has needed it.
+    static var existing: GitHub? { kept.withLock { $0 } }
 
     /// Made when it is first needed. The tokens are as they are at each request.
     static func shared(_ app: PluginServer.App) -> GitHub {
@@ -22,35 +26,45 @@ struct GitHub: Sendable {
             let counter = RequestCounter()
             counter.set(limit: settings.limit)
             counter.report { app.send($0) }
+            let account = GitHubAccount(
+                vault: AppVault(app: app), file: GitHubUserFile(folder: app.dataFolder),
+                count: { counter.count($0.rawValue, account: RequestLog.names[$1 ? 1 : 0]) },
+                // Only opened while the user's press of the button is being handled: the app sees to that.
+                open: { page in (try? await app.open(page: page.absoluteString)) ?? false })
+            let access = GitHubAccess(account: account)
             let client = GitHubClient(
-                token: { app.token(for: "github") },
-                // The app renews it when it is asked, which it only is by those who need one.
-                renewed: {
-                    await app.renewAccounts()
-                    return app.token(for: "github")
-                },
-                fallback: { app.fallbackToken(for: "github") }, budget: GitHubBudget(),
-                onRefused: { if let refusal = try? JSON(encoding: $0) { app.refused("github", refusal) } },
-                log: RequestLog(counter: counter))
+                token: { await access.token() }, fallback: { await access.fallback() }, budget: GitHubBudget(),
+                onRefused: { refusal in Task { await access.note(refusal) } }, log: RequestLog(counter: counter))
             let made = GitHub(
                 client: client, desk: PullRequestDesk(client: client, rules: settings.pulls, counter: counter) { app.send($0) },
                 tickets: TicketDesk(
                     pace: settings.tickets, counter: counter, reader: { GitHubIssues(client: client, memory: GitHubIssues.memory) }
-                ) { app.send($0) }, counter: counter)
+                ) { app.send($0) }, counter: counter, access: access)
             kept = made
+            Task {
+                await access.set(fallsBack: settings.fallsBackToCLI)
+                await account.onChange { Task { await made.signInChanged() } }
+            }
             return made
         }
     }
 
+    /// The user has changed a setting, or the app has read a sign-in it could not before.
     func set(_ settings: GitHubSettings) async {
         counter.set(limit: settings.limit)
         await desk.set(settings.pulls)
         await tickets.set(settings.tickets)
+        let isAnother = await access.set(fallsBack: settings.fallsBackToCLI)
+        let couldNotRead = (try? await access.account.known()) == nil
+        await access.account.readAgain()
+        if isAnother || couldNotRead { await signInChanged() }
     }
 
-    func accountsChanged() async {
+    /// The user signed in or out, there is another token, or another sign-in may be used now.
+    func signInChanged() async {
         // Another user's points are not these.
         for name in RequestLog.names { counter.note(nil, of: name) }
+        await access.signInChanged()
         await desk.accountsChanged()
         await tickets.signInChanged()
     }
@@ -60,6 +74,29 @@ struct GitHub: Sendable {
         handlers["pulls/refresh"] = { params, call in
             try await shared(call.app).desk.check(agent: params["agent"]?.text ?? "")
             return [:]
+        }
+        handlers["settings/status"] = { _, call in await shared(call.app).access.status() }
+        // The one button is that of the account: a sign-in in the browser. Canceling the
+        // call cancels the wait for the browser's answer.
+        handlers["settings/press"] = { params, call in
+            guard params["button"]?.text == GitHubAccess.button else {
+                throw PluginServer.Refusal(code: PluginMessage.invalidParamsCode, "GitHub has no such button.")
+            }
+            do {
+                try await shared(call.app).access.account.signIn()
+            } catch let error as AccountError {
+                if error == .canceled, Task.isCancelled { throw CancellationError() }
+                throw PluginServer.Refusal(error.localizedDescription)
+            }
+            return .null
+        }
+        handlers["settings/signOut"] = { _, call in
+            do {
+                try await shared(call.app).access.account.signOut()
+            } catch let error as AccountError {
+                throw PluginServer.Refusal(error.localizedDescription)
+            }
+            return .null
         }
         return handlers
     }

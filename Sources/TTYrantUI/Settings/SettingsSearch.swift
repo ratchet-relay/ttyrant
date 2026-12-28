@@ -64,7 +64,6 @@ enum SettingsIndex {
         ]),
         named(.general, "Tabs", ["Return to the last used tab when closing a tab"]),
         named(.general, "App font", ["Font", "Size"]),
-        named(.accounts, "", ["GitHub", "GitHub CLI", "Use the GitHub CLI where TTYrant is not approved"]),
         named(.appearance, "", ["Themes"]),
         named(.appearance, "Backgrounds", ["App border", "Panels"], keywords: "Colors"),
         named(.appearance, "Terminal", ["Background", "Text", "Selection", "Cursor"], keywords: "Colors"),

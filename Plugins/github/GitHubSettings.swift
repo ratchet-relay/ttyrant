@@ -7,6 +7,8 @@ struct GitHubSettings: Equatable, Sendable {
     var tickets = TicketDesk.Pace()
     /// The most requests in an hour; nil for no limit.
     var limit: Int?
+    /// Whether the GitHub CLI's sign-in may stand in for the plugin's own where that cannot be used.
+    var fallsBackToCLI = true
 
     init(_ settings: JSON) {
         func isOn(_ id: String) -> Bool { settings[id] != false }
@@ -23,5 +25,6 @@ struct GitHubSettings: Equatable, Sendable {
         tickets.followsAgents = pulls.followsAgents
         time("ticketMinutes", 60) { tickets.shown = $0 }
         limit = settings["hourlyLimit"]?.integer
+        fallsBackToCLI = isOn("cliFallback")
     }
 }

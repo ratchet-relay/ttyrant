@@ -1,21 +1,21 @@
 import Foundation
 
 /// TTYrant as GitHub knows it: the OAuth app users approve.
-public struct GitHubApp: Equatable, Sendable {
+struct GitHubApp: Equatable, Sendable {
     /// Reads private repositories. GitHub has no scope that does only that: this one can write too.
     static let scope = "repo"
 
     /// Shown in the browser's address bar at every sign-in, so no secret.
-    public var id: String
+    var id: String
     /// GitHub wants one from a desktop app too, where it cannot be kept
     /// secret. PKCE is what protects a sign-in. Kept out of the source, and
     /// empty in a build that was not given it.
-    public var secret: String
+    var secret: String
     /// Where users sign in, and where tokens come from.
-    public var site: URL
-    public var api: URL
+    var site: URL
+    var api: URL
 
-    public init(
+    init(
         id: String, secret: String, site: URL = URL(string: "https://github.com")!,
         api: URL = URL(string: "https://api.github.com")!
     ) {
@@ -25,21 +25,17 @@ public struct GitHubApp: Equatable, Sendable {
         self.api = api
     }
 
-    /// A release has the secret in the folder of its GitHub plugin. A debug
-    /// build without it there takes it from the environment.
-    public static let standard: GitHubApp = {
-        var secret = Bundle.main.resourceURL.map { ClientFile.secret(in: $0.appending(path: "Plugins/github")) } ?? ""
-        #if DEBUG
-        if secret.isEmpty { secret = ProcessInfo.processInfo.environment["TTYRANT_GITHUB_CLIENT_SECRET"] ?? "" }
-        #endif
-        return GitHubApp(id: "Ov23liP5wV0RipVlfsd1", secret: secret)
-    }()
+    /// The secret is in a file in the plugin's folder, which is where the app starts it. A build
+    /// without that file cannot sign anybody in.
+    static let standard = GitHubApp(
+        id: "Ov23liP5wV0RipVlfsd1",
+        secret: ClientFile.secret(in: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
 
     /// Whether this build can sign anybody in.
-    public var canSignIn: Bool { !secret.isEmpty }
+    var canSignIn: Bool { !secret.isEmpty }
 
     /// Where the user sees, and can end, what TTYrant may do.
-    public var reviewPage: URL { site.appending(path: "settings/connections/applications/\(id)") }
+    var reviewPage: URL { site.appending(path: "settings/connections/applications/\(id)") }
 
     /// The page on which the user approves TTYrant.
     func approvalPage(returningTo address: String, state: String, challenge: String) -> URL {

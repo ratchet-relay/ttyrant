@@ -1,7 +1,7 @@
 import Foundation
 
 /// Why an account cannot be used, in words for the user. Never has a token in it.
-public enum AccountError: Error, Equatable, Sendable, LocalizedError {
+enum AccountError: Error, Equatable, Sendable, LocalizedError {
     /// This build was made without what GitHub asks of the app.
     case notInThisBuild
     case cannotListen
@@ -17,10 +17,12 @@ public enum AccountError: Error, Equatable, Sendable, LocalizedError {
     case unreachable
     /// The Keychain did not give the sign-in.
     case unreadable
+    /// The Keychain did not let go of the sign-in.
+    case notRemoved
     /// GitHub's own words, on something else.
     case gitHub(String)
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
         case .notInThisBuild: "This build of TTYrant cannot sign in to GitHub."
         case .cannotListen: "TTYrant could not prepare for the browser's answer."
@@ -32,6 +34,7 @@ public enum AccountError: Error, Equatable, Sendable, LocalizedError {
         case .expired: "The GitHub sign-in has expired or was revoked. Sign in again."
         case .unreachable: "GitHub could not be reached."
         case .unreadable: "The GitHub sign-in could not be read from the Keychain."
+        case .notRemoved: "The GitHub sign-in could not be removed from the Keychain."
         case .gitHub(let words): "GitHub answered: \(words)"
         }
     }
