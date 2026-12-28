@@ -122,7 +122,8 @@ import Testing
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "program")
         #expect(bench.problem(try bench.archive()) == nil)
         try FileManager.default.removeItem(at: link)
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
+        // A link to the folder above the plugin's. Every `unzip` makes it, so the installer's own check refuses it.
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "..")
         #expect(bench.problem(try bench.archive()) == "The archive has a link to something outside its own folder, link.")
         #expect(bench.isTidy)
     }

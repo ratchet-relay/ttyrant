@@ -321,6 +321,33 @@ import Testing
         #expect(arguments.last == "hi")
     }
 
+    @Test func shimSaysHowToInstallClaudeCodeWhenThereIsNone() throws {
+        let (integration, scratch) = try installed()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        // Without Homebrew's folders, where this Mac may have a real claude.
+        let shim = integration.shimDirectory.appendingPathComponent("claude")
+        let script = try String(contentsOf: shim, encoding: .utf8)
+        let homebrew = ":/opt/homebrew/bin:/usr/local/bin"
+        try #require(script.contains(homebrew))
+        try script.replacingOccurrences(of: homebrew, with: "").write(to: shim, atomically: false, encoding: .utf8)
+
+        let process = Process()
+        let output = Pipe()
+        let errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [shim.path]
+        process.environment = ["PATH": "\(integration.shimDirectory.path):/usr/bin:/bin", "HOME": scratch.path]
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 127)
+        #expect(output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+        #expect(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            == "ttyrant: Claude Code is not installed. To install it: brew install --cask claude-code\n")
+    }
+
     @Test func shimMergesASettingsFileIntoOurs() throws {
         #expect(try claude(["-p", "--settings", "@scratch/theirs.json", "hi"]) == ["--settings", merged, "-p", "hi"])
     }
