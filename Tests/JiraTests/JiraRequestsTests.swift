@@ -42,6 +42,15 @@ import Testing
         #expect(jira.requests.count > count)
     }
 
+    @Test func theProjectsAreNotReadAgainWhenNothingIsToBeAskedUnasked() {
+        let counter = RequestCounter()
+        #expect(!Jira.asksNothingUnasked([:], counter))
+        #expect(Jira.asksNothingUnasked(["automatic": false], counter))
+        counter.count("Tickets")
+        counter.set(limit: 1)
+        #expect(Jira.asksNothingUnasked([:], counter))
+    }
+
     @Test func theSettingsAreThePace() {
         #expect(Jira.pace([:]) == TicketDesk.Pace() && Jira.limit([:]) == nil)
         let pace = Jira.pace(["automatic": false, "followAgents": false, "ticketMinutes": 2])

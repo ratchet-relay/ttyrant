@@ -37,7 +37,8 @@ actor PullRequestMonitor {
         /// A branch whose pull request is known, and what only the user can
         /// put right: no sign-in, or an organization's refusal.
         var rare: TimeInterval = 300
-        /// The first wait after trouble; each one after it is twice as long, up to `rare`.
+        /// The first wait after trouble; each one after it is twice as long, up to `rare`,
+        /// or to the pace the user set when that is slower.
         var retry: TimeInterval = 10
         /// What is asked for within this time goes in one query.
         var gathering: TimeInterval = 1
@@ -184,14 +185,16 @@ actor PullRequestMonitor {
     /// The time to the next look a place's state calls for; nil for never.
     private func interval(_ place: PullRequestPlace, _ entry: Entry) -> TimeInterval? {
         guard let answer = entry.answer else { return 0 }
+        let quiet = isInFront || awaited.contains(place) ? pace.settled : pace.background
+        // The user may want even less than that.
+        let rare = max(pace.rare, quiet)
         switch answer.error {
         case nil: break
-        case .signedOut, .refused: return pace.rare
-        default: return min(pace.retry * pow(2, Double(max(entry.failures - 1, 0))), pace.rare)
+        case .signedOut, .refused: return rare
+        default: return min(pace.retry * pow(2, Double(max(entry.failures - 1, 0))), rare)
         }
-        let quiet = isInFront || awaited.contains(place) ? pace.settled : pace.background
-        if case .branch = place { return answer.pull == nil ? quiet : max(pace.rare, quiet) }
-        guard let pull = answer.pull else { return max(pace.rare, quiet) }
+        if case .branch = place { return answer.pull == nil ? quiet : rare }
+        guard let pull = answer.pull else { return rare }
         guard pull.state == .open else { return nil }
         return pull.checks == .running || pull.queue != nil ? pace.active : quiet
     }

@@ -34,7 +34,13 @@ struct JiraTickets: TicketReader {
                         params["body"]?.text ?? "", to: params["id"]?.text ?? "", under: params["parent"]?.text))
             },
             "tickets/standing": { _, call in try JSON(encoding: await jira(call).standing()) },
-            "tickets/blanks": { _, call in try JSON(encoding: await jira(call).blanks()) },
+            "tickets/blanks": { params, call in
+                // The app has some, and asks by itself. Without any, no ticket would be found.
+                if params["again"] == true, Jira.asksNothingUnasked(call.settings) {
+                    throw PluginServer.Refusal("Nothing is asked of Jira now but what the user asks for.")
+                }
+                return try JSON(encoding: await jira(call).blanks())
+            },
             "settings/status": { _, call in try await jira(call).status() },
         ]
     }

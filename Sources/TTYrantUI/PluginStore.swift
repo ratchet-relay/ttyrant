@@ -232,8 +232,10 @@ final class PluginStore {
             let file = WatchedFile(
                 url: settingsFolder.appendingPathComponent("\(entry.id)/settings.json"), format: .pluginSettings
             ) { [weak self, weak entry] data in
-                guard let entry, entry.read(data) else { return }
-                self?.changed(entry)
+                guard let entry else { return }
+                let before = entry.finds(with: entry.values)
+                guard entry.read(data) else { return }
+                self?.changed(entry, onlyPace: entry.finds(with: entry.values) == before)
             }
             entry.onTurned = { [weak self] in self?.onPullPluginsChanged() }
             entry.file = file
@@ -293,7 +295,7 @@ final class PluginStore {
                 if delay <= 0 {
                     guard supervisor.status == .running else { break }
                     do {
-                        let blanks = try await source.blanks()
+                        let blanks = try await source.blanks(again: entry?.blanks.isEmpty == false)
                         guard !Task.isCancelled, let self, let entry else { return }
                         entry.filledAt = Date()
                         folders.save(SavedBlanks(blanks: blanks, settings: entry.values, at: Date()), of: entry.id)
@@ -570,7 +572,7 @@ final class PluginStore {
             guard value != entry.values[field.id] ?? "" else { return }
             entry.store(value, for: field)
         }
-        changed(entry)
+        changed(entry, onlyPace: entry.isOfPace(field))
     }
 
     /// Reads the secrets for the form to show, which may wait for macOS's
@@ -669,13 +671,14 @@ final class PluginStore {
         }
     }
 
-    private func changed(_ entry: Entry) {
+    /// `onlyPace` says that nothing its status rows tell of can be another now.
+    private func changed(_ entry: Entry, onlyPace: Bool) {
         entry.revision += 1
         defer { keepFilled(entry) }
         guard let supervisor = entry.supervisor, supervisor.isUp else { return }
         Task {
             supervisor.update(await handed(to: entry))
-            if entry.standing != nil { await ask(entry) }
+            if entry.standing != nil, !onlyPace { await ask(entry) }
         }
     }
 
@@ -774,11 +777,13 @@ extension PluginStore.Entry {
         return true
     }
 
-    /// The values that can have to do with what its patterns look for. Numbers
-    /// and switches say how a plugin goes about it, such as how often it looks:
-    /// a change of one has it ask for nothing anew.
+    /// Numbers and switches say how a plugin goes about it, such as how often
+    /// it looks: a change of one has it ask for nothing anew.
+    fileprivate func isOfPace(_ field: SettingField) -> Bool { [.number, .toggle].contains(field.kind) }
+
+    /// The values that can have to do with what its patterns look for, or with who is signed in.
     fileprivate func finds(with values: [String: String]) -> [String: String] {
-        let others = Set((form?.fields ?? []).filter { [.number, .toggle].contains($0.kind) }.map(\.id))
+        let others = Set((form?.fields ?? []).filter(isOfPace).map(\.id))
         return values.filter { !others.contains($0.key) }
     }
 

@@ -360,4 +360,24 @@ import Testing
         #expect(asked == ["a+b+c"])
         #expect(readings.allSatisfy { $0.answer.standing?.message == "Down." })
     }
+
+    @Test func whoSignsInIsToldSoAlsoWithEverythingElseOff() async throws {
+        let counter = RequestCounter()
+        counter.count("Tickets")
+        counter.set(limit: 1)
+        var pace = TicketDesk.Pace()
+        (pace.gathering, pace.isAutomatic) = (0.05, false)
+        let desk = TicketDesk(pace: pace, counter: counter, reader: { [platform] in platform }) { _ in }
+        _ = try await desk.ticket("b")
+        platform.state.withLock { $0.standing = TicketStanding(.signedOut, message: "Sign in.") }
+        _ = try await desk.ticket("a")
+        await desk.take(context(shown: ["a", "b"]))
+        platform.state.withLock { $0.standing = nil }
+        await desk.signInChanged()
+        try await wait { asked.count == 3 }
+        // Only what said so, and once.
+        await desk.signInChanged()
+        try await settle()
+        #expect(asked == ["b", "a", "a"])
+    }
 }

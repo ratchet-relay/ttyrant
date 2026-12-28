@@ -46,10 +46,8 @@ public actor TicketDesk {
         public var shown: TimeInterval = 300
         /// The same when something may have happened to it.
         public var recent: TimeInterval = 30
-        /// After the platform could not be reached; each time after that twice as long, up to
-        /// `longestRetry`, or `shown` when that is less.
+        /// After the platform could not be reached; each time after that twice as long, up to `shown`.
         public var retry: TimeInterval = 10
-        public var longestRetry: TimeInterval = 300
         /// What comes to be due within this time is read together.
         public var gathering: TimeInterval = 1
 
@@ -63,6 +61,10 @@ public actor TicketDesk {
         var isComplete = false
         /// Something may have happened to it since.
         var isWanted = false
+        /// The platform last said that the user is not signed in.
+        var isSignedOut = false
+        /// The user has signed in since: it is read whatever they have set.
+        var isByUser = false
         /// How many of the user's questions about it are under way.
         var questions = 0
         /// The comments in the last update, while every page of it must have them.
@@ -134,7 +136,11 @@ public actor TicketDesk {
     /// The user signed in or out: what was said to the one before does not hold for the next.
     public func signInChanged() {
         (troubles, pause) = (0, nil)
-        for id in entries.keys { entries[id]?.asked = nil }
+        for (id, entry) in entries {
+            entries[id]?.asked = nil
+            // Who signs in wants an end to being told that they are not.
+            if entry.isSignedOut { entries[id]?.isByUser = true }
+        }
         schedule()
     }
 
@@ -183,6 +189,8 @@ public actor TicketDesk {
         entries[id]?.asked = isReached && lastTrouble < began ? began : nil
         entries[id]?.isComplete = true
         entries[id]?.isWanted = false
+        entries[id]?.isByUser = false
+        entries[id]?.isSignedOut = standing(answer)?.state == .signedOut
         return answer
     }
 
@@ -201,7 +209,7 @@ public actor TicketDesk {
         if let seconds = standing.retryAfter, seconds > 0 {
             pause = (now + seconds, true)
         } else {
-            pause = (now + min(pace.retry * pow(2, Double(min(troubles, 20) - 1)), pace.longestRetry, pace.shown), false)
+            pause = (now + min(pace.retry * pow(2, Double(min(troubles, 20) - 1)), pace.shown), false)
         }
         return false
     }
@@ -214,16 +222,21 @@ public actor TicketDesk {
         return asked + (entry.isWanted || open.contains(id) && !entry.isComplete ? min(pace.recent, pace.shown) : pace.shown)
     }
 
+    /// The same by what the user has set: nil when it is not to be read unasked.
+    private func turn(of id: String) -> Date? {
+        guard let due = due(id), entries[id]?.isByUser != true else { return due(id) }
+        return pace.isAutomatic ? max(due, counter?.pause ?? .distantPast) : nil
+    }
+
     private func schedule() {
         let planned = alarmDate
         alarm?.cancel()
         (alarm, alarmDate) = (nil, nil)
-        guard pace.isAutomatic, !isReading, var next = shown.compactMap(due).min() else { return }
+        guard !isReading, var next = shown.compactMap(turn).min() else { return }
         let now = Date()
         // More that comes to be due does not put off what was planned.
         next = max(next, min(now + pace.gathering, planned ?? .distantFuture))
         if let pause { next = max(next, pause.until) }
-        if let pause = counter?.pause { next = max(next, pause) }
         alarmDate = next
         alarm = Task { [weak self] in
             // Also runs on while the Mac sleeps.
@@ -249,7 +262,7 @@ public actor TicketDesk {
 
     private func readAllDue() async {
         let (now, most) = (Date(), max(reader().most, 1))
-        let known = shown.compactMap { id in due(id).map { (id: id, date: $0) } }
+        let known = shown.compactMap { id in turn(of: id).map { (id: id, date: $0) } }
             .sorted { (open.contains($0.id) ? 0 : 1, $0.date, $0.id) < (open.contains($1.id) ? 0 : 1, $1.date, $1.id) }
         var ids = known.filter { $0.date <= now }.map(\.id)
         // An open one is read by itself, with its comments and moves.
@@ -269,7 +282,7 @@ public actor TicketDesk {
 
     /// Things may be otherwise since the one before was asked about.
     private func mayRead(_ id: String, by date: Date) -> Bool {
-        guard pace.isAutomatic, shown.contains(id), let due = due(id), due <= date, counter?.pause == nil else { return false }
+        guard shown.contains(id), let due = turn(of: id), due <= date else { return false }
         return pause.map { $0.until <= Date() } ?? true
     }
 
@@ -278,6 +291,7 @@ public actor TicketDesk {
         for id in ids {
             entries[id, default: Entry()].asked = began
             entries[id]?.isWanted = false
+            entries[id]?.isByUser = false
             entries[id]?.isComplete = false
             entries[id]?.sentComments = nil
         }
@@ -287,6 +301,7 @@ public actor TicketDesk {
             for id in ids {
                 entries[id]?.asked = before[id]?.asked
                 entries[id]?.isWanted = true
+                entries[id]?.isByUser = before[id]?.isByUser ?? false
             }
             return
         }
@@ -298,6 +313,7 @@ public actor TicketDesk {
             switch answer {
             case .success(let answer):
                 reading.answer = answer
+                entries[id]?.isSignedOut = answer.standing?.state == .signedOut
                 if let standing = answer.standing, standing.state == .unreachable {
                     trouble = trouble ?? standing
                     entries[id]?.asked = nil
@@ -316,16 +332,19 @@ public actor TicketDesk {
         let (began, reader, isOpen, before) = (Date(), reader(), open.contains(id), entries[id])
         entries[id, default: Entry()].asked = began
         entries[id]?.isWanted = false
+        entries[id]?.isByUser = false
         entries[id]?.isComplete = isOpen
         var reading = TicketReading(id: id, asked: began)
         var isReached = true
         do {
             reading.answer = try await reader.ticket(id)
             isReached = note(reading.answer.standing)
+            entries[id]?.isSignedOut = reading.answer.standing?.state == .signedOut
         } catch is CancellationError {
             // Nobody has said anything of the ticket.
             entries[id]?.asked = before?.asked
             entries[id]?.isWanted = true
+            entries[id]?.isByUser = before?.isByUser ?? false
             return
         } catch {
             reading.answer.standing = Self.standing(error)

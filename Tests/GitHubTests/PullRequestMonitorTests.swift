@@ -394,4 +394,15 @@ import Testing
         monitor.set(pace)
         try await wait { answers.count == 2 }
     }
+
+    /// Trouble is no reason to ask more often than the user wants to be asked for.
+    @Test(arguments: [true, false]) func troubleIsNotLookedAtMoreOftenThanTheUserSaid(_ isOffline: Bool) async throws {
+        trouble.withLock { $0 = isOffline ? .init(isOffline: true) : .init(status: 401, body: "{}") }
+        let monitor = monitor { ($0.rare, $0.retry) = (0.05, 0.05) }
+        monitor.track([place(1)])
+        // Without a network it tries again soon at first, and then slower each time.
+        try await wait { !history.isEmpty }
+        try await Task.sleep(for: .seconds(2))
+        #expect(history.count <= (isOffline ? 7 : 1))
+    }
 }

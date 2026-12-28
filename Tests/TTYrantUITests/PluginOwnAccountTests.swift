@@ -186,6 +186,7 @@ struct PluginOwnAccountTests {
         #expect(got.isEmpty && entry.status == .idle && !entry.hasReadSecrets)
         await store.ask(entry)
         #expect(await waitUntil { got.contains("tickets/blanks") })
+        #expect(got.contains(#""again":true"#))
         #expect(await waitUntil { !((try? String(contentsOf: saved, encoding: .utf8)) ?? "").contains("2026-01-01") })
 
         store.turn(entry, on: false)
@@ -215,6 +216,8 @@ struct PluginOwnAccountTests {
         #expect(await waitUntil { got.contains(#""every":7"#) })
         try await Task.sleep(for: .milliseconds(300))
         #expect(finds(entry) && asks() == 1)
+        // Nor with who is signed in, which costs the platform a request to say.
+        #expect(got.components(separatedBy: "settings/status").count == 2)
     }
 
     @Test(arguments: [("other", 1), ("example", 99)])
@@ -228,6 +231,7 @@ struct PluginOwnAccountTests {
         #expect(!finds(entry))
         await store.ask(entry)
         #expect(await waitUntil { finds(entry) })
+        #expect(!got.contains(#""again""#))
         #expect(try String(contentsOf: saved, encoding: .utf8).contains("99") == (version == 99))
     }
 

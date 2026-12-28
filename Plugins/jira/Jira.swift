@@ -51,6 +51,11 @@ enum Jira {
         return pace
     }
 
+    /// Whether the user wants only what they ask for, or has reached their limit.
+    static func asksNothingUnasked(_ settings: JSON, _ counter: RequestCounter = counter) -> Bool {
+        !pace(settings).isAutomatic || counter.pause != nil
+    }
+
     /// The most requests in an hour; nil for no limit.
     static func limit(_ settings: JSON) -> Int? { settings["hourlyLimit"]?.integer }
 }
