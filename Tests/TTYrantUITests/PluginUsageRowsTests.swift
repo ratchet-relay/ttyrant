@@ -40,6 +40,25 @@ struct PluginUsageRowsTests {
         #expect(rows(PluginUsage(started: now, lastHour: 6, accounts: [.init(name: "One", lastHour: 6)])).count == 2)
     }
 
+    /// All rows are built at once, and a plugin may send any number of them.
+    @Test func whatIsBeyondTheFirstOnesIsSummedUp() {
+        func usage(_ purposes: Int, _ accounts: Int, count: Int = 2) -> PluginUsage {
+            PluginUsage(
+                started: now, purposes: (0..<purposes).map { .init(name: "P\($0)", count: count) },
+                accounts: (0..<accounts).map { .init(name: "A\($0)", lastHour: count) })
+        }
+        let many = usage(5000, 3000)
+        #expect(PluginUsageRows.lastHour(many).count == 22)
+        #expect(PluginUsageRows.lastHour(many)[19...20].map { "\($0.label): \($0.text)" } == ["P19: 2", "Other: 9,960"])
+        #expect(PluginUsageRows.rows(many, at: now, in: zone).count == 12)
+        #expect(PluginUsageRows.rows(many, at: now, in: zone).last == .init(label: "Other sign-ins", text: "5,980 requests in the last hour"))
+        // Just as many as there is room for need no such row.
+        #expect(PluginUsageRows.lastHour(usage(20, 10)).count == 21)
+        #expect(PluginUsageRows.rows(usage(20, 10), at: now, in: zone).count == 11)
+        // The numbers are the plugin's, whatever they are.
+        #expect(PluginUsageRows.lastHour(usage(22, 0, count: .max))[20].text == Int.max.formatted(.number.locale(Locale(identifier: "en_US"))))
+    }
+
     @Test func theUsersLimitIsToldOfWhileItHolds() {
         #expect(PluginUsageRows.pause(PluginUsage(started: now, pausedUntil: now + 1), at: now) == now + 1)
         #expect(PluginUsageRows.pause(PluginUsage(started: now, pausedUntil: now), at: now) == nil)

@@ -28,16 +28,32 @@ struct PluginUsageRows: View {
         var text: String
     }
 
+    /// How many get a row of their own. The page builds all rows at once,
+    /// and a plugin may send any number.
+    private static let mostPurposes = 20
+    private static let mostAccounts = 10
+
+    /// A plugin's numbers can be too large to add up.
+    private static func sum(_ counts: [Int]) -> Int {
+        counts.reduce(0) { sum, count in
+            let (result, isTooLarge) = sum.addingReportingOverflow(count)
+            return isTooLarge ? .max : result
+        }
+    }
+
     /// What they were for, each in the plugin's words, and how many in all.
     static func lastHour(_ usage: PluginUsage) -> [Row] {
-        usage.purposes.map { Row(label: name($0.name), text: count($0.count)) } + [Row(label: "Total", text: count(usage.lastHour))]
+        var rows = usage.purposes.prefix(mostPurposes).map { Row(label: name($0.name), text: count($0.count)) }
+        let others = usage.purposes.dropFirst(mostPurposes)
+        if !others.isEmpty { rows.append(Row(label: "Other", text: count(sum(others.map(\.count))))) }
+        return rows + [Row(label: "Total", text: count(usage.lastHour))]
     }
 
     /// `now` is for the tests, as is the time zone.
     static func rows(_ usage: PluginUsage, at now: Date = Date(), in zone: TimeZone = .current) -> [Row] {
         var rows = [Row(
             label: "Requests since \(time(Date(timeIntervalSince1970: usage.started), at: now, in: zone))", text: count(usage.sinceStart))]
-        for account in usage.accounts {
+        for account in usage.accounts.prefix(mostAccounts) {
             // With a single sign-in they are the total.
             var lines = usage.accounts.count > 1 ? ["\(requests(account.lastHour)) in the last hour"] : []
             var label = name(account.name)
@@ -47,6 +63,10 @@ struct PluginUsageRows: View {
                 lines.append("\(count(quota.remaining)) of \(count(quota.limit)) \(name(quota.unit)) left until \(time(Date(timeIntervalSince1970: quota.resets), at: now, in: zone))")
             }
             if !lines.isEmpty { rows.append(Row(label: label, text: lines.joined(separator: "\n"))) }
+        }
+        let others = usage.accounts.dropFirst(mostAccounts)
+        if !others.isEmpty {
+            rows.append(Row(label: "Other sign-ins", text: "\(requests(sum(others.map(\.lastHour)))) in the last hour"))
         }
         return rows
     }
