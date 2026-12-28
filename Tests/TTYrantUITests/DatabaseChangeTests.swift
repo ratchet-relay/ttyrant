@@ -135,7 +135,9 @@ private final class Tab: SavedConnectionUser {
         store.save(SavedConnection(id: "s", name: "S", driver: "server", values: ["db": saved]))
         guard connects else { return store }
         store.connect("s")
-        await waitFor { listed(store) != nil }
+        // The list is there before the connection it was read on is closed,
+        // which is a session on `app` until then.
+        await waitFor { listed(store) != nil && driver.state.withLock { $0.sessions.isEmpty } }
         return store
     }
 
