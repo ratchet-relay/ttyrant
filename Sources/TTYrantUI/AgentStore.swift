@@ -1067,6 +1067,13 @@ final class AgentStore {
             if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
         }
         if let session, signedOutSessions[session] != signedOut { signedOutSessions[session] = signedOut }
+        // A session whose pane has moved on to another, or is gone, wants nothing any more.
+        if !signedOutSessions.isEmpty {
+            let live = Set(roster.agents.compactMap(\.sessionID))
+            if signedOutSessions.keys.contains(where: { !live.contains($0) }) {
+                signedOutSessions = signedOutSessions.filter { live.contains($0.key) }
+            }
+        }
         // The want of a sign-in has ended, so it is news if it comes back: also when it was
         // an earlier run that saw it. Only by pull requests that did load, with nothing left
         // unsaid and no session still wanting: where nothing is asked, nothing is wanting.

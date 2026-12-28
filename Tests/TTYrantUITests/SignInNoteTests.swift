@@ -134,6 +134,24 @@ import TTYrantKit
         try await wait { try note(second) != nil }
     }
 
+    /// A session that a `/clear` ended while it wanted a sign-in is not wanting one any more.
+    @Test func aDismissedNoteComesBackAfterTheSessionThatSawItIsGone() async throws {
+        let store = store()
+        try start(store)
+        try openPullRequest(store)
+        try await wait { try note(store) != nil }
+        store.dismissSignInNote(try #require(try note(store)))
+        try apply(#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s2"}"#, to: store)
+
+        token.withLock { $0 = "ours" }
+        store.signInChanged()
+        try await wait { store.pulls[url] != nil }
+
+        token.withLock { $0 = nil }
+        store.signInChanged()
+        try await wait { try note(store) != nil }
+    }
+
     /// Signing out takes nothing off the list, and is said at once.
     @Test func signedOutThePullRequestsStayWithTheNote() async throws {
         token.withLock { $0 = "ours" }
