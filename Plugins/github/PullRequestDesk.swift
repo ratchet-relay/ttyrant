@@ -17,10 +17,20 @@ actor PullRequestDesk {
         var isPushed: Bool
     }
 
+    /// What the user has set of all this.
+    struct Rules: Equatable, Sendable {
+        var pace = PullRequestMonitor.Pace()
+        /// Whether what an agent does is a reason to look.
+        var followsAgents = true
+        /// Whether pull requests are looked up by the branches agents work in.
+        var findsByBranch = true
+    }
+
     private let client: GitHubClient
+    private let counter: RequestCounter?
     private let send: @Sendable (PluginUpdate) -> Void
-    private let pace: PullRequestMonitor.Pace
-    private lazy var monitor = PullRequestMonitor(client: client, pace: pace) { [weak self] in await self?.answered($0) }
+    private var rules: Rules
+    private lazy var monitor = PullRequestMonitor(client: client, pace: rules.pace, counter: counter) { [weak self] in await self?.answered($0) }
     private var context = PluginContext()
     private var lookups: [Spot: Lookup] = [:]
     private var answers: [PullRequestPlace: PullRequestMonitor.Answer] = [:]
@@ -29,10 +39,22 @@ actor PullRequestDesk {
     private var opened: [String: Date] = [:]
     private var sent = PullRequestReport()
 
-    init(client: GitHubClient, pace: PullRequestMonitor.Pace = .init(), send: @escaping @Sendable (PluginUpdate) -> Void) {
+    init(
+        client: GitHubClient, rules: Rules = Rules(), counter: RequestCounter? = nil,
+        send: @escaping @Sendable (PluginUpdate) -> Void
+    ) {
         self.client = client
-        self.pace = pace
+        self.rules = rules
+        self.counter = counter
         self.send = send
+    }
+
+    /// The user has changed a setting.
+    func set(_ rules: Rules) {
+        self.rules = rules
+        monitor.set(rules.pace)
+        track()
+        report()
     }
 
     // MARK: What the app tells
@@ -44,14 +66,14 @@ actor PullRequestDesk {
         track()
         // GitHub takes a moment to list the checks of a new one, as after any push.
         for (url, date) in opened where context.agents.contains(where: { $0.pulls?.contains(url) == true }) {
-            monitor.refresh([.url(url)], since: date, pushed: true)
+            if rules.followsAgents { monitor.refresh([.url(url)], since: date, pushed: true) }
             opened[url] = nil
         }
         // Somebody has begun to wait for these: what was known before may be old.
         let awaited = Set(context.agents.flatMap { $0.awaitedPulls ?? [] })
         let new = awaited.subtracting(self.awaited)
         self.awaited = awaited
-        if !new.isEmpty { monitor.refresh(Set(new.map { .url($0) })) }
+        if !new.isEmpty, rules.followsAgents { monitor.refresh(Set(new.map { .url($0) })) }
         report()
     }
 
@@ -59,7 +81,7 @@ actor PullRequestDesk {
         let date = Date(timeIntervalSince1970: event.time)
         switch event.name {
         case .sessionStarted, .turnEnded:
-            await refresh(event.agent, since: date)
+            if rules.followsAgents { await refresh(event.agent, since: date) }
         case .commandFinished:
             guard event.outcome == .finished, let command = event.command else { return }
             // Only what it opened: other commands print pull requests it
@@ -69,10 +91,10 @@ actor PullRequestDesk {
                 if !opened.isEmpty { tell(.init(opened: opened), cause: event.id) }
                 for url in opened { self.opened[url] = date }
             }
-            if ShellText.changesPullRequest(command) { await refresh(event.agent, since: date, pushed: true) }
+            if rules.followsAgents, ShellText.changesPullRequest(command) { await refresh(event.agent, since: date, pushed: true) }
         case .agentIdle:
             let awaited = context.agents.first { $0.id == event.agent }?.awaitedPulls ?? []
-            if !awaited.isEmpty { monitor.refresh(Set(awaited.map { .url($0) }), since: date) }
+            if !awaited.isEmpty, rules.followsAgents { monitor.refresh(Set(awaited.map { .url($0) }), since: date) }
         case .appActivated:
             // Not at each switch back and forth.
             monitor.refresh(since: date - 5)
@@ -89,6 +111,9 @@ actor PullRequestDesk {
         // At once, so that the report no longer tells of one.
         client.budget?.forget()
         monitor.refresh()
+        // Who signs in wants an end to being told that they are not.
+        let waiting = answers.filter { $0.value.error == .signedOut }.keys
+        if !waiting.isEmpty { monitor.refresh(Set(waiting), byUser: true) }
         report()
     }
 
@@ -97,7 +122,7 @@ actor PullRequestDesk {
     func check(agent: String) async throws {
         let began = Date()
         guard client.budget?.pause() == nil else { return report() }
-        await refresh(agent, since: began)
+        await refresh(agent, since: began, byUser: true)
         // The app gives up on the call after thirty seconds.
         while Date().timeIntervalSince(began) < 25, client.budget?.pause() == nil {
             let isDone = places(of: agent).allSatisfy { answers[$0].map { $0.asked >= began } ?? false }
@@ -141,7 +166,8 @@ actor PullRequestDesk {
     private func places(of agents: [PluginContext.Agent]) -> Set<PullRequestPlace> {
         // Those of other platforms are for other plugins.
         let urls = agents.flatMap { $0.pulls ?? [] }.filter { PullRequestURL($0) != nil }
-        return Set(urls.map { .url($0) }).union(spots(of: agents).compactMap { lookups[$0]?.place })
+        let branches = rules.findsByBranch ? spots(of: agents).compactMap { lookups[$0]?.place } : []
+        return Set(urls.map { .url($0) }).union(branches)
     }
 
     private func track() {
@@ -157,11 +183,11 @@ actor PullRequestDesk {
         monitor.track(places, awaited: awaited)
     }
 
-    private func refresh(_ agent: String?, since date: Date, pushed: Bool = false) async {
+    private func refresh(_ agent: String?, since date: Date, pushed: Bool = false, byUser: Bool = false) async {
         guard let agent else { return }
         await lookUp(spots(of: context.agents.filter { $0.id == agent }), again: true)
         track()
-        monitor.refresh(places(of: agent), since: date, pushed: pushed)
+        monitor.refresh(places(of: agent), since: date, pushed: pushed, byUser: byUser)
         report()
     }
 
@@ -182,11 +208,12 @@ actor PullRequestDesk {
         }
         report.branches = lookups.compactMap { spot, lookup in
             // Not asked about yet: it is not known whether there is one.
-            if let place = lookup.place, answers[place] == nil { return nil }
-            let base: GitHubRepository? = if case .branch(let branch) = lookup.place { branch.base } else { nil }
+            let place = rules.findsByBranch ? lookup.place : nil
+            if let place, answers[place] == nil { return nil }
+            let base: GitHubRepository? = if case .branch(let branch) = place { branch.base } else { nil }
             return .init(
                 folder: spot.folder, name: spot.branch, isPushed: lookup.isPushed,
-                answer: lookup.place.flatMap { answers[$0] }?.told(of: base))
+                answer: place.flatMap { answers[$0] }?.told(of: base))
         }.sorted { ($0.folder, $0.name) < ($1.folder, $1.name) }
         guard report != sent else { return }
         sent = report

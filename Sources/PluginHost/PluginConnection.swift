@@ -442,7 +442,9 @@ public final class PluginConnection: @unchecked Sendable {
             guard isWithinLimit(line) else { return }
             Task { [weak self] in await self?.updateAccounts(asAsked: true) }
         } else if message.method == PluginMessage.update {
-            guard let update = PluginUpdate(message.params), plugin.manifest.provides[update.role] != nil else { return junk(line) }
+            guard let update = PluginUpdate(message.params),
+                update.role == PluginUsage.role || plugin.manifest.provides[update.role] != nil
+            else { return junk(line) }
             guard isWithinLimit(line) else { return }
             lastHeard = .now()
             events.updated(update)

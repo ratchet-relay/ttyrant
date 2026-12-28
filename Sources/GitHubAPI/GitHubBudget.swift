@@ -14,7 +14,21 @@ public final class GitHubBudget: Sendable {
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// What GitHub last said is left, and when there are new points.
+    public struct Quota: Equatable, Sendable {
+        public var limit: Int
+        public var remaining: Int
+        public var reset: Date
+    }
+
     public init() {}
+
+    public var quota: Quota? {
+        state.withLock { state in
+            guard let limit = state.limit, let remaining = state.remaining, let reset = state.reset else { return nil }
+            return Quota(limit: limit, remaining: remaining, reset: reset)
+        }
+    }
 
     /// When GitHub may be asked again; nil when it may be now.
     public func pause(at now: Date = Date()) -> Date? {

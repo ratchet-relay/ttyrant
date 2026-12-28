@@ -51,8 +51,12 @@ public struct TicketSource: Sendable {
         return results
     }
 
-    /// What goes in the blanks of its patterns, by their names.
-    public func blanks() async throws -> [String: [String]] { try await ask(Self.blanks, [:], nil) }
+    /// What goes in the blanks of its patterns, by their names. `again` says
+    /// that there is something in them already, from an hour ago or more: a
+    /// plugin that is to ask for nothing by itself refuses then.
+    public func blanks(again: Bool = false) async throws -> [String: [String]] {
+        try await ask(Self.blanks, again ? ["again": true] : [:], nil)
+    }
 
     /// Whether the plugin says that it can read comments.
     public var readsComments: Bool { declares(Self.comments.capability) }

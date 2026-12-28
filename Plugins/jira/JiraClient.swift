@@ -15,19 +15,26 @@ actor JiraClient {
     }
 
     /// One for the whole plugin, so that each sign-in is checked once.
-    static let shared = JiraClient()
+    static let shared = JiraClient(counter: Jira.counter)
 
     private let session: URLSession
     private let clock: @Sendable () -> Date
     private var routes: [JiraSignIn: Route] = [:]
     private var refusals: [JiraSignIn: (error: JiraError, at: Date)] = [:]
     private var checks: [JiraSignIn: Task<Route, any Error>] = [:]
+    /// Until when Jira wants to be left alone, by the sign-in it said so to.
+    private var pauses: [JiraSignIn: Date] = [:]
+    private let counter: RequestCounter?
 
     /// How long a sign-in that was refused is not tried again unasked:
     /// Atlassian locks out who fails too often.
     static let refusalTime: TimeInterval = 10 * 60
 
-    init(session: URLSession = JiraClient.session, clock: @escaping @Sendable () -> Date = { Date() }) {
+    init(
+        session: URLSession = JiraClient.session, counter: RequestCounter? = nil,
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.counter = counter
         self.session = session
         self.clock = clock
     }
@@ -50,10 +57,11 @@ actor JiraClient {
 
     /// The answer to a GET. Throws a `JiraError` or a `CancellationError`.
     func get<Answer: Decodable & Sendable>(
-        _ path: [String], _ query: [String: String] = [:], as signIn: JiraSignIn, _ type: Answer.Type = Answer.self
+        _ path: [String], _ query: [String: String] = [:], as signIn: JiraSignIn, for purpose: String = "Tickets",
+        _ type: Answer.Type = Answer.self
     ) async throws -> Answer {
         let route = try await route(for: signIn)
-        let (data, status) = try await load(Self.url(route.base, path, query), signIn)
+        let (data, status) = try await load(Self.url(route.base, path, query), signIn, for: purpose)
         switch status {
         case 200:
             guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw JiraError.notUnderstood }
@@ -71,7 +79,7 @@ actor JiraClient {
         let data: Data
         let status: Int
         do {
-            (data, status) = try await load(Self.url(route.base, path), signIn, sending: body)
+            (data, status) = try await load(Self.url(route.base, path), signIn, for: "Tickets", sending: body)
         } catch JiraError.unreachable {
             return false
         }
@@ -128,7 +136,7 @@ actor JiraClient {
         let cloud = try await cloudID(at: site)
         guard cloud != nil || signIn.isAtlassians else { throw JiraError.noSite(signIn.site) }
 
-        let (data, status) = try await load(Self.url(Self.api(at: site), ["myself"]), signIn)
+        let (data, status) = try await load(Self.url(Self.api(at: site), ["myself"]), signIn, for: Self.checking)
         if status == 200, let route = try? Self.route(data, Self.api(at: site), hasScopes: false) { return route }
         guard let cloud else {
             switch status {
@@ -141,7 +149,7 @@ actor JiraClient {
         guard [200, 401, 403, 404].contains(status) else { throw Self.error(status, data) }
 
         let base = Self.api(at: URL(string: "https://api.atlassian.com/ex/jira/\(cloud)")!)
-        let (answer, second) = try await load(Self.url(base, ["myself"]), signIn)
+        let (answer, second) = try await load(Self.url(base, ["myself"]), signIn, for: Self.checking)
         switch second {
         case 200: return try Self.route(answer, base, hasScopes: true)
         case 401:
@@ -156,7 +164,7 @@ actor JiraClient {
     /// address, so that it does not answer proves nothing.
     private func cloudID(at site: URL) async throws -> String? {
         struct Tenant: Decodable { var cloudId: String }
-        let (data, status) = try await load(site.appending(path: "_edge/tenant_info"), nil)
+        let (data, status) = try await load(site.appending(path: "_edge/tenant_info"), nil, for: Self.checking)
         guard status == 200, let id = try? JSONDecoder().decode(Tenant.self, from: data).cloudId,
             UUID(uuidString: id) != nil
         else { return nil }
@@ -170,6 +178,9 @@ actor JiraClient {
     }
 
     // MARK: Requests
+
+    /// What finding out where a sign-in works counts as.
+    private static let checking = "Sign-in"
 
     private static func api(at root: URL) -> URL { root.appending(path: "rest/api/3") }
 
@@ -193,7 +204,7 @@ actor JiraClient {
         }
         switch status {
         case 403: return .notAllowed
-        case 429: return .limited
+        case 429: return .limited(nil)
         case 500...: return .unreachable
         default:
             let problem = try? JSONDecoder().decode(Problem.self, from: data)
@@ -205,7 +216,12 @@ actor JiraClient {
         }
     }
 
-    private func load(_ url: URL, _ signIn: JiraSignIn?, sending body: JSON? = nil) async throws -> (Data, Int) {
+    private func load(_ url: URL, _ signIn: JiraSignIn?, for purpose: String, sending body: JSON? = nil) async throws -> (Data, Int) {
+        if let signIn, let pause = pauses[signIn] {
+            let left = pause.timeIntervalSince(clock())
+            guard left <= 0 else { throw JiraError.limited(left) }
+            pauses[signIn] = nil
+        }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
@@ -214,14 +230,25 @@ actor JiraClient {
             request.httpBody = try? JSONEncoder().encode(body)
         }
         if let signIn { request.setValue(signIn.authorization, forHTTPHeaderField: "Authorization") }
+        // A canceled one is not sent.
+        try Task.checkCancellation()
+        counter?.count(purpose)
         do {
             let (data, response) = try await session.data(for: request, delegate: StaysPut())
             guard let response = response as? HTTPURLResponse else { throw JiraError.unreachable }
+            if response.statusCode == 429, let signIn,
+                let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init), seconds > 0
+            {
+                pauses[signIn] = clock() + seconds
+                throw JiraError.limited(seconds)
+            }
             return (data, response.statusCode)
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as JiraError {
+            throw error
         } catch {
             throw JiraError.unreachable
         }

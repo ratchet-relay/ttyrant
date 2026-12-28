@@ -49,7 +49,7 @@ struct PluginOwnAccountTests {
     private var folder: URL { root.appendingPathComponent("source/desk") }
     private var got: String { (try? String(contentsOf: folder.appendingPathComponent("got"), encoding: .utf8)) ?? "" }
 
-    private func makeStore(isBundled: Bool = true) throws -> PluginStore {
+    private func makeStore(isBundled: Bool = true, groups: String = "") throws -> PluginStore {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let manifest = """
             {"id": "desk", "name": "Desk", "version": "1", "api": 1, "program": "run.sh", "logo": "logo", "interpreter": "sh",
@@ -57,7 +57,7 @@ struct PluginOwnAccountTests {
                 {"label": "Any key", "match": "^[A-Z]+-[0-9]+$", "in": ["pasted"]}]}},
              "settings": {"account": {"name": "Desk", "fields": [
                 {"id": "site", "type": "text", "label": "Site", "required": true},
-                {"id": "token", "type": "secret", "label": "Token", "required": true}]}}}
+                {"id": "token", "type": "secret", "label": "Token", "required": true}]}\(groups)}}
             """
         try Data(manifest.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         try Data("logo".utf8).write(to: folder.appendingPathComponent("logo"))
@@ -155,6 +155,10 @@ struct PluginOwnAccountTests {
         #expect(got.components(separatedBy: #""method":"initialize""#).count == 2)
     }
 
+    private func saved(contains text: String) -> Bool {
+        ((try? String(contentsOf: saved, encoding: .utf8)) ?? "").replacingOccurrences(of: " ", with: "").contains(text)
+    }
+
     private var saved: URL { root.appendingPathComponent("state/blanks/desk.json") }
 
     /// As at a launch after the user signed in to `site`.
@@ -182,6 +186,7 @@ struct PluginOwnAccountTests {
         #expect(got.isEmpty && entry.status == .idle && !entry.hasReadSecrets)
         await store.ask(entry)
         #expect(await waitUntil { got.contains("tickets/blanks") })
+        #expect(got.contains(#""again":true"#))
         #expect(await waitUntil { !((try? String(contentsOf: saved, encoding: .utf8)) ?? "").contains("2026-01-01") })
 
         store.turn(entry, on: false)
@@ -189,6 +194,35 @@ struct PluginOwnAccountTests {
         #expect(await waitUntil { !finds(entry) })
         store.turn(entry, on: true)
         #expect(await waitUntil { finds(entry) })
+    }
+
+    /// How often a plugin looks has nothing to do with what it looks for,
+    /// but only the plugin can say that a number is no more than that.
+    @Test(arguments: [true, false]) func onlyAChangedPaceFindsNothingAnew(_ isPace: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try leave(site: "example", blanksOf: "example")
+        let store = try makeStore(groups: """
+            , "groups": [{"title": "Checking", "pace": \(isPace), "fields": [{"id": "every", "type": "number", "label": "Every", "default": 5, "unit": "minutes"}]}]
+            """)
+        defer { store.stopForQuit() }
+        let entry = try #require(store.entries.first)
+        await store.ask(entry)
+        // Once, as it runs.
+        func asks() -> Int { got.components(separatedBy: "tickets/blanks").count - 1 }
+        #expect(await waitUntil { finds(entry) && asks() == 1 && !saved(contains: "2126") })
+        let every = try #require(entry.form?.fields.first { $0.id == "every" })
+        #expect(every.unit == "minutes")
+        store.set("7", for: every, of: entry)
+        #expect(await waitUntil { got.contains(#""every":7"#) })
+        guard isPace else {
+            #expect(await waitUntil { finds(entry) && asks() == 2 })
+            #expect(await waitUntil { got.components(separatedBy: "settings/status").count == 3 })
+            return
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(finds(entry) && asks() == 1)
+        // Nor with who is signed in, which costs the platform a request to say.
+        #expect(got.components(separatedBy: "settings/status").count == 2)
     }
 
     @Test(arguments: [("other", 1), ("example", 99)])
@@ -202,6 +236,7 @@ struct PluginOwnAccountTests {
         #expect(!finds(entry))
         await store.ask(entry)
         #expect(await waitUntil { finds(entry) })
+        #expect(!got.contains(#""again""#))
         #expect(try String(contentsOf: saved, encoding: .utf8).contains("99") == (version == 99))
     }
 

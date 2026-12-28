@@ -14,7 +14,8 @@ public enum PluginAPI {
 /// answer. From the plugin:
 /// - `stream`, with part of a result
 /// - `update`, with news of a `role` it has: see `PluginUpdate`. A plugin with `tickets` has to send these
-///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`
+///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`.
+///   The role `usage` needs no place in the manifest: see `PluginUsage`
 /// - `refused`, when an `account` was kept out of something, with the `refusal`
 /// - `accounts`, to be told of its accounts as they are now: a token may have run out
 ///

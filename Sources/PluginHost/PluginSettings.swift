@@ -42,6 +42,10 @@ public struct PluginSettings: Equatable, Sendable {
         public var title: String?
         /// What it is for, shown under it.
         public var description: String?
+        /// Whether its fields only say how often the plugin asks, and for how
+        /// much: a change of one makes no difference to who is signed in or
+        /// what is found, so the plugin is asked for neither again.
+        public var isPace: Bool
         public var items: [Item]
     }
 
@@ -78,6 +82,9 @@ public struct PluginSettings: Equatable, Sendable {
     public var fields: [SettingField] {
         items.compactMap { if case .field(let field) = $0 { field } else { nil } }
     }
+
+    /// The ids of the fields that only set the pace.
+    public var paceFields: Set<String> { Set(groups.filter(\.isPace).flatMap(\.items).map(\.id)) }
 
     /// Whether some of it needs the plugin to answer.
     public var hasStatus: Bool { items.contains { if case .status = $0 { true } else { false } } }
@@ -224,7 +231,7 @@ extension PluginSettings {
             guard case .array(let entries) = group["fields"] else {
                 throw PluginManifest.Problem("Its group of settings \"\(title)\" has no list of \"fields\".")
             }
-            try add(entries, title: title, description: group["description"]?.text)
+            try add(entries, title: title, description: group["description"]?.text, isPace: group["pace"] == true)
         }
     }
 
@@ -260,8 +267,8 @@ extension PluginSettings {
 
     /// Adds a group. Ids are one of a kind across all of them, and a condition
     /// can name a field of an earlier one.
-    private mutating func add(_ entries: [JSON], title: String? = nil, description: String? = nil) throws {
-        groups.append(Group(id: groups.count, title: title, description: description, items: []))
+    private mutating func add(_ entries: [JSON], title: String? = nil, description: String? = nil, isPace: Bool = false) throws {
+        groups.append(Group(id: groups.count, title: title, description: description, isPace: isPace, items: []))
         for entry in entries {
             guard let item = try Self.item(entry) else { continue }
             guard !items.contains(where: { $0.id == item.id }) else {
@@ -321,7 +328,8 @@ extension PluginSettings {
         }
         var field = SettingField(
             id: id, label: label, kind: kind, placeholder: json["placeholder"]?.text ?? "", range: least...most,
-            step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true)
+            step: step, rule: try rule(json, wrong), condition: condition, isRequired: json["required"] == true,
+            unit: json["unit"]?.text ?? "")
         if let given = json["default"] {
             field.standard = try standard(given, for: field, wrong)
             // An empty field shows what it stands for, and needs nothing typed in.

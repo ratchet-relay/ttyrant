@@ -308,9 +308,12 @@ private struct PluginDetails: View {
                     ) { PluginAccountMark(entry: entry, size: 20) }
                 }
 
-                if entry.hasSettings {
+                if entry.hasSettings || entry.usage != nil {
                     // The form that scrolls is the page, not this one in it.
-                    Form { PluginSettingsRows(store: store, entry: entry) }
+                    Form {
+                        PluginSettingsRows(store: store, entry: entry)
+                        if let usage = entry.usage { PluginUsageRows(usage: usage) }
+                    }
                         .formStyle(.grouped)
                         .scrollDisabled(true)
                         .scrollContentBackground(.hidden)

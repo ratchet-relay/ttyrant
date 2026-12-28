@@ -138,7 +138,8 @@ private struct TypedSettingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            // A number and its unit go level with the first line of a long label.
+            HStack(alignment: field.unit.isEmpty ? .center : .firstTextBaseline, spacing: 8) {
                 Group {
                     if case .combo(let choices) = field.kind {
                         LabeledContent(field.label) {
@@ -162,6 +163,7 @@ private struct TypedSettingRow: View {
                     focused = false
                 }
                 .onChange(of: focused) { if !focused { commit() } }
+                if !field.unit.isEmpty { Text(field.unit).foregroundStyle(.secondary) }
                 if field.kind == .file {
                     Button("Choose…") {
                         let start = value.isEmpty ? field.placeholder : value
@@ -174,6 +176,7 @@ private struct TypedSettingRow: View {
                 if field.kind == .number, field.step != nil {
                     Stepper(field.label) { step(up: true) } onDecrement: { step(up: false) }
                         .labelsHidden()
+                        .alignmentGuide(.firstTextBaseline) { ($0.height + NSFont.systemFont(ofSize: 0).capHeight) / 2 }
                 }
             }
             if let note { Text(note).font(.callout).foregroundStyle(.secondary) }

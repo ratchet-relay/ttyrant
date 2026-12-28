@@ -1,3 +1,5 @@
+import Foundation
+
 /// Why Jira did not give what it was asked for.
 enum JiraError: Error, Equatable {
     /// The user has not signed in.
@@ -12,8 +14,8 @@ enum JiraError: Error, Equatable {
     case notAllowed
     /// It is not there, or the user may not see it: Jira does not say which.
     case notFound
-    /// Too much was asked in a short time.
-    case limited
+    /// Too much was asked in a short time; for how many seconds Jira wants to be left alone, if it said.
+    case limited(TimeInterval?)
     /// It could not be reached, or was not well.
     case unreachable
     /// Jira's own words, on something else.

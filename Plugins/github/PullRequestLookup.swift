@@ -33,8 +33,10 @@ struct PullRequestLookup {
             if let part = part(for: place) { asked.append((place, part.owner, part.part)) } else { outcomes[place] = .success(nil) }
         }
         let answers: [Result<Answer, GitHubError>]
+        // One that finds both counts as the pull requests', as most of it is theirs.
+        let isOfBranches = asked.allSatisfy { if case .branch(let branch) = $0.place, case .branch = branch.head { true } else { false } }
         do {
-            answers = try await client.batch(asked.map(\.part), fragments: Found.fragment)
+            answers = try await client.asking(for: isOfBranches ? "Branches" : "Pull requests").batch(asked.map(\.part), fragments: Found.fragment)
         } catch GitHubError.refused {
             // One organization's refusal of the whole query is not the others'.
             // It is thrown only for several owners, so this ends with each by itself.
@@ -250,7 +252,7 @@ private struct Found: Decodable {
         var checks = commits?.all.first?.checks
         var runs = checks?.all.map(\.run) ?? []
         while let page = checks?.pageInfo, page.hasNextPage, let cursor = page.endCursor {
-            let answer: Answer = try await client.query(
+            let answer: Answer = try await client.asking(for: "Pull requests").query(
                 "query($id: ID!, $after: String!) { node(id: $id) { ... on PullRequest { \(LastCommit.fields(after: "$after")) } } }",
                 ["id": id, "after": cursor])
             checks = answer.node?.commits?.all.first?.checks

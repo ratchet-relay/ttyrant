@@ -9,8 +9,6 @@ PluginServer(
         await GitHub.shared($1).tickets.take($0)
         await GitHub.shared($1).desk.take($0)
     },
-    onAccounts: {
-        await GitHub.shared($0).desk.accountsChanged()
-        await GitHub.shared($0).tickets.signInChanged()
-    }
+    onSettings: { await GitHub.shared($0).set(GitHubSettings($0.settings)) },
+    onAccounts: { await GitHub.shared($0).accountsChanged() }
 ).run()

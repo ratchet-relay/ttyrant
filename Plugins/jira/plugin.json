@@ -84,6 +84,47 @@
           "required": true
         }
       ]
-    }
+    },
+    "groups": [
+      {
+        "title": "Checking",
+        "pace": true,
+        "description": "With automatic checks off, a ticket is read only when you open or change it. At the most requests in an hour, it does the same until there is room. What you do yourself always goes through and is counted.",
+        "fields": [
+          {
+            "id": "automatic",
+            "type": "switch",
+            "label": "Check automatically",
+            "default": true
+          },
+          {
+            "id": "ticketMinutes",
+            "type": "number",
+            "label": "Tickets on screen, every",
+            "default": 5,
+            "unit": "minutes",
+            "min": 1,
+            "max": 1440,
+            "step": 1,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "followAgents",
+            "type": "switch",
+            "label": "Check when an agent does something",
+            "default": true,
+            "when": { "field": "automatic", "is": [true], "otherwise": "dim" }
+          },
+          {
+            "id": "hourlyLimit",
+            "type": "number",
+            "label": "Most requests in an hour",
+            "placeholder": "No limit",
+            "min": 1,
+            "max": 100000
+          }
+        ]
+      }
+    ]
   }
 }

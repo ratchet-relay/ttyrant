@@ -43,6 +43,8 @@ final class PluginStore {
         fileprivate(set) var unreadable: Set<String> = []
         /// Whether those are being read again at the user's word.
         fileprivate(set) var isReadingAgain = false
+        /// What it has asked of its platform since it started, once it said so.
+        fileprivate(set) var usage: PluginUsage?
         /// Bumped by every change, so that values gathered before it are not taken for the latest.
         @ObservationIgnored fileprivate var revision = 0
 
@@ -230,8 +232,10 @@ final class PluginStore {
             let file = WatchedFile(
                 url: settingsFolder.appendingPathComponent("\(entry.id)/settings.json"), format: .pluginSettings
             ) { [weak self, weak entry] data in
-                guard let entry, entry.read(data) else { return }
-                self?.changed(entry)
+                guard let entry else { return }
+                let before = entry.finds(with: entry.values)
+                guard entry.read(data) else { return }
+                self?.changed(entry, onlyPace: entry.finds(with: entry.values) == before)
             }
             entry.onTurned = { [weak self] in self?.onPullPluginsChanged() }
             entry.file = file
@@ -267,7 +271,7 @@ final class PluginStore {
         entry.filling?.cancel()
         entry.filling = nil
         let saved = entry.isOn && entry.mayBeSignedIn ? folders.savedBlanks(of: entry.id) : nil
-        let usable = saved.flatMap { $0.settings == entry.values ? $0 : nil }
+        let usable = saved.flatMap { entry.finds(with: $0.settings) == entry.finds(with: entry.values) ? $0 : nil }
         entry.filledAt = usable?.at
         fill(entry, with: usable?.blanks ?? [:])
         refill(entry)
@@ -291,7 +295,7 @@ final class PluginStore {
                 if delay <= 0 {
                     guard supervisor.status == .running else { break }
                     do {
-                        let blanks = try await source.blanks()
+                        let blanks = try await source.blanks(again: entry?.blanks.isEmpty == false)
                         guard !Task.isCancelled, let self, let entry else { return }
                         entry.filledAt = Date()
                         folders.save(SavedBlanks(blanks: blanks, settings: entry.values, at: Date()), of: entry.id)
@@ -442,6 +446,7 @@ final class PluginStore {
         func updated(_ update: PluginUpdate) {
             // One turned off meanwhile has nothing to say.
             guard let entry, entry.isOn else { return }
+            guard update.role != PluginUsage.role else { return entry.take(update.content) }
             store?.onUpdate(entry.id, update)
         }
 
@@ -567,7 +572,7 @@ final class PluginStore {
             guard value != entry.values[field.id] ?? "" else { return }
             entry.store(value, for: field)
         }
-        changed(entry)
+        changed(entry, onlyPace: entry.form?.paceFields.contains(field.id) == true)
     }
 
     /// Reads the secrets for the form to show, which may wait for macOS's
@@ -666,13 +671,14 @@ final class PluginStore {
         }
     }
 
-    private func changed(_ entry: Entry) {
+    /// `onlyPace` says that nothing its status rows tell of can be another now.
+    private func changed(_ entry: Entry, onlyPace: Bool) {
         entry.revision += 1
         defer { keepFilled(entry) }
         guard let supervisor = entry.supervisor, supervisor.isUp else { return }
         Task {
             supervisor.update(await handed(to: entry))
-            if entry.standing != nil { await ask(entry) }
+            if entry.standing != nil, !onlyPace { await ask(entry) }
         }
     }
 
@@ -771,6 +777,18 @@ extension PluginStore.Entry {
         return true
     }
 
+    /// The values that can have to do with what its patterns look for, or with who is signed in.
+    fileprivate func finds(with values: [String: String]) -> [String: String] {
+        let others = form?.paceFields ?? []
+        return values.filter { !others.contains($0.key) }
+    }
+
+    fileprivate func take(_ usage: JSON) {
+        do { self.usage = try usage.decoded(as: PluginUsage.self) } catch {
+            supervisor?.log.note("TTYrant could not read what it told of its usage: \(error)")
+        }
+    }
+
     fileprivate func save() {
         if let data = try? JSONEncoder().encode(settings) { file?.write(data) }
     }
@@ -827,6 +845,8 @@ extension PluginStore.Entry {
 
     fileprivate func showStatus() {
         if let supervisor, status != supervisor.status { status = supervisor.status }
+        // One that starts counts anew.
+        if status != .running { usage = nil }
     }
 
     var abilities: [String] { supervisor?.plugin.manifest.abilities(refusals: tickets?.refusals ?? [:]) ?? [] }

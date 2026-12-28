@@ -34,7 +34,13 @@ struct JiraTickets: TicketReader {
                         params["body"]?.text ?? "", to: params["id"]?.text ?? "", under: params["parent"]?.text))
             },
             "tickets/standing": { _, call in try JSON(encoding: await jira(call).standing()) },
-            "tickets/blanks": { _, call in try JSON(encoding: await jira(call).blanks()) },
+            "tickets/blanks": { params, call in
+                // The app has some, and asks by itself. Without any, no ticket would be found.
+                if params["again"] == true, Jira.asksNothingUnasked(call.settings) {
+                    throw PluginServer.Refusal("Nothing is asked of Jira now but what the user asks for.")
+                }
+                return try JSON(encoding: await jira(call).blanks())
+            },
             "settings/status": { _, call in try await jira(call).status() },
         ]
     }
@@ -293,7 +299,7 @@ struct JiraTickets: TicketReader {
             // An end to it, should Jira never call a page the last.
             for _ in 0..<200 {
                 let page: Page = try await client.get(
-                    ["project", "search"], ["startAt": String(start), "maxResults": "50", "expand": "projectKeys"], as: signIn)
+                    ["project", "search"], ["startAt": String(start), "maxResults": "50", "expand": "projectKeys"], as: signIn, for: "Projects")
                 for project in page.values { keys.formUnion([project.key] + (project.projectKeys ?? [])) }
                 start += page.values.count
                 if page.isLast ?? true || page.values.isEmpty { break }
@@ -353,7 +359,8 @@ struct JiraTickets: TicketReader {
             TicketStanding(.signedOut, message: words + " Create a new one and sign in again" + place, url: tokenPage)
         case .noSite: TicketStanding(.signedOut, message: words + " Sign in again" + place)
         case .notAllowed: TicketStanding(.notAuthorized, message: words)
-        case .limited, .unreachable: TicketStanding(.unreachable, message: words)
+        case .limited(let seconds): TicketStanding(.unreachable, message: words, retryAfter: seconds)
+        case .unreachable: TicketStanding(.unreachable, message: words)
         case .notFound: TicketStanding(.ready)
         case .other: throw PluginServer.Refusal(words)
         }
