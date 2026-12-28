@@ -572,15 +572,12 @@ import TTYrantKit
         let refusal = try #require(store.pullRefusals(for: agent()).first)
         #expect(refusal.trouble.owner == "o")
         #expect(refusal.missed == [.init(url: "https://github.com/o/r/pull/7", owner: "o", repository: "o/r")])
-        store.showSignIn = {}
-        store.checkGitHub()
-        try await wait { store.gitHub != nil }
-        #expect(try store.gitHubNote(for: agent()) == nil)
+        #expect(try store.signInNote(for: agent()) == nil)
         #expect(try await look(4, with: .init(status: 401)) {
-            try store.gitHubNote(for: agent()) != nil && store.pullRefusals(for: agent()).isEmpty
+            try store.signInNote(for: agent()) != nil && store.pullRefusals(for: agent()).isEmpty
         } == 7)
         #expect(try store.pullRefusals(for: agent()).isEmpty)
-        #expect(try store.gitHubNote(for: agent()) != nil)
+        #expect(try store.signInNote(for: agent()) != nil)
     }
 
     /// Issue 212: GitHub answers a moved repository's old URL with the new

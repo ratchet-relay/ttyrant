@@ -62,7 +62,7 @@ struct TicketFinderTests {
 
     private func open(_ platform: Platform, archive: URL? = nil) -> AgentStore {
         // No `gh` there: nothing is asked of GitHub.
-        let store = AgentStore(archive: archive, cli: GitHubCLI(places: ["/nonexistent"]))
+        let store = AgentStore(archive: archive)
         store.tickets.plugins = { [platform.plugin] }
         return store
     }
@@ -468,7 +468,7 @@ struct TicketFinderTests {
         #expect(await store.tickets.add(pasted: "TKT-8", pane: "p")?.isWaiting == true)
         #expect(note()?.message == "Sign in.")
 
-        let trouble = SignInTrouble()
+        let trouble = SignInTrouble(message: "The GitHub sign-in could not be read from the Keychain.")
         store.tickets.signInTrouble = { $0 == "made-up" ? trouble : nil }
         #expect(await store.tickets.add(pasted: "TKT-8", pane: "p")?.isWaiting == true)
         #expect(note() == TicketStanding(.signedOut, message: "The GitHub sign-in could not be read from the Keychain."))
@@ -535,7 +535,7 @@ struct TicketFinderTests {
         ]
         for width in [200.0, 340, 600] {
             let rows = VStack(alignment: .leading, spacing: 4) {
-                ForEach(tickets) { TicketRow(ticket: $0, mark: Icon.gitHub.image(size: 20, color: .white), show: {}, remove: {}) }
+                ForEach(tickets) { TicketRow(ticket: $0, mark: Icon.archive.image(size: 20, color: .white), show: {}, remove: {}) }
             }
             let view = NSHostingView(rootView: rows.font(.system(size: 12)).foregroundStyle(Color.part(.text)))
             // Wider than what it is offered, it would push out of the panel.

@@ -3,6 +3,7 @@
   "name": "Jira Integration",
   "version": "0.0.0",
   "description": "Integrates Jira Cloud with TTYrant. It brings the work you track there together with your agents and terminals, so that you can follow it without leaving the app.",
+  "welcome": "See Jira tickets next to the agents working on them.",
   "maker": "TTYrant",
   "logo": "logo.png",
   "mark": "mark.svg",

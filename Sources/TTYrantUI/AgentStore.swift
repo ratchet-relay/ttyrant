@@ -1,4 +1,5 @@
 import Foundation
+import PluginHost
 import PluginKit
 import Observation
 import TTYrantKit
@@ -122,10 +123,6 @@ final class AgentStore {
     let checks = PullRequestChecks()
     /// The branches each pane's session worked in, by pane.
     @ObservationIgnored private var sessionBranches: [String: SessionBranches] = [:]
-    /// Called when `gh` has a sign-in where it had none.
-    @ObservationIgnored var onCLIReady: () -> Void = {}
-    /// Its sign-in is used by those who have none in TTYrant.
-    @ObservationIgnored private let cli: GitHubCLI
     /// Tells idle sessions what became of the pull requests they opened.
     @ObservationIgnored let pullWatch: PullRequestWatch
     /// Tells the plugins what the agents do.
@@ -135,23 +132,22 @@ final class AgentStore {
     var isAskingGit: Bool { !gitLoading.isEmpty || !pullsLoading.isEmpty }
     /// Finds the sessions' tickets.
     @ObservationIgnored let tickets: TicketFinder
-    /// How `gh` stood when last checked; nil until it has been.
-    private(set) var gitHub: GitHubCLI.Standing?
-    private(set) var isCheckingGitHub = false
-    /// Shows the page to sign in to GitHub on; nil in a build that cannot.
-    @ObservationIgnored var showSignIn: (() -> Void)?
-    /// Why there is no sign-in to GitHub, though the user is signed in.
+    /// Shows the Accounts page of Settings, where the user signs in to what has pull requests.
+    @ObservationIgnored var showAccounts: (() -> Void)?
+    /// Why a plugin with pull requests was not given its sign-in, though the user is signed in.
     @ObservationIgnored var signInTrouble: () -> SignInTrouble? = { nil }
-    /// How `gh` stood when the user dismissed the note about signing in.
-    private var dismissedNote: GitHubCLI.Standing? {
-        didSet { defaults?.set(dismissedNote?.rawValue, forKey: Self.dismissedNoteKey) }
+    /// The messages of the organizations' refusals whose note the user has dismissed.
+    private var dismissedTroubles: Set<String> {
+        didSet { defaults?.set(dismissedTroubles.sorted(), forKey: Self.dismissedTroublesKey) }
     }
-    private static let dismissedNoteKey = "dismissedGitHubNote"
-    /// The messages of the refusals whose note the user has dismissed.
-    private var dismissedRefusals: Set<String> {
-        didSet { defaults?.set(dismissedRefusals.sorted(), forKey: Self.dismissedRefusalsKey) }
+    private static let dismissedTroublesKey = "dismissedPullRequestTroubles"
+    /// The messages of the notes on a sign-in that is wanting which the user has
+    /// dismissed. Apart from the refusals: these end when pull requests load
+    /// again, whatever this run saw before.
+    private var dismissedSignInNotes: Set<String> {
+        didSet { defaults?.set(dismissedSignInNotes.sorted(), forKey: Self.dismissedSignInNotesKey) }
     }
-    private static let dismissedRefusalsKey = "dismissedGitHubRefusals"
+    private static let dismissedSignInNotesKey = "dismissedSignInNotes"
     /// Every window's workspaces, as the Agents panel groups by them.
     private(set) var groups: [PaneGroup] = []
     /// Whether the Agents panels list the agents under their workspaces: they
@@ -171,8 +167,8 @@ final class AgentStore {
     /// pull request was found.
     private var pushedSessions: Set<String> = []
     /// The sessions whose pull requests could not be looked up for want of a
-    /// sign-in to GitHub.
-    private var signedOutSessions: Set<String> = []
+    /// sign-in, with what the plugin said of it.
+    private var signedOutSessions: [String: PullRequestReport.Trouble] = [:]
     /// The organizations that kept a session's pull requests from being looked
     /// up, by session.
     private var refusals: [String: [PullRequestRefusal]] = [:]
@@ -181,17 +177,15 @@ final class AgentStore {
     /// dismissed, and `archive` is where turns are saved; neither in tests
     /// unless given.
     init(
-        defaults: UserDefaults? = nil, archive: URL? = nil, usage: UsageRecorder? = nil,
-        cli: GitHubCLI = .standard
+        defaults: UserDefaults? = nil, archive: URL? = nil, usage: UsageRecorder? = nil
     ) {
         self.defaults = defaults
         self.archive = archive
         self.usage = usage
-        self.cli = cli
         pullWatch = PullRequestWatch(defaults: defaults)
         tickets = TicketFinder(defaults: defaults)
-        dismissedRefusals = Set(defaults?.stringArray(forKey: Self.dismissedRefusalsKey) ?? [])
-        dismissedNote = defaults?.string(forKey: Self.dismissedNoteKey).flatMap(GitHubCLI.Standing.init)
+        dismissedTroubles = Self.dismissedTroubles(in: defaults)
+        dismissedSignInNotes = Set(defaults?.stringArray(forKey: Self.dismissedSignInNotesKey) ?? [])
         groupsByWorkspace = defaults?.object(forKey: Self.groupsByWorkspaceKey) as? Bool ?? true
         foldedGroups = Set(defaults?.stringArray(forKey: Self.foldedGroupsKey) ?? [])
         roster.knownWindows = (defaults?.dictionary(forKey: Self.windowsKey) as? [String: Int]) ?? [:]
@@ -282,7 +276,6 @@ final class AgentStore {
     func start() {
         startSweeping()
         startIndexing()
-        checkGitHub()
     }
 
     /// Takes the hooks' reports at `socket`, and opens it again when its file
@@ -959,7 +952,7 @@ final class AgentStore {
         var found: [PullRequest] = []
         var branches: [String] = []
         var isPushed = false
-        var isSignedOut = false
+        var signedOut: PullRequestReport.Trouble?
         var refusals: [PullRequestRefusal] = []
         // Whose pull requests are shown, in small letters.
         var owners: Set<String> = []
@@ -976,7 +969,7 @@ final class AgentStore {
                 return answer.pull
             }
             switch trouble.kind {
-            case .signedOut: isSignedOut = true
+            case .signedOut: signedOut = trouble
             case .refused:
                 guard isMissed else { break }
                 let missed = url.map { PullRequestRefusal.Missed(url: $0, owner: answer.owner, repository: answer.repository) }
@@ -1013,44 +1006,37 @@ final class AgentStore {
         }
         loadedPulls(
             pane, session: known.session, found, earlier: before, moved: moved, branches: branches, isPushed: isPushed,
-            isSignedOut: isSignedOut, refusals: refusals, owners: owners, isUnsure: isUnsure)
+            signedOut: signedOut, refusals: refusals, owners: owners, isUnsure: isUnsure)
     }
 
-    /// Finds out how `gh` stands. Once it is ready where it was not, the
-    /// plugins that use its sign-in are told.
-    func checkGitHub() {
-        guard !isCheckingGitHub else { return }
-        isCheckingGitHub = true
-        let cli = cli
-        Task.detached(priority: .utility) { [weak self] in
-            let standing = cli.standing()
-            await self?.checkedGitHub(standing)
+    /// What was dismissed, as it was saved. A build from before the names were
+    /// neutral saved it under another, which is read once and then gone.
+    private static func dismissedTroubles(in defaults: UserDefaults?) -> Set<String> {
+        guard let defaults else { return [] }
+        for key in BundledPlugins.retiredDefaults { defaults.removeObject(forKey: key) }
+        if let old = defaults.stringArray(forKey: BundledPlugins.formerDismissedTroublesKey) {
+            if defaults.object(forKey: dismissedTroublesKey) == nil { defaults.set(old, forKey: dismissedTroublesKey) }
+            defaults.removeObject(forKey: BundledPlugins.formerDismissedTroublesKey)
         }
+        return Set(defaults.stringArray(forKey: dismissedTroublesKey) ?? [])
     }
 
-    private func checkedGitHub(_ standing: GitHubCLI.Standing) {
-        isCheckingGitHub = false
-        let before = gitHub
-        gitHub = standing
-        if standing == .ready, let before, before != .ready { onCLIReady() }
-    }
-
-    /// How `gh` stands, when the want of a sign-in to GitHub keeps an agent's
-    /// pull requests from showing or from being kept current, and the user has
-    /// not dismissed that.
-    func gitHubNote(for agent: Agent) -> GitHubCLI.Standing? {
+    /// What the plugin says of the sign-in it lacks, when the want of it keeps
+    /// an agent's pull requests from showing or from being kept current, and
+    /// the user has not dismissed that.
+    func signInNote(for agent: Agent) -> PullRequestReport.Trouble? {
+        guard keepsPulls else { return nil }
         let hasListed = !(agent.listedPullRequests + agent.earlierPullRequests).isEmpty
-        let facts = git[agent.paneID]
-        let isMissed = agent.sessionID.map { signedOutSessions.contains($0) && (hasListed || pushedSessions.contains($0)) } == true
-        guard keepsPulls, let gitHub, gitHub != dismissedNote, gitHub.remedy != nil || showSignIn != nil,
-            isMissed || (facts?.pull != nil && facts?.pullTrouble?.kind == .signedOut)
-        else { return nil }
-        return gitHub
+        var trouble: PullRequestReport.Trouble?
+        if let session = agent.sessionID, hasListed || pushedSessions.contains(session) { trouble = signedOutSessions[session] }
+        if trouble == nil, let facts = git[agent.paneID], facts.pull != nil, facts.pullTrouble?.kind == .signedOut {
+            trouble = facts.pullTrouble
+        }
+        guard let trouble, !dismissedSignInNotes.contains(trouble.message) else { return nil }
+        return trouble
     }
 
-    func dismissGitHubNote() {
-        dismissedNote = gitHub
-    }
+    func dismissSignInNote(_ trouble: PullRequestReport.Trouble) { dismissedSignInNotes.insert(trouble.message) }
 
     /// Who keeps an agent's pull requests from showing or from being kept
     /// current, but for those the user has dismissed.
@@ -1067,23 +1053,34 @@ final class AgentStore {
             PullRequestRefusal.note(
                 trouble, of: [.init(url: pull.url, owner: answer?.owner, repository: answer?.repository)], in: &all)
         }
-        return all.filter { !dismissedRefusals.contains($0.trouble.message) }
+        return all.filter { !dismissedTroubles.contains($0.trouble.message) }
     }
 
-    func dismiss(_ refusal: PullRequestRefusal) { dismissedRefusals.insert(refusal.trouble.message) }
+    func dismiss(_ refusal: PullRequestRefusal) { dismissedTroubles.insert(refusal.trouble.message) }
 
     private func loadedPulls(
         _ pane: String, session: String?, _ found: [PullRequest], earlier: [PullRequest], moved: [String: String],
-        branches: [String], isPushed: Bool, isSignedOut: Bool, refusals refused: [PullRequestRefusal],
+        branches: [String], isPushed: Bool, signedOut: PullRequestReport.Trouble?, refusals refused: [PullRequestRefusal],
         owners: Set<String>, isUnsure: Bool
     ) {
         if let session, pushedSessions.contains(session) != isPushed {
             if isPushed { pushedSessions.insert(session) } else { pushedSessions.remove(session) }
         }
-        if let session, signedOutSessions.contains(session) != isSignedOut {
-            if isSignedOut { signedOutSessions.insert(session) } else { signedOutSessions.remove(session) }
-            // `gh` may have been signed out since it was looked at.
-            if isSignedOut, gitHub == .ready { checkGitHub() }
+        if let session, signedOutSessions[session] != signedOut { signedOutSessions[session] = signedOut }
+        // A session whose pane has moved on to another, or is gone, wants nothing any more.
+        if !signedOutSessions.isEmpty {
+            let live = Set(roster.agents.compactMap(\.sessionID))
+            if signedOutSessions.keys.contains(where: { !live.contains($0) }) {
+                signedOutSessions = signedOutSessions.filter { live.contains($0.key) }
+            }
+        }
+        // The want of a sign-in has ended, so it is news if it comes back: also when it was
+        // an earlier run that saw it. Only by pull requests that did load, with nothing left
+        // unsaid and no session still wanting: where nothing is asked, nothing is wanting.
+        if signedOut == nil, !isUnsure, !(found.isEmpty && earlier.isEmpty), signedOutSessions.isEmpty,
+            !dismissedSignInNotes.isEmpty
+        {
+            dismissedSignInNotes = []
         }
         if let session {
             let before = refusals[session] ?? []
@@ -1095,11 +1092,9 @@ final class AgentStore {
             // organization now gives: it lets anyone see what is public.
             for trouble in before.map(\.trouble) where !now.contains(where: { $0.trouble == trouble }) {
                 guard let owner = trouble.owner?.lowercased(), owners.contains(owner) else { continue }
-                if dismissedRefusals.contains(trouble.message) { dismissedRefusals.remove(trouble.message) }
+                if dismissedTroubles.contains(trouble.message) { dismissedTroubles.remove(trouble.message) }
             }
         }
-        // Trouble that comes back is news again.
-        if !(found.isEmpty && earlier.isEmpty), dismissedNote != nil { dismissedNote = nil }
         for (old, new) in moved {
             // One moved before may have moved on, or back.
             movedPulls = movedPulls.mapValues { $0 == old ? new : $0 }
@@ -1142,8 +1137,6 @@ final class AgentStore {
     }
 
     private func show(_ facts: AgentGit?, pane: String) {
-        // `gh` may have been signed out since it was looked at.
-        if facts?.pullTrouble?.kind == .signedOut, git[pane]?.pullTrouble?.kind != .signedOut, gitHub == .ready { checkGitHub() }
         if git[pane] != facts {
             git[pane] = facts
             tellPlugins()

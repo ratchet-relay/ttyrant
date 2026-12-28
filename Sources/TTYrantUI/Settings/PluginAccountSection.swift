@@ -65,9 +65,9 @@ struct PluginAccountSection: View {
                 if !entry.unreadable.isEmpty {
                     Button("Try Again") { run { await store.readAgain(entry) } }.disabled(isWorking || entry.isReadingAgain)
                 }
-                if use.needsSignIn { Button(button.label) { store.press(button, of: entry) }.disabled(isWorking) }
+                if use.needsSignIn { Button(button.label) { store.press(button, of: entry) }.disabled(isWorking || !use.canSignIn) }
                 Button("Check Again") { Task { await store.ask(entry) } }.disabled(isWorking || entry.isAsking)
-                if entry.isSignedIn { Button("Sign Out") { run { await store.signOut(of: entry) } }.disabled(isWorking) }
+                if entry.isSignedIn || use.canSignOut { Button("Sign Out") { run { await store.signOut(of: entry) } }.disabled(isWorking) }
             }
         } else if !use.needsSignIn {
             if use.isProblem, !signsInAgain { Button("Sign In Again") { signsInAgain = true } }
@@ -146,7 +146,7 @@ struct PluginAccountMark: View {
         if let mark = entry.mark {
             Image(nsImage: mark).renderingMode(.template).resizable().scaledToFit().frame(width: size, height: size)
         } else {
-            PluginLogo(logo: entry.logo, size: size)
+            PluginLogo(logo: entry.logo, mark: entry.ownMark, size: size)
         }
     }
 }
@@ -159,6 +159,10 @@ extension PluginStore {
         var needsSignIn = false
         /// Where the user can see to what the text says, as the plugin gave it.
         var link: PluginSettings.Link?
+        /// False when the plugin says that its button cannot sign anybody in.
+        var canSignIn = true
+        /// Whether the plugin says that it has a sign-in to end, kept by the app or not.
+        var canSignOut = false
     }
 }
 
@@ -193,8 +197,12 @@ extension PluginStore.Entry {
             guard let answer = answers[PluginSettings.accountStatus] else {
                 return .init(text: known, isProblem: !unreadable.isEmpty, needsSignIn: needsSignIn)
             }
+            // Signed in by the plugin's word, though nothing is kept: the save failed, and
+            // signing in again is not what it takes.
             return .init(
-                text: answer.text, isProblem: answer.isProblem, needsSignIn: needsSignIn || answer.needsSignIn, link: answer.link)
+                text: answer.text, isProblem: answer.isProblem,
+                needsSignIn: answer.needsSignIn || (needsSignIn && !answer.canSignOut), link: answer.link,
+                canSignIn: answer.canSignIn, canSignOut: answer.canSignOut)
         case .failure(let problem): return .init(text: problem.text, isProblem: true, needsSignIn: needsSignIn)
         case nil:
             return .init(text: isAsking ? "Checking…" : known, isProblem: !isAsking && !unreadable.isEmpty, needsSignIn: needsSignIn)

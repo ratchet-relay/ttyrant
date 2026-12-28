@@ -108,7 +108,7 @@ struct PluginOwnAccountTests {
 
     /// An agent whose tickets the plugin finds, wired as the app does it.
     private func makeAgents(_ store: PluginStore) throws -> AgentStore {
-        let agents = AgentStore(archive: nil, cli: GitHubCLI(places: ["/nonexistent"]))
+        let agents = AgentStore(archive: nil)
         agents.tickets.plugins = { store.ticketPlugins }
         agents.tickets.signInTrouble = { store.signInTrouble(of: $0) }
         store.onTicketsReady = { agents.tickets.retry(now: true) }
@@ -136,7 +136,7 @@ struct PluginOwnAccountTests {
         let note = try #require(agents.tickets.note(for: agent))
         #expect(note.message == "The Desk sign-in could not be read from the Keychain.")
         let trouble = try #require(agents.tickets.trouble(behind: note, for: agent))
-        #expect(trouble.useCLI == nil && !trouble.isBusy)
+        #expect(!trouble.isBusy)
 
         // Denied again: nothing has changed.
         let denials = secrets.denials.withLock { $0 }
@@ -245,10 +245,5 @@ struct PluginOwnAccountTests {
         let entry = try #require(try makeStore(isBundled: false).entries.first)
         #expect(entry.supervisor == nil)
         #expect(entry.problem?.contains("adds an account") == true)
-    }
-
-    @Test func theWelcomeNamesTheAccountsPluginsAdd() {
-        #expect(WelcomeView.more([]) == "Your accounts are in Settings, under Accounts.")
-        #expect(WelcomeView.more(["Desk"]).contains("Desk"))
     }
 }

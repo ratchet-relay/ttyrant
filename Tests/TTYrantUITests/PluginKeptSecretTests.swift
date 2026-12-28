@@ -81,8 +81,10 @@ struct PluginKeptSecretTests {
         return (store, entry)
     }
 
+    /// With far more time than any of it takes: in CI all the tests run at once on few cores, and a
+    /// hundred saves have taken more than a minute there. None of these tests is about how long a call takes.
     private func call(_ entry: PluginStore.Entry, _ name: String, _ params: JSON = [:]) async throws -> JSON {
-        try await #require(entry.supervisor).call(PluginMethod(role: "test", name: name, timeLimit: 60), params)
+        try await #require(entry.supervisor).call(PluginMethod(role: "test", name: name, timeLimit: 600), params)
     }
 
     private func signIn(_ store: PluginStore, _ entry: PluginStore.Entry) async throws {
@@ -124,6 +126,32 @@ struct PluginKeptSecretTests {
         #expect(!entry.isSignedIn)
         #expect(entry.accountUse.needsSignIn)
         #expect(!log.contains("token-1"))
+    }
+
+    /// A sign-in the app keeps nothing of, such as one that has expired or could not be saved,
+    /// can be signed out of all the same: the plugin says that there is one to end.
+    @Test func aSignInThatIsNotKeptCanBeSignedOutOfWhenThePluginSaysSo() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = root.appendingPathComponent("state/data/test-plugin")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        func says(_ row: String) throws { try Data(#"{"account": \#(row)}"#.utf8).write(to: data.appendingPathComponent("status")) }
+        try says(#"{"text": "Expired", "problem": true, "signIn": true, "signOut": true}"#)
+        let (store, entry) = try makeStore()
+        defer { store.stopForQuit() }
+        await store.loadSecrets(of: entry)
+        await store.ask(entry)
+        #expect(!entry.isSignedIn)
+        #expect(entry.accountUse == .init(text: "Expired", isProblem: true, needsSignIn: true, canSignOut: true))
+
+        // Signed in by the plugin's word, with nothing kept: there is no call to sign in again.
+        try says(#"{"text": "Signed in, not saved", "problem": true, "signOut": true}"#)
+        await store.ask(entry)
+        #expect(entry.accountUse == .init(text: "Signed in, not saved", isProblem: true, canSignOut: true))
+
+        try FileManager.default.removeItem(at: data.appendingPathComponent("status"))
+        await store.signOut(of: entry)
+        #expect(record.last == "signed out")
+        #expect(entry.accountUse.needsSignIn && !entry.accountUse.canSignOut)
     }
 
     @Test func cancelingTheButtonCancelsThePluginsWork() async throws {

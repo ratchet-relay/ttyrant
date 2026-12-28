@@ -3,12 +3,13 @@
   "name": "GitHub",
   "version": "0.0.0",
   "description": "Integrates GitHub with TTYrant. It brings the work you track there together with your agents and terminals, so that you can follow it and act on it without leaving the app.",
+  "welcome": "See pull requests and issues next to the agents working on them.",
   "maker": "TTYrant",
   "logo": "logo.png",
   "mark": "mark.svg",
   "api": 1,
   "program": "github",
-  "accounts": ["github"],
+  "pages": ["github.com"],
   "events": [
     "session.started", "command.finished", "turn.ended", "agent.idle", "app.activated", "system.woke"
   ],
@@ -51,6 +52,13 @@
     }
   },
   "settings": {
+    "account": {
+      "name": "GitHub",
+      "fields": [
+        { "id": "signIn", "type": "kept", "label": "GitHub sign-in" }
+      ],
+      "button": { "id": "connect", "label": "Sign In with GitHub" }
+    },
     "groups": [
       {
         "title": "Pull requests and tickets",
@@ -83,6 +91,18 @@
             "placeholder": "No limit",
             "min": 1,
             "max": 100000
+          }
+        ]
+      },
+      {
+        "title": "GitHub CLI",
+        "description": "While you are not signed in to GitHub in TTYrant, the GitHub CLI's sign-in is used in any case. With this on it also stands in where your own sign-in is there and cannot be used: for an organization that has not approved TTYrant, and when the sign-in cannot be read from the Keychain. Only if it is the same user's. This can go around an organization's decision, so turn it off if its rules do not allow that.",
+        "fields": [
+          {
+            "id": "cliFallback",
+            "type": "switch",
+            "label": "Fall back to the GitHub CLI",
+            "default": true
           }
         ]
       },

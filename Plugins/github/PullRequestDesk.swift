@@ -29,6 +29,8 @@ actor PullRequestDesk {
     private let client: GitHubClient
     private let counter: RequestCounter?
     private let send: @Sendable (PluginUpdate) -> Void
+    /// Why there was no token to ask with, as the sign-in says it.
+    private let lack: @Sendable () -> GitHubAccess.Lack?
     private var rules: Rules
     private lazy var monitor = PullRequestMonitor(client: client, pace: rules.pace, counter: counter) { [weak self] in await self?.answered($0) }
     private var context = PluginContext()
@@ -41,9 +43,10 @@ actor PullRequestDesk {
 
     init(
         client: GitHubClient, rules: Rules = Rules(), counter: RequestCounter? = nil,
-        send: @escaping @Sendable (PluginUpdate) -> Void
+        lack: @escaping @Sendable () -> GitHubAccess.Lack? = { nil }, send: @escaping @Sendable (PluginUpdate) -> Void
     ) {
         self.client = client
+        self.lack = lack
         self.rules = rules
         self.counter = counter
         self.send = send
@@ -202,9 +205,10 @@ actor PullRequestDesk {
     /// Tells how all of them stand, when that is not what was told last.
     private func report() {
         var report = PullRequestReport(limitedUntil: client.budget?.pause())
+        let lack = lack() ?? .signedOut
         for (place, answer) in answers {
             guard case .url(let url) = place else { continue }
-            report.pulls[url] = answer.told(of: PullRequestURL(url)?.repository)
+            report.pulls[url] = answer.told(of: PullRequestURL(url)?.repository, lack)
         }
         report.branches = lookups.compactMap { spot, lookup in
             // Not asked about yet: it is not known whether there is one.
@@ -213,7 +217,7 @@ actor PullRequestDesk {
             let base: GitHubRepository? = if case .branch(let branch) = place { branch.base } else { nil }
             return .init(
                 folder: spot.folder, name: spot.branch, isPushed: lookup.isPushed,
-                answer: place.flatMap { answers[$0] }?.told(of: base))
+                answer: place.flatMap { answers[$0] }?.told(of: base, lack))
         }.sorted { ($0.folder, $0.name) < ($1.folder, $1.name) }
         guard report != sent else { return }
         sent = report
@@ -228,18 +232,19 @@ actor PullRequestDesk {
 
 extension PullRequestMonitor.Answer {
     /// The same in the app's words. `asked` is the repository it was asked of.
-    fileprivate func told(of asked: GitHubRepository?) -> PullRequestReport.Answer {
+    fileprivate func told(of asked: GitHubRepository?, _ lack: GitHubAccess.Lack) -> PullRequestReport.Answer {
         let repository = pull.flatMap { PullRequestURL($0.url)?.repository } ?? asked
         return .init(
-            pull: pull, trouble: error?.trouble(owner: repository?.owner), asked: self.asked, checked: checked,
+            pull: pull, trouble: error?.trouble(owner: repository?.owner, lack), asked: self.asked, checked: checked,
             owner: repository?.owner, repository: repository.map { "\($0.owner)/\($0.name)" })
     }
 }
 
 extension GitHubError {
-    fileprivate func trouble(owner: String?) -> PullRequestReport.Trouble? {
+    /// `lack` is why there is no sign-in to ask with, for when that is the trouble.
+    fileprivate func trouble(owner: String?, _ lack: GitHubAccess.Lack) -> PullRequestReport.Trouble? {
         switch self {
-        case .signedOut: .init(.signedOut, "You are not signed in to GitHub.")
+        case .signedOut: .init(.signedOut, lack.message, command: lack.command)
         case .refused(let refusal):
             .init(
                 .refused, refusal.need, owner: refusal.organization ?? owner, url: refusal.page?.absoluteString,

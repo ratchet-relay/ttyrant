@@ -133,12 +133,11 @@ connections and the secrets of plugins are not shared either: enter those again
 in a development build.
 
 Signing in to GitHub needs the client secret of an OAuth app, which is not in the
-source; without it, TTYrant uses the sign-in of `gh`. A development build takes it
-from `TTYRANT_GITHUB_CLIENT_SECRET` in its own environment when it starts, not when
-it is built. A Debug `TTYrant.app` opened from the Finder does not get it, so start
-the program in it from a shell that has the variable:
-`TTYrant.app/Contents/MacOS/TTYrant`. `Tools/install.sh` puts the secret into the app
-when the variable is set and you have a Developer ID.
+source; without it, TTYrant uses the sign-in of `gh`. Only the GitHub plugin reads it,
+from `client.json` in its own folder: for a development build that is
+`Plugins/github/client.json`, with `{"secret": "..."}`, which git ignores.
+`Tools/install.sh` puts the secret into the app when `TTYRANT_GITHUB_CLIENT_SECRET`
+is set and you have a Developer ID.
 
 `Tools/install.sh` replaces `/Applications/TTYrant.app`, so quit TTYrant first
 and run the script from another terminal.
@@ -156,7 +155,7 @@ but not to a patch of the one before, which is behind `main`.
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
 | `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
-| `Sources/GitHubAPI` | Asks GitHub's API, for pull requests and the GitHub Integration plugin |
+| `Plugins/GitHubAPI` | Asks GitHub's API, for the GitHub Integration plugin |
 | `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |
 | `Plugins` | The plugins that come with the app, each a program of its own |
 | `Sources/TTYrantUI` | Windows, panes, docks, panels, settings |

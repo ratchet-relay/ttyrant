@@ -118,16 +118,17 @@ private final class Here {}
 
     /// The manifest shows the user a default, and the plugin goes by its own when it is given none.
     @Test func theDefaultsOfTheSettingsAreThoseOfThePlugins() throws {
-        func defaults(_ id: String) throws -> JSON {
+        func defaults(_ id: String, but rest: Set<String> = []) throws -> JSON {
             let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().appendingPathComponent("Plugins/\(id)")
             let form = try #require(try Plugin(folder: folder).manifest.settings)
             #expect(form.fields.filter { $0.kind == .number }.allSatisfy { !$0.unit.isEmpty || $0.id == "hourlyLimit" })
-            // None of them has to do with who is signed in or what is found.
-            #expect(form.paceFields == Set(form.groups.flatMap(\.items).map(\.id)) && !form.paceFields.isEmpty)
+            // All but those in `rest` only set the pace: they have nothing to do with who is signed in or what is found.
+            #expect(form.paceFields == Set(form.groups.flatMap(\.items).map(\.id)).subtracting(rest) && !form.paceFields.isEmpty)
             return .object(form.handed([:]))
         }
-        let gitHub = try defaults("github"), jira = try defaults("jira")
+        let gitHub = try defaults("github", but: ["cliFallback"]), jira = try defaults("jira")
+        #expect(gitHub["cliFallback"] == true && GitHubSettings(gitHub).fallsBackToCLI)
         #expect(gitHub["runningSeconds"] == 30 && gitHub["ticketMinutes"] == 5 && gitHub["automatic"] == true)
         #expect(GitHubSettings(gitHub) == GitHubSettings([:]))
         #expect(jira["ticketMinutes"] == 5)

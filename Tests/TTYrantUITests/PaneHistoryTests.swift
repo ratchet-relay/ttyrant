@@ -20,7 +20,7 @@ private final class NoSecrets: SecretStore {
         let archive = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-panes-\(UUID().uuidString)")
         let connections = ConnectionStore(secrets: NoSecrets(), fileURL: nil)
         for id in ["a", "b"] { connections.save(SavedConnection(id: id, name: id, driver: "none", values: [:])) }
-        let agents = AgentStore(archive: archive, cli: GitHubCLI(places: ["/nonexistent"]))
+        let agents = AgentStore(archive: archive)
         let app = AppDelegate(connections: connections, panels: PanelStore(), agents: agents)
         var left = Dock()
         left[.upper] = DockGroup(

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import os
 
-@testable import Accounts
+@testable import github
 
 private func query(_ page: URL) -> [String: String] {
     let items = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -29,12 +29,28 @@ private let nobody: @Sendable (URL) async -> Bool = { _ in true }
 
 private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+/// How long the account waits before it tries a save again. Not a closure of its own in `account`,
+/// so that the one that trails a call is still the browser.
+private struct Pause: Sendable {
+    var wait: @Sendable (TimeInterval) async -> Void
+
+    /// Never comes back: a save that failed is tried again only when a token is asked for.
+    static let never = Pause { _ in try? await Task.sleep(for: .seconds(3600)) }
+}
+
 private func account(
-    _ gitHub: FakeGitHub, _ vault: FakeVault = FakeVault(), patience: TimeInterval = 20, at time: Date = start,
+    _ gitHub: FakeGitHub, _ vault: FakeVault = FakeVault(), file: GitHubUserFile = userFile(), patience: TimeInterval = 20,
+    at time: Date = start, pause: Pause = .never,
     open: @escaping @Sendable (URL) async -> Bool = approves
 ) -> GitHubAccount {
     GitHubAccount(
-        app: gitHub.app, vault: vault, configuration: FakeGitHub.configuration, patience: patience, now: { time }, open: open)
+        app: gitHub.app, vault: vault, file: file, configuration: FakeGitHub.configuration, patience: patience,
+        now: { time }, pause: pause.wait, open: open)
+}
+
+/// The same account at the next launch.
+private func relaunched(_ gitHub: FakeGitHub, _ vault: FakeVault, file: GitHubUserFile) -> GitHubAccount {
+    account(gitHub, vault, file: file)
 }
 
 /// Signed in with `token1`, which has `life` seconds left.
@@ -154,7 +170,7 @@ struct GitHubSignInTests {
     @Test func buildWithoutTheSecret() async throws {
         var app = FakeGitHub().app
         app.secret = ""
-        let account = GitHubAccount(app: app, vault: FakeVault(), open: approves)
+        let account = GitHubAccount(app: app, vault: FakeVault(), file: userFile(nil), open: approves)
         await #expect(throws: AccountError.notInThisBuild) { try await account.signIn() }
     }
 
@@ -275,12 +291,17 @@ struct GitHubTokenTests {
     @Test func renewalThatGitHubRefuses() async throws {
         let gitHub = FakeGitHub { _ in .json("{\"error\":\"bad_refresh_token\"}") }
         let vault = signedIn(life: -60)
-        let account = account(gitHub, vault)
+        let file = userFile()
+        let account = account(gitHub, vault, file: file)
         await #expect(throws: AccountError.expired) { try await account.token() }
         #expect(try await account.known() == .expired(login: "octocat"))
         await #expect(throws: AccountError.expired) { try await account.token() }
         #expect(gitHub.requests.count == 1)
-        #expect(vault.signIn?.token == nil && vault.signIn?.renewal == nil)
+        // Nothing of it is kept as a sign-in: only who has to sign in again.
+        #expect(vault.data == nil)
+        #expect(file.read() == GitHubUser(login: "octocat", id: 583231, expired: true))
+        // The next launch.
+        #expect(try await relaunched(gitHub, vault, file: file).known() == .expired(login: "octocat"))
     }
 
     @Test func changesNobodyAskedForAreTold() async throws {
@@ -350,15 +371,24 @@ struct GitHubTokenTests {
         #expect(gitHub.requests.last?.body.contains("token2") == true)
     }
 
-    @Test func keychainThatRefusesIsAskedOnceUntilChecked() async throws {
+    /// Whoever asks first after the app has read it gets it, without waiting to be told that the
+    /// app has: the account's row is asked for right after a Try Again. That is a change, told once.
+    @Test func aSignInTheAppCouldNotReadIsUsedAsSoonAsItCan() async throws {
         let gitHub = FakeGitHub()
         let vault = signedIn(life: 5000)
         vault.refuse(reads: true)
         let account = account(gitHub, vault)
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        await account.onChange { told.withLock { $0 += 1 } }
         for _ in 0..<3 { await #expect(throws: AccountError.unreadable) { try await account.token() } }
-        #expect(vault.reads == 1)
+        #expect(told.withLock { $0 } == 0)
         vault.refuse()
         #expect(try await account.check() == .signedIn(login: "octocat"))
+        #expect(told.withLock { $0 } == 1)
+        // Read, it is not looked for again.
+        let reads = vault.reads
+        #expect(try await account.token() == "token1")
+        #expect(vault.reads == reads && told.withLock { $0 } == 1)
     }
 
     /// The old pair is dead, so the new one is used, and saved when it can be.
@@ -377,7 +407,7 @@ struct GitHubTokenTests {
     @Test func signOutTheKeychainRefusesSaysSo() async throws {
         let vault = signedIn(life: 5000)
         vault.refuse(writes: true)
-        await #expect(throws: AccountError.unreadable) { try await account(FakeGitHub(), vault).signOut() }
+        await #expect(throws: AccountError.notRemoved) { try await account(FakeGitHub(), vault).signOut() }
     }
 
     @Test func newerFormatIsLeftAlone() async throws {

@@ -20,6 +20,33 @@ public enum BundledPlugins {
     /// what was saved under the old one is the new one's.
     public static let renamed = ["github-issues": "github"]
 
+    // What builds from before the sign-in was the plugin's kept under names of
+    // their own, as data: the app carries it over and knows nothing more of it.
+
+    /// A secret the app kept for itself that is a plugin's kept field now, by
+    /// the plugin's id: the service and the account of the old Keychain entry.
+    public struct FormerSecret: Sendable {
+        public var service: String
+        public var account: String
+        /// The kept field it is now.
+        public var field: String
+    }
+    public static let formerSecrets = ["github": FormerSecret(service: "TTYrant account", account: "github", field: "signIn")]
+
+    /// A setting of the app's that is a plugin's now, by the plugin's id:
+    /// where it is in the app's settings file, and the field it is now.
+    public struct FormerSetting: Sendable {
+        public var group: String
+        public var key: String
+        public var field: String
+    }
+    public static let formerSettings = ["github": FormerSetting(group: "accounts", key: "gitHubCLIFallback", field: "cliFallback")]
+
+    /// Where the user's dismissed notes about pull requests were saved.
+    public static let formerDismissedTroublesKey = "dismissedGitHubRefusals"
+    /// What the app saved for itself and has no use for any more.
+    public static let retiredDefaults = ["dismissedGitHubNote"]
+
     /// Where the app at `bundle` keeps them.
     public static func folder(in bundle: URL) -> URL {
         bundle.appendingPathComponent("Contents/Resources/Plugins")

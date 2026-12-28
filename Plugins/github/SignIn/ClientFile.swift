@@ -1,8 +1,7 @@
 import Foundation
 
-/// The file in the GitHub plugin's folder with the client secret of TTYrant's
-/// OAuth app, from `Tools/write-github-client.sh`. The app reads it only
-/// until the sign-in is the plugin's.
+/// The file in the plugin's folder with the client secret of TTYrant's OAuth
+/// app, from `Tools/write-github-client.sh`. Only the plugin reads it.
 struct ClientFile: Decodable {
     static let name = "client.json"
 

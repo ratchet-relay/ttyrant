@@ -59,9 +59,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private let patience: Patience
     private let limits: PluginConnection.Limits
     private let settings: PluginConnection.Settings
-    private let accounts: PluginConnection.Accounts
     private let objection: @Sendable () -> PluginObjection?
-    private let onRefused: @Sendable (PluginAccount, JSON) -> Void
     private let onUpdate: @Sendable (PluginUpdate) -> Void
     private let onKeep: Keep?
     private let onOpen: @Sendable (URL) async -> Bool
@@ -87,16 +85,13 @@ public final class PluginSupervisor: @unchecked Sendable {
     public typealias Keep = @Sendable (_ field: String, _ value: String?, _ done: @escaping @Sendable (String?) -> Void) -> Void
 
     /// `objection` is asked before each start, off the main thread: why the
-    /// plugin must not be started, or nil. `onRefused` hears, on any thread, of
-    /// what the plugin says an account was kept out of, and `onUpdate` of its news.
+    /// plugin must not be started, or nil. `onUpdate` hears, on any thread, of its news.
     /// `onKeep` is called on the plugin's queue as it asks to have a secret
     /// kept, and must not wait. `onOpen` opens a page the plugin may have opened.
     public init(
         _ plugin: Plugin, isOn: Bool, folders: PluginFolders, appVersion: String, patience: Patience = Patience(),
         limits: PluginConnection.Limits = .init(), objection: @escaping @Sendable () -> PluginObjection? = { nil },
         settings: @escaping PluginConnection.Settings = { .init() },
-        accounts: @escaping PluginConnection.Accounts = { [:] },
-        onRefused: @escaping @Sendable (PluginAccount, JSON) -> Void = { _, _ in },
         onUpdate: @escaping @Sendable (PluginUpdate) -> Void = { _ in },
         onKeep: Keep? = nil, onOpen: @escaping @Sendable (URL) async -> Bool = { _ in false },
         onChange: @escaping @Sendable () -> Void = {}
@@ -107,9 +102,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         self.patience = patience
         self.limits = limits
         self.settings = settings
-        self.accounts = accounts
         self.objection = objection
-        self.onRefused = onRefused
         self.onUpdate = onUpdate
         self.onKeep = onKeep
         self.onOpen = onOpen
@@ -123,13 +116,11 @@ public final class PluginSupervisor: @unchecked Sendable {
     /// Asks the plugin, starting it if need be. See `PluginConnection.call`.
     /// A call that fails is never sent again.
     public func call(_ method: PluginMethod, _ params: JSON = [:]) async throws -> JSON {
-        await updateAccounts()
-        return try await connection().call(method, params)
+        try await connection().call(method, params)
     }
 
     public func stream(_ method: PluginMethod, _ params: JSON = [:]) async throws -> PluginStream {
-        await updateAccounts()
-        return try connection().stream(method, params)
+        try connection().stream(method, params)
     }
 
     private func connection() throws -> PluginConnection {
@@ -163,7 +154,6 @@ public final class PluginSupervisor: @unchecked Sendable {
                     log.note(ending.sentence)
                     self?.ended(ending, run)
                 },
-                refused: onRefused,
                 updated: onUpdate,
                 exited: { [folders] pid in folders.runs.remove(pid) })
         if let onKeep { events.keep = onKeep }
@@ -171,7 +161,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         // After the last run, whose process may still be there: see `PluginConnection.init`.
         let connection = PluginConnection(
             plugin, dataFolder: folders.data(plugin.manifest.id), appVersion: appVersion, limits: limits,
-            objection: objection, settings: settings, accounts: accounts, events: events, after: state.last)
+            objection: objection, settings: settings, events: events, after: state.last)
         state.connection = connection
         state.last = connection
         if let context = state.context { connection.update(context) }
@@ -281,12 +271,6 @@ public final class PluginSupervisor: @unchecked Sendable {
             return connect(&state)
         }
         connection?.start()
-    }
-
-    /// Has a running plugin hear of its accounts if they changed. Also done
-    /// before each call, as a token's time may be up by then.
-    public func updateAccounts() async {
-        await state.withLock { $0.connection }?.updateAccounts()
     }
 
     /// Returns once no process of the plugin's is left from a run that was

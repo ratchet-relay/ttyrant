@@ -5,8 +5,6 @@ import UniformTypeIdentifiers
 /// The plugins in a list, with the chosen one's details beside it.
 struct PluginsPane: View {
     let store: PluginStore
-    let accounts: AccountStore
-    let agents: AgentStore
     let showAccounts: () -> Void
     let openFile: (URL) -> Void
 
@@ -26,7 +24,7 @@ struct PluginsPane: View {
                     installButton
                 } details: {
                     PluginDetails(
-                        store: store, entry: entry, accounts: accounts, agents: agents, isBusy: isBusy,
+                        store: store, entry: entry, isBusy: isBusy,
                         showAccounts: showAccounts, remove: { remove(entry) }, show: show)
                         // So that one plugin's folds and scroll position are not the next one's.
                         // Not its id: an update is another entry with the same one.
@@ -211,7 +209,7 @@ private struct PluginList: View {
 
     var body: some View {
         SettingsList(items: store.entries, chosen: $chosen, name: \.name) { entry in
-            PluginLogo(logo: entry.logo, size: 28).opacity(entry.isOn ? 1 : 0.5)
+            PluginLogo(logo: entry.logo, mark: entry.ownMark, size: 28).opacity(entry.isOn ? 1 : 0.5)
         } note: { entry, isChosen in
             if entry.needsAttention {
                 Label("Not working", icon: .warning, size: 11).font(.caption)
@@ -224,10 +222,18 @@ private struct PluginList: View {
 
 struct PluginLogo: View {
     let logo: NSImage?
+    /// The mark of what the plugin is for, in its own colors: drawn in place of the logo.
+    var mark: NSImage?
     let size: CGFloat
 
     var body: some View {
-        if let logo {
+        if let mark {
+            // On white, as marks are made for it.
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(.white)
+                .frame(width: size, height: size)
+                .overlay { Image(nsImage: mark).renderingMode(.original).resizable().scaledToFit().padding(size * 0.2) }
+        } else if let logo {
             // On white, as most logos are made for it.
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .fill(.white)
@@ -243,8 +249,6 @@ struct PluginLogo: View {
 private struct PluginDetails: View {
     let store: PluginStore
     let entry: PluginStore.Entry
-    let accounts: AccountStore
-    let agents: AgentStore
     let isBusy: Bool
     let showAccounts: () -> Void
     let remove: () -> Void
@@ -256,16 +260,24 @@ private struct PluginDetails: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
-                    PluginLogo(logo: entry.logo, size: 48)
+                    PluginLogo(logo: entry.logo, mark: entry.ownMark, size: 48)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).font(.title2.bold())
-                        let facts = [entry.maker, entry.version.map { "Version \($0)" }].compactMap { $0 }
+                        // One that came with the app says so once, on one line: the name and the two
+                        // lines of a badge below it would not fit beside the picture.
+                        let facts = [entry.isOurs ? "Developed by TTYrant" : entry.maker, entry.version]
+                            .compactMap { $0 }
                         if !facts.isEmpty {
-                            Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
+                            HStack(alignment: .center, spacing: 5) {
+                                if entry.isOurs {
+                                    IconView(.badgeCheck, size: 14).foregroundStyle(.blue)
+                                        .help("It comes with the app.")
+                                        .accessibilityLabel("Comes with the app")
+                                }
+                                Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
+                            }
                         }
-                        if entry.isOurs {
-                            Badge(title: "Made by TTYrant", note: "It comes with the app.")
-                        } else if let developer = entry.developer {
+                        if !entry.isOurs, let developer = entry.developer {
                             SignedBy(developer: developer)
                         }
                     }
@@ -292,11 +304,6 @@ private struct PluginDetails: View {
                     }
                     Button("Show Log") { show(entry.supervisor?.log ?? store.problems) }
                     if entry.isInstalled { Button("Remove…") { confirmsRemove = true }.disabled(isBusy) }
-                }
-
-                ForEach(entry.accounts, id: \.self) { account in
-                    Divider()
-                    PluginAccountRow(account: account, accounts: accounts, agents: agents, showAccounts: showAccounts)
                 }
 
                 if let account = entry.ownAccount {
@@ -343,24 +350,6 @@ private struct PluginDetails: View {
         } message: {
             Text("Its settings, saved passwords and data are deleted too.")
         }
-    }
-}
-
-/// An account of the app's that a plugin uses. Signing in is on the Accounts page.
-private struct PluginAccountRow: View {
-    let account: PluginAccount
-    let accounts: AccountStore
-    let agents: AgentStore
-    let showAccounts: () -> Void
-
-    var body: some View {
-        let use = accounts.use(with: agents.gitHub)
-        AccountRow(
-            name: account.name, text: use.text, isProblem: use.isProblem, needsSignIn: use.needsSignIn,
-            showAccounts: showAccounts
-        ) { IconView(.gitHub, size: 20) }
-        // Later changes are heard of without asking.
-        .task { if accounts.gitHub == nil { await accounts.check() } }
     }
 }
 

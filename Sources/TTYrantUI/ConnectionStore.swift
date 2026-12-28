@@ -42,7 +42,8 @@ final class KeychainSecrets: SecretStore {
     static let standardService =
         ShellIntegration.isInstalledApp ? "TTYrant database connection" : "TTYrant database connection (development)"
     static let pluginService = ShellIntegration.isInstalledApp ? "TTYrant plugin" : "TTYrant plugin (development)"
-    static let accountService = ShellIntegration.isInstalledApp ? "TTYrant account" : "TTYrant account (development)"
+    /// The service of that name as this build has it: a development build's has a twin of its own.
+    static func service(named name: String) -> String { ShellIntegration.isInstalledApp ? name : "\(name) (development)" }
 
     private let service: String
 

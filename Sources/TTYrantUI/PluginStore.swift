@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import os
 import PluginHost
 import PluginKit
 import SettingFields
@@ -20,6 +21,8 @@ final class PluginStore {
         let problem: String?
         /// Whether the user installed it from a file, and so can remove it.
         fileprivate(set) var isInstalled = false
+        /// Whether it is one of those the app brings along, whatever its signature says.
+        fileprivate(set) var cameWithApp = false
         /// Whether it came with the app, which is as it was signed.
         fileprivate(set) var isOurs = false
         /// Who signed its program, when Apple vouches for that.
@@ -43,6 +46,8 @@ final class PluginStore {
         fileprivate(set) var unreadable: Set<String> = []
         /// Whether those are being read again at the user's word.
         fileprivate(set) var isReadingAgain = false
+        /// Whether a setting the app had for itself was looked for, to carry it over.
+        @ObservationIgnored fileprivate var hasCarriedSetting = false
         /// What it has asked of its platform since it started, once it said so.
         fileprivate(set) var usage: PluginUsage?
         /// Bumped by every change, so that values gathered before it are not taken for the latest.
@@ -91,15 +96,16 @@ final class PluginStore {
         var programFolder: URL?
         /// Whether the user installed it from a file.
         var isInstalled = false
-        /// Whether it came with the app, which is what gets it the app's accounts.
+        /// Whether it came with the app, which is what lets it have an account.
         var isBundled = false
         var objection: @Sendable () -> PluginObjection? = { nil }
     }
 
-    /// The tokens of an account of the app's; nil when the user is not signed in.
-    @ObservationIgnored var tokens: (PluginAccount) async -> AccountStore.Tokens? = { _ in nil }
-    /// A plugin says that an account was kept out of something.
-    @ObservationIgnored var onRefused: (PluginAccount, JSON) -> Void = { _, _ in }
+    /// What a setting was that the app had for itself and a plugin has now, for
+    /// the one time it is carried over; nil when the user never set it.
+    @ObservationIgnored var formerSetting: (BundledPlugins.FormerSetting) -> JSON? = { _ in nil }
+    /// Called with a plugin's id when the user has signed in to its account with its button.
+    @ObservationIgnored var onSignedIn: (String) -> Void = { _ in }
     /// A plugin, by its id, has news of a role it has.
     @ObservationIgnored var onUpdate: (String, PluginUpdate) -> Void = { _, _ in }
     /// The plugins that have pull requests and are on may be others now.
@@ -126,6 +132,10 @@ final class PluginStore {
     @ObservationIgnored private let saves = InOrder<String>()
     /// Opens a page in the browser for a plugin that may have it opened: whether it did.
     @ObservationIgnored private let openPage: @Sendable (URL) async -> Bool
+    /// Where the app kept a secret for itself that is a plugin's now, by the old entry's service.
+    @ObservationIgnored private let formerSecrets: @Sendable (String) -> any SecretStore
+    /// The fields, by their names in the Keychain, whose old entry is known to be gone.
+    @ObservationIgnored private var carriedOver: Set<String> = []
 
     /// Does nothing until `start`.
     init(
@@ -134,6 +144,7 @@ final class PluginStore {
         settingsFolder: URL = ShellIntegration.configFolder.appendingPathComponent("plugins"),
         patience: PluginSupervisor.Patience = .init(),
         secrets: SecretStore = KeychainSecrets(service: KeychainSecrets.pluginService),
+        formerSecrets: @escaping @Sendable (String) -> any SecretStore = { KeychainSecrets(service: KeychainSecrets.service(named: $0)) },
         openPage: @escaping @Sendable (URL) async -> Bool = { url in await MainActor.run { NSWorkspace.shared.open(url) } }
     ) {
         self.sources = sources
@@ -143,6 +154,7 @@ final class PluginStore {
         self.patience = patience
         self.secrets = SecretCache(secrets)
         self.openPage = openPage
+        self.formerSecrets = formerSecrets
     }
 
     /// The plugins that come with the app. Goes by their ids, so another put
@@ -216,6 +228,7 @@ final class PluginStore {
         // The first of two with one id is the one there is.
         guard !entries.contains(where: { $0.id == entry.id }) else { return }
         entry.isInstalled = source.isInstalled
+        entry.cameWithApp = source.isBundled
         if source.isInstalled { entry.developer = PluginInstaller.developer(of: source.folder) }
         entries.append(entry)
         if let supervisor = entry.supervisor {
@@ -245,7 +258,10 @@ final class PluginStore {
             ) { [weak self, weak entry] data in
                 guard let entry else { return }
                 let before = entry.finds(with: entry.values)
-                guard entry.read(data) else { return }
+                let isAnother = entry.read(data)
+                // After the file was read, so that a value the plugin has is never written over.
+                let isCarried = self?.carryOverSetting(of: entry) ?? false
+                guard isAnother || isCarried else { return }
                 self?.changed(entry, onlyPace: entry.finds(with: entry.values) == before)
             }
             entry.onTurned = { [weak self] in self?.onPullPluginsChanged() }
@@ -425,8 +441,6 @@ final class PluginStore {
             let supervisor = PluginSupervisor(
                 plugin, isOn: true, folders: folders, appVersion: version, patience: patience,
                 objection: source.objection, settings: { await owner.settings() },
-                accounts: { await owner.accounts() },
-                onRefused: { account, refusal in Task { @MainActor in owner.store?.onRefused(account, refusal) } },
                 onUpdate: { update in Task { @MainActor in owner.updated(update) } },
                 // On the plugin's queue, as the line is received: under way from here on.
                 onKeep: { field, value, done in saves.add("\(id)/\(field)") { done(await owner.keep(value, in: field)) } },
@@ -476,18 +490,6 @@ final class PluginStore {
         func keep(_ value: String?, in field: String) async -> String? {
             guard let entry, let store else { return "TTYrant no longer has this plugin." }
             return await store.write(value, to: field, of: entry)
-        }
-
-        func accounts() async -> [String: JSON] {
-            guard let entry, let store else { return [:] }
-            var accounts: [String: JSON] = [:]
-            for account in entry.supervisor?.plugin.manifest.accounts ?? [] {
-                guard let tokens = await store.tokens(account) else { continue }
-                var fields = ["token": JSON.string(tokens.token)]
-                fields["fallbackToken"] = tokens.fallback.map(JSON.string)
-                accounts[account.rawValue] = .object(fields)
-            }
-            return accounts
         }
     }
 
@@ -575,17 +577,6 @@ final class PluginStore {
         }
     }
 
-    /// A token was renewed, or the user signed in or out: tells the plugins that run.
-    func accountsChanged() {
-        let supervisors = entries.compactMap(\.supervisor)
-        Task {
-            await withTaskGroup { group in
-                for supervisor in supervisors { group.addTask { await supervisor.updateAccounts() } }
-            }
-            onTicketsReady()
-        }
-    }
-
     // MARK: Settings
 
     private static func account(_ entry: Entry, _ field: SettingField) -> String { "\(entry.id)/\(field.id)" }
@@ -641,7 +632,10 @@ final class PluginStore {
                 // as callers count on reading secrets that are known already without a pause.
                 let name = Self.account(entry, field)
                 if saves.isUnderWay(name) { await saves.settle(name) }
-                let value = try await secrets.secret(Self.account(entry, field)) ?? ""
+                var value = try await secrets.secret(Self.account(entry, field)) ?? ""
+                if let former = BundledPlugins.formerSecrets[entry.id], former.field == field.id, !carriedOver.contains(name) {
+                    value = try await carryOver(former, to: field, of: entry, has: value)
+                }
                 entry.unreadable.remove(field.id)
                 if entry.secrets[field.id] != value { entry.secrets[field.id] = value }
             } catch {
@@ -650,6 +644,82 @@ final class PluginStore {
             }
         }
         if !entry.hasReadSecrets { entry.hasReadSecrets = true }
+    }
+
+    // MARK: What the app had for itself
+
+    private struct NotCarriedOver: Error {}
+
+    /// Gives a plugin the secret the app kept for itself before it was the
+    /// plugin's, so that nobody has to sign in again. `value` is what the
+    /// plugin's own entry has, read just now; returns what it has after.
+    ///
+    /// The plugin's own wins and the old one goes. Else the old one is copied
+    /// as it is, by the path the plugin's saves take, and removed only once
+    /// that is written: cut off at any point, the next reading starts over or
+    /// finds both. Throws when the old one could not be read or the copy not
+    /// written. The field then counts as one that could not be read: taken for
+    /// "no sign-in", the plugin might use another user's.
+    private func carryOver(
+        _ former: BundledPlugins.FormerSecret, to field: SettingField, of entry: Entry, has value: String
+    ) async throws -> String {
+        let old = formerSecrets(former.service)
+        let name = Self.account(entry, field)
+        @Sendable func remove() async -> Bool {
+            await Task.detached { (try? old.setSecret(nil, for: former.account)) != nil }.value
+        }
+        if !value.isEmpty {
+            // Left there by a removal that failed, or by an older build that signed in since.
+            if await remove() { carriedOver.insert(name) }
+            return value
+        }
+        let found: String?
+        do {
+            found = try await Task.detached { try old.secret(former.account) }.value
+        } catch {
+            entry.supervisor?.log.note("TTYrant could not read the sign-in an earlier version kept, to carry it over.")
+            throw NotCarriedOver()
+        }
+        guard let found, !found.isEmpty else {
+            carriedOver.insert(name)
+            return value
+        }
+        let problem = OSAllocatedUnfairLock<String?>(initialState: nil)
+        saves.add(name) { [weak self, weak entry] in
+            guard let self, let entry else { return problem.withLock { $0 = "gone" } }
+            let failure = await self.write(found, to: field.id, of: entry)
+            problem.withLock { $0 = failure }
+        }
+        await saves.settle(name)
+        guard problem.withLock({ $0 }) == nil else {
+            entry.supervisor?.log.note("TTYrant could not carry over the sign-in an earlier version kept.")
+            throw NotCarriedOver()
+        }
+        entry.supervisor?.log.note("TTYrant carried over the sign-in an earlier version kept.")
+        if await remove() { carriedOver.insert(name) }
+        return found
+    }
+
+    /// Removes the secret the app kept for itself, which a removal that failed
+    /// may have left: signed out of, it must not come back.
+    private func removeFormerSecret(of entry: Entry) async {
+        guard let former = BundledPlugins.formerSecrets[entry.id] else { return }
+        let old = formerSecrets(former.service)
+        _ = await Task.detached { try? old.setSecret(nil, for: former.account) }.value
+    }
+
+    /// Gives a plugin, once, the value of a setting the app had for itself
+    /// before it was the plugin's. Whether it did: not when the plugin has a
+    /// value of its own, and not when the user never set the old one.
+    private func carryOverSetting(of entry: Entry) -> Bool {
+        guard let former = BundledPlugins.formerSettings[entry.id], !entry.hasCarriedSetting else { return false }
+        entry.hasCarriedSetting = true
+        guard let field = entry.form?.fields.first(where: { $0.id == former.field }), field.kind != .secret,
+            entry.values[field.id] == nil, let old = formerSetting(former), let values = entry.form?.values(from: .object([field.id: old])),
+            let value = values[field.id]
+        else { return false }
+        entry.store(value, for: field)
+        return true
     }
 
     // MARK: Its account
@@ -693,6 +763,7 @@ final class PluginStore {
             _ = try await supervisor.call(PluginSettings.signOut)
             // Behind all that it asked to have kept. It knows that it signed out.
             for field in kept { await remove(field, of: entry) }
+            await removeFormerSecret(of: entry)
         } catch {
             supervisor.log.note("It did not sign out, so TTYrant removes the sign-in itself: \(Self.describe(error, entry))")
             // Off, so that nothing starts it again before the secrets are gone: a new run would
@@ -707,6 +778,7 @@ final class PluginStore {
             if runs { supervisor.turn(on: false) }
             await supervisor.gone()
             for field in kept { await remove(field, of: entry) }
+            await removeFormerSecret(of: entry)
             if runs, entry.isOn { supervisor.turn(on: true) }
         }
         await ask(entry)
@@ -800,6 +872,27 @@ final class PluginStore {
         if entry.standing != nil { Task { await ask(entry) } }
     }
 
+    /// The plugins whose accounts the screen that offers them once shows:
+    /// those that came with the app, are on and have one.
+    var offeredAccounts: [Entry] {
+        entries.filter { $0.cameWithApp && $0.ownAccount != nil }
+    }
+
+    /// Whether one of those says that it can sign the user in with its
+    /// button. Asks each, which starts it, and that reads its secrets. With a
+    /// question of its own, and not `ask`: that keeps only the answer to the
+    /// last question, and at a launch others ask too.
+    func canSignInByButton() async -> Bool {
+        for entry in offeredAccounts where entry.hasButtonAccount && entry.isOn && !entry.canRestart {
+            guard let form = entry.form, let supervisor = entry.supervisor,
+                let answer = try? await supervisor.call(PluginSettings.status)
+            else { continue }
+            let answers = form.answers(answer, pages: supervisor.plugin.manifest.pages)
+            if answers[PluginSettings.accountStatus]?.canSignIn == true { return true }
+        }
+        return false
+    }
+
     /// Has the plugin say what its status rows show, starting it if need be.
     func ask(_ entry: Entry) async {
         guard let form = entry.form, form.hasStatus, entry.isOn, !entry.canRestart, let supervisor = entry.supervisor
@@ -844,6 +937,7 @@ final class PluginStore {
                 keepFilled(entry)
                 onAccountChanged(entry.id)
                 onTicketsReady()
+                onSignedIn(entry.id)
             }
             // In a task of its own: one that was canceled would not be answered.
             await Task { await ask(entry) }.value
@@ -941,9 +1035,6 @@ extension PluginStore.Entry {
 
     var allValues: [String: String] { values.merging(secrets) { _, secret in secret } }
 
-    /// The app's accounts it uses. One that is off uses none.
-    var accounts: [PluginAccount] { isOn ? supervisor?.plugin.manifest.accounts ?? [] : [] }
-
     /// Whether there are settings to show. One that is off keeps them out of sight.
     var hasSettings: Bool { isOn && form?.groups.contains { !$0.items.isEmpty } == true }
 
@@ -953,6 +1044,10 @@ extension PluginStore.Entry {
     /// Whether its account is signed in to with a button. How such an account stands, the plugin
     /// is asked in any case: without a sign-in of its own it may be using another one.
     var hasButtonAccount: Bool { form?.account?.button != nil }
+
+    /// Its mark, where that is drawn in place of its logo: for a plugin that came with the app.
+    /// Another's is made to be tinted, and may not show on white.
+    var ownMark: NSImage? { cameWithApp ? mark : nil }
 
     /// Whether there is all it takes to sign in to its account. Known once the secrets were read.
     var isSignedIn: Bool { form?.isSignedIn(allValues) ?? false }

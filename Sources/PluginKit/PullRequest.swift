@@ -111,13 +111,19 @@ public struct PullRequestReport: Codable, Equatable, Sendable {
         /// Where the user can do something about it, and what a button that leads there says.
         public var url: String?
         public var button: String?
+        /// What puts it right when the user runs it in a terminal, shown for them to copy.
+        public var command: String?
 
-        public init(_ kind: Kind, _ message: String, owner: String? = nil, url: String? = nil, button: String? = nil) {
+        public init(
+            _ kind: Kind, _ message: String, owner: String? = nil, url: String? = nil, button: String? = nil,
+            command: String? = nil
+        ) {
             self.kind = kind
             self.message = message
             self.owner = owner
             self.url = url
             self.button = button
+            self.command = command
         }
     }
 

@@ -26,14 +26,11 @@ public enum PluginAPI {
 /// - `update`, with news of a `role` it has: see `PluginUpdate`. A plugin with `tickets` has to send these
 ///   for the tickets the context says are on screen, as the app does not read them again: see `TicketUpdate`.
 ///   The role `usage` needs no place in the manifest: see `PluginUsage`
-/// - `refused`, when an `account` was kept out of something, with the `refusal`
-/// - `accounts`, to be told of its accounts as they are now: a token may have run out
 ///
 /// And from the app:
 /// - `cancel`
 /// - `settings`, with all of the plugin's `settings` when one was changed, and the secret fields that are
 ///   `unreadable`: the Keychain did not let the app read them, which is not the same as there being none
-/// - `accounts`, with all of its accounts when a token was renewed or the user signed in or out, and when the plugin asks
 /// - `event`, when something happened that its manifest lists: see `PluginEvent`
 /// - `context`, to those that list events or provide `pulls` or `tickets`, after the greeting and when it changed: see `PluginContext`
 ///
@@ -56,8 +53,6 @@ public struct PluginMessage: Codable, Equatable, Sendable {
     public static let cancel = "cancel"
     public static let stream = "stream"
     public static let settings = "settings"
-    public static let accounts = "accounts"
-    public static let refused = "refused"
     public static let event = "event"
     public static let context = "context"
     public static let update = "update"
@@ -131,24 +126,17 @@ public struct PluginGreeting: Codable, Equatable, Sendable {
     /// What the user set, by the ids in the plugin's manifest. A setting that
     /// is empty, or does not apply, is left out.
     public var settings: [String: JSON]
-    /// The accounts of the app's that the plugin's manifest asks for, by
-    /// name, each with its `token`. One the user is not signed in to is left
-    /// out. There can be a `fallbackToken` too, of another sign-in on this
-    /// Mac, for when the first is refused. It may be another user's: a plugin
-    /// must find out that it is not before it uses it.
-    public var accounts: [String: JSON]
     /// The secret fields the Keychain did not let the app read, which are
     /// left out of `settings` like those that are not set. Nil when there are none.
     public var unreadable: [String]?
 
     public init(
-        api: Int, app: String, dataFolder: String, settings: PluginSettingValues = .init(), accounts: [String: JSON] = [:]
+        api: Int, app: String, dataFolder: String, settings: PluginSettingValues = .init()
     ) {
         self.api = api
         self.app = app
         self.dataFolder = dataFolder
         self.settings = settings.values
-        self.accounts = accounts
         unreadable = settings.unreadable.isEmpty ? nil : settings.unreadable
     }
 }

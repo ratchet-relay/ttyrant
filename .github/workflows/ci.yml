@@ -93,6 +93,13 @@ jobs:
           echo "TTYRANT_TEST_MYSQL_BIN=$(brew --prefix mysql@8.4)/bin" >> "$GITHUB_ENV"
           echo "TTYRANT_TEST_MYSQL_REQUIRED=1" >> "$GITHUB_ENV"
 
+      # GitHub and Jira are plugins' business: the app's own code names neither (issue 601).
+      - name: Prove that the check for platform names finds them
+        run: python3 Tools/check-platform-names.py --prove
+
+      - name: Check that the app's own code names no platform
+        run: python3 Tools/check-platform-names.py
+
       - name: Build the package and its tests
         run: swift build --build-tests
 
