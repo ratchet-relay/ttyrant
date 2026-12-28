@@ -355,8 +355,10 @@ public struct DriverCapabilities: Equatable, Sendable {
     public var duplicateParts: [TableDuplicate.Part]?
     /// What it can do to keep a table in shape, in the order it is offered.
     public var maintenance: [TableMaintenance]
-    /// Whether databases can be made and dropped on its servers.
-    public var canChangeDatabases: Bool
+    /// What a new database can be given, in the order to show it, without the
+    /// values, which `DatabaseConnection.databaseChoices()` reads; nil where
+    /// databases cannot be made and dropped.
+    public var databaseOptions: [ColumnChoices.TableOption]?
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -369,7 +371,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
-        maintenance: [TableMaintenance] = [], canChangeDatabases: Bool = false
+        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -399,7 +401,7 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.hasOverloads = hasOverloads
         self.duplicateParts = duplicateParts
         self.maintenance = maintenance
-        self.canChangeDatabases = canChangeDatabases
+        self.databaseOptions = databaseOptions
     }
 }
 
@@ -476,7 +478,7 @@ public struct ColumnChoices: Equatable, Sendable {
         public var label: String
         public var values: [Value]
 
-        public init(id: String, label: String, values: [Value]) {
+        public init(id: String, label: String, values: [Value] = []) {
             self.id = id
             self.label = label
             self.values = values

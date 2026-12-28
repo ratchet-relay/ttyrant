@@ -19,6 +19,12 @@ extension MySQLConnection {
         return ColumnChoices(collations: names.map { .init(name: $0, sql: $0) }, tableOptions: options)
     }
 
+    /// A new database has two of the options a table has.
+    func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] {
+        let options = try await onQueue { try self.tableOptions() }
+        return Dictionary(uniqueKeysWithValues: options.filter { $0.id != "engine" }.map { ($0.id, $0.values) })
+    }
+
     /// The engines a table can be stored in, the character sets and the
     /// collations. A character set brings its usual collation and a
     /// collation its character set: one of another set is refused.

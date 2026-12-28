@@ -116,7 +116,7 @@ final class ConnectionsPanelModel: HistoryPanel {
     /// Whether New Database is offered on a connection.
     func canCreateDatabases(on id: String) -> Bool {
         guard let driver = driver(of: id) else { return false }
-        return driver.databaseField != nil && driver.capabilities.canChangeDatabases
+        return driver.databaseField != nil && driver.capabilities.databaseOptions != nil
     }
 
     /// Not one that is the server's own, nor the one the app connects to when

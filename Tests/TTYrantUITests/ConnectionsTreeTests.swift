@@ -591,7 +591,7 @@ private func waitFor(_ condition: () -> Bool) async {
 
     @Test func databasesAreMadeAndDroppedWhereTheDriverCan() async throws {
         #expect(try await !menu("a", in: openModel()).joined().contains("New Database…"))
-        let model = await openModel(TreeDriver(capabilities: DriverCapabilities(canChangeDatabases: true)))
+        let model = await openModel(TreeDriver(capabilities: DriverCapabilities(databaseOptions: [])))
         #expect(try menu("a", in: model)[0] == "New Query, New Database…")
         #expect(try menu("a/other", in: model)[1] == "Drop Database… ⌘⌫")
         var done: [String] = []

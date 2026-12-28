@@ -1,5 +1,6 @@
 import DatabaseDriver
 import Foundation
+import MySQLDriver
 import os
 import Testing
 import TTYrantKit
@@ -26,7 +27,8 @@ private struct ServerDriver: DatabaseDriver {
     let connectionFields = [ConnectionField(id: "db", label: "Database")]
     let databaseField: String? = "db"
     var serverDatabase: String? = "postgres"
-    let capabilities = DriverCapabilities(canChangeDatabases: true)
+    let capabilities = DriverCapabilities(
+        databaseOptions: [.init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation")])
     let state = OSAllocatedUnfairLock(initialState: State())
 
     func connect(_ settings: ConnectionSettings) async throws -> any DatabaseConnection {
@@ -65,6 +67,14 @@ private struct ServerDriver: DatabaseDriver {
         func cancel() { state.withLock { $0.isStopped = true } }
         func databases() async throws -> [String] { state.withLock { $0.databases } }
         func catalog() async throws -> [CatalogNode] { [] }
+        func databaseChoices() async throws -> [String: [ColumnChoices.TableOption.Value]] {
+            [
+                "charset": [.init("latin1", sets: ["collation": "latin1_ci"]), .init("utf8"), .init("binary")],
+                "collation": [
+                    .init("latin1_ci", sets: ["charset": "latin1"]), .init("utf8_ci", sets: ["charset": "utf8"]), .init("any"),
+                ],
+            ]
+        }
         func describe(_ table: CatalogObject) async throws -> TableDescription { TableDescription(columns: []) }
         func ddl(for object: CatalogObject) async throws -> String { "" }
         func close() async {
@@ -179,7 +189,7 @@ private final class Tab: SavedConnectionUser {
 
         let drop = DatabaseChangeModel(change: .drop("app"), place: "", driver: driver, isSavedWithConnection: true)
         var ran = 0
-        drop.perform = { _, _ in ran += 1 }
+        drop.perform = { _, _, _ in ran += 1 }
         for name in ["", "App", "app ", "ap"] {
             drop.typedName = name
             drop.run()
@@ -191,12 +201,42 @@ private final class Tab: SavedConnectionUser {
         #expect(drop.sql == "DROP DATABASE app" && drop.isSavedWithConnection)
     }
 
+    @Test func optionsBringWhatGoesWithThem() async throws {
+        let driver = MySQLDriver()
+        let store = await store(ServerDriver())
+        let model = DatabaseChangeModel(change: .create, place: "", driver: driver)
+        #expect(model.options.map(\.id) == ["charset", "collation"])
+        model.readChoices = { try await store.databaseChoices("s") }
+        await model.loadChoices()
+        model.typedName = "new"
+        #expect(model.sql == "CREATE DATABASE new")
+        model.set("collation", to: "utf8_ci")
+        #expect(model.chosen == ["charset": "utf8", "collation": "utf8_ci"])
+        model.set("charset", to: "latin1")
+        #expect(model.sql == "CREATE DATABASE new CHARACTER SET latin1 COLLATE latin1_ci")
+        // The collation is of another set; one that goes with any would stay.
+        model.set("charset", to: "utf8")
+        #expect(model.chosen == ["charset": "utf8"])
+        model.set("collation", to: "any")
+        model.set("charset", to: "binary")
+        #expect(model.chosen == ["charset": "binary", "collation": "any"])
+        // Typed, and in no list.
+        model.set("collation", to: " odd one ")
+        #expect(model.sql?.hasSuffix("COLLATE `odd one`") == true)
+
+        let failing = DatabaseChangeModel(change: .create, place: "", driver: driver)
+        failing.readChoices = { throw DatabaseError(kind: .query, message: "no") }
+        await failing.loadChoices()
+        failing.typedName = "new"
+        #expect(failing.hasNoChoices && failing.canRun)
+    }
+
     @Test func aFailureStaysOnTheSheetAndCancelStopsIt() async {
         let driver = ServerDriver()
         let store = await store(driver)
         let model = DatabaseChangeModel(change: .create, place: "", driver: driver)
         var closed = 0
-        model.perform = { _ = try await store.createDatabase("s", named: $0, willSend: $1) }
+        model.perform = { _ = try await store.createDatabase("s", named: $0, options: $1, willSend: $2) }
         model.onClose = { closed += 1 }
         model.typedName = "app"
         model.run()

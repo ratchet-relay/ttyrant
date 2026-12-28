@@ -101,7 +101,15 @@ public struct MySQLDriver: DatabaseDriver {
                         which needs room on the server's disk for a second copy.
                         """),
                 .init("Check", statement: "CHECK TABLE"),
-            ], canChangeDatabases: true)
+            ],
+            databaseOptions: [.init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation")])
+    }
+
+    public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
+        var words = ["CREATE DATABASE \(dialect.identifier(name))"]
+        if let charset = options["charset"] { words.append("CHARACTER SET \(dialect.identifier(charset))") }
+        if let collation = options["collation"] { words.append("COLLATE \(dialect.identifier(collation))") }
+        return words.joined(separator: " ")
     }
 
     public func template(creating kind: CatalogObject.Kind, named name: String) -> String? {

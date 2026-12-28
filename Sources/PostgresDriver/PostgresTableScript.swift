@@ -12,9 +12,22 @@ extension PostgresDriver {
         return dialect.statement(renaming: table, to: name)
     }
 
-    public func statement(creatingDatabase name: String) throws -> String {
+    public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
         try checkLength(of: name)
-        return "CREATE DATABASE \(dialect.identifier(name))"
+        var words = ["CREATE DATABASE \(dialect.identifier(name))"]
+        if let owner = options["owner"] { words.append("OWNER \(dialect.identifier(owner))") }
+        // Any other template may hold text in its own encoding and order, and
+        // the server lets a copy of it have no other.
+        let isOther = options["encoding"] != nil || options["locale"] != nil
+        if let template = options["template"] ?? (isOther ? "template0" : nil) {
+            words.append("TEMPLATE \(dialect.identifier(template))")
+        }
+        if let encoding = options["encoding"] { words.append("ENCODING \(PostgresConnection.commentLiteral(encoding))") }
+        // Not LOCALE, which servers before 13 do not have.
+        if let locale = options["locale"].map(PostgresConnection.commentLiteral) {
+            words.append("LC_COLLATE \(locale) LC_CTYPE \(locale)")
+        }
+        return words.joined(separator: " ")
     }
 
     /// The server cuts a longer name short, and says so only in a notice.

@@ -451,9 +451,9 @@ final class ConnectionStore {
     /// the server lists it, which may be in another case, or nil when the
     /// connection is not on. `willSend` is as for `change`.
     func createDatabase(
-        _ id: String, named name: String, willSend: @MainActor () -> Void = {}
+        _ id: String, named name: String, options: [String: String] = [:], willSend: @MainActor () -> Void = {}
     ) async throws -> String? {
-        let sql = try savedDriver(id).statement(creatingDatabase: name)
+        let sql = try savedDriver(id).statement(creatingDatabase: name, options: options)
         try await changeDatabases(id, sql: sql, awayFrom: nil, willSend: willSend)
         guard case .connected(_, let databases?, _) = state(id) else { return nil }
         return databases.first { $0 == name } ?? databases.first { $0.lowercased() == name.lowercased() }
@@ -466,6 +466,19 @@ final class ConnectionStore {
         try await changeDatabases(id, sql: sql, awayFrom: name) {
             willSend()
             dropUsers(id, database: name)
+        }
+    }
+
+    /// What a new database's options can be set to, by their ids.
+    func databaseChoices(_ id: String) async throws -> [String: [ColumnChoices.TableOption.Value]] {
+        let opened = try await openServer(id, awayFrom: nil)
+        do {
+            let choices = try await opened.databaseChoices()
+            await opened.close()
+            return choices
+        } catch {
+            await opened.close()
+            throw error
         }
     }
 

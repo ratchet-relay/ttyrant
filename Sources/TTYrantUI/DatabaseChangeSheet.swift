@@ -35,11 +35,21 @@ final class DatabaseChangeModel {
     /// Whether the connection's settings name the database that goes.
     let isSavedWithConnection: Bool
     var typedName = ""
+    /// What a new one can be given.
+    let options: [ColumnChoices.TableOption]
+    /// What is typed or picked for each option, by id; empty is the default.
+    private(set) var values: [String: String] = [:]
+    private(set) var choices: [String: [ColumnChoices.TableOption.Value]] = [:]
+    /// The server did not say what there is to choose from.
+    private(set) var hasNoChoices = false
     private(set) var phase = Phase.asking
     private(set) var failure: String?
 
     /// Runs the statement, calling back right before it is sent.
-    @ObservationIgnored var perform: (_ name: String, _ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _, _ in }
+    @ObservationIgnored var perform:
+        (_ name: String, _ options: [String: String], _ willSend: @escaping @MainActor () -> Void) async throws -> Void = { _, _, _ in }
+    /// Asks the server what each option can be set to.
+    @ObservationIgnored var readChoices: () async throws -> [String: [ColumnChoices.TableOption.Value]] = { [:] }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -48,6 +58,42 @@ final class DatabaseChangeModel {
         self.place = place
         self.driver = driver
         self.isSavedWithConnection = change.dropped != nil && isSavedWithConnection
+        options = change.dropped == nil ? driver.capabilities.databaseOptions ?? [] : []
+    }
+
+    func loadChoices() async {
+        guard !options.isEmpty else { return }
+        do {
+            choices = try await readChoices()
+        } catch {
+            hasNoChoices = !Task.isCancelled
+        }
+    }
+
+    /// Sets an option, and what comes with it: a collation brings its
+    /// character set. Another option that needs a different value of this one
+    /// goes back to the default.
+    func set(_ option: String, to value: String) {
+        guard values[option, default: ""] != value else { return }
+        values[option] = value
+        guard let picked = choice(option) else { return }
+        for (other, brought) in picked.sets { values[other] = brought }
+        for other in options where other.id != option && picked.sets[other.id] == nil {
+            if let needed = choice(other.id)?.sets[option], needed != value { values[other.id] = "" }
+        }
+    }
+
+    private func choice(_ option: String) -> ColumnChoices.TableOption.Value? {
+        choices[option]?.first { $0.name == values[option] }
+    }
+
+    func binding(_ option: String) -> Binding<String> {
+        Binding(get: { self.values[option] ?? "" }, set: { self.set(option, to: $0) })
+    }
+
+    /// The options that are set.
+    var chosen: [String: String] {
+        values.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
     }
 
     /// A new one's: a space at either end is a slip. To confirm, the name
@@ -56,13 +102,13 @@ final class DatabaseChangeModel {
     /// The statement; nil without a name, or with one the server would change.
     var sql: String? {
         if let dropped = change.dropped { return driver.statement(droppingDatabase: dropped) }
-        return name.isEmpty ? nil : try? driver.statement(creatingDatabase: name)
+        return name.isEmpty ? nil : try? driver.statement(creatingDatabase: name, options: chosen)
     }
     /// What is wrong with the name typed so far.
     var nameProblem: String? {
         guard change.dropped == nil, !name.isEmpty else { return nil }
         do {
-            _ = try driver.statement(creatingDatabase: name)
+            _ = try driver.statement(creatingDatabase: name, options: chosen)
             return nil
         } catch {
             return ConnectionStore.describe(error)
@@ -82,10 +128,10 @@ final class DatabaseChangeModel {
         guard canRun else { return }
         phase = .connecting
         failure = nil
-        let name = name
+        let (name, chosen) = (name, chosen)
         task = Task {
             do {
-                try await perform(name) { self.phase = .running }
+                try await perform(name, chosen) { self.phase = .running }
                 onClose()
             } catch {
                 // Canceled while connecting: the sheet is gone already.
@@ -134,7 +180,17 @@ struct DatabaseChangeSheet: View {
             } else {
                 DialogFields {
                     DialogRow(label: "Name", problem: model.nameProblem) { nameField(prompt: "") }
+                    ForEach(model.options, id: \.id) { option in
+                        DialogRow(label: option.label) {
+                            CollationPicker(
+                                name: model.binding(option.id), names: model.choices[option.id, default: []].map(\.name),
+                                label: option.label)
+                                // An AppKit control does not tell SwiftUI where its text is.
+                                .alignmentGuide(.firstTextBaseline) { $0[.top] + SaveQuerySheet.comboBaseline }
+                        }
+                    }
                 }
+                if model.hasNoChoices { DialogNote("The server's choices could not be read. They can still be typed.") }
             }
             // Its line is kept while there is nothing to show.
             Text(model.sql ?? " ")
@@ -143,6 +199,7 @@ struct DatabaseChangeSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { nameHasFocus = true }
+        .task { await model.loadChoices() }
         // Locking the field took the keyboard from it.
         .onChange(of: model.phase == .asking) { _, isAsking in
             if isAsking { Task { nameHasFocus = true } }

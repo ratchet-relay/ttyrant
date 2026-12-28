@@ -84,7 +84,11 @@ public struct PostgresDriver: DatabaseDriver {
             indexMethods: ["btree", "hash", "gin", "gist", "spgist", "brin"], canDisableTriggers: true,
             hasTriggerComments: true, triggersRunFunctions: true, canEditRoutines: true,
             routineSyntax: Self.routineSyntax, hasOverloads: true, duplicateParts: [.foreignKeys, .triggers, .rowSecurity],
-            maintenance: Self.maintenance, canChangeDatabases: true)
+            maintenance: Self.maintenance,
+            databaseOptions: [
+                .init(id: "owner", label: "Owner"), .init(id: "template", label: "Template"),
+                .init(id: "encoding", label: "Encoding"), .init(id: "locale", label: "Locale"),
+            ])
     }
 
     /// All with VERBOSE, or the server has nothing to say.
