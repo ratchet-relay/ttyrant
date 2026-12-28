@@ -122,14 +122,9 @@ import Testing
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "program")
         #expect(bench.problem(try bench.archive()) == nil)
         try FileManager.default.removeItem(at: link)
-        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc")
-        // Some versions of macOS have an `unzip` that does not make such a link, and fails.
-        let refusals = [
-            "The archive has a link to something outside its own folder, link.",
-            "The archive could not be unpacked. It may be damaged or have a password.",
-        ]
-        let problem = try #require(bench.problem(try bench.archive()))
-        #expect(refusals.contains(problem))
+        // A link to the folder above the plugin's. Every `unzip` makes it, so the installer's own check refuses it.
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "..")
+        #expect(bench.problem(try bench.archive()) == "The archive has a link to something outside its own folder, link.")
         #expect(bench.isTidy)
     }
 
