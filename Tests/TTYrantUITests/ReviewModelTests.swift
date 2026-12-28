@@ -525,6 +525,8 @@ import Testing
                 view.mouseMoved(with: moved)
                 let button = try #require(view.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden })
                 #expect(content.top(4) <= button.frame.midY && button.frame.midY < content.top(5))
+                #expect(view.cursor(at: NSPoint(x: button.frame.midX, y: button.frame.midY)) == .pointingHand)
+                #expect(view.cursor(at: over) == .iBeam)
                 // Not `performClick`: it waits for events, which ends the run loop the tests are on.
                 #expect(button.sendAction(button.action, to: button.target))
                 #expect(model.draft?.line.id == 4 && button.isHidden)

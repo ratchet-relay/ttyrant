@@ -116,7 +116,7 @@ final class DiffLinesView: NSView {
     init() {
         super.init(frame: .zero)
         // It follows what shows by itself.
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -264,7 +264,11 @@ final class DiffLinesView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil), from: nil) }
-    override func mouseMoved(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil), from: hovered) }
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        hover(at: point, from: hovered)
+        showCursor(at: point)
+    }
     override func mouseExited(with event: NSEvent) { hovered = nil }
 
     private func hover(at point: NSPoint, from old: Int?) {
@@ -273,9 +277,22 @@ final class DiffLinesView: NSView {
         if index != old { hovered = index }
     }
 
+    /// The cursor rects are not enough: with them alone the arrow shows over the button.
+    override func cursorUpdate(with event: NSEvent) { showCursor(at: convert(event.locationInWindow, from: nil)) }
+
+    private func showCursor(at point: NSPoint) {
+        guard visibleRect.contains(point) else { return }
+        let cursor = cursor(at: point)
+        if NSCursor.current != cursor { cursor.set() }
+    }
+
+    func cursor(at point: NSPoint) -> NSCursor {
+        !addButton.isHidden && addButton.frame.contains(point) ? .pointingHand : .iBeam
+    }
+
     override func resetCursorRects() {
         addCursorRect(visibleRect, cursor: .iBeam)
-        if !addButton.isHidden { addCursorRect(addButton.frame, cursor: .arrow) }
+        if !addButton.isHidden { addCursorRect(addButton.frame, cursor: .pointingHand) }
     }
 
     // MARK: Selecting
