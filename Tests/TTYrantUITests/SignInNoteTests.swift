@@ -86,9 +86,7 @@ import TTYrantKit
     }
 
     @Test func aDismissedNoteStaysAwayUntilTheTroubleIsAnother() async throws {
-        let suite = "ttyrant-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         let first = store(defaults: defaults)
         try start(first)
         try openPullRequest(first)
@@ -113,9 +111,7 @@ import TTYrantKit
     /// Dismissed, then signed in to in a later run, which never saw the trouble: the next
     /// time the sign-in is wanting, the same words are news again.
     @Test func aDismissedNoteComesBackOnceTheTroubleHasEndedInALaterRun() async throws {
-        let suite = "ttyrant-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         let first = store(defaults: defaults)
         try start(first)
         try openPullRequest(first)
@@ -173,9 +169,7 @@ import TTYrantKit
     /// What was dismissed before the names were neutral is read once, under its old name, and
     /// is then kept under the new one only.
     @Test func whatAnEarlierBuildDismissedStaysDismissed() async throws {
-        let suite = "ttyrant-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         defaults.set(["An owner of o has to approve TTYrant on GitHub."], forKey: "dismissedGitHubRefusals")
         defaults.set("missing", forKey: "dismissedGitHubNote")
         _ = AgentStore(defaults: defaults)
@@ -272,9 +266,7 @@ import TTYrantKit
     }
 
     @Test func aDismissedRefusalStaysAwayUntilItComesBack() async throws {
-        let suite = "ttyrant-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemoryDefaults()
         let reply = OSAllocatedUnfairLock(initialState: Self.refused)
         let (first, _) = store(defaults: defaults, reply)
         try start(first)

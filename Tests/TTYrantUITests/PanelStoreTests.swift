@@ -32,9 +32,7 @@ import Testing
     }
 
     @Test func theChoiceIsKept() throws {
-        let name = "ttyrant-panels-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = MemoryDefaults()
         let store = PanelStore(defaults: defaults)
         var changes = 0
         store.onChange = { changes += 1 }
