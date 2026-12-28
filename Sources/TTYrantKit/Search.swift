@@ -471,11 +471,10 @@ extension SessionRecord {
 }
 
 extension Agent {
-    /// What was asked, said and changed in the session the pane has now, with
-    /// no names, so that a word in one is still looked for in the turns.
-    public var sessionTexts: SessionRecord {
-        SessionRecord(title: "", turns: turns.filter { $0.sessionID == sessionID })
-    }
+    /// What was asked, said and changed in the turns it still has, those
+    /// before a `/clear` too, with no names, so that a word in one is still
+    /// looked for in the turns.
+    public var turnTexts: SessionRecord { SessionRecord(title: "", turns: turns) }
 }
 
 extension AgentRoster {

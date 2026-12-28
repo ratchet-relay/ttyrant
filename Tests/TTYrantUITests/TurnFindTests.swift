@@ -4,13 +4,13 @@ import TerminalEngine
 import TTYrantKit
 @testable import TTYrantUI
 
-/// The find bar's button that searches a whole Claude session.
+/// The find bar's button that searches a Claude's turns.
 @MainActor
-@Suite struct SessionFindTests {
+@Suite struct TurnFindTests {
     private func button(in pane: TerminalPane) -> NSButton? {
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
         return all(pane.view).lazy.compactMap { $0 as? NSButton }
-            .first { $0.title == "Search whole session" && !$0.isHiddenOrHasHiddenAncestor }
+            .first { $0.title == "Search turns" && !$0.isHiddenOrHasHiddenAncestor }
     }
 
     private func feed(_ pane: TerminalPane, _ text: String) { pane.engine.feed(Array(text.utf8)[...]) }
@@ -75,7 +75,7 @@ import TTYrantKit
         func note() -> Bool {
             func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
             return all(bar).contains {
-                ($0 as? NSTextField)?.stringValue.hasPrefix("Not found in prompts") == true && !$0.isHiddenOrHasHiddenAncestor
+                ($0 as? NSTextField)?.stringValue.hasPrefix("Not found in the turns") == true && !$0.isHiddenOrHasHiddenAncestor
             }
         }
         let search = try #require(field(in: bar))

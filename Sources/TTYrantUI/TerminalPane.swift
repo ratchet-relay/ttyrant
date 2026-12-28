@@ -31,8 +31,8 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     var onCommandChange: (() -> Void)?
     /// Whether the app knows the session of the Claude in this pane.
     var knowsSession: (() -> Bool)?
-    /// The user asked to search that whole session for the find bar's text.
-    var onSearchSession: ((_ text: String) -> Void)?
+    /// The user asked to search that Claude's turns for the find bar's text.
+    var onSearchTurns: ((_ text: String) -> Void)?
 
     /// The engine's view with a margin around it, in the terminal's background color.
     private let padded = PaddedView()
@@ -73,7 +73,7 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
         onTerminate = nil
         onCommandChange = nil
         knowsSession = nil
-        onSearchSession = nil
+        onSearchTurns = nil
         onBroadcastChipClick = nil
     }
 
@@ -298,11 +298,11 @@ final class TerminalPane: NSObject, Pane, TerminalEngineDelegate {
     }
 
     /// A full-screen Claude keeps its history to itself, so Find sees only the
-    /// screen: its find bar has a button that searches the session instead.
+    /// screen: its find bar has a button that searches the turns the app has of it.
     func updateFindButton() {
         guard engine.isFinding else { return }
         let isOffered = engine.isFullScreen && runsClaude && knowsSession?() == true
-        engine.setFindButton(isOffered ? "Search whole session" : nil) { [weak self] in self?.onSearchSession?($0) }
+        engine.setFindButton(isOffered ? "Search turns" : nil) { [weak self] in self?.onSearchTurns?($0) }
     }
 
     func send(text: String) {
