@@ -181,16 +181,10 @@ struct DatabaseChangeSheet: View {
                 DialogFields {
                     DialogRow(label: "Name", problem: model.nameProblem) { nameField(prompt: "") }
                     ForEach(model.options, id: \.id) { option in
-                        DialogRow(label: option.label) {
-                            CollationPicker(
-                                name: model.binding(option.id), names: model.choices[option.id, default: []].map(\.name),
-                                label: option.label)
-                                // An AppKit control does not tell SwiftUI where its text is.
-                                .alignmentGuide(.firstTextBaseline) { $0[.top] + SaveQuerySheet.comboBaseline }
-                        }
+                        DialogRow(label: option.label) { optionField(option) }
                     }
                 }
-                if model.hasNoChoices { DialogNote("The server's choices could not be read. They can still be typed.") }
+                if model.hasNoChoices { DialogNote("The server's choices could not be read.") }
             }
             // Its line is kept while there is nothing to show.
             Text(model.sql ?? " ")
@@ -203,6 +197,24 @@ struct DatabaseChangeSheet: View {
         // Locking the field took the keyboard from it.
         .onChange(of: model.phase == .asking) { _, isAsking in
             if isAsking { Task { nameHasFocus = true } }
+        }
+    }
+
+    @ViewBuilder
+    private func optionField(_ option: ColumnChoices.TableOption) -> some View {
+        let names = model.choices[option.id, default: []].map(\.name)
+        if option.isLongList {
+            CollationPicker(name: model.binding(option.id), names: names, label: option.label)
+                // An AppKit control does not tell SwiftUI where its text is.
+                .alignmentGuide(.firstTextBaseline) { $0[.top] + SaveQuerySheet.comboBaseline }
+        } else {
+            Picker(option.label, selection: model.binding(option.id)) {
+                Text("Default").tag("")
+                if !names.isEmpty { Divider() }
+                ForEach(names, id: \.self) { Text(verbatim: $0).tag($0) }
+            }
+            .labelsHidden()
+            .disabled(names.isEmpty)
         }
     }
 

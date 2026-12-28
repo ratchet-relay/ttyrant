@@ -87,7 +87,7 @@ public struct PostgresDriver: DatabaseDriver {
             maintenance: Self.maintenance,
             databaseOptions: [
                 .init(id: "owner", label: "Owner"), .init(id: "template", label: "Template"),
-                .init(id: "encoding", label: "Encoding"), .init(id: "locale", label: "Locale"),
+                .init(id: "encoding", label: "Encoding"), .init(id: "locale", label: "Locale", isLongList: true),
             ])
     }
 

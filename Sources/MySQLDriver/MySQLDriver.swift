@@ -102,7 +102,9 @@ public struct MySQLDriver: DatabaseDriver {
                         """),
                 .init("Check", statement: "CHECK TABLE"),
             ],
-            databaseOptions: [.init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation")])
+            databaseOptions: [
+                .init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation", isLongList: true),
+            ])
     }
 
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
