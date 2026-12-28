@@ -50,6 +50,9 @@ else
     echo "No vX.Y.0 tag here (git fetch --tags), so the updater will offer the latest release." >&2
 fi
 
+# The build leaves what an earlier run wrote here, and this one may have no secret, or another.
+rm -f "$built/Contents/Resources/Plugins/github/client.json"
+
 # The generic destination builds for Apple silicon and Intel; without it, only for this Mac.
 xcodebuild -project TTYrant.xcodeproj -scheme TTYrant -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath .build/xcode "$@" build \
