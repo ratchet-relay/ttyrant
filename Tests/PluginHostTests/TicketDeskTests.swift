@@ -367,14 +367,16 @@ import Testing
         counter.set(limit: 1)
         var pace = TicketDesk.Pace()
         (pace.gathering, pace.isAutomatic) = (0.05, false)
-        let desk = TicketDesk(pace: pace, counter: counter, reader: { [platform] in platform }) { _ in }
+        let answers = OSAllocatedUnfairLock(initialState: 0)
+        let desk = TicketDesk(pace: pace, counter: counter, reader: { [platform] in platform }) { _ in answers.withLock { $0 += 1 } }
         _ = try await desk.ticket("b")
         platform.state.withLock { $0.standing = TicketStanding(.signedOut, message: "Sign in.") }
         _ = try await desk.ticket("a")
         await desk.take(context(shown: ["a", "b"]))
-        platform.state.withLock { $0.standing = nil }
+        platform.state.withLock { ($0.standing, $0.delay) = (nil, .milliseconds(100)) }
         await desk.signInChanged()
-        try await wait { asked.count == 3 }
+        // Until it was answered: asked as the one before, it would rightly be read again.
+        try await wait { answers.withLock { $0 } == 1 }
         // Only what said so, and once.
         await desk.signInChanged()
         try await settle()
