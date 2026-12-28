@@ -39,8 +39,9 @@ import Testing
                 == .refused(code: PluginMessage.failedCode, message: "The Keychain said no."))
     }
 
-    @Test func onlyASecretFieldOfItsOwnIsKept() async throws {
-        let manifest: [String: JSON] = [
+    /// A secret the user types in is the user's alone to write: a save of the plugin's could cross it.
+    @Test func onlyAKeptFieldOfItsOwnAccountIsKept() async throws {
+        let typed: [String: JSON] = [
             "settings": [
                 "account": [
                     "name": "Test",
@@ -48,21 +49,27 @@ import Testing
                         ["id": "site", "type": "text", "label": "Site"],
                         ["id": "token", "type": "secret", "label": "Token", "required": true],
                     ],
-                ]
+                ],
+                "fields": [["id": "password", "type": "secret", "label": "Password"]],
             ]
         ]
-        let rig = try Rig(manifest: manifest)
-        // Another plugin's, by the name the Keychain has for it, one of its own that is no secret, and none.
-        for field in ["other/token", "github/session", "site", "account", ""] {
-            #expect(
-                await failure { try await rig.connection.call(keep, ["field": .string(field), "value": "MARKED"]) }
-                    == .refused(code: PluginMessage.invalidParamsCode, message: "That is not a secret field of this plugin's."))
+        let refusal = PluginError.refused(
+            code: PluginMessage.invalidParamsCode, message: "That is not a kept field of this plugin's account.")
+        let rig = try Rig(manifest: typed)
+        for field in ["token", "password", "site", "session", "account", ""] {
+            #expect(await failure { try await rig.connection.call(keep, ["field": .string(field), "value": "MARKED"]) } == refusal)
         }
         #expect(rig.keeps.withLock { $0 }.isEmpty)
-        #expect(try await rig.connection.call(keep, ["field": "token", "value": "typed"]) == "kept")
-        #expect(rig.keeps.withLock { $0 } == ["token=typed"])
-        #expect(rig.logged.contains("not a secret field of its own"))
-        #expect(!rig.logged.contains("MARKED"))
+
+        // Another plugin's, by the name the Keychain has for it, and the button.
+        let kept = try Rig(manifest: Rig.account)
+        for field in ["other/session", "github/session", "signIn", "Session"] {
+            #expect(await failure { try await kept.connection.call(keep, ["field": .string(field), "value": "MARKED"]) } == refusal)
+        }
+        #expect(try await kept.connection.call(keep, ["field": "session", "value": "one"]) == "kept")
+        #expect(kept.keeps.withLock { $0 } == ["session=one"])
+        #expect(kept.logged.contains("not a kept field of its own account"))
+        #expect(!kept.logged.contains("MARKED") && !rig.logged.contains("MARKED"))
     }
 
     @Test func aPluginWithNoSecretFieldHasNoneKept() async throws {
@@ -218,5 +225,17 @@ import Testing
 
         rig.connection.update(PluginSettingValues(["site": "a"], unreadable: ["session"]))
         #expect(try await rig.connection.call(method("unreadable")) == ["session"])
+    }
+
+    /// The app tells a plugin nothing of its own save, so the plugin's side has to know what that means.
+    @Test func aFieldThePluginHasHadKeptIsNoLongerOneThatCouldNotBeRead() async throws {
+        let rig = try Rig(manifest: Rig.account, settings: PluginSettingValues(unreadable: ["session"]))
+        #expect(try await rig.connection.call(method("unreadable")) == ["session"])
+        rig.keepProblem.withLock { $0 = "No." }
+        _ = await failure { try await rig.connection.call(keep, ["field": "session", "value": "one"]) }
+        #expect(try await rig.connection.call(method("unreadable")) == ["session"])
+        rig.keepProblem.withLock { $0 = nil }
+        #expect(try await rig.connection.call(keep, ["field": "session", "value": "one"]) == "kept")
+        #expect(try await rig.connection.call(method("unreadable")) == [])
     }
 }

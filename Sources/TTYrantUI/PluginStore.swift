@@ -119,9 +119,10 @@ final class PluginStore {
     @ObservationIgnored private let settingsFolder: URL
     @ObservationIgnored private let patience: PluginSupervisor.Patience
     @ObservationIgnored private let secrets: SecretCache
-    /// The one path every write of a secret that a plugin can have kept
-    /// takes, by its name in the Keychain: the plugin's saves, in the order
-    /// they were received, and the app's own removal behind them.
+    /// The one path every write of a kept secret takes, by its name in the
+    /// Keychain: the plugin's saves, in the order they were received, and the
+    /// app's own removal behind them. A secret the user types in never goes
+    /// this way, and no plugin can have one of those kept.
     @ObservationIgnored private let saves = InOrder<String>()
     /// Opens a page in the browser for a plugin that may have it opened: whether it did.
     @ObservationIgnored private let openPage: @Sendable (URL) async -> Bool
@@ -687,15 +688,27 @@ final class PluginStore {
     /// out always works. The token is then not revoked.
     private func signOutByPlugin(of entry: Entry) async {
         guard let supervisor = entry.supervisor else { return }
+        let kept = entry.form?.account?.kept ?? []
         do {
             _ = try await supervisor.call(PluginSettings.signOut)
+            // Behind all that it asked to have kept. It knows that it signed out.
+            for field in kept { await remove(field, of: entry) }
         } catch {
             supervisor.log.note("It did not sign out, so TTYrant removes the sign-in itself: \(Self.describe(error, entry))")
-            // Only once its process is gone: a save that comes late would bring the sign-in back.
-            await supervisor.halt()
+            // Off, so that nothing starts it again before the secrets are gone: a new run would
+            // be given them, and is told nothing of their removal. And only once its process is
+            // gone: a save that comes late would bring the sign-in back. One that is off or has
+            // stopped for good has no process, and cannot be started by a call.
+            let runs: Bool
+            switch supervisor.status {
+            case .off, .stopped: runs = false
+            case .idle, .starting, .running, .waiting: runs = true
+            }
+            if runs { supervisor.turn(on: false) }
+            await supervisor.gone()
+            for field in kept { await remove(field, of: entry) }
+            if runs, entry.isOn { supervisor.turn(on: true) }
         }
-        // Behind all that it asked to have kept, whatever it answered.
-        for field in entry.form?.account?.kept ?? [] { await remove(field, of: entry) }
         await ask(entry)
     }
 
@@ -946,10 +959,12 @@ extension PluginStore.Entry {
 
     /// What can be said of that without reading a secret. True of a plugin without an account.
     fileprivate var mayBeSignedIn: Bool {
-        form?.account.map { $0.fields + $0.kept }?.allSatisfy { field in
+        guard let account = form?.account else { return true }
+        let hasFields = account.fields.allSatisfy { field in
             if field.kind == .secret { return !hasReadSecrets || !field.isRequired || secrets[field.id]?.isEmpty == false }
             return !field.isRequired || values[field.id]?.isEmpty == false
-        } ?? true
+        }
+        return hasFields && (account.kept.isEmpty || !hasReadSecrets || account.kept.contains { secrets[$0.id]?.isEmpty == false })
     }
 
     /// Whether the user should look at it.

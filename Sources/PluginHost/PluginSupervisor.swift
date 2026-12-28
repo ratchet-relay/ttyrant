@@ -291,26 +291,11 @@ public final class PluginSupervisor: @unchecked Sendable {
 
     /// Returns once no process of the plugin's is left from a run that was
     /// stopped or has ended, and all such a run had to say has been taken.
-    /// A run that goes on is not waited for.
+    /// A run that goes on is not waited for: to have none left at all, turn
+    /// the plugin off first, which also keeps a new one from starting meanwhile.
     public func gone() async {
         let (last, current) = state.withLock { ($0.last, $0.connection) }
         if let last, last !== current { await last.gone() }
-    }
-
-    /// Stops it when it runs, and waits until its process is gone. It
-    /// starts again when it is next needed.
-    public func halt() async {
-        let old = state.withLock { state -> PluginConnection? in
-            defer { state.connection = nil }
-            switch state.status {
-            case .starting, .running: state.status = .idle
-            case .off, .idle, .waiting, .stopped: break
-            }
-            return state.connection
-        }
-        old?.stop()
-        await gone()
-        onChange()
     }
 
     /// At the user's word: forgets the crashes and starts it, also when it is

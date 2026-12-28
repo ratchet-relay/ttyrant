@@ -159,6 +159,60 @@ struct PluginKeptSecretTests {
         #expect(secrets.kept.withLock { $0 }.isEmpty)
         #expect(!entry.isSignedIn)
         #expect(await waitUntil { log.contains("It did not sign out, so TTYrant removes the sign-in itself") })
+        // It starts again when it is needed, and is not given what was removed.
+        #expect(try await call(entry, "settings") == [:])
+        #expect(try await call(entry, "pid") != .integer(Int(pid)))
+        #expect(entry.isOn)
+    }
+
+    /// Calls and the context go on while it is being stopped, for up to 16 seconds if it hangs.
+    /// None of them may start a run that is handed the sign-in before it is removed.
+    @Test func nothingStartsItAgainBeforeTheSignInIsGone() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, entry) = try makeStore()
+        defer { store.stopForQuit() }
+        try await signIn(store, entry)
+        try leave("", as: "stubborn")
+        try leave("sleep 600\n", as: "last-words")
+        _ = try await call(entry, "pid")
+        let supervisor = try #require(entry.supervisor)
+        let given = OSAllocatedUnfairLock(initialState: [JSON]())
+        let asking = Task.detached {
+            // From another thread, all the while.
+            while !Task.isCancelled {
+                if let settings = try? await supervisor.call(PluginMethod(role: "test", name: "settings")) {
+                    given.withLock { $0.append(settings) }
+                }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        given.withLock { $0 = [] }
+        await store.signOut(of: entry)
+        try await Task.sleep(for: .milliseconds(300))
+        asking.cancel()
+        _ = await asking.value
+        // What a run was given from the moment the plugin refused: the old run's own, and then nothing.
+        let seen = given.withLock { $0 }
+        let firstWithout = seen.firstIndex(of: [:]) ?? seen.endIndex
+        #expect(seen[firstWithout...].allSatisfy { $0 == [:] }, "\(seen)")
+        #expect(seen.last == [:])
+        #expect(secrets.kept.withLock { $0 }.isEmpty)
+    }
+
+    /// The Keychain would not give the old sign-in, and the user signs in anew.
+    @Test func aNewSignInEndsWhatCouldNotBeRead() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        secrets.kept.withLock { $0[sessionName] = "old" }
+        secrets.isDenied.withLock { $0 = true }
+        let (store, entry) = try makeStore()
+        defer { store.stopForQuit() }
+        #expect(try await call(entry, "unreadable") == ["session"])
+        try await signIn(store, entry)
+        #expect(try await call(entry, "unreadable") == [])
+        #expect(entry.unreadable.isEmpty)
+        #expect(entry.accountUse == .init(text: "Session token-1"))
+        #expect(secrets.kept.withLock { $0 } == [sessionName: "token-1"])
     }
 
     @Test func savesAreWrittenInTheOrderThePluginSentThem() async throws {

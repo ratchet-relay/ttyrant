@@ -52,7 +52,7 @@ public final class PluginConnection: @unchecked Sendable {
         var updated: @Sendable (PluginUpdate) -> Void = { _ in }
         /// Its process is gone.
         var exited: @Sendable (pid_t) -> Void = { _ in }
-        /// It asks to have a secret field of its own kept, or removed with no
+        /// It asks to have a kept field of its own account kept, or removed with no
         /// value. Called as the line is received, in the order of the lines:
         /// the save has to count as under way from then on. `done` is called
         /// once, from anywhere, with nil when it is written or with why it is not.
@@ -98,6 +98,10 @@ public final class PluginConnection: @unchecked Sendable {
     /// Whether its settings changed since it began to start: they are
     /// gathered again once it is greeted, as those of the greeting may be older.
     private var hasNewerSettings = false
+    /// Whether it has been greeted and its settings are being read again. Until it was told
+    /// them, calls, events and the context wait: none must reach it ahead of the settings
+    /// they were made after.
+    private var isCatchingUp = false
     /// What it was last told of its settings, and how often it was told.
     private var toldSettings: PluginSettingValues?
     private var timesTold = 0
@@ -266,7 +270,7 @@ public final class PluginConnection: @unchecked Sendable {
                 return
             }
             self.isMissingEvents = false
-            if case .ready = self.state {
+            if self.takesCalls {
                 self.process?.send(line, for: nil)
             } else {
                 self.heldEvents.append(line)
@@ -280,7 +284,7 @@ public final class PluginConnection: @unchecked Sendable {
         queue.async {
             guard !self.hasEnded, context != self.context else { return }
             self.context = context
-            if case .ready = self.state { self.sendContext() }
+            if self.takesCalls { self.sendContext() }
         }
     }
 
@@ -371,7 +375,7 @@ public final class PluginConnection: @unchecked Sendable {
         // Until there is a process, its settings are being read, which may wait
         // for the user: `launch` starts the time of the calls held meanwhile.
         if process != nil { restartTimer(of: call) }
-        if case .ready = state {
+        if takesCalls {
             process?.send(call.line, for: call.id)
         } else {
             held.append(call)
@@ -586,11 +590,13 @@ public final class PluginConnection: @unchecked Sendable {
             refuse("It asked to keep something that is not a text, or is too long.")
             return answer(id, failing: PluginMessage.invalidParamsCode, "The value is not a text, or is too long.")
         }
+        // Not a secret the user types in: that one is written by the user alone, by a way of its own,
+        // and a save from the plugin could cross it or bring back what the user has just removed.
         guard let field = params?["field"]?.text,
-            plugin.manifest.settings?.secretFields.contains(where: { $0.id == field }) == true
+            plugin.manifest.settings?.account?.kept.contains(where: { $0.id == field }) == true
         else {
-            refuse("It asked to keep a secret that is not a secret field of its own.")
-            return answer(id, failing: PluginMessage.invalidParamsCode, "That is not a secret field of this plugin's.")
+            refuse("It asked to keep a secret that is not a kept field of its own account.")
+            return answer(id, failing: PluginMessage.invalidParamsCode, "That is not a kept field of this plugin's account.")
         }
         events.keep(field, value) { [weak self] problem in
             self?.queue.async {
@@ -658,19 +664,28 @@ public final class PluginConnection: @unchecked Sendable {
         wasReady = true
         events.ready()
         lastHeard = .now()
-        if hasNewerSettings {
-            hasNewerSettings = false
-            let told = timesTold
-            Task { [weak self, settings, queue] in
-                let settings = await settings()
-                queue.async {
-                    // Told since by whoever changed them: those are newer than these.
-                    guard let self, case .ready = self.state, told == self.timesTold, settings != self.toldSettings
-                    else { return }
-                    self.tell(settings)
-                }
+        guard hasNewerSettings else { return sendWhatWasHeld() }
+        hasNewerSettings = false
+        isCatchingUp = true
+        let told = timesTold
+        Task { [weak self, settings, queue] in
+            let settings = await settings()
+            queue.async {
+                guard let self, case .ready = self.state else { return }
+                // Told since by whoever changed them: those are newer than these.
+                if told == self.timesTold, settings != self.toldSettings { self.tell(settings) }
+                self.isCatchingUp = false
+                self.sendWhatWasHeld()
             }
         }
+    }
+
+    /// Whether what it is asked and told goes to it at once.
+    private var takesCalls: Bool {
+        if case .ready = state { !isCatchingUp } else { false }
+    }
+
+    private func sendWhatWasHeld() {
         sendContext()
         for line in heldEvents { process?.send(line, for: nil) }
         heldEvents = []

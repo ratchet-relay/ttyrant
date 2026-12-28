@@ -35,23 +35,27 @@ import Testing
             try manifest(
                 account([
                     "button": ["id": "signIn", "label": "Sign In"],
-                    "fields": [["id": "site", "type": "text", "label": "Site"], ["id": "session", "type": "kept", "label": "Session"]],
+                    "fields": [["id": "session", "type": "kept", "label": "Session"], ["id": "renewal", "type": "kept", "label": "Renewal"]],
                 ])
             ).settings)
         let account = try #require(form.account)
         #expect(account.button == .init(id: "signIn", label: "Sign In"))
-        // Never drawn: the form has the typed ones only.
-        #expect(account.fields.map(\.id) == ["site"])
-        #expect(account.kept.map(\.id) == ["session"])
-        #expect(form.secretFields.map(\.id) == ["session"])
+        // Never drawn: the form has nothing to type in.
+        #expect(account.fields.isEmpty)
+        #expect(account.kept.map(\.id) == ["session", "renewal"])
+        #expect(form.secretFields.map(\.id) == ["session", "renewal"])
         #expect(form.hasStatus && form.asksPlugin)
-        // Signed in to once the plugin has had its secret kept, and handed it like any other.
+        // Signed in to once the plugin has had any one of them kept: not every sign-in has them all.
         #expect(!form.isSignedIn([:]))
+        #expect(!form.isSignedIn(["session": "", "renewal": ""]))
         #expect(form.isSignedIn(["session": "s"]))
+        #expect(form.isSignedIn(["renewal": "r"]))
+        #expect(form.isSignedIn(["session": "s", "renewal": "r"]))
+        // Handed over like any other.
         #expect(form.handed(["session": "s"]) == ["session": "s"])
         // Never in the settings file.
         #expect(form.stored("s", for: account.kept[0]) == nil)
-        #expect(form.values(from: ["session": "s", "site": "a"]) == ["site": "a"])
+        #expect(form.values(from: ["session": "s", "renewal": "r"]).isEmpty)
     }
 
     @Test func aButtonAndAKeptSecretGoTogether() {
@@ -62,9 +66,13 @@ import Testing
         #expect(problem(account(["fields": [typed]])) == nil)
         #expect(problem(account(["fields": [kept]])) == "Its account \"Desk\" needs a button and a kept field, or neither.")
         #expect(problem(account(["button": button, "fields": [typed]])) == "Its account \"Desk\" needs a button and a kept field, or neither.")
-        #expect(
-            problem(account(["button": button, "fields": [kept, typed]]))
-                == "Its account \"Desk\" has a button, and so cannot have a secret that is typed in.")
+        // The button is all that is drawn of such an account, so nothing could be typed into these.
+        let text: JSON = ["id": "site", "type": "text", "label": "Site"]
+        for field in [typed, text, ["id": "site", "type": "text", "label": "Site", "required": true]] {
+            #expect(
+                problem(account(["button": button, "fields": [kept, field]]))
+                    == "Its account \"Desk\" has a button, and so cannot have fields that are typed in.")
+        }
         #expect(problem(account(["button": ["id": "signIn"], "fields": [kept]])) == "The button of its account \"Desk\" needs an id and a label.")
         #expect(
             problem(account(["button": ["id": "session", "label": "Sign In"], "fields": [kept]]))
@@ -165,13 +173,16 @@ import Testing
         #expect(!isRunning(second))
         #expect(seen.withLock { $0 }.suffix(2) == ["keep again", "settings"])
 
-        // Stopped to have something done once it is gone.
+        // Turned off to have something done once it is gone: nothing starts it meanwhile.
         let third = try await pid()
         try Data("sleep 400\nkeep session last\n".utf8).write(to: data.appendingPathComponent("last-words"))
-        await supervisor.halt()
+        supervisor.turn(on: false)
+        let early = Task { await failure { try await supervisor.call(method("pid")) } }
+        await supervisor.gone()
         #expect(!isRunning(third))
         #expect(kept.withLock { $0 } == "last")
-        #expect(supervisor.status == .idle)
+        #expect(await early.value == .off)
+        supervisor.turn(on: true)
         #expect(try await pid() != third)
     }
 

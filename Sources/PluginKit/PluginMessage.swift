@@ -13,8 +13,10 @@ public enum PluginAPI {
 /// The app asks and the plugin answers, in any order. A plugin can ask the
 /// app too, with ids of its own, which never mix with the app's:
 /// - `secret/keep`, with a `field` and its `value`, to have a secret of its own kept; without a value it is
-///   removed. Only a secret field of its own manifest. Answered once it is written, or with why it was not.
-///   Saves are applied in the order the app received them
+///   removed. Only a `kept` field of the account in its own manifest: a secret the user types in is the
+///   user's alone to write. Answered once it is written, or with why it was not. Saves are applied in the
+///   order the app received them, and the plugin is not sent its settings for one: once it has had a
+///   field kept, that field is no longer `unreadable`
 /// - `page/open`, with a `url`, to have a page opened in the browser: `https`, on a host its manifest lists
 ///   under `pages`, and only once while a button of its own that the user pressed is being handled.
 ///   Answered with whether it `opened`

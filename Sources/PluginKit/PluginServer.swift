@@ -42,11 +42,14 @@ public final class PluginServer: @unchecked Sendable {
         /// these is missing from `settings`, and may well be there all the same.
         public var unreadable: Set<String> { server.unreadableFields }
 
-        /// Has the app keep a secret of the plugin's own, by the id of its
-        /// field; nil removes it. Returns once it is written, and throws a
+        /// Has the app keep a secret of the plugin's own, by the id of a
+        /// `kept` field of its account; nil removes it. Returns once it is written, and throws a
         /// `Refusal` when it was not, or when the app no longer answers.
         public func keep(_ value: String?, for field: String) async throws {
             _ = try await server.ask(PluginMessage.keepSecret, Self.secret(value, field))
+            // Written by now, so it is no longer one that could not be read. The app does
+            // not say so: of its own saves a plugin is told nothing.
+            server.wasKept(field)
         }
 
         /// As `keep`, without waiting: for a plugin that was told to stop,
@@ -154,6 +157,10 @@ public final class PluginServer: @unchecked Sendable {
         self.onSettings = onSettings
         self.onAccounts = onAccounts
         self.onStop = onStop
+    }
+
+    fileprivate func wasKept(_ field: String) {
+        lock.withLock { _ = unreadable.remove(field) }
     }
 
     fileprivate func nextRequest() -> Int {

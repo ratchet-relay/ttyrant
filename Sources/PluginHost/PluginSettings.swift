@@ -65,7 +65,8 @@ public struct PluginSettings: Equatable, Sendable {
         /// and it may take as long.
         public var button: Request?
         /// The secrets of such a sign-in: never drawn, and written only when the plugin asks for it
-        /// with `secret/keep`. With one of them set, the account counts as signed in to.
+        /// with `secret/keep`. With any one of them set, the account counts as signed in to: a
+        /// plugin may keep a second one that is not always there, such as a token to renew with.
         public var kept: [SettingField] = []
     }
 
@@ -105,10 +106,11 @@ public struct PluginSettings: Equatable, Sendable {
     /// Whether every field the account insists on has a value it can use.
     public func isSignedIn(_ values: [String: String]) -> Bool {
         guard let account else { return false }
-        return (account.fields + account.kept).allSatisfy { field in
+        let hasFields = account.fields.allSatisfy { field in
             let value = values[field.id] ?? ""
             return value.isEmpty ? !field.isRequired : field.refusal(of: value) == nil
         }
+        return hasFields && (account.kept.isEmpty || account.kept.contains { values[$0.id]?.isEmpty == false })
     }
 
     // MARK: Values
@@ -196,7 +198,7 @@ extension PluginSettings {
     /// A button was pressed. Signing in can take the user a while.
     public static let press = PluginMethod(role: role, name: "press", timeLimit: 10 * 60, changes: true)
     /// The user signs out of an account that has a button. The plugin forgets the sign-in and asks for its
-    /// kept secrets to be removed. If it cannot, the app removes them once the plugin is gone.
+    /// kept secrets to be removed. If it cannot, the app stops it and removes them once it is gone.
     public static let signOut = PluginMethod(role: role, name: "signOut", changes: true)
 
     /// What the plugin says for a status row.
@@ -275,8 +277,8 @@ extension PluginSettings {
             let isKept = entry["type"]?.text == "kept"
             var entry = entry
             if isKept, case .object(var parts) = entry {
-                (parts["type"], parts["required"]) = ("secret", true)
-                entry = .object(parts.filter { ["id", "type", "label", "required"].contains($0.key) })
+                parts["type"] = "secret"
+                entry = .object(parts.filter { ["id", "type", "label"].contains($0.key) })
             }
             // The page draws these as a sign-in form, which has no room for more.
             guard case .field(let field) = try item(entry), [.text, .secret].contains(field.kind), field.condition == nil else {
@@ -298,13 +300,14 @@ extension PluginSettings {
             button = Request(id: id, label: label)
         }
         // A kept secret is only ever written by a sign-in the button starts, and such a sign-in has
-        // nowhere else to go. Typed secrets beside it would make two ways to sign in to one account.
+        // nowhere else to go.
         guard (button != nil) == !kept.isEmpty else {
             throw PluginManifest.Problem("Its account \"\(name)\" needs a button and a kept field, or neither.")
         }
         if button != nil {
-            guard !fields.contains(where: { $0.kind == .secret }) else {
-                throw PluginManifest.Problem("Its account \"\(name)\" has a button, and so cannot have a secret that is typed in.")
+            // The button is all the page draws of such an account: a field would have nowhere to be typed.
+            guard fields.isEmpty else {
+                throw PluginManifest.Problem("Its account \"\(name)\" has a button, and so cannot have fields that are typed in.")
             }
         } else {
             // Signing out takes the secrets away, so without one there would be no signing out.
