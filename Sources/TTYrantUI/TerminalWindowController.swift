@@ -1172,9 +1172,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
     }
 
-    func split(_ axis: SplitAxis, startupCommand: String? = nil) {
+    /// Splits the active pane. The new one starts in `directory`, or else in the active pane's own.
+    func split(_ axis: SplitAxis, directory: String? = nil, startupCommand: String? = nil) {
         guard let tab = layout.selected else { return }
-        let new = makePane(directory: activePane?.currentDirectory, startupCommand: startupCommand)
+        let new = makePane(directory: directory ?? activePane?.currentDirectory, startupCommand: startupCommand)
         layout.update(tab.id) { $0.splitActivePane(along: axis, adding: new) }
         refresh()
     }

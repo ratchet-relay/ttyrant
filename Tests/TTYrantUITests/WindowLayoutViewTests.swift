@@ -171,6 +171,31 @@ import TTYrantKit
         #expect(bar.shownBranch == "trunk")
     }
 
+    /// A shortcut's command runs in the folder the status bar names, the
+    /// agent's, while a plain split starts where the shell is.
+    @Test(arguments: ShellCommand.Place.allCases)
+    func aShortcutsCommandRunsInTheFolderOnShow(place: ShellCommand.Place) async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-shortcut-\(UUID().uuidString)")
+        let shell = base.appendingPathComponent("shell").path, tree = base.appendingPathComponent("tree").path
+        for path in [shell, tree + "/.git"] {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: base) }
+        let controller = makeWindow()
+        defer { close(controller) }
+        controller.newTab(directory: shell, startupCommand: sleepsForGood)
+        let pane = try #require(controller.activePane as? TerminalPane)
+        let name = try #require(controller.activePaneName)
+        #expect(await waitUntil { pane.busyWith == "sleep" })
+        let json = #"{"hook_event_name":"UserPromptSubmit","cwd":"\#(tree)"}"#
+        app.agents.apply(try #require(AgentEvent(message: Data("\(name)\n\(json)".utf8))))
+        #expect(controller.activeWorkingDirectory == tree)
+
+        let result = base.appendingPathComponent("result")
+        app.run(ShellCommand("pwd -P > '\(result.path)'", in: place), in: controller)
+        #expect(await waitUntil { (try? String(contentsOf: result, encoding: .utf8)) == tree + "\n" })
+    }
+
     @Test func switchingTabsShowsTheOtherTabAndLeavesPanesRunning() throws {
         let controller = makeWindow()
         let first = try #require(controller.activePane)
