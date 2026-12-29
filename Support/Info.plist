@@ -14,20 +14,12 @@
 	<!-- Check a download's signature before unpacking it. -->
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
-	<!-- The app icon. macOS 26 and later take the one in the asset catalog, which they shape
-	     themselves. macOS 15 does not look under CFBundleIcons and takes the file, which is
-	     rounded. CFBundleIconName would give it the catalog's too, so the project names no
-	     app icon to Xcode, which would add that key. -->
+	<!-- The app icon, in App/Assets.car, which Tools/make-icon.sh writes. Xcode does not compile
+	     it, so it does not add these keys. -->
 	<key>CFBundleIconFile</key>
 	<string>AppIconFramed</string>
-	<key>CFBundleIcons</key>
-	<dict>
-		<key>CFBundlePrimaryIcon</key>
-		<dict>
-			<key>CFBundleIconName</key>
-			<string>AppIcon</string>
-		</dict>
-	</dict>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<!-- Links that open the app, such as ttyrant://settings/git. A Debug build has a scheme of its own. -->
 	<key>CFBundleURLTypes</key>
 	<array>

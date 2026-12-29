@@ -26,11 +26,13 @@ swift Tools/draw-dmg-background.swift "$work/background@2x.png" 2
 # One TIFF with both sizes: Finder picks the 2x one on a Retina screen.
 tiffutil -cathidpicheck "$work/background.png" "$work/background@2x.png" -out "$work/background.tiff" 2>/dev/null
 
-# The volume has the icon of the asset catalog, as the app has on macOS 26 and later.
+# The volume has the icon as the app has it on macOS 26 and later.
+swift Tools/draw-icon.swift "$work/volume.png" --full-bleed
 mkdir "$work/volume.iconset"
-for size in 16 32 128 256; do
-    cp "App/Assets.xcassets/AppIcon.appiconset/icon_$size.png" "$work/volume.iconset/icon_${size}x${size}.png"
-    cp "App/Assets.xcassets/AppIcon.appiconset/icon_$size@2x.png" "$work/volume.iconset/icon_${size}x${size}@2x.png"
+for size in 16 32 128 256 512; do
+    double=$((size * 2))
+    sips -z $size $size "$work/volume.png" --out "$work/volume.iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z $double $double "$work/volume.png" --out "$work/volume.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns -o "$work/volume.icns" "$work/volume.iconset"
 

@@ -84,7 +84,7 @@ let package = Package(
         .executableTarget(
             name: "TTYrantDev", dependencies: ["TTYrantUI", "github", "jira"], path: "App",
             // The app icon, which only the Xcode app target can use.
-            exclude: ["Assets.xcassets", "AppIconFramed.icns"],
+            exclude: ["Assets.car", "AppIconFramed.icns"],
             // SwiftPM stamps the binary as built with the deployment target's
             // SDK, and AppKit then gives it the look of that system, not the
             // one it runs on. Say which SDK it really is, as Xcode does.

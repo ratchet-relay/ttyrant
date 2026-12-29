@@ -2,7 +2,7 @@ import AppKit
 
 // Draws the TTYrant icon, a prompt and a crowned cursor, at 1024 points and
 // writes it as a PNG: swift Tools/draw-icon.swift icon.png
-// Tools/make-icon.sh runs it and fills App/Assets.xcassets from the result.
+// Tools/make-icon.sh runs it and makes App/Assets.car from the result.
 let size = 1024
 let out = CommandLine.arguments[1]
 // With --full-bleed the artwork fills the whole square, with no rounded
