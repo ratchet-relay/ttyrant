@@ -57,4 +57,22 @@ import TTYrantKit
         #expect(await wait { monitor.status?.branch == "side" })
         monitor.stop()
     }
+
+    /// Any program can report such a folder. On a thread of its own, so that
+    /// a look that never ends fails the test and does not hang the suite.
+    @Test func aFolderThatLeadsOutOfItsRepositoryIsLookedAtAndLeft() {
+        for (directory, isInside) in [("/repo/..", false), ("/repo/a/../../b", false), ("/repo", true), ("/repo//a/", true)] {
+            let done = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var answer: Bool?
+            Thread.detachNewThread {
+                answer = GitMonitor.isInWorkingTree(directory, root: "/repo")
+                done.signal()
+            }
+            guard done.wait(timeout: .now() + 5) == .success else {
+                Issue.record("\(directory) is still being looked at")
+                continue
+            }
+            #expect(answer == isInside, "\(directory)")
+        }
+    }
 }

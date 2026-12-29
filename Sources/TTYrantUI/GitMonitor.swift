@@ -49,13 +49,14 @@ final class GitMonitor {
     }
 
     /// Whether a directory is in the working tree at `root`, and not in
-    /// another one that lies inside it, as Claude's own worktrees do.
-    private static func isInWorkingTree(_ directory: String, root: String) -> Bool {
+    /// another one that lies inside it, as Claude's own worktrees do. The
+    /// directory is as a program reported it: one with `..` may lead out.
+    nonisolated static func isInWorkingTree(_ directory: String, root: String) -> Bool {
         guard (directory + "/").hasPrefix(root + "/") else { return false }
-        var url = URL(fileURLWithPath: directory)
-        while url.path.count > root.count {
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { return false }
-            url.deleteLastPathComponent()
+        var path = root
+        for name in directory.dropFirst(root.count).split(separator: "/") {
+            path += "/" + name
+            if name == ".." || FileManager.default.fileExists(atPath: path + "/.git") { return false }
         }
         return true
     }
