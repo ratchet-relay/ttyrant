@@ -71,8 +71,14 @@ public struct BashPath: Equatable, Sendable {
         default: result += ShellQuoting.escaped(name, " !\"#$&'()*;<=>?[\\]^`{|}~")
         }
         if isFolder { return result + "/" }
-        guard let quote, next != Character(quote) else { return result }
+        guard let quote, !isClosed(before: next) else { return result }
         return result + String(quote)
+    }
+
+    /// Whether `next`, which is after the cursor, is the closing quote of
+    /// the name. It is not written again then.
+    public func isClosed(before next: Character?) -> Bool {
+        quote.map { next == Character($0) } ?? false
     }
 
     /// A word without its quotes and backslashes; nil when the shell would

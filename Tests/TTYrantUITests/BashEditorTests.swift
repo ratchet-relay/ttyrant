@@ -97,6 +97,42 @@ import Testing
         #expect(view.string.hasSuffix("\ncat ~/docs/a\t") && titles.isEmpty)
     }
 
+    /// A tab in there would be part of the name.
+    @Test func tabGoesPastTheClosingQuoteOfAPath() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for file in ["docs/a", "docs/ab"] { try Data().write(to: home.appendingPathComponent(file)) }
+        func put(_ before: String, _ quote: String) {
+            view.string = ""
+            type(before + quote)
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+        }
+        for quote in ["\"", "'"] {
+            // Written already, or completed first. It is the only one.
+            for name in ["deploy.sh", "dep"] {
+                put("cat \(quote)./\(name)", quote)
+                try await tab()
+                let whole = "cat \(quote)./deploy.sh\(quote)"
+                #expect(view.string == whole && view.selectedRange().location == whole.utf16.count, "\(name)")
+                try await tab()
+                #expect(view.string == whole + "\t")
+            }
+            // The first of some that are listed.
+            put("cat \(quote)docs/", quote)
+            type("a")
+            try await settle()
+            #expect(titles == ["a", "ab"])
+            try await tab()
+            let whole = "cat \(quote)docs/a\(quote)"
+            #expect(view.string == whole && view.selectedRange().location == whole.utf16.count && titles.isEmpty)
+            // After a folder the name goes on.
+            put("cat \(quote)./do", quote)
+            try await tab()
+            #expect(view.string == "cat \(quote)./docs/\(quote)" && view.selectedRange().location == 12)
+            #expect(titles == ["a", "ab"])
+        }
+        view.completions.close()
+    }
+
     @Test func returnIsANewLineAndEscapeSendsTheListAway() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         type("  cat ~/my")

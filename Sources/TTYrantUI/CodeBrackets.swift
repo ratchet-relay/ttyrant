@@ -183,7 +183,7 @@ extension CodeTextView {
         ) { indented = NSRange(location: cursor + 1, length: inner.utf16.count - 1) }
     }
 
-    /// After a completion that left out a closing bracket because one was
+    /// After a completion that left out a closing bracket or quote because one was
     /// there: the cursor goes past it, as it would have with it written.
     func goPastClosing(_ length: Int) {
         let cursor = selectedRange().location

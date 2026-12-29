@@ -235,6 +235,37 @@ import TTYrantKit
         #expect(!view.completions.isOpen && view.string == "order_totals")
     }
 
+    /// The list on screen is still the one for a letter before, and what it
+    /// says is written or would be is not so any more.
+    @Test func aListForAnEarlierTextIsNotAccepted() {
+        for words in [["ord", "orders"], ["orders", "ordinals"]] {
+            func outdated() -> (CodeTextView, WordsCompleter) {
+                let (view, completer) = late()
+                completer.words = words
+                type("ord", in: view)
+                completer.answer()
+                #expect(titles(view) == words)
+                type("e", in: view)
+                #expect(titles(view) == words)
+                return (view, completer)
+            }
+            // Tab asks again, and so does a click.
+            for accept in [{ $0.doCommand(by: #selector(NSResponder.insertTab(_:))) }, { $0.completions.onAccept?() }] as [(CodeTextView) -> Void] {
+                let (view, completer) = outdated()
+                accept(view)
+                #expect(view.string == "orde" && !view.completions.isOpen)
+                completer.answer()
+                #expect(view.string == "orde" && titles(view) == ["orders"])
+                accept(view)
+                #expect(view.string == "orders" && !view.completions.isOpen)
+            }
+            // Return is a new line.
+            let (view, _) = outdated()
+            view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(view.string == "orde\n")
+        }
+    }
+
     /// Tab asked, and waits for the answer to know what it does.
     @Test func aKeyThatAskedGetsItsAnswerLater() {
         let (view, completer) = late()

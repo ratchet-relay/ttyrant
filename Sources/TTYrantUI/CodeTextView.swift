@@ -312,7 +312,10 @@ final class CodeTextView: NSTextView {
 
     private(set) lazy var completions: CompletionPopup = {
         let popup = CompletionPopup()
-        popup.onAccept = { [weak self] in self?.acceptCompletion() }
+        popup.onAccept = { [weak self] in
+            guard let self else { return }
+            if isListCurrent { acceptCompletion() } else { askAgain(.key) }
+        }
         return popup
     }()
     /// While text goes in, which scrolls to the cursor after the change is made.
@@ -332,6 +335,11 @@ final class CodeTextView: NSTextView {
     private var requests = 0
     /// The key that asked, while the first answer to it is still to come.
     private var awaited: Asking?
+    /// The version of the text that the list was shown for.
+    private var listedVersion = 0
+    /// False while the list is still the one for an earlier text, as the
+    /// answer for this one takes a while: what it would write does not fit.
+    private var isListCurrent: Bool { listedVersion == coloring.document.version }
     /// Whether the last request listed or wrote something.
     private var wasOffered = false
 
@@ -355,6 +363,12 @@ final class CodeTextView: NSTextView {
         dismissed = nil
         isAsked = true
         updateCompletions(after: asking)
+    }
+
+    /// In place of accepting from a list that is not for the text as it is now.
+    private func askAgain(_ asking: Asking) {
+        closeCompletions()
+        ask(asking)
     }
 
     /// Asks the language what fits at the cursor now, and shows that.
@@ -419,6 +433,7 @@ final class CodeTextView: NSTextView {
                 if !accept(first, of: found), asking == .tab { nothingToComplete(.tab) }
                 return
             }
+            listedVersion = request.version
             completions.show(
                 found, at: firstRect(forCharacterRange: NSRange(location: found.range.location, length: 0), actualRange: nil),
                 of: window, font: look.font, background: backgroundColor, colors: look.colors)
@@ -443,7 +458,7 @@ final class CodeTextView: NSTextView {
     }
 
     /// Closes the list and writes a completion, or only goes past the closing
-    /// bracket after one that is written already. False when there was
+    /// bracket or quote after one that is written already. False when there was
     /// neither to do.
     private func accept(_ item: CodeCompletions.Item, of completion: CodeCompletions) -> Bool {
         closeCompletions()
@@ -487,6 +502,7 @@ final class CodeTextView: NSTextView {
         case #selector(moveUp(_:)) where completions.isOpen: completions.move(by: -1)
         case #selector(moveDown(_:)) where completions.isOpen: completions.move(by: 1)
         case #selector(cancelOperation(_:)) where completions.isOpen: dismissCompletions()
+        case #selector(insertTab(_:)) where completions.isOpen && !isListCurrent: askAgain(.tab)
         case #selector(insertTab(_:)) where completions.isOpen:
             // With the word written out already, Tab is a tab. That goes for
             // a language it asks in too: it would only list the same again.
@@ -495,7 +511,7 @@ final class CodeTextView: NSTextView {
         case #selector(insertNewline(_:)) where completions.isOpen:
             // With the word written out already, Return is a new line, as
             // it always is where the language says so.
-            if language?.returnAccepts == true, let item = completions.selected, completions.completion?.isWritten(item) == false {
+            if language?.returnAccepts == true, isListCurrent, let item = completions.selected, completions.completion?.isWritten(item) == false {
                 acceptCompletion()
             } else {
                 closeCompletions()
