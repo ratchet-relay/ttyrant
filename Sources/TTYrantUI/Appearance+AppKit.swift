@@ -25,6 +25,12 @@ extension Appearance {
         NSColor(hex: colors.panelBackground) ?? .black
     }
 
+    /// Light or dark as the theme's panels are, for a window's menus, text
+    /// fields and other system parts.
+    var windowAppearance: NSAppearance? {
+        NSAppearance(named: colors.background(of: .panel).isLight ? .aqua : .darkAqua)
+    }
+
     /// The font for the app's own text, or the system font when the family
     /// is not installed.
     var appFont: NSFont {
