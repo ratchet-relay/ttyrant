@@ -86,7 +86,7 @@ import TTYrantKit
 
     /// Claude may work in another working tree than the shell it was
     /// started from: git follows Claude there, and the shell elsewhere.
-    @Test func gitFollowsThePanesAgentIntoItsRepository() throws {
+    @Test func gitFollowsThePanesAgentIntoItsRepository() async throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-follow-\(UUID().uuidString)").resolvingSymlinksInPath()
         let tree = base.appendingPathComponent("repo-b7/src")
@@ -101,7 +101,9 @@ import TTYrantKit
 
         let controller = makeWindow()
         defer { close(controller) }
+        controller.newTab(directory: base.path, startupCommand: sleepsForGood)
         let pane = try #require(controller.layout.selected?.activePane)
+        #expect(await waitUntil { (controller.activePane as? TerminalPane)?.busyWith == "sleep" })
         let shell = controller.workingDirectory(of: pane)
         func claude(in directory: URL) throws {
             let json = #"{"hook_event_name":"UserPromptSubmit","cwd":"\#(directory.path)"}"#
@@ -131,8 +133,9 @@ import TTYrantKit
 
         let controller = makeWindow()
         defer { close(controller) }
-        // Its shell starts in the repository, and reports that at its first prompt.
-        controller.newTab(directory: repo)
+        // Its shell starts in the repository, and reports that at its first
+        // prompt. The agent is one that a subshell started somewhere else.
+        controller.newTab(directory: repo, startupCommand: "(cd '\(inner)' && \(sleepsForGood))")
         let bar = controller.statusBar
         let pane = try #require(controller.activePane as? TerminalPane)
         let name = try #require(controller.activePaneName)
@@ -149,6 +152,7 @@ import TTYrantKit
         #expect(await waitUntil { bar.shownPath == shown(repo) })
         #expect(await waitUntil { bar.shownBranch == "trunk" })
 
+        #expect(await waitUntil { pane.busyWith == "sleep" })
         // The agent starts elsewhere: the old branch goes at once, before git answers.
         try hook("SessionStart", in: inner)
         #expect(bar.shownPath == shown(inner))
@@ -167,6 +171,13 @@ import TTYrantKit
         #expect(bar.shownBranch == "side")
 
         try hook("SessionEnd", in: inner)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+
+        // One in the background does not take the bar from the shell in use.
+        pane.send(text: "\u{3}")
+        #expect(await waitUntil { !pane.hasForegroundJob })
+        try hook("PreToolUse", in: inner)
         #expect(bar.shownPath == shown(repo))
         #expect(bar.shownBranch == "trunk")
     }

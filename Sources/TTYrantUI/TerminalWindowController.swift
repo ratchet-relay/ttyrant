@@ -2518,8 +2518,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// Where a pane's work happens: its agent's directory when
     /// Claude runs there and is in a repository (it may have gone into
     /// another working tree while the shell stayed put), else the shell's.
+    /// With the shell at its prompt, an agent is one left in the background.
     func workingDirectory(of id: PaneID) -> String? {
-        if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory, Self.isInRepository(agent) {
+        if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory,
+            (panes[id] as? TerminalPane)?.hasForegroundJob == true, Self.isInRepository(agent)
+        {
             return agent
         }
         return panes[id]?.currentDirectory
