@@ -74,7 +74,7 @@ struct KeybindingsPane: View {
             Text(changed > 0 ? "\(total) · \(changed) changed" : total)
                 .foregroundStyle(.secondary)
             if changed > 0 {
-                Circle().fill(.tint).frame(width: 6, height: 6)
+                Circle().fill(.tint).frame(width: 6, height: 6).accentFill()
             }
         }
     }
@@ -145,6 +145,7 @@ struct KeybindingsPane: View {
                     FindChordField(chord: $foundChord)
                     Toggle("Changed Only", isOn: $changedOnly)
                         .toggleStyle(.checkbox)
+                        .accentFill()
                         .help("Show only the actions whose shortcuts differ from the defaults, and custom shortcuts")
                     Spacer()
                 }
@@ -278,6 +279,7 @@ struct KeybindingsPane: View {
                     Circle()
                         .fill(.tint)
                         .frame(width: 6, height: 6)
+                        .accentFill()
                         .help("Changed from the default")
                 }
             }
@@ -299,6 +301,7 @@ struct KeybindingsPane: View {
                     self.pending = nil
                     store.edit(pending.apply)
                 }
+                .accentButton()
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -394,14 +397,16 @@ private struct ChipStyle: ViewModifier {
     let recording: Bool
     let dimmed: Bool
 
+    @Environment(\.fillAccent) private var accent
+
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(recording ? AnyShapeStyle(.tint) : AnyShapeStyle(dimmed ? .secondary : .primary))
+            .foregroundStyle(recording ? AnyShapeStyle(accent) : AnyShapeStyle(dimmed ? .secondary : .primary))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .overlay {
-                if recording { RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 1.5) }
+                if recording { RoundedRectangle(cornerRadius: 6).strokeBorder(accent, lineWidth: 1.5) }
             }
             .contentShape(Rectangle())
     }

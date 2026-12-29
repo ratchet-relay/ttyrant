@@ -57,7 +57,7 @@ struct TerminalLookSections: View {
         let isSolid = look.backgroundOpacity >= 1
         Section {
             row("Opacity", .backgroundOpacity) {
-                Slider(value: opacity, in: Appearance.backgroundOpacityRange).frame(maxWidth: 220)
+                Slider(value: opacity, in: Appearance.backgroundOpacityRange).accentFill().frame(maxWidth: 220)
                 Text("\(Int((look.backgroundOpacity * 100).rounded()))%")
                     .monospacedDigit()
                     .frame(width: 44, alignment: .trailing)

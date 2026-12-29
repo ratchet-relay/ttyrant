@@ -163,7 +163,8 @@ struct SettingsResultList: View {
     let picked: SettingsResult?
     let pick: (SettingsResult) -> Void
 
-    @Environment(\.textOverSelection) private var textOverSelection
+    @Environment(\.fillAccent) private var accent
+    @Environment(\.textOverAccent) private var textOverAccent
 
     var body: some View {
         if results.isEmpty {
@@ -204,8 +205,8 @@ struct SettingsResultList: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .frame(minHeight: result.target == .page ? 32 : 28)
-            .foregroundStyle(isPicked ? AnyShapeStyle(textOverSelection) : AnyShapeStyle(.primary))
-            .background(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(isPicked ? textOverAccent : Color.primary)
+            .background(isPicked ? accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

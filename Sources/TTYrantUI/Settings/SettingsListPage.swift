@@ -57,7 +57,8 @@ struct SettingsList<Item: Identifiable, Picture: View, Note: View>: View where I
     /// Given whether the row is the chosen one.
     @ViewBuilder let note: (Item, Bool) -> Note
 
-    @Environment(\.textOverSelection) private var textOverSelection
+    @Environment(\.fillAccent) private var accent
+    @Environment(\.textOverAccent) private var textOverAccent
     @FocusState private var hasFocus: Bool
 
     var body: some View {
@@ -101,8 +102,8 @@ struct SettingsList<Item: Identifiable, Picture: View, Note: View>: View where I
             }
             .padding(.horizontal, 6)
             .frame(height: 42)
-            .foregroundStyle(isChosen ? AnyShapeStyle(textOverSelection) : AnyShapeStyle(.primary))
-            .background(isChosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(isChosen ? textOverAccent : Color.primary)
+            .background(isChosen ? accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -123,12 +124,12 @@ struct SettingsListNote: View {
     let text: String
     let isChosen: Bool
 
-    @Environment(\.textOverSelection) private var textOverSelection
+    @Environment(\.textOverAccent) private var textOverAccent
 
     var body: some View {
         Text(text)
             .font(.caption)
             .lineLimit(1)
-            .foregroundStyle(isChosen ? AnyShapeStyle(textOverSelection.opacity(0.8)) : AnyShapeStyle(.secondary))
+            .foregroundStyle(isChosen ? AnyShapeStyle(textOverAccent.opacity(0.8)) : AnyShapeStyle(.secondary))
     }
 }

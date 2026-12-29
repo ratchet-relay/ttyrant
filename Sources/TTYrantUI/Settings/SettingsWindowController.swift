@@ -271,11 +271,7 @@ struct SettingsView: View {
             .frame(width: Self.detailWidth)
         }
         .ignoresSafeArea(.container, edges: .top)
-        // The theme's own colors, as in the panels. What is on the window's
-        // background gets them; the dialogs over it keep the system's.
-        .foregroundStyle(Color.part(.text), Color.part(.secondaryText))
-        .tint(Color.part(.accent))
-        .environment(\.textOverSelection, .over(.accent))
+        .accentFills()
     }
 }
 
