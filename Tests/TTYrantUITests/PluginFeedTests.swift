@@ -53,6 +53,41 @@ struct PluginFeedTests {
         #expect(heard.contexts.last?.agents.map(\.state) == [.done])
     }
 
+    /// It is over only once Claude hears so, which can be in the middle of a turn or in a later one.
+    @Test(arguments: [("completed", PluginEvent.Outcome.finished), ("failed", .failed), ("killed", .interrupted)])
+    func aBackgroundCommandIsToldOnceItEnds(status: String, outcome: PluginEvent.Outcome) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-task-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "opened\n".write(to: file, atomically: true, encoding: .utf8)
+        let store = AgentStore()
+        let heard = listen(to: store.feed)
+        let start = Date() - 60
+        func commands() -> [PluginEvent] { heard.events.filter { $0.name == .commandFinished } }
+        func notify(_ task: String) throws {
+            store.apply(try hook(
+                #"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt_id":"t2","prompt":"<task-notification>\n<task-id>\#(task)</task-id>\n<output-file>\#(file.path)</output-file>\n<status>\#(status)</status>\n</task-notification>"}"#))
+        }
+        store.apply(try hook(#"{"hook_event_name":"UserPromptSubmit","prompt":"Go","session_id":"s","prompt_id":"t"}"#))
+        store.apply(try hook(
+            #"""
+            {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s","prompt_id":"t",
+             "tool_input":{"command":"git push"},"tool_response":{"stdout":"","backgroundTaskId":"b1"},"duration_ms":2000}
+            """#), at: start)
+        try notify("another")
+        #expect(commands().isEmpty)
+        try notify("b1")
+        try notify("b1")
+        try await waitUntil { !commands().isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(commands().count == 1)
+        #expect(commands().first?.command == "git push")
+        #expect(commands().first?.output == "opened\n")
+        #expect(commands().first?.outcome == outcome)
+        #expect(commands().first?.turn == "t")
+        #expect(commands().first?.began == start.timeIntervalSince1970 - 2)
+        #expect(commands().first.map { $0.time > start.timeIntervalSince1970 + 50 } == true)
+    }
+
     @Test func whatIsNoCommandAndWhatTheUserDidNotAskAreNotTold() throws {
         let read = try hook(
             #"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/a"},"tool_response":{}}"#)

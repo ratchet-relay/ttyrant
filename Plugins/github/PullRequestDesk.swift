@@ -86,10 +86,13 @@ actor PullRequestDesk {
         case .sessionStarted, .turnEnded:
             if rules.followsAgents { await refresh(event.agent, since: date) }
         case .commandFinished:
-            guard event.outcome == .finished, let command = event.command else { return }
+            guard let command = event.command else { return }
+            let isKnownToOpen = event.outcome == .finished && ShellText.opensPullRequest(command)
+            if !isKnownToOpen { findOpened(by: event) }
+            guard event.outcome == .finished else { return }
             // Only what it opened: other commands print pull requests it
             // merely looked at, or name the command without running it.
-            if ShellText.opensPullRequest(command) {
+            if isKnownToOpen {
                 let opened = PullRequestURL.opened(in: event.output ?? "")
                 if !opened.isEmpty { tell(.init(opened: opened), cause: event.id) }
                 for url in opened { self.opened[url] = date }
@@ -105,6 +108,41 @@ actor PullRequestDesk {
             monitor.refresh()
         case .sessionEnded, .promptSent, .branchChanged, .appDeactivated:
             break
+        }
+    }
+
+    /// Tells of the pull requests that a command opened without its words
+    /// saying so, as one that runs a script. It has to have printed the URL
+    /// of one made while it ran, on a branch its session works in: Claude is
+    /// told what becomes of it, and is not to be woken for somebody else's.
+    private func findOpened(by event: PluginEvent) {
+        guard rules.followsAgents, rules.pace.isAutomatic, counter?.pause == nil, client.budget?.pause() == nil,
+            let began = event.began, let agent = event.agent, let session = event.session
+        else { return }
+        let printed = PullRequestURL.opened(in: [event.output, event.errors].compactMap(\.self).joined(separator: "\n"))
+        guard !printed.isEmpty else { return }
+        // GitHub's clock and this Mac's need not agree to the second.
+        let ran = Date(timeIntervalSince1970: began - 5)...Date(timeIntervalSince1970: max(began, event.time) + 5)
+        // GitHub's answer is not to hold up the events that follow.
+        Task {
+            let spots = spots(of: context.agents.filter { $0.id == agent && $0.session == session })
+            // The command may have pushed the branch, and to another place.
+            await lookUp(spots, again: true)
+            let branches = spots.compactMap { spot -> PullRequestBranch? in
+                if case .branch(let branch) = lookups[spot]?.place { branch } else { nil }
+            }
+            // Those of other repositories need no asking.
+            let urls = printed.filter { url in
+                PullRequestURL(url).map { found in branches.contains { $0.base.isSame(as: found.repository) } } ?? false
+            }
+            guard !urls.isEmpty, let origins = try? await PullRequestLookup(client: client).origins(of: urls) else { return }
+            let opened = urls.filter { url in
+                guard let origin = origins[url] else { return false }
+                return ran.contains(origin.created) && branches.contains { origin.isOf($0) }
+            }
+            guard !opened.isEmpty else { return }
+            for url in opened { self.opened[url] = Date(timeIntervalSince1970: event.time) }
+            tell(.init(opened: opened), cause: event.id)
         }
     }
 

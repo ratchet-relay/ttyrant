@@ -78,6 +78,55 @@ struct PullRequestLookup {
         return outcomes
     }
 
+    /// Where a pull request comes from.
+    struct Origin {
+        var created: Date
+        /// The branch, and the repository it is asked for in.
+        var branch: PullRequestBranch
+
+        func isOf(_ other: PullRequestBranch) -> Bool {
+            guard case .branch(let name, let owner) = branch.head, case .branch(let otherName, let otherOwner) = other.head
+            else { return false }
+            return name == otherName && owner?.lowercased() == otherOwner?.lowercased() && branch.base.isSame(as: other.base)
+        }
+    }
+
+    /// Where these come from, by their URLs, without those GitHub did not say it of.
+    func origins(of urls: [String]) async throws -> [String: Origin] {
+        struct Answer: Decodable {
+            struct Found: Decodable {
+                struct Owner: Decodable { var login: String }
+                var createdAt: String
+                var headRefName: String
+                var isCrossRepository: Bool
+                /// Nil when the fork is gone.
+                var headRepositoryOwner: Owner?
+            }
+            var pullRequest: Found?
+        }
+        let asked = urls.compactMap { url in PullRequestURL(url).map { (url: url, reference: $0) } }
+        let answers: [Result<Answer, GitHubError>] = try await client.asking(for: "Finding pull requests for branches").batch(
+            asked.map { asked in
+                .init(
+                    """
+                    repository(owner: $owner, name: $name) {
+                      pullRequest(number: $number) { createdAt headRefName isCrossRepository headRepositoryOwner { login } }
+                    }
+                    """, ["owner": asked.reference.repository.owner, "name": asked.reference.repository.name],
+                    numbers: ["number": asked.reference.number])
+            })
+        var origins: [String: Origin] = [:]
+        for (asked, answer) in zip(asked, answers) {
+            guard let found = try? answer.get().pullRequest, let created = try? Date.ISO8601FormatStyle().parse(found.createdAt),
+                !found.isCrossRepository || found.headRepositoryOwner != nil
+            else { continue }
+            origins[asked.url] = Origin(created: created, branch: .init(
+                base: asked.reference.repository,
+                head: .branch(found.headRefName, owner: found.isCrossRepository ? found.headRepositoryOwner?.login : nil)))
+        }
+        return origins
+    }
+
     /// With the checks that did not fit in the answer.
     private func pull(_ found: Found?) async -> Outcome {
         do {

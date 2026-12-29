@@ -430,7 +430,7 @@ struct AgentDetailBody: View {
                         PullRequestRow(pull: item.pull, mark: mark(item.id), isKept: pulls.areKept) { removePull(item.id, item.isEarlier) }
                     }
                     if let pull = work.branch {
-                        Text("On this branch, not from this session")
+                        Text("On this branch")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Color.part(.faintText))
                             .fixedSize(horizontal: false, vertical: true)

@@ -119,6 +119,9 @@ final class AgentStore {
     /// Which turn the last commands were run in, by the ids of the events that
     /// told the plugins of them, oldest first.
     @ObservationIgnored private var commandTurns: [(event: String, pane: String, session: String, turn: Int?)] = []
+    /// Commands that run in the background, oldest first: the plugins are told
+    /// of each once it is over, as the work of the turn that started it.
+    @ObservationIgnored private var backgroundCommands: [(task: String, told: PluginEvent, session: String?, turn: Int?)] = []
     /// When they were last checked, for the few views that show it.
     let checks = PullRequestChecks()
     /// The branches each pane's session worked in, by pane.
@@ -375,13 +378,16 @@ final class AgentStore {
         }
         // After the roster, so that the context has the session by then.
         if let told = PluginFeed.event(event, at: date) {
-            // Before it goes, as a plugin may say at once what the command has opened.
-            if told.name == .commandFinished, let session = event.sessionID ?? roster[event.paneID]?.sessionID {
-                commandTurns.append((told.id, event.paneID, session, roster.turn(of: event)))
-                if commandTurns.count > 1000 { commandTurns.removeFirst(500) }
+            let session = event.sessionID ?? roster[event.paneID]?.sessionID
+            if told.name == .commandFinished, let task = event.startedTask {
+                backgroundCommands.append((task.id, told, session, roster.turn(of: event)))
+                // Not every one is heard of again, such as those of a Claude that has quit.
+                if backgroundCommands.count > 1000 { backgroundCommands.removeFirst(500) }
+            } else {
+                tell(told, session: session, turn: roster.turn(of: event))
             }
-            feed.onEvent(told)
         }
+        tellOfBackgroundCommands(endedBy: event, at: date)
         if let usage, let session = event.sessionID ?? roster[event.paneID]?.sessionID,
             let count = SessionTime(counting: event)
         {
@@ -408,6 +414,34 @@ final class AgentStore {
         }
         if ends {
             tickets.retry(pane: event.paneID)
+        }
+    }
+
+    /// Tells the plugins what happened, and keeps which turn a command was run in.
+    private func tell(_ told: PluginEvent, session: String?, turn: Int?) {
+        // Before it goes, as a plugin may say at once what the command has opened.
+        if told.name == .commandFinished, let pane = told.agent, let session {
+            commandTurns.append((told.id, pane, session, turn))
+            if commandTurns.count > 1000 { commandTurns.removeFirst(500) }
+        }
+        feed.onEvent(told)
+    }
+
+    /// Tells the plugins of the background commands that Claude hears are
+    /// over, also in the middle of a turn. What they printed is in a file.
+    private func tellOfBackgroundCommands(endedBy event: AgentEvent, at date: Date) {
+        guard event.name == "UserPromptSubmit", !backgroundCommands.isEmpty else { return }
+        for ended in Agent.TaskNotification.all(in: event.prompt ?? "") {
+            guard let index = backgroundCommands.firstIndex(where: { $0.task == ended.taskID && $0.told.agent == event.paneID })
+            else { continue }
+            let command = backgroundCommands.remove(at: index)
+            var told = command.told
+            told.time = date.timeIntervalSince1970
+            told.outcome = ended.status == "completed" ? .finished : ended.status == "failed" ? .failed : .interrupted
+            Task { [weak self] in
+                told.output = await Task.detached(priority: .utility) { ended.output() }.value
+                self?.tell(told, session: command.session, turn: command.turn)
+            }
         }
     }
 
@@ -459,7 +493,7 @@ final class AgentStore {
         }
         // A command that names a working tree may have changed it, whatever
         // folder the session is in. Its branch is the session's work only
-        // when the command commits there or pushes from it.
+        // when the command commits there, takes commits over or pushes from it.
         if turn.isRunning, let input = event.toolInput {
             commands[pane, default: []].append(input)
             if let count = commands[pane]?.count, count > Self.commandLimit {
