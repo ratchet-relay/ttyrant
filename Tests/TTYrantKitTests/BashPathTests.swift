@@ -62,6 +62,8 @@ import Testing
             }
         }
         #expect(path("cat \"/a/|\"")?.written("b", isFolder: false, before: "\"") == "b")
+        #expect(path("cat \"/a/|\"")?.isClosed(before: "\"") == true && path("cat \"/a/|")?.isClosed(before: nil) == false)
+        #expect(path("cat \"/a/|'")?.isClosed(before: "'") == false && path("cat /a/|\"")?.isClosed(before: "\"") == false)
         #expect(path("cat \"/a/|\"")?.written("b", isFolder: true) == "b/")
         #expect(path("cat \"de|")?.written("de p", isFolder: false) == "\"de p\"")
         #expect(path("cat /a/|")?.written("a\nb", isFolder: false) == nil)

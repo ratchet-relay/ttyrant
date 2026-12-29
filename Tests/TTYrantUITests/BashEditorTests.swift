@@ -80,6 +80,59 @@ import Testing
         #expect(titles == ["docs/"])
     }
 
+    /// Whether it is the only one, which is not listed, or the first of some.
+    @Test func tabAfterAWholePathIsATab() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("cat ~/deploy.sh")
+        try await settle()
+        #expect(titles.isEmpty)
+        try await tab()
+        #expect(view.string == "cat ~/deploy.sh\t")
+        try Data().write(to: home.appendingPathComponent("docs/a"))
+        try Data().write(to: home.appendingPathComponent("docs/ab"))
+        type("\ncat ~/docs/a")
+        try await settle()
+        #expect(titles == ["a", "ab"])
+        try await tab()
+        #expect(view.string.hasSuffix("\ncat ~/docs/a\t") && titles.isEmpty)
+    }
+
+    /// A tab in there would be part of the name.
+    @Test func tabGoesPastTheClosingQuoteOfAPath() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for file in ["docs/a", "docs/ab"] { try Data().write(to: home.appendingPathComponent(file)) }
+        func put(_ before: String, _ quote: String) {
+            view.string = ""
+            type(before + quote)
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+        }
+        for quote in ["\"", "'"] {
+            // Written already, or completed first. It is the only one.
+            for name in ["deploy.sh", "dep"] {
+                put("cat \(quote)./\(name)", quote)
+                try await tab()
+                let whole = "cat \(quote)./deploy.sh\(quote)"
+                #expect(view.string == whole && view.selectedRange().location == whole.utf16.count, "\(name)")
+                try await tab()
+                #expect(view.string == whole + "\t")
+            }
+            // The first of some that are listed.
+            put("cat \(quote)docs/", quote)
+            type("a")
+            try await settle()
+            #expect(titles == ["a", "ab"])
+            try await tab()
+            let whole = "cat \(quote)docs/a\(quote)"
+            #expect(view.string == whole && view.selectedRange().location == whole.utf16.count && titles.isEmpty)
+            // After a folder the name goes on.
+            put("cat \(quote)./do", quote)
+            try await tab()
+            #expect(view.string == "cat \(quote)./docs/\(quote)" && view.selectedRange().location == 12)
+            #expect(titles == ["a", "ab"])
+        }
+        view.completions.close()
+    }
+
     @Test func returnIsANewLineAndEscapeSendsTheListAway() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         type("  cat ~/my")
@@ -114,11 +167,17 @@ import Testing
         #expect(titles.isEmpty)
         try await tab()
         #expect(view.string.hasSuffix("\ndocker docs/"))
-        // One written out already is listed too, and Tab has nothing to add.
+        // One written out already is listed too, and Tab is a tab.
         type("\ncd")
         #expect(titles == ["cd"])
         try await tab()
-        #expect(view.string.hasSuffix("\ncd") && !view.completions.isOpen)
+        #expect(view.string.hasSuffix("\ncd\t") && !view.completions.isOpen)
+        // With more that go on from it as well: the list is not opened again.
+        type("\ndo")
+        #expect(titles == ["dodge", "do", "done", "docker", "dothing"])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await tab()
+        #expect(view.string.hasSuffix("\ndo\t") && !view.completions.isOpen)
         // Filled in at once when asked for the only one, and a tab with none.
         type("\necho a; dot")
         view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))

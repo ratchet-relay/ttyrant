@@ -182,6 +182,7 @@ final class BashCompleter: CodeCompleter {
                 // After a folder, the list goes on with what is in it.
                 CodeCompletions.Item(
                     title: entry.name + (entry.isFolder ? "/" : ""), text: $0,
+                    caretPast: !entry.isFolder && path.isClosed(before: next) ? 1 : 0,
                     icon: entry.isFolder ? CodeIcon(icon: .folderSolid, tint: .token(.keyword)) : CodeIcon(icon: .document, tint: .faint),
                     continues: true)
             }

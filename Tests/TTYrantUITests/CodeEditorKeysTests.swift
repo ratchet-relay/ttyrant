@@ -957,6 +957,11 @@ import TTYrantKit
         #expect(editor.typed("${FO", in: "FOO=1\necho \"¦\"") == "FOO=1\necho \"${FO¦}\"")
         editor.press(Self.tab)
         #expect(editor.shown == "FOO=1\necho \"${FOO}¦\"")
+        // With the name written out already, Tab still goes past it, and is a tab from there.
+        #expect(editor.typed("O", in: "FOO=1\necho \"${FO¦}\"") == "FOO=1\necho \"${FOO¦}\"")
+        #expect(editor.list.isOpen)
+        #expect(editor.pressed(Self.tab) == "FOO=1\necho \"${FOO}¦\"")
+        #expect(editor.pressed(Self.tab) == "FOO=1\necho \"${FOO}\t¦\"")
         // With none there it is written, as before.
         editor.put("echo {$ho¦")
         editor.press(Self.tab)

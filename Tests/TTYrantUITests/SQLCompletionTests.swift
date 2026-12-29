@@ -1058,7 +1058,29 @@ nonisolated(unsafe) private let routines: SQLCompletion.Names = {
         type("select * from orders")
         press(#selector(NSResponder.insertTab(_:)))
         #expect(!editor.completions.isOpen)
-        #expect(editor.string == "select * from orders\nselect * from orders")
+        #expect(editor.string == "select * from orders\nselect * from orders\t")
+    }
+
+    @Test func tabAfterAWholeWordIsATabAtTheFirstPress() {
+        for text in ["when", "case when 1 then", "WHEN"] {
+            editor.selectAll(nil)
+            type(text)
+            #expect(editor.completions.isOpen, "\(text)")
+            press(#selector(NSResponder.insertTab(_:)))
+            #expect(editor.string == text + "\t" && !editor.completions.isOpen, "\(text)")
+        }
+        // One that is not finished is completed, and so is another row than the one written.
+        editor.selectAll(nil)
+        type("whe")
+        let first = offered.first
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == first && !editor.completions.isOpen)
+        editor.selectAll(nil)
+        type("select * from orders")
+        #expect(offered == ["orders", "orders_of()"])
+        press(#selector(NSResponder.moveDown(_:)))
+        press(#selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "select * from orders_of()")
     }
 
     @Test func deletingKeepsTheListAndLeavingClosesIt() {

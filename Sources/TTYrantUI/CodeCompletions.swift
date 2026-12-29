@@ -15,7 +15,7 @@ struct CodeCompletions: Equatable {
         /// function's parentheses.
         var caretFromEnd = 0
         /// How far after what is written the cursor goes: past a closing
-        /// bracket that was there already, and so is not written.
+        /// bracket or quote that was there already, and so is not written.
         var caretPast = 0
         var icon: CodeIcon?
         /// The kind of token its title has the color of; nil is plain text.
