@@ -74,21 +74,19 @@ final class SubagentModel {
     }
 
     private func sync() {
-        guard let live else {
-            // Its turn is gone. It is over only once it is known to have
-            // stopped: the agent is also gone while Claude is suspended, and
-            // the one that comes back does not know the subagent.
-            if subagent.isRunning, let ended = store?.roster[agentPane]?.stoppedSubagents[subagent.id] {
-                subagent.ended = ended
-                follow()
-            }
-            return
-        }
-        guard live != subagent else { return }
+        let agent = store?.roster[agentPane]
         let stood = subagent.isRunning
-        subagent = live
+        // It is over only once it is known to have stopped. The agent is also
+        // gone while Claude is suspended, and the one that comes back does not
+        // know the subagent, or has it from a file, which assumes its end.
+        if let live, live.isRunning || !stood || agent?.isOver(subagent) == true {
+            guard live != subagent else { return }
+            subagent = live
+        } else if stood, let ended = agent?.stoppedSubagents[subagent.id] {
+            subagent.ended = ended
+        }
         // Started again, or stopped: its last words may not be written yet.
-        if stood != live.isRunning { follow() }
+        if stood != subagent.isRunning { follow() }
     }
 
     /// Reads the transcript now and for as long as the subagent runs, then
