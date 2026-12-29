@@ -151,4 +151,66 @@ import Testing
         #expect(colors.color(of: .added, on: .center).rgb?.hex != "#00ff00")
         #expect(colors.color(of: .added).rgb?.hex == "#00ff00")
     }
+
+    /// Each theme's selected rows, as they come out with accent colors of macOS
+    /// and of a theme's own: pale, strong, and next to the panel's.
+    private func selectedRows(_ check: (Theme.Colors, RGB, String) throws -> Void) throws {
+        let system = try ["#007aff", "#8c8c8c", "#ffc600", "#f74f9e"].map { try #require(RGB(hex: $0)) }
+        for theme in Theme.builtIns {
+            for half in [theme.dark, theme.light] {
+                let panel = half.background(of: .panel)
+                for own in [nil, "#fff4c2", "#c6a0f6", "#ff0000", "#0000ff", panel.hex] {
+                    var colors = half
+                    if let own { colors.parts[.accent] = own }
+                    for accent in own == nil ? system : [panel] {
+                        for (part, strength) in [(ThemePart.activeAgent, 1), (.selectedRow, 1), (.selectedRow, 0.6), (.accent, 0.14), (.accent, 0.28)] {
+                            var fill = colors.color(of: part)
+                            fill.opacity *= strength
+                            try check(colors, fill.solid(on: panel, accent: accent), "\(theme.id) \(panel.hex), \(part) \(own ?? accent.hex) \(strength)")
+                        }
+                    }
+                }
+                // Fills a theme sets, which can be on the text's side.
+                for fill in ["#ffffff", "#000000", "#777777", "#c6a0f6"] {
+                    var colors = half
+                    colors.parts[.selectedRow] = fill
+                    try check(colors, colors.color(of: .activeAgent).solid(on: panel, accent: panel), "\(theme.id) \(panel.hex), fill \(fill)")
+                }
+            }
+        }
+    }
+
+    @Test func whatIsOnASelectedRowReads() throws {
+        try selectedRows { colors, fill, name in
+            func contrast(_ part: ThemePart) throws -> Double {
+                try #require(colors.color(of: part, on: .row(fill)).rgb).contrast(with: fill)
+            }
+            for part in ThemePart.allCases where part.isMark && colors.color(of: part).rgb != nil {
+                #expect(try contrast(part) >= 3, "\(name): \(part)")
+            }
+            // The name first, then the status, then the branch and the time.
+            let (text, status, rest) = try (contrast(.text), contrast(.secondaryText), contrast(.faintText))
+            #expect(rest >= 3, "\(name)")
+            #expect(status > rest * 1.1, "\(name): \(status), \(rest)")
+            #expect(text > status * 1.1, "\(name): \(text), \(status)")
+            for part in [ThemePart.working, .blocked, .done, .tasks] { #expect(try contrast(part) >= 3.7, "\(name): \(part)") }
+        }
+    }
+
+    /// What reads already keeps its color, and nothing goes all the way to white.
+    @Test func onlyWhatDoesNotReadOnASelectedRowMoves() throws {
+        var colors = try #require(Theme.builtIn("catppuccin")).dark
+        colors.parts[.accent] = "#c6a0f6"
+        colors.panelBackground = "#1e2030"
+        let panel = colors.background(of: .panel)
+        let row = ThemeSurface.row(colors.color(of: .activeAgent).solid(on: panel, accent: panel))
+        for part in [ThemePart.text, .review, .added] { #expect(colors.color(of: part, on: row) == colors.color(of: part), "\(part)") }
+        for part in [ThemePart.secondaryText, .faintText, .blocked] {
+            let moved = try #require(colors.color(of: part, on: row).rgb)
+            #expect(moved != colors.color(of: part).rgb)
+            #expect(moved.contrast(with: colors.background(of: row)) < 3.9, "\(part)")
+        }
+        // Fills are no text.
+        for part in ThemePart.allCases where part.contrastOnRow == nil { #expect(colors.color(of: part, on: row) == colors.color(of: part)) }
+    }
 }

@@ -385,13 +385,14 @@ extension CatalogNode {
 private struct Chevron: View {
     let model: ConnectionsPanelModel
     let row: ConnectionsRow
+    @Environment(\.surface) private var surface
 
     var body: some View {
         Button {
             model.onTakeKeyboard()
             model.toggle(row)
         } label: {
-            FoldArrow(isOpen: row.isOpen)
+            FoldArrow(isOpen: row.isOpen, surface: surface)
                 .frame(width: 12, height: 18)
                 .contentShape(Rectangle())
         }
@@ -438,6 +439,11 @@ private extension View {
                 if let newQuery { Button("New Query Tab", action: newQuery) }
             }
     }
+}
+
+private extension ConnectionsPanelModel {
+    /// What a row's text is drawn on.
+    func surface(of path: String) -> ThemeSurface { .row(.selectedRow, isSelected: selected == path) }
 }
 
 /// A row's fill: selected, under the pointer, or nothing.
@@ -582,6 +588,8 @@ private struct ConnectionRow: View {
     let connection: SavedConnection
     @State private var isHovered = false
 
+    private var surface: ThemeSurface { model.surface(of: connection.id) }
+
     private var state: ConnectionStore.State { model.store.state(connection.id) }
     private var driver: (any DatabaseDriver)? { model.store.driver(of: connection) }
 
@@ -596,7 +604,7 @@ private struct ConnectionRow: View {
                 Spacer(minLength: 4)
                 if driver == nil {
                     Text("unavailable")
-                        .foregroundStyle(Color.part(.faintText))
+                        .foregroundStyle(Color.part(.faintText, on: surface))
                         .help("This build of TTYrant has no driver for “\(connection.driver)”.")
                 }
             }
@@ -608,14 +616,15 @@ private struct ConnectionRow: View {
                     IconView(.compose)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.part(.text))
+                .foregroundStyle(Color.part(.text, on: surface))
                 .help("New Query Tab")
                 .accessibilityHidden(true)
             }
         }
-        .foregroundStyle(Color.part(.text))
+        .foregroundStyle(Color.part(.text, on: surface))
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .environment(\.surface, surface)
         .background(RoundedRectangle(cornerRadius: 6).fill(rowFill(selected: model.selected == connection.id, hovered: isHovered)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -656,6 +665,8 @@ private struct DatabaseRow: View {
     let database: String
     @State private var isHovered = false
 
+    private var surface: ThemeSurface { model.surface(of: path) }
+
     private var path: String { row.id }
 
     /// Lit while its schemas are read, whether or not they show.
@@ -677,7 +688,7 @@ private struct DatabaseRow: View {
                 Text(database)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(Color.part(.text))
+                    .foregroundStyle(Color.part(.text, on: surface))
                 Spacer(minLength: 4)
             }
             .opens(row, in: model)
@@ -688,7 +699,7 @@ private struct DatabaseRow: View {
                     IconView(.compose)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.part(.text))
+                .foregroundStyle(Color.part(.text, on: surface))
                 .help("New Query Tab on \(database)")
                 .accessibilityHidden(true)
             }
@@ -696,6 +707,7 @@ private struct DatabaseRow: View {
         .padding(.leading, 2 + indentStep)
         .padding(.trailing, 6)
         .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .environment(\.surface, surface)
         .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == path, hovered: isHovered)))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -748,13 +760,15 @@ private struct TreeRow: ViewModifier {
     var onNewQuery: (() -> Void)?
     @State private var isHovered = false
 
+    private var surface: ThemeSurface { model.surface(of: row.id) }
+
     func body(content: Content) -> some View {
         HStack(spacing: 4) {
             content
             if let onNewQuery, isHovered {
                 Button(action: onNewQuery) { IconView(.compose) }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.part(.text))
+                    .foregroundStyle(Color.part(.text, on: surface))
                     .help("New Query Tab")
                     .accessibilityHidden(true)
             }
@@ -762,6 +776,7 @@ private struct TreeRow: ViewModifier {
             .padding(.leading, 2 + CGFloat(row.depth) * indentStep)
             .padding(.trailing, 6)
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .environment(\.surface, surface)
             .background(RoundedRectangle(cornerRadius: 5).fill(rowFill(selected: model.selected == row.id, hovered: isHovered)))
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
@@ -773,12 +788,13 @@ private struct TreeRow: ViewModifier {
 private struct RowTitle: View {
     let text: String
     let isSelected: Bool
+    @Environment(\.surface) private var surface
 
     var body: some View {
         Text(text)
             .lineLimit(1)
             .truncationMode(.tail)
-            .foregroundStyle(Color.part(.text))
+            .foregroundStyle(Color.part(.text, on: surface))
     }
 }
 
@@ -990,7 +1006,7 @@ private struct CatalogRow: View {
                         Text(note)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .foregroundStyle(Color.part(.faintText))
+                            .foregroundStyle(Color.part(.faintText, on: model.surface(of: row.id)))
                     }
                     Spacer(minLength: 0)
                 }
@@ -1028,13 +1044,13 @@ enum Lamp: Equatable {
         }
     }
 
-    @MainActor var color: NSColor {
+    @MainActor func color(on surface: ThemeSurface) -> NSColor {
         switch self {
-        case .off: NSColor.part(.faintText)
-        case .busy: .part(.warning)
-        case .on: .part(.success)
-        case .failed: .part(.failure)
-        case .unavailable: NSColor.part(.faintText)
+        case .off: .part(.faintText, on: surface)
+        case .busy: .part(.warning, on: surface)
+        case .on: .part(.success, on: surface)
+        case .failed: .part(.failure, on: surface)
+        case .unavailable: .part(.faintText, on: surface)
         }
     }
 }
@@ -1045,13 +1061,14 @@ struct LampIcon: View {
     let icon: Icon
     let lamp: Lamp
 
+    @Environment(\.surface) private var surface
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // A busy lamp breathes, unless motion is to be kept down: then it is steady.
         if lamp == .busy, !reduceMotion {
             // The icon itself, unseen, keeps its size and its baseline.
-            glyph.hidden().overlay { PulsingMark(shape: .icon(icon), color: lamp.color).allowsHitTesting(false) }
+            glyph.hidden().overlay { PulsingMark(shape: .icon(icon), color: lamp.color(on: surface)).allowsHitTesting(false) }
         } else {
             glyph
         }
@@ -1060,7 +1077,7 @@ struct LampIcon: View {
     private var glyph: some View {
         IconView(icon)
             .frame(width: 18)
-            .foregroundStyle(Color(nsColor: lamp.color))
+            .foregroundStyle(Color(nsColor: lamp.color(on: surface)))
             .animation(.easeOut(duration: 0.2), value: lamp)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -58,6 +59,50 @@ extension SharedThemeTests {
                 #expect(drawn.light > 0.65, "\(drawn)")
             }
         }
+    }
+
+    /// The selected card's grays are not those of the panel, and the other card's are.
+    @Test func aSelectedCardHasItsOwnGrays() throws {
+        defer { ChromeColors.shared.follow(Appearance()) }
+        var theme = Theme.standard
+        theme.dark.parts[.accent] = "#c6a0f6"
+        var appearance = Appearance()
+        appearance.systemIsDark = true
+        appearance.use(theme)
+        ChromeColors.shared.follow(appearance)
+
+        let store = AgentStore()
+        store.apply(AgentEvent(paneID: "p", name: "SessionStart"))
+        let agent = try #require(store.roster["p"])
+        var git = AgentGit(GitStatus(root: "/repo", porcelain: Data()))
+        git.branch = "main"
+        /// How many pixels of the card have the color of the faint text on a surface.
+        func faint(_ surface: ThemeSurface, isCurrent: Bool) throws -> Int {
+            let row = AgentRow(
+                agent: agent, git: git, isCurrent: isCurrent, dueClear: nil, meter: nil, activityLines: 1, select: {})
+            // Large, for strokes wider than their soft edges.
+            let renderer = ImageRenderer(content: row.font(.system(size: 40)).frame(width: 500).background(Color(nsColor: appearance.panelColor)))
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let wanted = try #require(ChromeColors.shared.color(.faintText, on: surface).rgb)
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            try bytes.withUnsafeMutableBytes { buffer in
+                let context = try #require(CGContext(
+                    data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return stride(from: 0, to: bytes.count, by: 4).count { pixel in
+                zip(bytes[pixel...], [wanted.red, wanted.green, wanted.blue]).allSatisfy { abs(Int($0) - Int($1)) <= 2 }
+            }
+        }
+        let row = ThemeSurface.row(.activeAgent, isSelected: true)
+        #expect(row != .panel)
+        #expect(try faint(row, isCurrent: true) > 1000)
+        #expect(try faint(.panel, isCurrent: true) < 100)
+        #expect(try faint(.panel, isCurrent: false) > 1000)
     }
 
     @Test func textOnAFillReadsOnIt() {
