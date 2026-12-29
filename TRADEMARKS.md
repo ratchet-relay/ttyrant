@@ -29,7 +29,7 @@ If you distribute a modified version, change the following before you release it
 
 - the app's name (`PRODUCT_NAME` in the Xcode project, the window and menu titles)
 - the bundle identifier (`com.ttyrant.TTYrant`)
-- the app icon (`App/Assets.xcassets`, drawn by `Tools/draw-icon.swift`)
+- the app icon (`App/AppIcon.icon`, drawn by `Tools/draw-icon.swift`)
 - the update feed (`Updater.feedURL` in `Sources/TTYrantUI/Updater.swift` and
   `SUPublicEDKey` in `Support/Info.plist`),
   so your users don't receive TTYrant's updates and TTYrant's users don't
