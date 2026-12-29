@@ -1,5 +1,9 @@
 # TTYrant
 
+[![CI](https://github.com/ratchet-relay/ttyrant/actions/workflows/ci.yml/badge.svg?event=merge_group)](https://github.com/ratchet-relay/ttyrant/actions/workflows/ci.yml)
+[![Claude Code](https://github.com/ratchet-relay/ttyrant/actions/workflows/claude.yml/badge.svg)](https://github.com/ratchet-relay/ttyrant/actions/workflows/claude.yml)
+[![Vendored libraries](https://github.com/ratchet-relay/ttyrant/actions/workflows/vendored.yml/badge.svg)](https://github.com/ratchet-relay/ttyrant/actions/workflows/vendored.yml)
+
 A native macOS terminal built around AI coding agents.
 
 TTYrant is a terminal first: tabs, splits and a shell that behaves the way you
