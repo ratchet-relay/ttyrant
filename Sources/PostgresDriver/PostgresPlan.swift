@@ -19,8 +19,17 @@ extension PostgresConnection {
                 nullif(pg_catalog.current_setting('search_path'), '')), true)
             """
         }
-        return "; set local statement_timeout = '\(limits.seconds)s'; set local lock_timeout = '\(limits.lockSeconds)s'"
-            + (path ?? "")
+        return "; " + Self.timeSettings(limits) + (path ?? "")
+    }
+
+    private static func timeSettings(_ limits: ReadLimits) -> String {
+        "set local statement_timeout = '\(limits.seconds)s'; set local lock_timeout = '\(limits.lockSeconds)s'"
+    }
+
+    /// Sets the time limits anew, as a function that parsing ran can have
+    /// changed them.
+    private func limitTime() throws {
+        if let limits { _ = try runBlocking(Self.timeSettings(limits), rowLimit: 0) }
     }
 
     /// `run` and its like are not for a connection held to looking.
@@ -122,6 +131,7 @@ extension PostgresConnection {
         // read: what was one statement could be several now.
         guard howTextIsRead == reading else { throw Self.ownError("This statement changes settings, and is not planned.") }
 
+        try limitTime()
         let text: String?
         var isMadeForNulls = false
         do {
@@ -156,8 +166,14 @@ extension PostgresConnection {
         // A rollback does not take the name back. In one message with it, as
         // a pooler may send the next one elsewhere.
         defer { _ = try? runBlocking("rollback; deallocate \(name)", rowLimit: 0, isCancelable: false) }
+        try limitTime()
         let nulls = Array(repeating: "null", count: parameters).joined(separator: ", ")
-        return try rows("explain (format json, verbose) execute \(name)(\(nulls))").first?.first ?? nil
+        do {
+            return try rows("explain (format json, verbose) execute \(name)(\(nulls))").first?.first ?? nil
+        } catch let error as DatabaseError where ["23502", "23514"].contains(error.code) {
+            throw Self.ownError(
+                "Before PostgreSQL 16, a statement cannot be planned when a parameter's type refuses null. Write values in place of the parameters.")
+        }
     }
 }
 

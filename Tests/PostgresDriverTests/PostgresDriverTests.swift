@@ -2921,6 +2921,56 @@ struct PostgresPlanTests {
         }
     }
 
+    /// Parsing can run a function that lifts the limits the plan is made under.
+    @Test func aLimitLiftedWhileParsingIsSetAgain() async throws {
+        let lifts = """
+            create function lifts(text) returns boolean language plpgsql as
+                $$ begin perform set_config('statement_timeout', '0', true); return true; end $$;
+            create domain lifting as text check (lifts(value));
+            create function slow(int) returns int immutable language plpgsql as $$ begin perform pg_sleep(8); return $1; end $$;
+            """
+        try await looking(in: "plan_lifts", limits: ReadLimits(seconds: 1), orders + lifts) { (_, looker) async throws in
+            for condition in ["id = slow(5)", "id = slow(5) and customer = $1"] {
+                let error = await #expect(throws: DatabaseError.self) {
+                    try await looker.plan("select '{x}'::lifting[] from orders where \(condition)", values: [])
+                }
+                #expect(error?.message == "It was stopped after 1 second.", "\(condition)")
+            }
+        }
+    }
+
+    @Test func aParameterOfATypeWithoutNull() async throws {
+        let types = """
+            create domain filled as int not null; create domain checked as int check (value is not null);
+            create table strict (a filled, b checked);
+            """
+        try await looking(in: "plan_filled", types) { (writer, looker) async throws in
+            let version = Int(try await value("show server_version_num", writer) ?? "") ?? 0
+            for column in ["a", "b"] {
+                let sql = "insert into strict (\(column)) values ($1)"
+                if version >= 160000 {
+                    #expect(try await looker.plan(sql, values: []).steps.first?.table == "strict")
+                } else {
+                    let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+                    #expect(error?.isMessageFreeOfValues == true && error?.message.contains("refuses null") == true)
+                }
+            }
+        }
+    }
+
+    @Test func anIndexThatWasNotFinishedIsNotInUse() async throws {
+        try await looking(in: "plan_index", orders) { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) {
+                try await writer.run("create unique index concurrently broken on orders (customer)", rowLimit: 1)
+            }
+            let table = CatalogObject(kind: .table, schema: "plan_index", name: "orders")
+            let description = try await looker.describe(table)
+            let review = ReviewTable(connection: "", table: table, description: description, statistics: .init())
+            #expect(Dictionary(uniqueKeysWithValues: review.indexes.map { ($0.name, $0.isInUse) })
+                == ["broken": false, "orders_customer": true, "orders_pkey": true])
+        }
+    }
+
     /// What parsing runs can change where a string ends, and so how many statements there are.
     @Test func aStatementThatChangesHowItIsReadIsNotPlanned() async throws {
         let types = """
@@ -2971,6 +3021,15 @@ struct PostgresPlanTests {
             planning.cancel()
             let error = await #expect(throws: DatabaseError.self) { try await planning.value }
             #expect(error?.kind == .canceled)
+            // Before its first statement: no other one runs.
+            let early = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await looker.plan("select * from orders where id = slow(5)", values: [])
+            }
+            early.cancel()
+            let start = ContinuousClock.now
+            let stopped = await #expect(throws: DatabaseError.self) { try await early.value }
+            #expect(stopped?.kind == .canceled && ContinuousClock.now - start < .seconds(5))
             #expect(try await looker.plan("select 1", values: []).steps.count == 1)
         }
     }

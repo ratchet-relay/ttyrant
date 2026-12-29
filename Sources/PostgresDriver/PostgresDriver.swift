@@ -301,6 +301,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
     /// The schema `setSchema` chose on a connection held to looking, which
     /// sets nothing for the session.
     private(set) var lookingSchema: String?
+    /// Of what `reading` runs now. Set and read on `queue`.
+    var stopRequest: StopRequest?
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -748,6 +750,8 @@ final class PostgresConnection: DatabaseConnection, @unchecked Sendable {
                 canceler = nil
             }
         }
+        // From here on a stop reaches the statement itself.
+        if isCancelable { try stopRequest?.check() }
         let isSent = parsesOnly ? PQsendPrepare(connection, "", sql, 0, nil) : PQsendQuery(connection, sql)
         guard isSent == 1 else { throw lost(connection) }
         PQsetChunkedRowsMode(connection, Self.chunk)
