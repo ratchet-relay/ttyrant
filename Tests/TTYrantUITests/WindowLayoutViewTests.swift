@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 import TTYrantKit
 @testable import TTYrantUI
@@ -144,6 +145,45 @@ import TTYrantKit
         #expect(controller.layout.selectedTab == tabs[1])
         controller.showLastTab()
         #expect(controller.layout.selectedTab == tabs[2])
+    }
+
+    /// The center can change size while the tab with the bar is out of view, or as it comes back.
+    @Test(arguments: [true, false]) func theBroadcastBarStaysAsWideAsThePanesOverIt(aDiffCloses: Bool) throws {
+        let controller = makeWindow()
+        defer { close(controller) }
+        controller.split(.horizontal)
+        let tree = try #require(controller.activePane?.view.enclosing(SplitTreeView.self))
+        let center = try #require(tree.superview)
+        controller.toggleBroadcastBar()
+        let bar = try #require(center.subviews.first { $0 is BroadcastBar })
+        func expectFilled(_ when: String) {
+            let size = center.bounds.size
+            #expect(bar.frame == NSRect(x: 0, y: 0, width: size.width, height: BroadcastBar.height), "\(when)")
+            #expect(
+                tree.frame == NSRect(
+                    x: 0, y: BroadcastBar.height, width: size.width, height: size.height - BroadcastBar.height), "\(when)")
+        }
+        expectFilled("opened")
+
+        controller.newTab(directory: nil)
+        let width = center.bounds.width
+        if aDiffCloses {
+            // The page is the other tab's: it closes as this one comes back.
+            let page = PanelPage(id: "page", title: { "Page" }) { EmptyView() } buttons: { EmptyView() } content: { EmptyView() }
+            controller.viewer.show(page, over: try #require(controller.viewer.subject()))
+        } else {
+            controller.window?.setContentSize(NSSize(width: 1300, height: 700))
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+        }
+        #expect(center.bounds.width != width)
+        controller.selectTab(offset: -1)
+        expectFilled("back")
+
+        controller.togglePanel(TerminalWindowController.workspacesPanel)
+        expectFilled("a panel toggled")
+        controller.window?.setContentSize(NSSize(width: 1100, height: 650))
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        expectFilled("resized")
     }
 
     @Test func splittingAndClosingKeepsTheTabFilled() throws {
@@ -637,5 +677,12 @@ import TTYrantKit
         for kind in [TabBarItem.Kind.terminal, .agent, .query, .review] {
             #expect(!kind.image(size: 14).representations.isEmpty, "\(kind)")
         }
+    }
+}
+
+extension NSView {
+    /// The nearest view of a kind that this one is in.
+    fileprivate func enclosing<Kind: NSView>(_ kind: Kind.Type) -> Kind? {
+        superview.flatMap { $0 as? Kind ?? $0.enclosing(kind) }
     }
 }
