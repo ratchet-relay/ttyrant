@@ -397,6 +397,59 @@ final class ConnectionStore {
         }
     }
 
+    /// Asks a database something on a connection of its own that can change
+    /// nothing and keeps the server busy for a moment at most. It does not
+    /// see a tab's temporary tables or what a tab has not committed.
+    private func look<T: Sendable>(
+        _ id: String, database: String?, schema: String? = nil,
+        _ ask: @MainActor (any DatabaseConnection) async throws -> T
+    ) async throws -> T {
+        try await withConnection(id, database: database) { opened in
+            try await opened.restrict(to: ReadLimits())
+            if let schema { try await opened.setSchema(schema) }
+            return try await ask(opened)
+        }
+    }
+
+    /// How much a table holds.
+    func statistics(_ id: String, database: String?, of table: CatalogObject) async throws -> TableStatistics {
+        try await look(id, database: database) { try await $0.statistics(of: table) }
+    }
+
+    /// How a statement would be run, with unqualified names in `schema` first.
+    func plan(
+        _ id: String, database: String?, schema: String?, _ sql: String, values: [SampleValue] = []
+    ) async throws -> QueryPlan {
+        try await look(id, database: database, schema: schema) { try await $0.plan(sql, values: values) }
+    }
+
+    /// A table for a review: no value from a row, in an error either.
+    func reviewTable(_ id: String, database: String?, _ table: CatalogObject) async throws(ReviewError) -> ReviewTable {
+        let name = saved.connection(id)?.name ?? ""
+        do {
+            return try await look(id, database: database) { opened in
+                ReviewTable(
+                    connection: name, table: table, description: try await opened.describe(table),
+                    statistics: try await opened.statistics(of: table))
+            }
+        } catch {
+            throw ReviewError(connection: name, error)
+        }
+    }
+
+    /// A plan for a review: no value from a row, in an error either.
+    func reviewPlan(
+        _ id: String, database: String?, schema: String?, _ sql: String, values: [SampleValue] = []
+    ) async throws(ReviewError) -> ReviewPlan {
+        let name = saved.connection(id)?.name ?? ""
+        do {
+            return ReviewPlan(
+                connection: name, plan: try await plan(id, database: database, schema: schema, sql, values: values))
+        } catch {
+            throw ReviewError(connection: name, error)
+        }
+    }
+
     /// The statements that make an object, read on a connection of its own.
     func ddl(_ id: String, database: String?, for object: CatalogObject) async throws -> String {
         try await withConnection(id, database: database) { try await $0.ddl(for: object) }

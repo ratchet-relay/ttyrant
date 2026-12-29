@@ -359,6 +359,10 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// values, which `DatabaseConnection.databaseChoices()` reads; nil where
     /// databases cannot be made and dropped.
     public var databaseOptions: [ColumnChoices.TableOption]?
+    /// What `DatabaseConnection.plan` takes; nil where there are no plans.
+    public var planning: PlanSupport?
+    /// Whether `DatabaseConnection.statistics(of:)` answers.
+    public var hasTableStatistics: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -371,7 +375,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
-        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil
+        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil,
+        planning: PlanSupport? = nil, hasTableStatistics: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -402,6 +407,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.duplicateParts = duplicateParts
         self.maintenance = maintenance
         self.databaseOptions = databaseOptions
+        self.planning = planning
+        self.hasTableStatistics = hasTableStatistics
     }
 }
 

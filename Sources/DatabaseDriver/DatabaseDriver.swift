@@ -204,6 +204,22 @@ public protocol DatabaseConnection: Sendable {
     /// comes with its partitions, which its rows need somewhere to go.
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows
 
+    /// Holds this connection to looking from now on: nothing it runs can
+    /// change the database, and nothing keeps the server busy past the
+    /// limits. For a connection of its own, closed after, as what planning
+    /// takes (an advisory lock) can outlast its transaction. Throws where
+    /// the driver cannot promise that.
+    func restrict(to limits: ReadLimits) async throws
+
+    /// How much a table holds. Only on a connection held to looking.
+    func statistics(of table: CatalogObject) async throws -> TableStatistics
+
+    /// How the server would run one statement, which it does not run; it may
+    /// still run functions and subqueries in it to plan. Only on a connection
+    /// held to looking. `DriverCapabilities.planning` says which statements
+    /// it takes and whether `values`, in the order of the parameters, are needed.
+    func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan
+
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
     /// Read after the rows, so none of them is past its counter.
@@ -274,6 +290,14 @@ extension DatabaseConnection {
         changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
     ) async throws {}
     public func setSchema(_ name: String) async throws {}
+    public func restrict(to limits: ReadLimits) async throws { throw Self.cannotLook }
+    public func statistics(of table: CatalogObject) async throws -> TableStatistics { throw Self.cannotLook }
+    public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
+    private static var cannotLook: DatabaseError {
+        var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
+        error.isMessageFreeOfValues = true
+        return error
+    }
     public func currentDatabase() async -> String? { database }
 
     /// Runs the query whole and hands its rows over in batches: for a
@@ -357,6 +381,10 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// this one database it has not, or does not let the user into. Another
     /// may work; for any other failure, trying again only repeats it.
     public var refusesOnlyDatabase = false
+    /// The driver knows that `message` quotes no row: its own words, or the
+    /// server's for a code that is about the statement alone, such as a
+    /// syntax error. Nothing is known of `detail` and `hint`.
+    public var isMessageFreeOfValues = false
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was
