@@ -526,10 +526,10 @@ struct AgentDetailBody: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
-                    StateDot(state: agent.state, color: agent.stateColor, size: 7)
+                    StateDot(state: agent.state, color: agent.stateColor(), size: 7)
                     Text(agent.stateLabel)
                         .foregroundStyle(
-                            agent.state == .idle || agent.state == .working ? Color.part(.secondaryText) : agent.stateColor)
+                            agent.stateTextColor())
                         .help(agent.stateHelp)
                     ElapsedTime(since: agent.since)
                         .foregroundStyle(Color.part(.faintText))

@@ -140,16 +140,32 @@ public enum ThemePart: String, CaseIterable, Sendable {
         default: !isOfItsBackground
         }
     }
+
+    /// The least contrast it has with a selected row; nil for what is no text
+    /// or mark. An agent's name comes before its status, and that before the
+    /// branch and the time, so they are apart.
+    var contrastOnRow: Double? {
+        switch self {
+        case .text: 4.5
+        case .secondaryText, .working, .blocked, .done, .tasks: 3.7
+        default: self == .faintText || isMark ? 3 : nil
+        }
+    }
 }
 
 /// What a part is drawn on. Each can be light while the others are dark.
-public enum ThemeSurface: CaseIterable, Sendable {
+public enum ThemeSurface: CaseIterable, Hashable, Sendable {
     /// The side panels and the tab bar.
     case panel
     /// The terminals, and the panes that share their background.
     case center
     /// The app's border: the selected tab, the strips and the status bar.
     case border
+    /// A selected row of a panel, whose fill comes out as this color.
+    case row(RGB)
+
+    /// Those a theme has; a row's fill is only known when it is drawn.
+    public static let allCases: [ThemeSurface] = [.panel, .center, .border]
 }
 
 /// The color of a part, as it is to be drawn.
@@ -199,6 +215,7 @@ extension Theme.Colors {
             case .panel: panelBackground
             case .center: background
             case .border: appBorder
+            case .row(let fill): fill.hex
             }
         return RGB(hex: hex) ?? RGB(red: 0, green: 0, blue: 0)
     }
@@ -207,11 +224,32 @@ extension Theme.Colors {
     /// from its other colors. Off the panels, grays and fills always come from
     /// the background there, and text or a hue is moved only when it would not read on it.
     public func color(of part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
+        if case .row(let fill) = surface { return color(of: part, onRow: fill) }
         let background = background(of: surface)
         var color = plainColor(of: part, on: surface, background: background)
         if surface != .panel, part.isMark || part == .text || part == .secondaryText, color.opacity == 1, let rgb = color.rgb {
             color.rgb = rgb.readable(on: background, toward: Self.ink(1, on: background))
         }
+        return color
+    }
+
+    /// Whether text on a selected row is dark: as on the panels, unless it
+    /// could not read that way.
+    public func takesDarkText(onRow fill: RGB) -> Bool {
+        let isLight = background(of: .panel).isLight
+        let usual = Self.ink(1, on: background(of: .panel))
+        return usual.contrast(with: fill) >= 4.5 ? isLight : !isLight
+    }
+
+    /// The color on the panels, moved only when it would not read on the row.
+    private func color(of part: ThemePart, onRow fill: RGB) -> PartColor {
+        var color = color(of: part)
+        guard let contrast = part.contrastOnRow, color.opacity == 1, var rgb = color.rgb else { return color }
+        let isDark = takesDarkText(onRow: fill)
+        func ink(_ white: Double) -> RGB { Self.gray(isDark ? 1 - white : white) }
+        // A gray made for the other side is turned over, to keep its place among the grays.
+        if isDark != background(of: .panel).isLight, case .ink(let white, _) = part.fallback { rgb = ink(white) }
+        color.rgb = rgb.readable(on: fill, toward: ink(1), contrast: contrast, steps: 50)
         return color
     }
 
@@ -242,7 +280,11 @@ extension Theme.Colors {
     }
 
     private static func ink(_ white: Double, on background: RGB) -> RGB {
-        let byte = UInt8(((background.isLight ? 1 - white : white) * 255).rounded())
+        gray(background.isLight ? 1 - white : white)
+    }
+
+    private static func gray(_ white: Double) -> RGB {
+        let byte = UInt8((white * 255).rounded())
         return RGB(red: byte, green: byte, blue: byte)
     }
 }

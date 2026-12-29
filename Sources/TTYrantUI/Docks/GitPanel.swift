@@ -260,7 +260,7 @@ struct GitPanelView: View {
                             }
                             if let problem = model.problem {
                                 Text(problem)
-                                    .foregroundStyle(GitChange.deleted.color)
+                                    .foregroundStyle(GitChange.deleted.color())
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
                                     .padding(.horizontal, 8)
@@ -360,6 +360,8 @@ private struct GitWorktreeRow: View {
     let remove: () -> Void
     @State private var isHovered = false
 
+    private var surface: ThemeSurface { .row(.selectedRow, isSelected: isCurrent) }
+
     private var folder: String { (worktree.path as NSString).lastPathComponent }
 
     var body: some View {
@@ -371,17 +373,17 @@ private struct GitWorktreeRow: View {
             Text(isBusy ? "checking…" : worktree.isPrunable ? "missing" : folder)
                 .lineLimit(1)
                 .truncationMode(.head)
-                .foregroundStyle(Color.part(.faintText))
+                .foregroundStyle(Color.part(.faintText, on: surface))
             Spacer(minLength: 4)
             if paneCount > 0 {
                 Text("\(paneCount)")
                     .monospacedDigit()
                     .fixedSize()
-                    .foregroundStyle(Color.part(.faintText))
+                    .foregroundStyle(Color.part(.faintText, on: surface))
                     .help(paneCount == 1 ? "1 pane here" : "\(paneCount) panes here")
             }
         }
-        .foregroundStyle(Color.part(worktree.isPrunable ? .faintText : .text))
+        .foregroundStyle(Color.part(worktree.isPrunable ? .faintText : .text, on: surface))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(
@@ -656,6 +658,10 @@ private struct GitFileRow: View {
     var discard: (() -> Void)?
     @State private var isHovered = false
 
+    /// How much of a selected row's fill shows: less while its diff does not.
+    private var strength: Double { isShown ? 1 : 0.6 }
+    private var surface: ThemeSurface { .row(.selectedRow, isSelected: isShown || isSelected, strength: strength) }
+
     private var change: GitChange {
         if file.isConflicted { return .conflicted }
         return (staged ? file.staged : file.unstaged) ?? .modified
@@ -681,7 +687,7 @@ private struct GitFileRow: View {
             HStack(spacing: 6) {
                 Text(String(change.rawValue))
                     .fontWeight(.semibold)
-                    .foregroundStyle(change.color)
+                    .foregroundStyle(change.color(on: surface))
                     .frame(width: 12)
                     .accessibilityLabel(change.meaning)
                 Text(name)
@@ -693,14 +699,14 @@ private struct GitFileRow: View {
                     Text(folder)
                         .lineLimit(1)
                         .truncationMode(.head)
-                        .foregroundStyle(Color.part(.faintText))
+                        .foregroundStyle(Color.part(.faintText, on: surface))
                 }
                 Spacer(minLength: 4)
                 if let added = lines?.added, added > 0 {
-                    Text("+\(added)").monospacedDigit().fixedSize().foregroundStyle(GitChange.added.color)
+                    Text("+\(added)").monospacedDigit().fixedSize().foregroundStyle(GitChange.added.color(on: surface))
                 }
                 if let deleted = lines?.deleted, deleted > 0 {
-                    Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color)
+                    Text("−\(deleted)").monospacedDigit().fixedSize().foregroundStyle(GitChange.deleted.color(on: surface))
                 }
             }
             .accessibilityElement(children: .combine)
@@ -716,18 +722,18 @@ private struct GitFileRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.part(isHovered ? .text : .faintText))
+            .foregroundStyle(Color.part(isHovered ? .text : .faintText, on: surface))
             .help(action)
             .accessibilityLabel("\(action), \(name)")
         }
-        .foregroundStyle(Color.part(.text))
+        .foregroundStyle(Color.part(.text, on: surface))
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6)
                 .fill(
                     isShown || isSelected
-                        ? Color.part(.selectedRow).opacity(isShown ? 1 : 0.6)
+                        ? Color.part(.selectedRow).opacity(strength)
                         : (isHovered ? Color.part(.rowHover) : Color.clear))
         )
         .contentShape(Rectangle())
@@ -750,14 +756,14 @@ private struct GitFileRow: View {
 
 extension GitChange {
     /// Soft colors that sit on the terminal's dark background.
-    @MainActor var color: Color {
+    @MainActor func color(on surface: ThemeSurface = .panel) -> Color {
         switch self {
-        case .added: Color.part(.added)
-        case .deleted: Color.part(.deleted)
-        case .modified, .typeChanged: Color.part(.modified)
-        case .renamed, .copied: Color.part(.renamed)
-        case .conflicted: Color.part(.warning)
-        case .untracked: Color.part(.secondaryText)
+        case .added: Color.part(.added, on: surface)
+        case .deleted: Color.part(.deleted, on: surface)
+        case .modified, .typeChanged: Color.part(.modified, on: surface)
+        case .renamed, .copied: Color.part(.renamed, on: surface)
+        case .conflicted: Color.part(.warning, on: surface)
+        case .untracked: Color.part(.secondaryText, on: surface)
         }
     }
 

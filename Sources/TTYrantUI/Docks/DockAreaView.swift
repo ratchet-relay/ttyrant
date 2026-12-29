@@ -856,7 +856,7 @@ private final class DockTab: NSView {
             isSelected
             ? NSColor.part(.selectedRow) : isHovered ? NSColor.part(.rowHover) : .clear
         layer?.backgroundColor = fill.cgColor
-        label.textColor = NSColor.part(.text)
+        label.textColor = NSColor.part(.text, on: .row(.selectedRow, isSelected: isSelected))
         setAccessibilityValue(isSelected)
     }
 

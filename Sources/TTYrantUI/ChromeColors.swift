@@ -19,8 +19,19 @@ final class ChromeColors {
     /// Every part on every background, worked out once for a theme: rows ask often.
     private var parts: [ThemeSurface: [ThemePart: PartColor]] = [:]
     @ObservationIgnored private var colors: Theme.Colors?
+    /// The same on the selected rows drawn so far, by the color of their fill.
+    @ObservationIgnored private var rows: [RGB: [ThemePart: PartColor]] = [:]
+    /// The accent color of macOS, which rows are filled with in a theme without its own.
+    private var systemAccent = RGB(red: 0, green: 122, blue: 255)
 
-    init() { follow(Theme.standard.dark) }
+    init() {
+        follow(Theme.standard.dark)
+        NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readSystemAccent() }
+        }
+    }
 
     func follow(_ appearance: Appearance) { follow(appearance.colors) }
 
@@ -35,10 +46,57 @@ final class ChromeColors {
             for part in ThemePart.allCases { parts[surface, default: [:]][part] = colors.color(of: part, on: surface) }
         }
         self.parts = parts
+        rows = [:]
+        readSystemAccent()
+    }
+
+    private func readSystemAccent() {
+        var color: NSColor?
+        NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
+            color = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+        }
+        guard let accent = color.map(RGB.init(sRGB:)), accent != systemAccent else { return }
+        systemAccent = accent
+    }
+
+    /// What a selected row's text is drawn on: the panel, under a fill in
+    /// this color.
+    func row(_ fill: PartColor) -> ThemeSurface {
+        guard let colors else { return .panel }
+        return .row(fill.solid(on: colors.background(of: .panel), accent: systemAccent))
+    }
+
+    /// Whether text on it is dark.
+    func isLight(on surface: ThemeSurface) -> Bool {
+        guard case .row(let fill) = surface, let colors else { return isLight }
+        return colors.takesDarkText(onRow: fill)
     }
 
     func color(_ part: ThemePart, on surface: ThemeSurface = .panel) -> PartColor {
-        parts[surface]?[part] ?? PartColor(rgb: nil)
+        if let color = parts[surface]?[part] { return color }
+        guard case .row(let fill) = surface, let colors else { return PartColor(rgb: nil) }
+        if rows[fill] == nil {
+            rows[fill] = Dictionary(uniqueKeysWithValues: ThemePart.allCases.map { ($0, colors.color(of: $0, on: surface)) })
+        }
+        return rows[fill]?[part] ?? PartColor(rgb: nil)
+    }
+}
+
+extension ThemeSurface {
+    /// What a row of a panel is drawn on: the panel, or the fill it has while
+    /// it is selected. `strength` is how much of that shows.
+    @MainActor static func row(_ fill: ThemePart, isSelected: Bool, strength: Double = 1) -> ThemeSurface {
+        guard isSelected else { return .panel }
+        var color = ChromeColors.shared.color(fill)
+        color.opacity *= strength
+        return ChromeColors.shared.row(color)
+    }
+
+    /// The same for a row filled with a workspace's color, or with the accent
+    /// color when it has none.
+    @MainActor static func row(_ fill: WorkspaceColor?, isSelected: Bool, strength: Double) -> ThemeSurface {
+        guard let hex = fill?.nsColor.hex else { return row(.accent, isSelected: isSelected, strength: strength) }
+        return isSelected ? ChromeColors.shared.row(PartColor(rgb: RGB(hex: hex), opacity: strength)) : .panel
     }
 }
 
