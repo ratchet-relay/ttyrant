@@ -23,6 +23,9 @@ public struct SavedState: Equatable, Codable, Sendable {
         public var claudeSession: String?
         /// Where Claude keeps that session's conversation.
         public var claudeTranscript: String?
+        /// The folder to resume that session from, when the pane's shell is in
+        /// another one. Nil when it is `directory`.
+        public var claudeDirectory: String?
         /// The kind of pane, nil for a terminal: files written before there
         /// were other kinds say nothing, and a terminal still writes nothing.
         public var kind: String?
@@ -52,18 +55,30 @@ public struct SavedState: Equatable, Codable, Sendable {
             claudeTranscript = claudeSession?.transcript
         }
 
+        /// Notes where the pane's shell is while its session is not back.
+        public mutating func shellMoved(to folder: String) {
+            let resumesFrom = claudeDirectory ?? directory
+            directory = folder
+            claudeDirectory = resumesFrom == folder ? nil : resumesFrom
+        }
+
+        /// What our `claude` stand-in is told about the session, for the pane's shell.
+        public var resumeEnvironment: [String: String] {
+            guard let claudeSession else { return [:] }
+            var environment = ["TTYRANT_SAVED_SESSION": claudeSession]
+            environment["TTYRANT_SAVED_DIRECTORY"] = claudeDirectory
+            return environment
+        }
+
         /// What to type at the pane's prompt to get Claude back, or nil when
-        /// it was not running there. The session is resumed when Claude
-        /// still has its conversation on disk. A session nothing was said in
-        /// has none, and one may be gone: then Claude is started afresh. The
-        /// same when the id is not the UUID it should be, as it ends up on a
-        /// command line.
+        /// it was not running there. Our `claude` stand-in finds out what has
+        /// become of the session: it may run in the background, have gone on
+        /// there under another id, or have no conversation to resume. Not
+        /// resumed when the id is not the UUID it should be, as it ends up on
+        /// a command line.
         public var resumeCommand: String? {
             guard let claudeSession else { return nil }
-            guard UUID(uuidString: claudeSession) != nil, let claudeTranscript,
-                FileManager.default.fileExists(atPath: claudeTranscript)
-            else { return "claude" }
-            return "claude --resume \(claudeSession)"
+            return UUID(uuidString: claudeSession) == nil ? "claude" : "claude --resume \(claudeSession)"
         }
     }
 
@@ -144,6 +159,12 @@ public struct ClaudeSession: Equatable, Sendable {
     /// The directory Claude was started in; a session is resumed from there.
     public var directory: String?
     public var transcript: String?
+
+    public init(id: String, directory: String?, transcript: String?) {
+        self.id = id
+        self.directory = directory
+        self.transcript = transcript
+    }
 
     /// Reads the hook's JSON. Nil unless it names a session.
     public init?(hookPayload data: Data) {
