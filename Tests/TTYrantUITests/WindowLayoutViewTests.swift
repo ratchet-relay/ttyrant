@@ -113,6 +113,62 @@ import TTYrantKit
         #expect(controller.workingDirectory(of: pane) == shell)
     }
 
+    /// The folder and the branch in the status bar are of the same place: the
+    /// agent's while it runs, the shell's before and after.
+    @Test func theStatusBarShowsTheFolderAndBranchOfOnePlace() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-place-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo").path
+        // As Claude makes them: a working tree inside the main one.
+        let inner = repo + "/.claude/worktrees/inner"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        try #require(
+            await git(
+                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "--quiet", "--allow-empty", "-m", "First"], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "side", inner], in: repo) != nil)
+
+        let controller = makeWindow()
+        defer { close(controller) }
+        // Its shell starts in the repository, and reports that at its first prompt.
+        controller.newTab(directory: repo)
+        let bar = controller.statusBar
+        let pane = try #require(controller.activePane as? TerminalPane)
+        let name = try #require(controller.activePaneName)
+        func shown(_ path: String) -> String { PathDisplay.abbreviated(path, home: NSHomeDirectory()) }
+        func hook(_ event: String, in directory: String) throws {
+            let json = #"{"hook_event_name":"\#(event)","cwd":"\#(directory)"}"#
+            app.agents.apply(try #require(AgentEvent(message: Data("\(name)\n\(json)".utf8))))
+            controller.showAgentStatus()
+        }
+        func shell(in directory: String) {
+            pane.terminalEngine(pane.engine, didChangeDirectory: directory)
+        }
+
+        #expect(await waitUntil { bar.shownPath == shown(repo) })
+        #expect(await waitUntil { bar.shownBranch == "trunk" })
+
+        // The agent starts elsewhere: the old branch goes at once, before git answers.
+        try hook("SessionStart", in: inner)
+        #expect(bar.shownPath == shown(inner))
+        #expect(bar.shownBranch == nil)
+        #expect(await waitUntil { bar.shownBranch == "side" })
+
+        // It changes folder, and the shell's own report does not take the bar back.
+        try hook("UserPromptSubmit", in: repo)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+        try hook("UserPromptSubmit", in: inner)
+        shell(in: repo)
+        #expect(bar.shownPath == shown(inner))
+        #expect(bar.shownBranch == "side")
+
+        try hook("SessionEnd", in: inner)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+    }
+
     @Test func switchingTabsShowsTheOtherTabAndLeavesPanesRunning() throws {
         let controller = makeWindow()
         let first = try #require(controller.activePane)

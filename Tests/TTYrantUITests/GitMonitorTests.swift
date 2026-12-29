@@ -34,4 +34,27 @@ import TTYrantKit
         #expect(await wait { monitor.status == nil })
         monitor.stop()
     }
+
+    /// A working tree may lie inside another: the outer one's status is not
+    /// shown for it while git is asked. A plain folder keeps the status.
+    @Test func aWorkingTreeInsideAnotherDoesNotBorrowItsStatus() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-monitor-\(UUID().uuidString)")
+        let outer = base.appendingPathComponent("outer").path
+        let plain = outer + "/Sources", inner = outer + "/inner"
+        try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: inner + "/deep", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: outer) != nil)
+        try #require(await git(["init", "--quiet", "--initial-branch=side"], in: inner) != nil)
+
+        let monitor = GitMonitor()
+        monitor.track(directory: outer)
+        #expect(await wait { monitor.status?.branch == "trunk" })
+        monitor.track(directory: plain)
+        #expect(monitor.status?.branch == "trunk")
+        monitor.track(directory: inner + "/deep")
+        #expect(monitor.status == nil)
+        #expect(await wait { monitor.status?.branch == "side" })
+        monitor.stop()
+    }
 }

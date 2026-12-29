@@ -37,15 +37,27 @@ final class GitMonitor {
         if let directory {
             if let known = cache[directory] {
                 show(known)
-            } else if let status, !(directory + "/").hasPrefix(status.root + "/") {
+            } else if let status, !Self.isInWorkingTree(directory, root: status.root) {
                 // Somewhere else, and nothing known about it yet. Inside the
-                // same repository the status on show is still the right one.
+                // same working tree the status on show is still the right one.
                 show(nil)
             }
             refresh()
         } else {
             show(nil)
         }
+    }
+
+    /// Whether a directory is in the working tree at `root`, and not in
+    /// another one that lies inside it, as Claude's own worktrees do.
+    private static func isInWorkingTree(_ directory: String, root: String) -> Bool {
+        guard (directory + "/").hasPrefix(root + "/") else { return false }
+        var url = URL(fileURLWithPath: directory)
+        while url.path.count > root.count {
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { return false }
+            url.deleteLastPathComponent()
+        }
+        return true
     }
 
     /// Asks git again. One question at a time: a change that comes while git
