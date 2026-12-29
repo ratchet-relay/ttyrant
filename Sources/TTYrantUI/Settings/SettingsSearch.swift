@@ -163,6 +163,8 @@ struct SettingsResultList: View {
     let picked: SettingsResult?
     let pick: (SettingsResult) -> Void
 
+    @Environment(\.textOverSelection) private var textOverSelection
+
     var body: some View {
         if results.isEmpty {
             Text("No settings found").foregroundStyle(.secondary).padding(.top, 10)
@@ -202,8 +204,8 @@ struct SettingsResultList: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .frame(minHeight: result.target == .page ? 32 : 28)
-            .foregroundStyle(isPicked ? Color.white : Color.primary)
-            .background(isPicked ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(isPicked ? AnyShapeStyle(textOverSelection) : AnyShapeStyle(.primary))
+            .background(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

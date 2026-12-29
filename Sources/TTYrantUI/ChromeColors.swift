@@ -81,4 +81,7 @@ extension PartColor {
 extension EnvironmentValues {
     /// What a view that is used both in the panels and in the center is drawn on.
     @Entry var surface = ThemeSurface.panel
+    /// Text on a selected row, which is filled with the tint. White is right
+    /// on the system's accent color.
+    @Entry var textOverSelection = Color.white
 }

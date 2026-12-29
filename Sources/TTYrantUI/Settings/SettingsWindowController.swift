@@ -271,6 +271,11 @@ struct SettingsView: View {
             .frame(width: Self.detailWidth)
         }
         .ignoresSafeArea(.container, edges: .top)
+        // The theme's own colors, as in the panels. What is on the window's
+        // background gets them; the dialogs over it keep the system's.
+        .foregroundStyle(Color.part(.text), Color.part(.secondaryText))
+        .tint(Color.part(.accent))
+        .environment(\.textOverSelection, .over(.accent))
     }
 }
 
@@ -367,11 +372,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         followTheme()
     }
 
-    /// Light or dark as the theme is, as the terminal windows are, now and
-    /// whenever the settings change. The sheets on the window follow it.
+    /// The theme's panel background, and light or dark as that is, now and
+    /// whenever the settings change. The sheets on the window turn light or
+    /// dark with it.
     private func followTheme() {
         withObservationTracking {
             window?.appearance = appearance.appearance.windowAppearance
+            window?.backgroundColor = appearance.appearance.panelColor
+            // The terminal windows tell it too, but none may be open.
+            ChromeColors.shared.follow(appearance.appearance)
         } onChange: { [weak self] in
             Task { @MainActor in self?.followTheme() }
         }

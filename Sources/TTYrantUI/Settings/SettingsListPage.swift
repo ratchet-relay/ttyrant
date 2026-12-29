@@ -57,6 +57,7 @@ struct SettingsList<Item: Identifiable, Picture: View, Note: View>: View where I
     /// Given whether the row is the chosen one.
     @ViewBuilder let note: (Item, Bool) -> Note
 
+    @Environment(\.textOverSelection) private var textOverSelection
     @FocusState private var hasFocus: Bool
 
     var body: some View {
@@ -100,8 +101,8 @@ struct SettingsList<Item: Identifiable, Picture: View, Note: View>: View where I
             }
             .padding(.horizontal, 6)
             .frame(height: 42)
-            .foregroundStyle(isChosen ? Color.white : Color.primary)
-            .background(isChosen ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(isChosen ? AnyShapeStyle(textOverSelection) : AnyShapeStyle(.primary))
+            .background(isChosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -122,10 +123,12 @@ struct SettingsListNote: View {
     let text: String
     let isChosen: Bool
 
+    @Environment(\.textOverSelection) private var textOverSelection
+
     var body: some View {
         Text(text)
             .font(.caption)
             .lineLimit(1)
-            .foregroundStyle(isChosen ? .white.opacity(0.8) : .secondary)
+            .foregroundStyle(isChosen ? AnyShapeStyle(textOverSelection.opacity(0.8)) : AnyShapeStyle(.secondary))
     }
 }

@@ -41,7 +41,7 @@ struct CountField: View {
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 2)
+                            .strokeBorder(focused ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 2)
                     }
                 Text(unit).foregroundStyle(.secondary)
             }
