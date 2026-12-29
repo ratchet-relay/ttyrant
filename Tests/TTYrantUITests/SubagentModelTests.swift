@@ -98,6 +98,90 @@ import Testing
         #expect(again.activity == model.activity)
     }
 
+    /// A tab goes on following through a compaction and the clearing of the
+    /// turn, and sees the subagent stop though nothing is kept of it then.
+    @Test func followsOneWhoseTurnIsCleared() async throws {
+        let store = AgentStore()
+        func apply(_ name: String, subagent: String? = nil, tool: String? = nil, reason: String? = nil) {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.sessionID = "s"
+            event.subagentID = subagent
+            event.toolName = tool
+            event.reason = reason
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart", subagent: "a")
+        apply("Stop")
+        let model = SubagentModel(
+            agentPane: "p", subagent: try #require(store.roster["p"]?.subagent("a")), agentTitle: "repo",
+            sessionTranscript: nil, store: store, pace: .milliseconds(20))
+        defer { model.stop() }
+
+        apply("SessionStart", reason: "compact")
+        #expect(store.removeFinishedTurns(paneID: "p") == 1)
+        apply("PreToolUse", subagent: "a", tool: "Grep")
+        try await wait { model.subagent.toolCount == 1 }
+        #expect(model.subagent.isRunning)
+        #expect(model.subagent.toolCount == 1)
+
+        apply("SubagentStop", subagent: "a")
+        try await wait { !model.subagent.isRunning }
+        #expect(!model.subagent.isRunning)
+        #expect(model.subagent.tools.map(\.name) == ["Grep"])
+    }
+
+    /// Ctrl-Z brings the shell's prompt back, which drops the agent. The one
+    /// that `fg` brings does not know the subagent, but hears it stop.
+    /// With an archive, that one has the subagent from its file, as over.
+    @Test(arguments: [false, true]) func goesOnWhileClaudeIsSuspended(archived: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-subagent-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AgentStore(archive: archived ? dir : nil)
+        let pane = PaneID()
+        let name = pane.rawValue.uuidString
+        func apply(_ event: String, subagent: String? = nil, tool: String? = nil) {
+            var event = AgentEvent(paneID: name, name: event)
+            event.sessionID = "s"
+            event.subagentID = subagent
+            event.toolName = tool
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart", subagent: "a")
+        let model = SubagentModel(
+            agentPane: name, subagent: try #require(store.roster[name]?.subagent("a")), agentTitle: "repo",
+            sessionTranscript: nil, store: store, pace: .milliseconds(20))
+        defer { model.stop() }
+
+        if archived {
+            let turns = try #require(store.roster[name]?.turns)
+            try TurnArchive(sessionID: "s", transcriptPath: nil, turns: turns).save(in: dir)
+        }
+        store.forget(pane: pane)
+        #expect(store.roster[name] == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.subagent.isRunning)
+        apply("PostToolUse", subagent: "a", tool: "Grep")
+        if archived {
+            try await wait { store.roster[name]?.subagent("a") != nil }
+            #expect(store.roster[name]?.subagent("a")?.isRunning == false)
+        } else {
+            #expect(store.roster[name]?.subagent("a") == nil)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.subagent.isRunning)
+        apply("PreToolUse", subagent: "a", tool: "Read")
+        if archived {
+            try await wait { model.subagent.toolCount == 1 }
+            #expect(model.subagent.toolCount == 1)
+            #expect(store.roster[name]?.subagents.map(\.id) == ["a"])
+        }
+        apply("SubagentStop", subagent: "a")
+        try await wait { !model.subagent.isRunning }
+        #expect(!model.subagent.isRunning)
+    }
+
     @Test func oneSavedWhileItRanComesBackOver() throws {
         var subagent = Agent.Subagent(id: "a", type: "Explore", started: Date(timeIntervalSince1970: 10))
         subagent.tools = [Agent.ToolCall(id: 1, name: "Grep", detail: nil, date: Date(timeIntervalSince1970: 15), isSubagent: true)]

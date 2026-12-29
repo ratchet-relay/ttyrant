@@ -90,8 +90,205 @@ import Testing
         try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a"}"#, to: &roster, at: 1)
         try apply(#"{"hook_event_name":"SessionStart","source":"compact"}"#, to: &roster, at: 2)
         #expect(roster["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
         try apply(#"{"hook_event_name":"SessionStart","source":"clear"}"#, to: &roster, at: 3)
+        #expect(roster["p"]?.subagents.isEmpty == true)
         #expect(roster["p"]?.turns[0].subagents.map(\.ended) == [start + 3])
+    }
+
+    /// One in the background, whose turn is over, with a call made.
+    private func rosterWithOneAtWork() throws -> AgentRoster {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","agent_type":"Explore","prompt_id":"1"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read","prompt_id":"1"}"#, to: &roster, at: 2)
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent","status":"running","description":"Look"},{"id":"s","type":"shell","status":"running"}]}"#,
+            to: &roster, at: 3)
+        return roster
+    }
+
+    @Test func oneAtWorkIsKeptWhenItsTurnIsClearedAndUndoBringsItBackAsItIs() throws {
+        var roster = try rosterWithOneAtWork()
+        roster.removeFinishedTurns(paneID: "p")
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"PostToolUseFailure","agent_id":"a","tool_name":"Grep"}"#, to: &roster, at: 5)
+        #expect(roster["p"]?.turns.isEmpty == true)
+        #expect(roster["p"]?.subagent("a")?.tools.map(\.name) == ["Read", "Grep"])
+        #expect(roster["p"]?.subagent("a")?.tools.map(\.failed) == [false, true])
+        #expect(roster["p"]?.subagent("a")?.toolCount == 2)
+
+        var stopped = roster
+        roster.undoClearingTurns(paneID: "p")
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.id) } == [["a"]])
+        #expect(roster["p"]?.turns[0].subagents == roster["p"]?.subagents)
+
+        // Stopped while its turn was cleared: nothing is left of it but in Undo.
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &stopped, at: 6)
+        #expect(stopped["p"]?.subagent("a") == nil)
+        var again = stopped
+        stopped.undoClearingTurns(paneID: "p")
+        #expect(stopped["p"]?.turns[0].subagents.map(\.ended) == [start + 6])
+        #expect(stopped["p"]?.turns[0].subagents.map(\.toolCount) == [2])
+
+        // Sent more work while its turn was cleared.
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"1"}"#, to: &again, at: 7)
+        #expect(again["p"]?.subagent("a")?.toolCount == 2)
+        again.undoClearingTurns(paneID: "p")
+        #expect(again["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+        #expect(again["p"]?.subagents.count == 1)
+    }
+
+    @Test func oneAtWorkIsKeptWhenItsTurnIsRemovedOrPushedOut() throws {
+        var removed = try rosterWithOneAtWork()
+        removed.remove(turn: try #require(removed["p"]?.turns.first).id, paneID: "p")
+        #expect(removed["p"]?.subagent("a")?.toolCount == 1)
+
+        var pushed = try rosterWithOneAtWork()
+        for turn in 0..<Agent.turnHistory {
+            try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"next","prompt_id":"n\#(turn)"}"#, to: &pushed, at: 10)
+        }
+        #expect(pushed["p"]?.turns.contains { !$0.subagents.isEmpty } == false)
+        #expect(pushed["p"]?.subagent("a")?.toolCount == 1)
+    }
+
+    /// A subagent in the background is listed with the subagents alone.
+    @Test func backgroundWorkIsListedApartFromTheSubagents() throws {
+        var roster = try rosterWithOneAtWork()
+        #expect(roster["p"]?.tasks.map(\.id) == ["a", "s"])
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["s"])
+        roster.removeFinishedTurns(paneID: "p")
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["s"])
+        // Its own stop still names it as running.
+        var stopped = roster
+        try apply(
+            #"{"hook_event_name":"SubagentStop","agent_id":"a","background_tasks":[{"id":"a","type":"subagent","status":"running"}]}"#,
+            to: &stopped, at: 4)
+        #expect(stopped["p"]?.otherTasks.isEmpty == true)
+        // One whose start was not seen is listed nowhere else.
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"b","type":"subagent","status":"running"}]}"#, to: &roster, at: 4)
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["b"])
+    }
+
+    /// As recorded from 2.1.358: a `/clear` leaves it running, and the next
+    /// stop names it.
+    @Test func oneThatRunsOnAfterAClearIsListedInTheBackground() throws {
+        var roster = try rosterWithOneAtWork()
+        try apply(#"{"hook_event_name":"SessionEnd","reason":"clear"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"SessionStart","source":"clear"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 6)
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent","status":"running"}]}"#, to: &roster, at: 7)
+        #expect(roster["p"]?.subagents.isEmpty == true)
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["a"])
+        // Its next call says it is at work: it can be opened again.
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &roster, at: 8)
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.otherTasks.isEmpty == true)
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.toolCount) } == [[2], []])
+    }
+
+    /// As recorded from 2.1.358: TaskStop brings a notification and no `SubagentStop`.
+    @Test func oneStoppedWithTaskStopIsOver() throws {
+        let roster = try rosterWithOneAtWork()
+        var told = roster
+        try apply(
+            #"{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>a</task-id>\n<status>killed</status>\n</task-notification>"}"#,
+            to: &told, at: 5)
+        #expect(told["p"]?.subagents.isEmpty == true)
+        #expect(told["p"]?.turns[0].subagents.map(\.ended) == [start + 5])
+
+        // With no notification either, the next stop leaves it out.
+        var untold = roster
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &untold, at: 5)
+        #expect(untold["p"]?.subagents.map(\.id) == ["a"])
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"w","agent_type":"workflow-subagent"}"#, to: &untold, at: 6)
+        try apply(#"{"hook_event_name":"Stop","background_tasks":[]}"#, to: &untold, at: 7)
+        // A workflow's is never named: that says nothing of it.
+        #expect(untold["p"]?.subagents.map(\.id) == ["w"])
+        #expect(untold["p"]?.turns[0].subagents.map(\.ended) == [start + 7])
+    }
+
+    /// Another hook refused its stop, and the session's own came before its next call.
+    @Test func oneWhoseStopWasRefusedIsBackAtItsNextCall() throws {
+        var roster = try rosterWithOneAtWork()
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: 4)
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent","status":"running"}]}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &roster, at: 6)
+        #expect(roster["p"]?.subagents.map(\.toolCount) == [2])
+        #expect(roster["p"]?.otherTasks.isEmpty == true)
+        #expect(roster["p"]?.turns[0].subagents == roster["p"]?.subagents)
+    }
+
+    /// As recorded from 2.1.358: SendMessage runs it in the background, and
+    /// an interrupt leaves it at work.
+    @Test func anInterruptLeavesOneSentMoreWork() throws {
+        var roster = try rosterWithOneAtWork()
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","background_tasks":[]}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"2"}"#, to: &roster, at: 6)
+        try apply(#"{"hook_event_name":"Interrupt","source":"user"}"#, to: &roster, at: 7)
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.subagent("a")?.isRunning == true)
+    }
+
+    /// A Claude older than 2.1.335 has no `Interrupt`: the next prompt is the
+    /// first word of it. One written while the turn runs looks the same, and
+    /// leaves the subagent at work, as recorded from 2.1.358.
+    @Test func aTurnLeftOpenEndsItsSubagentsUnlessTheyAreHeardFrom() throws {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read","prompt_id":"1"}"#, to: &roster, at: 2)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 3)
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        var heard = roster
+        try apply(#"{"hook_event_name":"Stop"}"#, to: &roster, at: 9)
+        #expect(roster["p"]?.subagents.isEmpty == true)
+        #expect(roster["p"]?.turns[0].subagents.map(\.ended) == [start + 3])
+
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &heard, at: 4)
+        try apply(#"{"hook_event_name":"Stop"}"#, to: &heard, at: 9)
+        #expect(heard["p"]?.subagents.map(\.id) == ["a"])
+    }
+
+    @Test func oneSentMoreWorkInATurnThatIsRemovedIsStillTheRunningOne() throws {
+        var roster = try rosterWithOneAtWork()
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"2"}"#, to: &roster, at: 6)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"2"}"#, to: &roster, at: 7)
+        try apply(#"{"hook_event_name":"Stop"}"#, to: &roster, at: 8)
+        roster.remove(turn: try #require(roster["p"]?.turns.last).id, paneID: "p")
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Glob","prompt_id":"2"}"#, to: &roster, at: 9)
+        #expect(roster["p"]?.subagent("a")?.isRunning == true)
+        #expect(roster["p"]?.subagent("a")?.tools.map(\.name) == ["Grep", "Glob"])
+        // The turn it was done in keeps it as it was.
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.toolCount) } == [[1]])
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.ended) } == [[start + 4]])
+    }
+
+    /// As recorded from 2.1.358: no `SubagentStop` comes for one the turn
+    /// waited on, and one in the background goes on.
+    @Test func anInterruptEndsTheOnesTheTurnWaitedOn() throws {
+        var roster = try rosterWithOneAtWork()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"two","prompt_id":"2"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"b","prompt_id":"2"}"#, to: &roster, at: 5)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"b","tool_name":"Read","prompt_id":"2"}"#, to: &roster, at: 6)
+        try apply(#"{"hook_event_name":"Interrupt","source":"user","reason":"stop","prompt_id":"2"}"#, to: &roster, at: 7)
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.ended) } == [[nil], [start + 7]])
+
+        // It was at work after all: listed again, once, with its calls.
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"b","tool_name":"Grep","prompt_id":"2"}"#, to: &roster, at: 8)
+        #expect(roster["p"]?.subagents.map(\.id) == ["a", "b"])
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.toolCount) } == [[1], [2]])
+        #expect(roster["p"]?.subagent("b")?.toolCount == 2)
+        #expect(roster["p"]?.turns[1].subagents.map(\.isRunning) == [true])
     }
 
     @Test func onlyTheLatestCallsAreKeptAndAllAreCounted() throws {
