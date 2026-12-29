@@ -1268,6 +1268,37 @@ import TTYrantKit
         #expect(store.roster["p"]?.title == "Feed the sharks")
     }
 
+    /// Claude may make up a title later than the looks after the prompt, and
+    /// makes the transcript itself later when another hook on the prompt is
+    /// slow. The next tool call shows the name, however soon it comes.
+    @Test(arguments: [true, false])
+    func aNameWrittenLongAfterThePromptShowsAtTheNextToolCall(hasTranscript: Bool) async throws {
+        let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: transcript) }
+        let store = AgentStore()
+        let start = Date()
+        func apply(_ name: String, after seconds: TimeInterval) {
+            var event = event(name, pane: "p")
+            event.sessionID = "s1"
+            event.directory = "/tmp/sea"
+            event.transcriptPath = transcript.path
+            store.apply(event, at: start + seconds)
+        }
+        apply("SessionStart", after: 0)
+        let mode = #"{"type":"mode"}"# + "\n"
+        if hasTranscript { try Data(mode.utf8).write(to: transcript) }
+        apply("UserPromptSubmit", after: 12)
+        // The looks after the prompt end after 3 seconds.
+        try await Task.sleep(for: .seconds(3.5))
+        #expect(store.roster["p"]?.title == "sea")
+        let title = hasTranscript
+            ? #"{"type":"ai-title","aiTitle":"Feed the sharks"}"# : #"{"type":"custom-title","customTitle":"Feed the sharks"}"#
+        try Data((mode + title + "\n").utf8).write(to: transcript)
+        apply("PreToolUse", after: 19)
+        await waitUntil(every: .milliseconds(50)) { store.roster["p"]?.sessionName != nil }
+        #expect(store.roster["p"]?.title == "Feed the sharks")
+    }
+
     @Test func aSessionThatGetsNoNameKeepsItsFoldersName() async throws {
         let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: transcript) }
