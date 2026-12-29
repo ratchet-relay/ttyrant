@@ -39,6 +39,16 @@ public enum CodeEnd: Equatable, Sendable {
     case unknown
 }
 
+/// A part of the code of a text, as `CodeDocument.codeAbove` gives it.
+public struct CodePart: Equatable, Sendable {
+    public var range: NSRange
+    /// In lower case, and with nothing in it when it is longer than was asked for.
+    public var word: String?
+    public var isKeyword = false
+    /// What it is when it is no word: for a string or a name in quotes, its first unit.
+    public var unit: UnicodeScalar?
+}
+
 /// A text being edited, by line, with the tokens of each. After an edit only
 /// what it may have changed is read again, and `update` says which lines are
 /// to be colored again.
@@ -328,11 +338,12 @@ public final class CodeDocument {
         return lines[line].tokens.last { NSLocationInRange(offset, $0.range) }?.kind == .keyword
     }
 
-    /// Gives the words of code in the lines above the one `location` is in,
-    /// from the last back, for as long as `next` asks for more: where each
-    /// is, and whether it is a keyword. Those longer than `longest` are left
-    /// out. Nothing is read for it: with a line still to be read there are none.
-    public func wordsAbove(_ location: Int, longest: Int, next: (_ word: String, _ range: NSRange, _ isKeyword: Bool) -> Bool) {
+    /// Gives the code in the lines above the one `location` is in, a part at
+    /// a time from the last back, for as long as `next` asks for more. A
+    /// word is a part, and so is each other unit. Spaces and comments are
+    /// passed over, and a string or a name in quotes is its first unit.
+    /// Nothing is read for it: with a line still to be read there is none.
+    public func codeAbove(_ location: Int, longest: Int, next: (CodePart) -> Bool) {
         func isOfWord(_ unit: UInt16) -> Bool {
             switch unit {
             case 48...57, 65...90, 95, 97...122, 128...: true
@@ -341,21 +352,35 @@ public final class CodeDocument {
         }
         var line = line(at: location) - 1
         guard line >= 0, isRead(through: line) else { return }
+        // The token over each unit of a line, so that a long line is gone through once.
+        var over: [Int] = []
         while line >= 0 {
-            let start = lines[line].start
-            var end = NSMaxRange(range(of: line))
-            while end > start {
-                guard isOfWord(units[end - 1]) else {
-                    end -= 1
-                    continue
-                }
+            let range = range(of: line)
+            let (start, tokens) = (range.location, lines[line].tokens)
+            over.removeAll(keepingCapacity: true)
+            over.append(contentsOf: repeatElement(-1, count: range.length))
+            for (index, token) in tokens.enumerated() {
+                let within = NSIntersectionRange(token.range, NSRange(location: 0, length: range.length))
+                for at in within.location..<NSMaxRange(within) { over[at] = index }
+            }
+            var end = range.length
+            while end > 0 {
+                let token = over[end - 1]
+                let kind = token < 0 ? nil : tokens[token].kind
                 var first = end - 1
-                while first > start, isOfWord(units[first - 1]) { first -= 1 }
-                if end - first <= longest {
-                    let kind = lines[line].tokens.last { NSLocationInRange(first - start, $0.range) }?.kind
-                    if kind.map({ !Self.isText($0) }) ?? true,
-                        !next(text(first..<end), NSRange(location: first, length: end - first), kind == .keyword)
-                    { return }
+                if let kind, Self.isText(kind) {
+                    while first > 0, over[first - 1] == token { first -= 1 }
+                    let part = CodePart(range: NSRange(location: start + first, length: end - first), unit: UnicodeScalar(units[start + first]))
+                    if kind != .comment, !next(part) { return }
+                } else if isOfWord(units[start + first]) {
+                    while first > 0, isOfWord(units[start + first - 1]) { first -= 1 }
+                    let word = NSRange(location: start + first, length: end - first)
+                    let isKeyword = over[first] >= 0 && tokens[over[first]].kind == .keyword
+                    let text = word.length <= longest ? text(word.location..<NSMaxRange(word)).lowercased() : ""
+                    if !next(CodePart(range: word, word: text, isKeyword: isKeyword)) { return }
+                } else if units[start + first] != 32, units[start + first] != 9 {
+                    let part = CodePart(range: NSRange(location: start + first, length: 1), unit: UnicodeScalar(units[start + first]))
+                    if !next(part) { return }
                 }
                 end = first
             }

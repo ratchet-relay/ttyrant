@@ -1526,6 +1526,19 @@ import TTYrantKit
             // Neither a string nor a comment opens or closes anything.
             ("\tset y = 'case'; -- case", "end;", "end;"),
             ("\tset y = 'end'; /* end */", "end;", "end;"),
+            ("\t-- read to the end\n\tloop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\t-- the end\n\tif a then\n\t\tx;\n\tend if;", "end;", "end;"),
+            // `end` and `begin` as names.
+            ("\tif r.start < r.end then\n\t\tx;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect b as end from t;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect begin, \"end\" into a, b from t;", "end if;", "\tend if;"),
+            ("\tif a then\n\t\tselect b from t where begin < 3;", "end if;", "\tend if;"),
+            // A word that is no statement's end closes only a `CASE`.
+            ("\tupdate t set\n\t\tstart = 1,", "end ", "\t\tend "),
+            ("\tselect\n\t\ta,", "end ", "\t\tend "),
+            ("\tselect a from t where", "end ", "\tend "),
+            // The label of a loop, and a block's.
+            ("\tloop\n\t\tx;\n\tend loop l;", "end;", "end;"),
         ]
         let mysqls: [(before: String, typed: String, after: String)] = [
             ("\trepeat\n\t\tset n = n + 1;", "until ", "\tuntil "),
@@ -1535,12 +1548,27 @@ import TTYrantKit
             ("\trepeat\n\t\tset n = n + 1;\n\tuntil n > 3\n\tend repeat;", "end;", "end;"),
             ("\twhile n < 3 do\n\t\tset n = 1;\n\tend while;", "end;", "end;"),
             ("\tset y = repeat('a', 3);\n\tset z = if(a, 1, 2);", "end;", "end;"),
+            ("\tif x then\n\t\tselect repeat ('a', 3);", "end if;", "\tend if;"),
+            ("\tif x then\n\t\tset y = case when if(a, b, c) then 1 end;", "end if;", "\tend if;"),
+            ("\tset y = case\n\t\twhen if(a, b, c) then 1", "end;", "\tend;"),
+            ("\tif x then\n\t\tselect a from t where start < 1 and end > 2;", "end if;", "\tend if;"),
+            ("\tif x then\n\t\tset @end = 2;", "end if;", "\tend if;"),
+            ("\tif (a > 1) then\n\t\tx;", "end if;", "\tend if;"),
+            ("\trepeat\n\t\tset n = 1,", "until ", "\t\tuntil "),
+            // MariaDB's `FOR`.
+            ("\tfor i in 1..3 do\n\t\tset x = i;", "end for;", "\tend for;"),
+            ("\tif a then\n\t\tfor i in 1..3 do\n\t\t\tupdate t set x = i;\n\t\tend for;", "end if;", "\tend if;"),
             // `UNTIL` closes nothing but a `REPEAT`.
             ("\tset y = 1,", "until ", "\tuntil "),
         ]
         let postgres: [(before: String, typed: String, after: String)] = [
             ("\twhile a loop\n\t\tinsert into t values (1) on conflict do nothing;\n\tend loop;", "end ", "end "),
             ("\tfor r in select 1 loop\n\t\tif a then\n\t\t\tb;\n\t\tend if;", "end loop;", "\tend loop;"),
+            ("\tfor r in select * from t order by case when a then 1 else 2 end loop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\tfor i in r.start..r.end loop\n\t\tx;", "end loop;", "\tend loop;"),
+            ("\tfor i in r.start..r.end loop", "end loop;", "\tend loop;"),
+            ("\tif a then\n\t\tselect 1 for update;\n\t\tinsert into t values (1) on conflict (a) do update set b = 1;", "end if;", "\tend if;"),
+            ("\t<<l>>\n\tbegin\n\t\tx;", "end l;", "\tend l;"),
             ("\ta;\nexception\n\twhen others then\n\t\tb;", "end ", "end "),
         ]
         func check(_ editor: Shown, _ start: String, _ all: [(before: String, typed: String, after: String)]) {
@@ -1551,11 +1579,15 @@ import TTYrantKit
             }
         }
         // The `BEGIN` of a transaction has no block for a column named `end`.
-        let column = [(before: "begin;\nselect\n\ta,", typed: "end ", after: "\tend ")]
+        let column = ["begin;", "begin work;", "begin ;", "begin -- why\n;"].map {
+            (before: "\($0)\nselect\n\ta,", typed: "end ", after: "\tend ")
+        } + [(before: "begin work;\n\tx;", typed: "end ", after: "\tend ")]
         check(mysql(indent).0, "", column)
         check(shown(.sql, indent), "", column)
         check(mysql(indent).0, routine, both + mysqls)
         check(shown(.sql, indent), body, both + postgres)
+        let atomic = (before: "create function f() returns int\nbegin atomic\n\tselect 1;", typed: "end;", after: "end;")
+        check(shown(.sql, indent), "", [atomic])
     }
 
     @Test func sqlWithNoDialectHasNoWords() {

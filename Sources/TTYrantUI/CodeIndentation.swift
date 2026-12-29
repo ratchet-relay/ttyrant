@@ -15,10 +15,10 @@ struct CodeBlocks {
         /// It closes only when the nearest line above that is indented less
         /// ends in one of these. Nil for any.
         var after: [String]?
-        /// It closes only a block that one of these opened, and lands under
-        /// the line that word is in, by the language's `openers`. Nil for
-        /// one that takes an indent off without a look at what opened.
-        var closing: [String]?
+        /// Finds the word that opened the block it closes, as the first word
+        /// of the line at a place: it lands under the line that word is in,
+        /// and stays with none. Without this it takes one indent off.
+        var opener: (@MainActor (_ text: String, _ line: Int, _ document: CodeDocument) -> NSRange?)?
         /// Whether it counts at a place, in UTF-16 units of the text, where
         /// its token cannot say.
         var counts: (@MainActor (_ text: String, _ at: Int) -> Bool)?
@@ -29,8 +29,6 @@ struct CodeBlocks {
     /// The keys that end a word in the language: before any other, a word
     /// that closes may still become something else, and keeps its indent.
     var ends = " \t;"
-    /// What finds the word that opened a block, for words with `closing`.
-    var openers: (@MainActor () -> any CodeOpeners)?
 
     func word(_ text: String) -> Word? {
         words.first { ignoresCase ? $0.text.caseInsensitiveCompare(text) == .orderedSame : $0.text == text }
@@ -42,16 +40,6 @@ struct CodeBlocks {
     func isOne(of words: [String], _ text: String) -> Bool {
         words.contains { ignoresCase ? $0.caseInsensitiveCompare(text) == .orderedSame : $0 == text }
     }
-}
-
-/// Finds the word that opened the block a line is in. It is given the words
-/// of code above the line, from the last back.
-@MainActor
-protocol CodeOpeners {
-    /// How long the longest word is that it needs, in UTF-16 units.
-    var longest: Int { get }
-    /// Whether this word opened the block. After one that did, it is given no more.
-    mutating func isOpener(_ word: String, at range: NSRange, isKeyword: Bool, in text: NSString) -> Bool
 }
 
 /// How the editor indents by the blocks of its language. What is code and
@@ -144,9 +132,9 @@ extension CodeTextView {
             word.after.map({ isBelowLine(endingIn: $0, lineAt: made.location, blocks: blocks) }) ?? true
         else { return }
         let last: Int
-        if let closing = word.closing {
-            guard let found = indentToOpener(among: closing, from: made, blocks: blocks) else { return }
-            last = found
+        if let opener = word.opener {
+            guard let found = opener(string, made.location, coloring.document), let length = indent(from: made, toLineOf: found) else { return }
+            last = length
         } else {
             last = indent.lastIndent(of: made, in: string as NSString)
         }
@@ -156,19 +144,9 @@ extension CodeTextView {
     }
 
     /// How much of the end of `made` goes for its line to be under the one
-    /// with the word that opened its block. Nil when none of `words` did, and
-    /// when the line is no further in than that one.
-    private func indentToOpener(among words: [String], from made: NSRange, blocks: CodeBlocks) -> Int? {
-        guard var openers = blocks.openers?() else { return nil }
+    /// with `found`. Nil when it is no further in than that one.
+    private func indent(from made: NSRange, toLineOf found: NSRange) -> Int? {
         let text = string as NSString
-        var found: NSRange?
-        coloring.document.wordsAbove(made.location, longest: openers.longest) { word, range, isKeyword in
-            guard openers.isOpener(word, at: range, isKeyword: isKeyword, in: text) else { return true }
-            found = range
-            return false
-        }
-        guard let found else { return nil }
-        guard blocks.isOne(of: words, text.substring(with: found)) else { return nil }
         let start = text.lineRange(for: NSRange(location: found.location, length: 0)).location
         var end = start
         while end < found.location, [32, 9].contains(text.character(at: end)) { end += 1 }
