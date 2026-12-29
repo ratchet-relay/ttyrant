@@ -104,7 +104,9 @@ public struct MySQLDriver: DatabaseDriver {
             ],
             databaseOptions: [
                 .init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation", isLongList: true),
-            ])
+            ],
+            planning: PlanSupport(parameters: .sampleValues, changesRefusal: MySQLPlan.changesRefusal),
+            hasTableStatistics: true)
     }
 
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
@@ -453,6 +455,9 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// The result an export is reading, between `startFetch` and `endFetch`.
     private var fetching: UnsafeMutablePointer<MYSQL_RES>?
     private var fetchingBinary: [Bool] = []
+    /// What `restrict` was given; nil on a connection that may do anything.
+    /// Read and set on `queue`.
+    var limits: ReadLimits?
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
@@ -499,7 +504,10 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
         try await withTaskCancellationHandler {
-            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
+            try await onQueue {
+                try self.checkMayRun()
+                return try self.runScript(sql, rowLimit: rowLimit)
+            }
         } onCancel: {
             self.cancel()
         }
@@ -795,6 +803,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private func startFetch(_ sql: String) throws -> [QueryResult.Column] {
+        try checkMayRun()
         let mysql = try open()
         try execute("START TRANSACTION READ ONLY", mysql)
         // One statement only: no second one can slip a write in.

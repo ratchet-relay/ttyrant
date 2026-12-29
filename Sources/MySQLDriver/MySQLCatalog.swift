@@ -182,16 +182,16 @@ extension MySQLConnection {
 
     // MARK: Asking
 
-    private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withTaskCancellationHandler {
-            try await onQueue(body)
+            try await onQueue { try self.withinLimits(body) }
         } onCancel: {
             self.cancel()
         }
     }
 
     /// The rows by column name, in upper case, without the ones that are NULL.
-    private func records(_ sql: String) throws -> [[String: String]] {
+    func records(_ sql: String) throws -> [[String: String]] {
         guard let result = try runBlocking(sql, rowLimit: .max).first else { return [] }
         let names = result.columns.map { $0.name.uppercased() }
         return result.rows.map { row in
@@ -226,7 +226,7 @@ extension MySQLConnection {
 
     /// In hexadecimal, which reads the same whatever the session's SQL mode
     /// makes of backslashes.
-    private static func literal(_ text: String) -> String {
+    static func literal(_ text: String) -> String {
         "_utf8mb4 X'" + text.utf8.map { String(format: "%02X", $0) }.joined() + "'"
     }
 
@@ -237,7 +237,7 @@ extension MySQLConnection {
         let name = Self.literal(table.name)
         let here = "TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(name)"
         guard let about = try records("SELECT * FROM information_schema.TABLES WHERE \(here)").first else {
-            throw DatabaseError(kind: .query, message: "There is no \(table.kind.rawValue) \(table.name).")
+            throw Self.missing(table)
         }
         let isView = about["TABLE_TYPE"]?.hasSuffix("VIEW") == true
         let collation = about["TABLE_COLLATION"]
@@ -285,6 +285,10 @@ extension MySQLConnection {
         description.foreignKeys = try foreignKeys(schema: schema, table: name)
         description.triggers = try triggers(of: table)
         return description
+    }
+
+    static func missing(_ table: CatalogObject) -> DatabaseError {
+        ownError("There is no \(table.kind.rawValue) \(table.name).")
     }
 
     private static func unlessEmpty(_ text: String) -> String? { text.isEmpty ? nil : text }
