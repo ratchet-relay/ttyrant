@@ -80,6 +80,23 @@ import Testing
         #expect(titles == ["docs/"])
     }
 
+    /// Whether it is the only one, which is not listed, or the first of some.
+    @Test func tabAfterAWholePathIsATab() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        type("cat ~/deploy.sh")
+        try await settle()
+        #expect(titles.isEmpty)
+        try await tab()
+        #expect(view.string == "cat ~/deploy.sh\t")
+        try Data().write(to: home.appendingPathComponent("docs/a"))
+        try Data().write(to: home.appendingPathComponent("docs/ab"))
+        type("\ncat ~/docs/a")
+        try await settle()
+        #expect(titles == ["a", "ab"])
+        try await tab()
+        #expect(view.string.hasSuffix("\ncat ~/docs/a\t") && titles.isEmpty)
+    }
+
     @Test func returnIsANewLineAndEscapeSendsTheListAway() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         type("  cat ~/my")
@@ -114,11 +131,17 @@ import Testing
         #expect(titles.isEmpty)
         try await tab()
         #expect(view.string.hasSuffix("\ndocker docs/"))
-        // One written out already is listed too, and Tab has nothing to add.
+        // One written out already is listed too, and Tab is a tab.
         type("\ncd")
         #expect(titles == ["cd"])
         try await tab()
-        #expect(view.string.hasSuffix("\ncd") && !view.completions.isOpen)
+        #expect(view.string.hasSuffix("\ncd\t") && !view.completions.isOpen)
+        // With more that go on from it as well: the list is not opened again.
+        type("\ndo")
+        #expect(titles == ["dodge", "do", "done", "docker", "dothing"])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await tab()
+        #expect(view.string.hasSuffix("\ndo\t") && !view.completions.isOpen)
         // Filled in at once when asked for the only one, and a tab with none.
         type("\necho a; dot")
         view.doCommand(by: #selector(NSResponder.cancelOperation(_:)))

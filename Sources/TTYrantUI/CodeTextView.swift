@@ -416,8 +416,7 @@ final class CodeTextView: NSTextView {
             dismissed = nil
             wasOffered = true
             if asking != .edit, language?.fillsInOnlyOne == true, found.items.count == 1 {
-                closeCompletions()
-                if !found.isWritten(first) { write(first, in: found.range) }
+                if !accept(first, of: found), asking == .tab { nothingToComplete(.tab) }
                 return
             }
             completions.show(
@@ -436,10 +435,26 @@ final class CodeTextView: NSTextView {
         }
     }
 
-    private func acceptCompletion() {
-        guard let completion = completions.completion, let item = completions.selected else { return }
+    /// Accepts the one that is selected. False when there was nothing to do.
+    @discardableResult
+    private func acceptCompletion() -> Bool {
+        guard let completion = completions.completion, let item = completions.selected else { return false }
+        return accept(item, of: completion)
+    }
+
+    /// Closes the list and writes a completion, or only goes past the closing
+    /// bracket after one that is written already. False when there was
+    /// neither to do.
+    private func accept(_ item: CodeCompletions.Item, of completion: CodeCompletions) -> Bool {
         closeCompletions()
-        if !completion.isWritten(item) { write(item, in: completion.range) }
+        if !completion.isWritten(item) {
+            write(item, in: completion.range)
+        } else if item.caretPast > 0 {
+            goPastClosing(item.caretPast)
+        } else {
+            return false
+        }
+        return true
     }
 
     /// Writes a completion in place of what was typed of it.
@@ -472,7 +487,10 @@ final class CodeTextView: NSTextView {
         case #selector(moveUp(_:)) where completions.isOpen: completions.move(by: -1)
         case #selector(moveDown(_:)) where completions.isOpen: completions.move(by: 1)
         case #selector(cancelOperation(_:)) where completions.isOpen: dismissCompletions()
-        case #selector(insertTab(_:)) where completions.isOpen: acceptCompletion()
+        case #selector(insertTab(_:)) where completions.isOpen:
+            // With the word written out already, Tab is a tab. That goes for
+            // a language it asks in too: it would only list the same again.
+            if !acceptCompletion() { super.doCommand(by: selector) }
         case #selector(insertTab(_:)) where language?.tabAsks == true: ask(.tab)
         case #selector(insertNewline(_:)) where completions.isOpen:
             // With the word written out already, Return is a new line, as
