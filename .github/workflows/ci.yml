@@ -100,6 +100,11 @@ jobs:
       - name: Check that the app's own code names no platform
         run: python3 Tools/check-platform-names.py
 
+      # The daily check for security releases (vendored.yml) is not run here: it asks the
+      # network, and a new advisory must not fail a pull request.
+      - name: Prove that the check for security releases of our libraries finds them
+        run: python3 Tools/check-vendored.py --prove
+
       - name: Build the package and its tests
         run: swift build --build-tests
 
