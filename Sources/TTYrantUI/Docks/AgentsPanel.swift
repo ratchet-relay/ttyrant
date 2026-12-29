@@ -576,11 +576,13 @@ extension Agent {
     }
 
     /// The color of its state; a turn that waits on background work has its own.
-    @MainActor var stateColor: Color { isWaitingOnTasks ? Color.part(.tasks) : state.color }
+    @MainActor func stateColor(on surface: ThemeSurface = .panel) -> Color {
+        isWaitingOnTasks ? Color.part(.tasks, on: surface) : state.color(on: surface)
+    }
 
     /// The color its state's label is written in: a quiet one while it works.
-    @MainActor var stateTextColor: Color {
-        state == .idle || state == .working ? Color.part(.secondaryText) : stateColor
+    @MainActor func stateTextColor(on surface: ThemeSurface = .panel) -> Color {
+        state == .idle || state == .working ? Color.part(.secondaryText, on: surface) : stateColor(on: surface)
     }
 
     /// What hovering the state shows: the background work it waits on.
@@ -600,12 +602,12 @@ extension Agent.State {
         }
     }
 
-    @MainActor var color: Color {
+    @MainActor func color(on surface: ThemeSurface = .panel) -> Color {
         switch self {
-        case .idle: Color.part(.faintText)
-        case .working: Color.part(.working)
-        case .blocked: Color.part(.blocked)
-        case .done: Color.part(.done)
+        case .idle: Color.part(.faintText, on: surface)
+        case .working: Color.part(.working, on: surface)
+        case .blocked: Color.part(.blocked, on: surface)
+        case .done: Color.part(.done, on: surface)
         }
     }
 }
@@ -621,13 +623,13 @@ struct StateDot: View {
 
     var body: some View {
         if state == .working, !reduceMotion {
-            PulsingMark(shape: .dot, color: NSColor(color ?? state.color)).frame(width: size, height: size)
+            PulsingMark(shape: .dot, color: NSColor(color ?? state.color())).frame(width: size, height: size)
         } else {
             dot
         }
     }
 
-    private var dot: some View { Circle().fill(color ?? state.color).frame(width: size, height: size) }
+    private var dot: some View { Circle().fill(color ?? state.color()).frame(width: size, height: size) }
 }
 
 enum AgentTime {
@@ -662,6 +664,7 @@ struct ElapsedTime: View {
 /// A branch and what has changed on it: `main  3 files +12 -4`.
 struct AgentGitLine: View {
     let git: AgentGit
+    @Environment(\.surface) private var surface
 
     var body: some View {
         HStack(spacing: 5) {
@@ -671,14 +674,14 @@ struct AgentGitLine: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             if git.added > 0 {
-                Text("+\(git.added)").foregroundStyle(Color.part(.added)).fixedSize()
+                Text("+\(git.added)").foregroundStyle(Color.part(.added, on: surface)).fixedSize()
             }
             if git.deleted > 0 {
-                Text("-\(git.deleted)").foregroundStyle(Color.part(.deleted)).fixedSize()
+                Text("-\(git.deleted)").foregroundStyle(Color.part(.deleted, on: surface)).fixedSize()
             }
         }
         .monospacedDigit()
-        .foregroundStyle(Color.part(.faintText))
+        .foregroundStyle(Color.part(.faintText, on: surface))
     }
 }
 
@@ -691,6 +694,7 @@ struct ApprovalList: View {
     var lines = 2
     /// How many more wait beyond `approvals`, shown beside the buttons.
     var more = 0
+    @Environment(\.surface) private var surface
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -699,7 +703,7 @@ struct ApprovalList: View {
                     Text(approval.line)
                         .lineLimit(lines)
                         .truncationMode(.middle)
-                        .foregroundStyle(Color.part(.text))
+                        .foregroundStyle(Color.part(.text, on: surface))
                     HStack(spacing: 6) {
                         Button("Allow") { answer(approval.id, true) }
                             .accentButton()
@@ -707,7 +711,7 @@ struct ApprovalList: View {
                             .buttonStyle(.bordered)
                         if more > 0, approval.id == approvals.last?.id {
                             Text("+\(more) more")
-                                .foregroundStyle(Color.part(.faintText))
+                                .foregroundStyle(Color.part(.faintText, on: surface))
                         }
                     }
                     .controlSize(.small)
@@ -755,8 +759,13 @@ struct ContextMeter: View {
     /// Whether the count has its room when there is none, so that the bar
     /// stays in place from one agent to another.
     var keepsCountRoom = false
-    /// Whether it is on a light theme.
-    var isLight = ChromeColors.shared.isLight
+    /// Whether it is on a light theme; nil goes by what it is drawn on.
+    var isLight: Bool?
+    @Environment(\.surface) private var surface
+
+    private var isOnLight: Bool { isLight ?? ChromeColors.shared.isLight(on: surface) }
+    /// The count's color while it is nothing to act on.
+    private var quiet: Color { surface == .panel ? ink(0.5) : Color.part(.faintText, on: surface) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -764,7 +773,7 @@ struct ContextMeter: View {
                 Text("Compacted \(compactions)×")
                     .lineLimit(1)
                     .monospacedDigit()
-                    .foregroundStyle(isCompactionDue ? Color.part(.warning) : ink(0.5))
+                    .foregroundStyle(isCompactionDue ? Color.part(.warning, on: surface) : quiet)
                     .font(Self.countFont)
                     .help(
                         "Claude compacted this session \(compactions == 1 ? "once" : "\(compactions) times"), "
@@ -781,7 +790,7 @@ struct ContextMeter: View {
                     // row that is selected or under the pointer. Fainter on a
                     // light theme, where the pale colors would blend into it.
                     Capsule()
-                        .fill(ink(1, opacity: isLight ? 0.045 : 0.16))
+                        .fill(ink(1, opacity: isOnLight ? 0.045 : 0.16))
                         .overlay(outline)
                     if gauge.fill > 0 {
                         Capsule()
@@ -813,12 +822,12 @@ struct ContextMeter: View {
 
     /// A gray given as it looks on a dark theme, turned over on a light one.
     private func ink(_ white: Double, opacity: Double = 1) -> Color {
-        Color(white: isLight ? 1 - white : white, opacity: opacity)
+        Color(white: isOnLight ? 1 - white : white, opacity: opacity)
     }
 
     /// The edge of the bar and of its used part.
     private var outline: some View {
-        Capsule().strokeBorder(ink(1, opacity: isLight ? 0.55 : 0.4))
+        Capsule().strokeBorder(ink(1, opacity: isOnLight ? 0.55 : 0.4))
     }
 }
 
@@ -838,7 +847,7 @@ struct ClearBadge: View {
     }
 }
 
-private struct AgentRow: View {
+struct AgentRow: View {
     let agent: Agent
     let git: AgentGit?
     /// Whether it runs in the pane that has the keyboard.
@@ -856,16 +865,18 @@ private struct AgentRow: View {
     var markAllReviewed: () -> Void = {}
     @State private var isHovered = false
 
+    private var surface: ThemeSurface { .row(.activeAgent, isSelected: isCurrent) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    StateDot(state: agent.state, color: agent.stateColor, size: 8)
+                    StateDot(state: agent.state, color: agent.stateColor(on: surface), size: 8)
                     Text(agent.title)
                         .fontWeight(.medium)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .foregroundStyle(Color.part(.text))
+                        .foregroundStyle(Color.part(.text, on: surface))
                     Spacer(minLength: 4)
                     if let dueClear { ClearBadge(due: dueClear) }
                     // The bar shows it when it is on.
@@ -873,7 +884,7 @@ private struct AgentRow: View {
                         Text("\(Int(percent.rounded()))%")
                             .monospacedDigit()
                             .fixedSize()
-                            .foregroundStyle(dueClear?.threshold != nil ? Color.part(.warning) : Color.part(.faintText))
+                            .foregroundStyle(dueClear?.threshold != nil ? Color.part(.warning, on: surface) : Color.part(.faintText, on: surface))
                             .help("Context used")
                     }
                     // Says which agent it is, and dances while it works.
@@ -886,16 +897,16 @@ private struct AgentRow: View {
                 }
                 HStack(spacing: 4) {
                     Text(agent.stateLabel)
-                        .foregroundStyle(agent.stateTextColor)
+                        .foregroundStyle(agent.stateTextColor(on: surface))
                         .help(agent.stateHelp)
                     ElapsedTime(since: agent.since)
-                        .foregroundStyle(Color.part(.faintText))
+                        .foregroundStyle(Color.part(.faintText, on: surface))
                     let toReview = agent.toReview
                     if showsReviewCount, toReview > 0 {
                         Spacer(minLength: 4)
                         Text("\(toReview) to review")
                             .monospacedDigit()
-                            .foregroundStyle(Color.part(.review))
+                            .foregroundStyle(Color.part(.review, on: surface))
                             .help("Turns that changed files and are not yet reviewed")
                     }
                 }
@@ -926,7 +937,7 @@ private struct AgentRow: View {
                         // Answered in the pane: its choices are Claude's to show.
                         Text(question)
                             .lineLimit(activityLines)
-                            .foregroundStyle(Color.part(.text))
+                            .foregroundStyle(Color.part(.text, on: surface))
                     } else {
                         let lines = agent.denied == nil ? activityLines : activityLines - 1
                         if lines > 0 { preview(lines: lines) }
@@ -934,7 +945,7 @@ private struct AgentRow: View {
                     if let denied = agent.denied, agent.approvals.isEmpty {
                         Text("Denied \(denied)")
                             .lineLimit(1)
-                            .foregroundStyle(Color.part(.blocked))
+                            .foregroundStyle(Color.part(.blocked, on: surface))
                     }
                 }
             }
@@ -961,6 +972,7 @@ private struct AgentRow: View {
                 )
                 .opacity(agent.attention == nil ? 0 : 1)
         )
+        .environment(\.surface, surface)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
@@ -986,34 +998,36 @@ extension AgentRow {
                 Text(tool)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .foregroundStyle(Color.part(.secondaryText))
+                    .foregroundStyle(Color.part(.secondaryText, on: surface))
             }
             if let prompt, tool == nil || lines > 1 {
-                Self.asked(prompt, lines: tool == nil ? lines : lines - 1)
+                asked(prompt, lines: tool == nil ? lines : lines - 1)
             }
         case .message(let message):
             MarkdownPreview(markdown: message, font: textFont)
                 .equatable()
                 .lineLimit(lines)
                 .truncationMode(.tail)
-                .foregroundStyle(Color.part(.secondaryText))
+                .foregroundStyle(Color.part(.secondaryText, on: surface))
+                // A link's blue may not read on the fill; its line still tells it apart.
+                .tint(isCurrent ? Color.part(.text, on: surface) : nil)
         case .prompt(let prompt):
-            Self.asked(prompt, lines: lines)
+            asked(prompt, lines: lines)
         case .tools(let tools):
             Text(tools)
                 .lineLimit(lines)
                 .truncationMode(.tail)
-                .foregroundStyle(Color.part(.faintText))
+                .foregroundStyle(Color.part(.faintText, on: surface))
         case .nothing:
             EmptyView()
         }
     }
 
-    private static func asked(_ prompt: String, lines: Int) -> some View {
+    private func asked(_ prompt: String, lines: Int) -> some View {
         Text("› \(prompt)")
             .lineLimit(lines)
             .truncationMode(.tail)
-            .foregroundStyle(Color.part(.faintText))
+            .foregroundStyle(Color.part(.faintText, on: surface))
     }
 }
 

@@ -1076,22 +1076,24 @@ private final class EdgeFadeView: NSView {
 
 extension CommandOutcome {
     /// The color of the dot that shows it on a tab.
-    @MainActor var color: NSColor {
+    var part: ThemePart {
         switch self {
-        case .succeeded: .part(.success)
-        case .failed: .part(.failure)
+        case .succeeded: .success
+        case .failed: .failure
         }
     }
+    @MainActor var color: NSColor { .part(part) }
 }
 
 extension Attention {
     /// The color of the dot, border or badge that shows it.
-    @MainActor var color: NSColor {
+    var part: ThemePart {
         switch self {
-        case .unread: .part(.unread)
-        case .blocked: .part(.blocked)
+        case .unread: .unread
+        case .blocked: .blocked
         }
     }
+    @MainActor var color: NSColor { .part(part) }
 }
 
 /// A menu item that runs a closure.

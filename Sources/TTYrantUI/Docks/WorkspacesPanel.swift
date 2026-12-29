@@ -388,11 +388,14 @@ private struct WorkspaceHeader: View {
 
     private var isEditing: Bool { model.editing == item.id }
     private var tint: Color { item.color.map { Color(nsColor: $0.nsColor) } ?? Color.part(.accent) }
+    /// How much of the tint shows while it is selected.
+    private static let strength = 0.14
+    private var surface: ThemeSurface { .row(item.color, isSelected: isSelected, strength: Self.strength) }
 
     var body: some View {
         HStack(spacing: 8) {
             Button(action: toggleFold) {
-                FoldArrow(isOpen: !item.isCollapsed)
+                FoldArrow(isOpen: !item.isCollapsed, surface: surface)
                     .frame(width: 10, height: 20)
                     .contentShape(Rectangle())
             }
@@ -423,25 +426,25 @@ private struct WorkspaceHeader: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                Summary(model: model, item: item)
+                Summary(model: model, item: item, surface: surface)
             }
 
             Spacer(minLength: 2)
             if let attention = item.attention {
                 Circle()
-                    .fill(Color(nsColor: attention.color))
+                    .fill(Color.part(attention.part, on: surface))
                     .frame(width: 7, height: 7)
                     .help("An agent here needs you")
             }
             if let shortcut = item.shortcut {
                 Text(shortcut)
                     .font(.system(size: max(model.font.pointSize - 2, 9)).monospacedDigit())
-                    .foregroundStyle(Color.part(isHovered || isSelected ? .secondaryText : .faintText))
+                    .foregroundStyle(Color.part(isHovered || isSelected ? .secondaryText : .faintText, on: surface))
                     .help("Show this workspace")
             }
         }
         .font(Font(model.font as CTFont))
-        .foregroundStyle(Color.part(.text))
+        .foregroundStyle(Color.part(.text, on: surface))
         .padding(.leading, 4)
         .padding(.trailing, 8)
         .padding(.vertical, 5)
@@ -450,7 +453,7 @@ private struct WorkspaceHeader: View {
             RoundedRectangle(cornerRadius: 7)
                 .fill(
                     isSelected
-                        ? tint.opacity(0.14)
+                        ? tint.opacity(Self.strength)
                         : (isHovered ? Color.part(.rowHover) : Color.clear))
         )
         .contentShape(Rectangle())
@@ -491,13 +494,14 @@ private struct WorkspaceHeader: View {
 struct Summary: View {
     let model: WorkspacesPanelModel
     let item: WorkspacesPanelModel.Item
+    var surface = ThemeSurface.panel
 
     var body: some View {
-        Text(Self.activity(of: item))
+        Text(Self.activity(of: item, on: surface))
             .lineLimit(1)
             .truncationMode(.tail)
             .font(.system(size: max(model.font.pointSize - 2, 9)))
-            .foregroundStyle(Color.part(.faintText))
+            .foregroundStyle(Color.part(.faintText, on: surface))
     }
 
     static let quiet = [
@@ -507,17 +511,17 @@ struct Summary: View {
 
     /// The workspace's activity, the most pressing first, each in the color
     /// its tab's badge has.
-    static func activity(of item: WorkspacesPanelModel.Item) -> AttributedString {
+    static func activity(of item: WorkspacesPanelModel.Item, on surface: ThemeSurface = .panel) -> AttributedString {
         func claude(_ count: Int, _ one: String, _ many: String) -> String {
             count == 1 ? "Claude \(one)" : "\(count) Claudes \(many)"
         }
         var parts: [(String, Color?)] = []
         if item.blocked > 0 {
-            parts.append((claude(item.blocked, "needs you", "need you"), Color(nsColor: Attention.blocked.color)))
+            parts.append((claude(item.blocked, "needs you", "need you"), Color.part(.blocked, on: surface)))
         }
-        if item.working > 0 { parts.append((claude(item.working, "working", "working"), Color.part(.working))) }
+        if item.working > 0 { parts.append((claude(item.working, "working", "working"), Color.part(.working, on: surface))) }
         if item.done > 0 {
-            parts.append((claude(item.done, "finished", "finished"), Color(nsColor: Attention.unread.color)))
+            parts.append((claude(item.done, "finished", "finished"), Color.part(.unread, on: surface)))
         }
         if !item.programs.isEmpty {
             let shown = item.programs.prefix(3).joined(separator: ", ")
@@ -588,6 +592,9 @@ private struct TabRowView: View {
     /// The tab on show in the window.
     private var isShown: Bool { tab.isSelected && model.selected == workspace.id }
     private var tint: Color { workspace.color.map { Color(nsColor: $0.nsColor) } ?? Color.part(.accent) }
+    /// How much of the tint shows while it is on show.
+    private static let strength = 0.28
+    private var surface: ThemeSurface { .row(workspace.color, isSelected: isShown, strength: Self.strength) }
     private var isBeingMoved: Bool {
         if case .tab(tab.id, _, _) = model.drag?.subject { return true }
         return false
@@ -596,30 +603,30 @@ private struct TabRowView: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(nsImage: tab.kind.image(size: 14))
-                .foregroundStyle(tab.kind == .agent ? Color.orange : Color.part(.secondaryText))
+                .foregroundStyle(tab.kind == .agent ? Color.orange : Color.part(.secondaryText, on: surface))
                 .help(tab.kind.title)
             Text(tab.title)
                 .lineLimit(1)
                 // A path's end says most.
                 .truncationMode(tab.kind == .terminal ? .head : .tail)
             Spacer(minLength: 2)
-            if let dot = tab.attention?.color ?? tab.command?.color {
+            if let dot = tab.attention?.part ?? tab.command?.part {
                 Circle()
-                    .fill(Color(nsColor: dot))
+                    .fill(Color.part(dot, on: surface))
                     .frame(width: 6, height: 6)
                     .accessibilityLabel(TabBarItem(id: tab.id, title: "", attention: tab.attention, command: tab.command).dotMeaning ?? "")
             }
         }
         .font(.system(size: max(model.font.pointSize - 1, 9)))
         .fontWeight(isShown ? .medium : .regular)
-        .foregroundStyle(Color.part(isShown ? .text : .secondaryText))
+        .foregroundStyle(Color.part(isShown ? .text : .secondaryText, on: surface))
         .padding(.horizontal, 7)
         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
         // The tab on show is a pill in its workspace's color, set in from
         // the edge so it reads as under the workspace, not beside it.
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isShown ? tint.opacity(0.28) : isHovered ? Color.part(.rowHover) : Color.clear)
+                .fill(isShown ? tint.opacity(Self.strength) : isHovered ? Color.part(.rowHover) : Color.clear)
         )
         .padding(.leading, 18)
         .padding(.trailing, 2)

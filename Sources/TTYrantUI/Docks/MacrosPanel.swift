@@ -228,21 +228,24 @@ private struct MacroRow: View {
     let macro: Macro
     @State private var isHovered = false
     private var isSelected: Bool { model.selected == macro.id }
+    /// How much of its type's color shows while it is selected.
+    private static let strength = 0.28
+    private var surface: ThemeSurface { .row(macro.kind.color, isSelected: isSelected, strength: Self.strength) }
 
     var body: some View {
         HStack(spacing: 6) {
-            IconView(macro.kind.icon, size: 14).foregroundStyle(Color.part(.secondaryText))
+            IconView(macro.kind.icon, size: 14).foregroundStyle(Color.part(.secondaryText, on: surface))
             Text(macro.name).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 2)
         }
         .font(.system(size: max(model.font.pointSize - 1, 9)))
         .fontWeight(isSelected ? .medium : .regular)
-        .foregroundStyle(Color.part(isSelected ? .text : .secondaryText))
+        .foregroundStyle(Color.part(isSelected ? .text : .secondaryText, on: surface))
         .padding(.horizontal, 7)
         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous).fill(
-                isSelected ? Color(nsColor: macro.kind.color.nsColor).opacity(0.28) : isHovered ? Color.part(.rowHover) : Color.clear))
+                isSelected ? Color(nsColor: macro.kind.color.nsColor).opacity(Self.strength) : isHovered ? Color.part(.rowHover) : Color.clear))
         .padding(.leading, 18)
         .padding(.trailing, 2)
         // The line that ties the macros to their type, under its arrow.
