@@ -16,6 +16,7 @@ import Testing
         "License-PostgreSQL": "Vendor/libpq/LICENSE-PostgreSQL.txt",
         "License-OpenSSL": "Vendor/openssl/LICENSE-OpenSSL.txt",
         "License-MariaDB-Connector-C": "Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt",
+        "License-FreeTDS": "Vendor/freetds/LICENSE-FreeTDS.txt",
         "License-Iconaut": "Vendor/iconaut/LICENSE",
         "License-Oniguruma": "Vendor/shiki-swift/Sources/COniguruma/LICENSE.txt",
     ]
@@ -40,10 +41,31 @@ import Testing
     /// The LGPL asks for the library's copyright notice wherever the app shows its own.
     @Test func connectorCShowsItsCopyrightAndItsTextListsEveryHolder() throws {
         let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-MariaDB-Connector-C" })
-        #expect(notice.copyright?.contains("MariaDB Corporation") == true)
+        #expect(notice.copyrightHolders.contains("MariaDB Corporation"))
         let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
         for holder in ["MySQL AB", "Monty Program", "MariaDB Corporation", "GNU LESSER GENERAL PUBLIC LICENSE"] {
             #expect(text.contains(holder), "the license text does not name \(holder)")
+        }
+    }
+
+    /// One block for all of them: a library left out of it would be left out without a word.
+    @Test func everyLibraryUnderTheLGPLIsShownWithItsCopyright() {
+        let libraries = AboutPanel.thirdParty.filter { $0.license.contains("LGPL") || !$0.copyrightHolders.isEmpty }
+        #expect(libraries.map(\.name) == ["MariaDB Connector/C", "FreeTDS"])
+        for library in libraries {
+            #expect(library.license.hasPrefix("LGPL"), "the block says \(library.name) is under the LGPL")
+            #expect(!library.copyrightHolders.isEmpty)
+            #expect(AboutPanel.lgplNames.contains(library.name))
+            for holder in library.copyrightHolders { #expect(AboutPanel.lgplCopyright.contains(holder)) }
+        }
+        #expect(AboutPanel.lgplNames == "MariaDB Connector/C and FreeTDS")
+    }
+
+    @Test func freeTDSsTextNamesItsHoldersAndHasItsLicenses() throws {
+        let notice = try #require(AboutPanel.thirdParty.first { $0.resource == "License-FreeTDS" })
+        let text = try String(contentsOf: #require(AboutPanel.url(of: notice)), encoding: .utf8)
+        for part in notice.copyrightHolders + ["James K. Lowden", "GNU LIBRARY GENERAL PUBLIC LICENSE", "Bjoern Hoehrmann", "Permission is hereby granted"] {
+            #expect(text.contains(part), "the license text does not have \(part)")
         }
     }
 

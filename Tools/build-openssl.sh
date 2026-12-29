@@ -1,11 +1,11 @@
 #!/bin/sh
 # Builds Vendor/openssl/openssl.xcframework: OpenSSL's libssl and libcrypto
-# as one static library for both Mac chips. libpq and MariaDB Connector/C
-# both link this one copy: two clients each carrying its own OpenSSL would
-# put every OpenSSL symbol in the app twice. The result is committed, so
+# as one static library for both Mac chips. libpq, MariaDB Connector/C
+# and FreeTDS all link this one copy: two clients each carrying its own OpenSSL
+# would put every OpenSSL symbol in the app twice. The result is committed, so
 # this runs only to move to a newer OpenSSL: change the version and its
-# checksum below, run it, then run Tools/build-libpq.sh and
-# Tools/build-mariadb.sh, and commit what changed.
+# checksum below, run it, then run Tools/build-libpq.sh,
+# Tools/build-mariadb.sh and Tools/build-freetds.sh, and commit what changed.
 #
 # usage: Tools/build-openssl.sh [directory holding already downloaded sources]
 set -eu

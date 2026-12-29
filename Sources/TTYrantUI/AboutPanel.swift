@@ -12,9 +12,9 @@ enum AboutPanel {
         let license: String
         /// The text's file name in the resource bundle, without `.txt`.
         let resource: String
-        /// Its copyright line, shown in the window with the app's own, for a
-        /// license that asks for that (the LGPL does).
-        var copyright: String? = nil
+        /// Who its copyright line names, shown in the window with the app's
+        /// own, as the LGPL asks. Set for each library under it.
+        var copyrightHolders: [String] = []
     }
 
     static let ownLicense = Notice(name: "TTYrant", license: "GPL-3.0", resource: "License-TTYrant")
@@ -26,7 +26,10 @@ enum AboutPanel {
         Notice(name: "PostgreSQL (libpq)", license: "PostgreSQL License", resource: "License-PostgreSQL"),
         Notice(
             name: "MariaDB Connector/C", license: "LGPL-2.1-or-later", resource: "License-MariaDB-Connector-C",
-            copyright: "Copyright © MySQL AB, Monty Program AB, MariaDB Corporation and others; every notice is in its license text"),
+            copyrightHolders: ["MySQL AB", "Monty Program AB", "MariaDB Corporation"]),
+        Notice(
+            name: "FreeTDS", license: "LGPL-2.0-or-later", resource: "License-FreeTDS",
+            copyrightHolders: ["Brian Bruns", "Frediano Ziglio"]),
         Notice(name: "OpenSSL", license: "Apache License 2.0", resource: "License-OpenSSL"),
         Notice(name: "Swift Markdown", license: "Apache License 2.0", resource: "License-SwiftMarkdown"),
         Notice(name: "cmark-gfm", license: "BSD 2-Clause and MIT", resource: "License-cmark"),
@@ -36,6 +39,12 @@ enum AboutPanel {
     ]
 
     static let copyright = "Copyright © 2026 Will Fitch"
+
+    /// The libraries under the LGPL, which share one place in the window.
+    static let lgpl = thirdParty.filter { !$0.copyrightHolders.isEmpty }
+    static let lgplNames = lgpl.map(\.name).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    static let lgplCopyright =
+        "Copyright © \(lgpl.flatMap(\.copyrightHolders).joined(separator: ", ")) and others; every notice is in the license texts"
 
     static func url(of notice: Notice) -> URL? {
         Bundle.module.url(forResource: notice.resource, withExtension: "txt")
@@ -113,17 +122,15 @@ struct AboutView: View {
                     Text("Includes open source software, each under its own license.")
                     LinkButton(title: "Licenses", help: "Show the license texts") { AboutPanel.showLicenses() }
                 }
-                // The LGPL asks for the library's copyright notice beside the app's own.
-                if let library = AboutPanel.thirdParty.first(where: { $0.copyright != nil }), let copyright = library.copyright {
-                    HStack(spacing: 4) {
-                        Text("\(library.name), under the")
-                        LicenseLink(title: library.license, notice: library)
-                    }
-                    .padding(.top, 6)
-                    Text(copyright)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                // The LGPL asks for a library's copyright notice beside the app's own.
+                HStack(spacing: 4) {
+                    Text("\(AboutPanel.lgplNames), under the")
+                    LinkButton(title: "LGPL", help: "Read the licenses") { AboutPanel.lgpl.forEach(AboutPanel.open) }
                 }
+                .padding(.top, 6)
+                Text(AboutPanel.lgplCopyright)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(AboutPanel.copyright)
                     .padding(.top, 10)
             }

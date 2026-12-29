@@ -67,6 +67,9 @@ let package = Package(
         .binaryTarget(name: "CMariaDB", path: "Vendor/mariadb/mariadb.xcframework"),
         // Only MySQLDriver may import CMariaDB.
         .target(name: "MySQLDriver", dependencies: ["DatabaseDriver", "CMariaDB", "COpenSSL"]),
+        // FreeTDS's db-lib, for SQL Server, static, for both chips; made by Tools/build-freetds.sh.
+        // Only its own tests import it so far (issue 671).
+        .binaryTarget(name: "CFreeTDS", path: "Vendor/freetds/freetds.xcframework"),
         .target(
             name: "SwiftTermEngine",
             dependencies: ["TerminalEngine", .product(name: "SwiftTerm", package: "SwiftTerm")]
@@ -108,6 +111,8 @@ let package = Package(
         .testTarget(name: "GitHubSignInTests", dependencies: ["github"]),
         .testTarget(name: "DatabaseDriverTests", dependencies: ["DatabaseDriver"]),
         .testTarget(name: "PostgresDriverTests", dependencies: ["PostgresDriver", "TTYrantUI", "HiddenWindows"]),
+        // The library alone, as built and patched here.
+        .testTarget(name: "FreeTDSTests", dependencies: ["CFreeTDS", "COpenSSL"]),
         .testTarget(name: "MySQLDriverTests", dependencies: ["MySQLDriver", "TTYrantUI", "HiddenWindows"]),
     ],
     swiftLanguageModes: [.v6]

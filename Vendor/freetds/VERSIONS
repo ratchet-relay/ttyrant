@@ -1,0 +1,4 @@
+Built by Tools/build-freetds.sh. Do not edit by hand.
+FreeTDS 1.6.7, changed by freetds-1.6.7-ttyrant.patch
+linked with OpenSSL 3.5.10 from Vendor/openssl and the system iconv
+macOS 15.0 and later, arm64 and x86_64

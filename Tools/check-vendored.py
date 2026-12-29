@@ -100,6 +100,17 @@ LIBRARIES = [
         "release_tag": r"^v(\d+(?:\.\d+)+)$",
     },
     {
+        # OSV has nothing for it (2026-12-29). A newer release is found as well: fixes have
+        # come out weeks before their advisory.
+        "name": "FreeTDS",
+        "folder": "freetds",
+        "file": "Vendor/freetds/VERSIONS",
+        "pattern": r"^FreeTDS (\d+(?:\.\d+)+)\b",
+        "advisories": ["FreeTDS/freetds"],
+        "releases": "FreeTDS/freetds",
+        "release_tag": r"^v(\d+(?:\.\d+)+)$",
+    },
+    {
         "name": "SwiftTerm",
         "folder": "SwiftTerm",
         "file": "Vendor/SwiftTerm/VENDORED.md",
@@ -643,7 +654,7 @@ def prove():
         ("no word on our OpenSSL line", {}, {"https://endoflife.date/api/openssl.json": [{"cycle": "4.0", "eol": "2027-05-14"}]}, "nothing for OpenSSL 3.6"),
         ("a library this version does not have yet", {"Vendor/libpq/VERSIONS": None, "Vendor/shiki-swift/VENDORED.md": None}, {"https://www.postgresql.org/versions.json": None, ("osv", "libonig"): None}, None),
         ("a package this version does not have yet", {path: json.dumps({"pins": [{"identity": "sparkle", "state": {"version": "2.11.1"}}]}) for path in LOCKFILES}, {}, None),
-        ("a library nobody named", {"Vendor/freetds/VERSIONS": "FreeTDS 1.5\n"}, {}, "Vendor/freetds is not known"),
+        ("a library nobody named", {"Vendor/zlib/VERSIONS": "zlib 1.3\n"}, {}, "Vendor/zlib is not known"),
         ("a package nobody named", {path: new_pin for path in LOCKFILES}, {}, "The package swift-new is not known"),
         ("a version that cannot be read", {"Vendor/openssl/VERSIONS": "OpenSSL three\n"}, {}, "does not say which OpenSSL"),
         ("two lockfiles that disagree", {LOCKFILES[1]: old_pins}, {}, "no single released version"),
