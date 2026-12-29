@@ -135,8 +135,10 @@ extension MySQLConnection {
         }
         var allowed: Set<MySQLPlan.Access>?
         if isMariaDB {
+            // Running the first plan can have changed them too, and this can run a function.
+            if let limits { try setTimeLimits(limits) }
             try prepare("EXPLAIN " + statement.text)
-            allowed = Set(try records("EXECUTE ttyrant_plan\(using)").map { .init(table: $0["TABLE"], key: $0["KEY"]) })
+            allowed = Set(try records("EXECUTE ttyrant_plan\(using)").flatMap(MySQLPlan.accesses))
         }
         let steps = try MySQLPlan.steps(
             fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect), allowed: allowed)
@@ -218,6 +220,14 @@ enum MySQLPlan {
         var key: String?
     }
 
+    /// What a row of the plan as a table allows. With a filter by a second
+    /// index, `key` has that one too, after a bar: `orders_price|orders_day`.
+    static func accesses(_ row: [String: String]) -> [Access] {
+        let (table, key) = (row["TABLE"], row["KEY"])
+        guard let key, row["TYPE"]?.hasSuffix("|filter") == true else { return [.init(table: table, key: key)] }
+        return key.indices.filter { key[$0] == "|" }.map { .init(table: table, key: String(key[..<$0])) }
+    }
+
     /// With `allowed`, no other table or index is named. MariaDB does not
     /// mark a double quote in a value, so a value from a row can pass for a
     /// part of the plan. In a plan that is a table of its own it cannot.
@@ -236,7 +246,8 @@ enum MySQLPlan {
         case .array(let list): list.flatMap(tableNames)
         case .object(let node):
             node.members.flatMap { member in
-                (member.key == "table" ? [member.value.object?["table_name"]?.string].compactMap { $0 } : []) + tableNames(in: member.value)
+                (member.key == "table" ? [member.value.object].compactMap { $0.flatMap { isDerived($0) ? nil : $0["table_name"]?.string } } : [])
+                    + tableNames(in: member.value)
             }
         default: []
         }
@@ -249,6 +260,29 @@ enum MySQLPlan {
         if let query = info["query_cost"]?.double { return query }
         guard let read = info["read_cost"]?.double, let evaluate = info["eval_cost"]?.double else { return nil }
         return read + evaluate
+    }
+
+    /// Whether a table is one the server makes of a subquery. MySQL names it as the query does.
+    private static func isDerived(_ table: PlanJSON.Object) -> Bool {
+        table["table_name"]?.string?.hasPrefix("<") == true || table["materialized_from_subquery"] != nil
+            || table["materialized"] != nil
+    }
+
+    /// The indexes that MariaDB merges, as MySQL writes them:
+    /// `union(orders_price,orders_day)`; and as the plan as a table does.
+    /// Version 10.6 has the parts in an object, all of one name, and later ones in a list.
+    private static func mergedIndexes(_ value: PlanJSON) -> (text: String, keys: [String])? {
+        guard let node = value.object, let member = node.members.first else { return nil }
+        if member.key == "range" { return member.value.object?["key"]?.string.map { ($0, [$0]) } }
+        let list: [PlanJSON] =
+            switch member.value {
+            case .array(let list): list
+            case .object(let inner): inner.members.map { .object(.init(members: [$0])) }
+            default: []
+            }
+        let parts = list.compactMap(mergedIndexes)
+        guard !parts.isEmpty, parts.count == list.count else { return nil }
+        return ("\(member.key)(\(parts.map(\.text).joined(separator: ",")))", parts.flatMap(\.keys))
     }
 
     private struct Reader {
@@ -342,11 +376,12 @@ enum MySQLPlan {
             if let message = node["message"]?.string { return .init(.other, name: message) }
             let access = node["access_type"]?.string ?? "table"
             let alias = node["table_name"]?.string
-            let isDerived = alias?.hasPrefix("<") == true || node["materialized_from_subquery"] != nil || node["materialized"] != nil
-            let key = node["key"]?.string
+            let isDerived = MySQLPlan.isDerived(node)
+            let merged = node["index_merge"].flatMap(MySQLPlan.mergedIndexes)
+            let key = merged?.keys.joined(separator: ",") ?? node["key"]?.string
             let isKnown = allowed?.contains { $0.table == alias } ?? true
-            let table = isDerived || !isKnown ? nil : alias.map(names.table)
-            var index = allowed?.contains(.init(table: alias, key: key)) ?? true ? key : nil
+            let table = isDerived || !isKnown || alias.map(names.isWithQuery) == true ? nil : alias.map(names.table)
+            var index = allowed?.contains(.init(table: alias, key: key)) ?? true ? merged?.text ?? key : nil
             // MariaDB's name for a hash it makes itself, with the index after
             // a colon where it reads by one: `#hash#$hj:orders_id`.
             if let name = index, name.hasPrefix("#hash#") { index = name.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) }
@@ -389,6 +424,11 @@ struct MySQLTableNames {
     /// How often the query gives each name.
     private var counts: [String: Int] = [:]
 
+    /// Names under which a `WITH` query reads itself.
+    private var withQueries: Set<String> = []
+
+    func isWithQuery(_ name: String) -> Bool { withQueries.contains(name.lowercased()) }
+
     /// The table a plan means; the name itself where the query does not say,
     /// as for one that a view reads.
     func table(_ name: String) -> Table { (tables[name.lowercased()] ?? nil) ?? Table(name: name) }
@@ -422,6 +462,12 @@ struct MySQLTableNames {
     init(in sql: String, dialect: SQLDialect = .mysql) {
         let pieces = Self.pieces(of: sql, dialect)
         var places: [Place] = [.other]
+        /// The `WITH` query that each pair of parentheses is in.
+        var owners: [String?] = [nil]
+        let isRecursive = pieces.contains { if case .word(let word) = $0 { word.lowercased() == "recursive" } else { false } }
+        var given: [(name: String, owner: String?)] = []
+        /// Where each table without a schema is read, which may be a `WITH` query.
+        var reads: [String: [String?]] = [:]
         var index = 0
         func name(at index: Int) -> String? {
             switch index < pieces.count ? pieces[index] : .sign(0) {
@@ -433,9 +479,14 @@ struct MySQLTableNames {
         while index < pieces.count {
             let place = places[places.count - 1]
             switch pieces[index] {
-            case .sign(0x28): places.append(place == .beforeTable ? .beforeTable : .other)
+            case .sign(0x28):
+                places.append(place == .beforeTable ? .beforeTable : .other)
+                owners.append(Self.withQuery(before: index, in: pieces) ?? owners[owners.count - 1])
             case .sign(0x29):
-                if places.count > 1 { places.removeLast() }
+                if places.count > 1 {
+                    places.removeLast()
+                    owners.removeLast()
+                }
                 // A subquery in place of a table has a name too, which is no table's.
                 if places[places.count - 1] == .beforeTable { places[places.count - 1] = .afterTable }
             case .sign(0x2C) where place == .afterTable: places[places.count - 1] = .beforeTable
@@ -452,18 +503,51 @@ struct MySQLTableNames {
                 }
                 var alias = table.name
                 var next = index + 1
+                // `parts partition (p0) as p`.
+                if next + 1 < pieces.count, case .word(let word) = pieces[next], word.lowercased() == "partition", pieces[next + 1] == .sign(0x28) {
+                    next = (pieces[next...].firstIndex(of: .sign(0x29)) ?? next) + 1
+                }
                 if next < pieces.count, case .word(let word) = pieces[next], word.lowercased() == "as" { next += 1 }
                 if let given = name(at: next) {
                     alias = given
                     index = next
                 }
                 let key = alias.lowercased()
-                counts[key, default: 0] += 1
+                if table.schema == nil, isRecursive, table.name.lowercased() == owners[owners.count - 1] { withQueries.insert(key) }
+                given.append((key, owners[owners.count - 1]))
+                if table.schema == nil { reads[table.name.lowercased(), default: []].append(owners[owners.count - 1]) }
                 if let known = tables[key], known != table { tables[key] = .some(nil) } else { tables[key] = table }
                 places[places.count - 1] = .afterTable
             case .sign: break
             }
             index += 1
+        }
+        // A `WITH` query can be merged once for each time it is read, and its tables with it.
+        var known: [String: Int] = [:]
+        func times(_ owner: String?) -> Int {
+            guard let owner else { return 1 }
+            if let times = known[owner] { return times }
+            // One that reads itself counts for nothing there.
+            known[owner] = 0
+            let sum = (reads[owner] ?? []).reduce(0) { min($0 + times($1), 1000) }
+            known[owner] = sum
+            return sum
+        }
+        for (name, owner) in given { counts[name, default: 0] += max(times(owner), 1) }
+    }
+
+    /// The name of the `WITH` query whose parentheses open at `index`:
+    /// `name as (`, or `name (a, b) as (`.
+    private static func withQuery(before index: Int, in pieces: [Piece]) -> String? {
+        guard index >= 2, case .word(let word) = pieces[index - 1], word.lowercased() == "as" else { return nil }
+        var place = index - 2
+        if pieces[place] == .sign(0x29) {
+            guard let open = pieces[..<place].lastIndex(of: .sign(0x28)), open > 0 else { return nil }
+            place = open - 1
+        }
+        switch pieces[place] {
+        case .word(let name), .quoted(let name): return name.lowercased()
+        case .sign: return nil
         }
     }
 

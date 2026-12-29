@@ -2369,6 +2369,16 @@ struct MySQLPlanTests {
                 try await looker.plan("select * from (select sleep(8) x limit 1) t where 'a' like 'a' escape lifts(1)", values: [])
             }
             #expect(error?.message == "It was stopped after 1 second.")
+            guard writer.summary.contains("MariaDB") else { return }
+            // Lifted by the plan as JSON, and slow while the one as a table is prepared.
+            _ = try await writer.run(
+                """
+                create function slows(a int) returns int deterministic no sql begin
+                if @later = a then do sleep(8); end if; if a = 1 then set @later = 2, session max_statement_time = 0; end if; return 1; end
+                """, rowLimit: 1)
+            let start = ContinuousClock.now
+            _ = try? await looker.plan("select * from (select slows(1) x limit 1) t where 'a' like 'a' escape slows(2)", values: [])
+            #expect(ContinuousClock.now - start < .seconds(5))
         }
     }
 
@@ -2378,6 +2388,30 @@ struct MySQLPlanTests {
         try await looking(in: "plan_view", view) { (_, looker) async throws in
             let steps = all(try await looker.plan("select * from orders o join that_view v on v.id = o.id", values: []).steps)
             #expect(steps.compactMap(\.table) == ["o", "o"])
+        }
+    }
+
+    @Test func aTableKeepsItsNameWhereAnAliasIsThereTwice() async throws {
+        let parts = [
+            "create table parts (id int, k int) partition by hash (id) partitions 2",
+            "insert into parts select id, customer from orders",
+        ]
+        try await looking(in: "plan_twice", parts) { (_, looker) async throws in
+            for (sql, tables) in [
+                ("with c as (select * from orders o where o.customer < 3) select * from c a join c b on a.id = b.customer", ["orders", "orders"]),
+                ("select * from (select customer, count(*) n from orders o group by customer) o where o.n > 5", ["orders"]),
+                ("select * from parts partition (p0, p1) as p where p.k = 3", ["parts"]),
+            ] {
+                #expect(all(try await looker.plan(sql, values: []).steps).compactMap(\.table) == tables, "\(sql)")
+            }
+        }
+    }
+
+    @Test func mergedIndexesAreAllNamed() async throws {
+        try await looking(in: "plan_merge") { (_, looker) async throws in
+            let steps = all(try await looker.plan("select * from orders where customer = 5 or email = 'u7'", values: []).steps)
+            let step = try #require(steps.first { $0.table == "orders" })
+            #expect(step.role == .indexLookup && step.index?.contains("orders_customer") == true && step.index?.contains("orders_email") == true)
         }
     }
 
@@ -2566,6 +2600,7 @@ struct MySQLPlanTests {
         #expect(names("SELECT 1 FROM a T WHERE i IN (SELECT i FROM b U)", "t", "u") == ["a", "b"])
         #expect(names("select straight_join o.id, x.name from orders o join cust x on x.id = o.c", "o", "x") == ["orders", "cust"])
         #expect(names("select 1 from orders o straight_join cust x on x.id = o.c straight_join t y", "o", "x", "y") == ["orders", "cust", "t"])
+        #expect(names("select 1 from parts partition (p0, p1) as p join t partition (p0) join c x", "p", "t", "x") == ["parts", "t", "c"])
         // One name for two tables says nothing.
         #expect(names("select 1 from a t union select 1 from b t", "t") == ["t"])
     }
@@ -2603,6 +2638,45 @@ struct MySQLPlanTests {
         #expect(try step("hash_ALL", "#hash#$hj").role == .scan && step("hash_ALL", "#hash#$hj").index == nil)
         #expect(try step("hash_index", "#hash#$hj:b_id").role == .scan && step("hash_index", "#hash#$hj:b_id").index == "b_id")
         #expect(try step("hash_range", "#hash#$hj:b_id").role == .indexLookup)
+    }
+
+    /// As MariaDB writes both.
+    @Test func aFilterAndMergedIndexesAreCheckedAgainstThePlanAsATable() throws {
+        func index(_ table: String, _ row: [String: String]) throws -> QueryPlan.Step {
+            try #require(
+                MySQLPlan.steps(
+                    fromJSON: #"{"query_block": {"table": {"table_name": "o", \#(table)}}}"#, names: MySQLTableNames(in: "select 1 from orders o"),
+                    allowed: Set(MySQLPlan.accesses(row))
+                ).first)
+        }
+        let filter = #""access_type": "range", "key": "price", "rowid_filter": {"range": {"key": "customer"}}"#
+        #expect(try index(filter, ["TABLE": "o", "TYPE": "range|filter", "KEY": "price|customer"]).index == "price")
+        #expect(try index(filter, ["TABLE": "o", "TYPE": "range", "KEY": "price|customer"]).index == nil)
+        let merge = #""access_type": "index_merge", "index_merge": {"union": [{"range": {"key": "price"}}, {"range": {"key": "day"}}]}"#
+        let step = try index(merge, ["TABLE": "o", "TYPE": "index_merge", "KEY": "price,day"])
+        #expect(step.index == "union(price,day)" && step.role == .indexLookup && step.table == "orders")
+        #expect(try index(merge, ["TABLE": "o", "TYPE": "index_merge", "KEY": "price,other"]).index == nil)
+        let old = #""access_type": "index_merge", "index_merge": {"union": {"intersect": {"range": {"key": "a"}, "range": {"key": "b"}}, "range": {"key": "c"}}}"#
+        #expect(try index(old, ["TABLE": "o", "TYPE": "index_merge", "KEY": "a,b,c"]).index == "union(intersect(a,b),c)")
+    }
+
+    @Test func aNameInAWithQueryCountsForEachTimeItIsRead() {
+        func names(_ sql: String, _ plan: [String]) -> [String] {
+            var names = MySQLTableNames(in: sql)
+            names.keepOwnNames(in: plan)
+            return plan.map { names.table($0).name }
+        }
+        #expect(names("with c as (select 1 from orders o) select 1 from c a join c b", ["o", "o"]) == ["orders", "orders"])
+        #expect(names("with c (x, y) as (select 1 from orders o), d as (select 1 from c, c e) select 1 from d, d f", ["o", "o", "o", "o"])
+            == ["orders", "orders", "orders", "orders"])
+        #expect(names("with c as (select 1 from orders o) select 1 from c", ["o", "o"]) == ["o", "o"])
+        #expect(names("with recursive c as (select 1 from orders o union all select 1 from c join digits d) select 1 from c", ["o", "d"]) == ["orders", "digits"])
+        // MySQL gives what a query reads of itself as a table.
+        #expect(MySQLTableNames(in: "with recursive c as (select 1 n union select n from c x) select 1 from c").isWithQuery("X"))
+        #expect(!MySQLTableNames(in: "with orders as (select 1 from orders) select 1 from orders").isWithQuery("orders"))
+        // It would double with each.
+        let many = (1...60).map { "c\($0) as (select 1 from c\($0 - 1) a, c\($0 - 1) b)" }.joined(separator: ", ")
+        #expect(names("with c0 as (select 1 from orders o), \(many) select 1 from c60", ["o", "o"]) == ["orders", "orders"])
     }
 
     @Test func onlyANameThatIsAllowedIsGiven() throws {
