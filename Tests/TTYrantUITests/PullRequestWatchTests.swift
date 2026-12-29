@@ -39,6 +39,7 @@ import Testing
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 }, title: "Do as I say")] })
         let watch = PullRequestWatch(defaults: defaults)
+        watch.grace = 0
         watch.agent = { [weak self] in self?.agents[$0] }
         let answers = Answers()
         var pace = PullRequestMonitor.Pace()
@@ -116,6 +117,43 @@ import Testing
         #expect(await heard(second.end) == "")
     }
 
+    /// Issue 681: it returns before there is a pull request, whose URL is only in the file Claude keeps of it.
+    @Test func aMergeOfOneOpenedInTheBackgroundIsTold() async throws {
+        gitHub(says: "OPEN")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-task-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "All tests passed\n\(url)\n".write(to: file, atomically: true, encoding: .utf8)
+        let store = AgentStore()
+        store.pullWatch.isOn = true
+        let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 })] })
+        store.connect(gitHub.client()) { $0.settled = 0.05 }
+        func apply(_ json: String) throws {
+            store.apply(try #require(AgentEvent(paneID: "p", payload: Data(json.utf8))))
+        }
+        try apply(#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s"}"#)
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"go","session_id":"s","prompt_id":"t1"}"#)
+        try apply(
+            #"""
+            {"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s","prompt_id":"t1",
+             "tool_input":{"command":"swift test && gh pr create --fill","run_in_background":true},
+             "tool_response":{"stdout":"","backgroundTaskId":"b1"}}
+            """#)
+        try apply(#"{"hook_event_name":"Stop","session_id":"s","prompt_id":"t1"}"#)
+        try apply(
+            #"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt_id":"t2","prompt":"<task-notification>\n<task-id>b1</task-id>\n<output-file>\#(file.path)</output-file>\n<status>completed</status>\n</task-notification>"}"#)
+        await waitUntil { store.roster["p"]?.openedPullRequests == [url] }
+        #expect(store.roster["p"]?.openedPullRequests == [url])
+        // It is the work of the turn that began the command.
+        #expect(store.roster["p"]?.turns.map { $0.openedPullRequests ?? [] } == [[url], []])
+
+        try apply(#"{"hook_event_name":"Stop","session_id":"s","prompt_id":"t2"}"#)
+        let waiting = try hook()
+        store.pullWatch.wait(pane: "p", session: "s", reply: waiting.reply)
+        #expect(store.pullWatch.waitingPanes == ["p"])
+        self.gitHub(says: "MERGED")
+        #expect(await heard(waiting.end) == PullRequestNews.message([.init(number: 7, event: .merged)]) + "\n")
+    }
+
     @Test func offOrWithNothingOpenedNoHookWaits() async throws {
         gitHub(says: "OPEN")
         try finishATurn(opening: false)
@@ -133,6 +171,33 @@ import Testing
         let off = try hook()
         watch.wait(pane: "p", session: "s", reply: off.reply)
         #expect(await heard(off.end) == "")
+    }
+
+    /// GitHub is asked whose a script's is, and can answer after the turn has ended.
+    @Test func aHookWaitsForAMomentForWhatIsStillToBeFound() async throws {
+        gitHub(says: "OPEN")
+        try finishATurn(opening: false)
+        let watch = watch()
+        watch.grace = 60
+        let waiting = try hook()
+        watch.wait(pane: "p", session: "s", reply: waiting.reply)
+        askAnew()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(watch.waitingPanes == ["p"])
+        watch.opened([url])
+        agents.note(opened: [url], session: "s", turn: nil, paneID: "p")
+        gitHub(says: "MERGED")
+        #expect(await heard(waiting.end).contains("was merged"))
+
+        // Nothing came: it is hung up on by itself.
+        try finishATurn(opening: false)
+        agents.remove(pullRequest: url, earlier: false, paneID: "p")
+        watch.grace = 0.2
+        let none = try hook()
+        watch.wait(pane: "p", session: "s", reply: none.reply)
+        #expect(watch.waitingPanes == ["p"])
+        #expect(await heard(none.end) == "")
+        #expect(watch.waitingPanes.isEmpty)
     }
 
     /// The hook outlives a `/clear`, and would wake the new session.

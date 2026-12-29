@@ -14,6 +14,7 @@ public struct PluginEvent: Codable, Equatable, Sendable {
         /// The user asked something: `text`.
         case promptSent = "prompt.sent"
         /// A shell command an agent ran is over: `command`, `output`, `errors` and `outcome`.
+        /// One that ran in the background is told of when it ends, with the last of what it printed.
         case commandFinished = "command.finished"
         /// `outcome` says how.
         case turnEnded = "turn.ended"
@@ -54,6 +55,8 @@ public struct PluginEvent: Codable, Equatable, Sendable {
     /// What is known to be its errors.
     public var errors: String?
     public var outcome: Outcome?
+    /// When a command that is over began, in seconds since 1970. Nil when that is not known.
+    public var began: Double?
     public var branch: String?
 
     public init(_ name: Name, agent: String? = nil, session: String? = nil, turn: String? = nil, at date: Date = Date()) {

@@ -131,6 +131,11 @@ import Testing
         "for w in ../repo-b1 ../other; do git -C \"$w\" push; done",
         "cat > ../msg <<'EOF'\nIt's done\nEOF\ncd ../repo-b1 && git commit -F ../msg",
         "cd ../repo-b1 && # don't wait\ngit push",
+        "git -C ../repo-b1 cherry-pick -x abc123",
+        "git -C ../repo-b1 revert --no-edit abc123",
+        "cd ../repo-b1 && git am < ../fix.patch",
+        "git -C ../repo-b1 merge origin/main",
+        "cd ../repo-b1 && git rebase origin/main",
     ])
     func aCommandPublishesFromATree(command: String) {
         #expect(GitSnapshot.publishes(from: "/p/repo-b1", in: command, commands: [["gh", "pr", "create"]]))
@@ -161,6 +166,10 @@ import Testing
         "cd ../repo-b1 && git status --short && git diff",
         "git -C ../repo-b1 log --grep commit",
         "git -C ../repo-b1 status; git push",
+        "git -C ../repo-b1 cherry-pick --abort",
+        "git -C ../repo-b1 rebase --quit",
+        "git -C ../repo-b1 merge --ff-only origin/main",
+        "git -C ../repo-b1 merge-base HEAD origin/main",
         "cd ../repo-b1 && git status; cd ../repo && git push",
         "git worktree remove ../repo-b1 && git commit -m x",
         "git -C ../repo-b12 push",

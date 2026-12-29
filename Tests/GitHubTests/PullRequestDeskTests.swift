@@ -155,6 +155,84 @@ import Testing
         #expect(gitHub.requests.count == count)
     }
 
+    /// Issue 681: a command that runs a script does not say that it opens one.
+    @Test func oneAScriptOpenedIsToldWhenItIsNewAndOnABranchOfTheSession() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: folder.path) != nil) }
+        try git("init", "--quiet", "--initial-branch=work")
+        try git("remote", "add", "origin", "https://github.com/o/r.git")
+        let now = Date()
+        let gitHub = FakeGitHub(pulls: { variables in
+            let made = { (seconds: Double) in "\"\((now + seconds).ISO8601Format())\"" }
+            return switch variables["number"] {
+            case "7": [FakeGitHub.pull(7, with: ["createdAt": made(-30), "headRefName": "\"work\""])]
+            case "8": [FakeGitHub.pull(8, with: ["createdAt": made(-3600), "headRefName": "\"work\""])]
+            case "9": [FakeGitHub.pull(9, with: ["createdAt": made(-30), "headRefName": "\"other\""])]
+            case "10": [FakeGitHub.pull(10, with: [
+                "createdAt": made(-30), "headRefName": "\"work\"", "isCrossRepository": "true",
+                "headRepositoryOwner": "{\"login\":\"fork\"}",
+            ])]
+            default: []
+            }
+        })
+        let desk = PullRequestDesk(client: gitHub.client()) { [told] update in
+            guard let read = try? PullRequestUpdate(update.content) else { return }
+            told.withLock { $0.append((update.cause, read)) }
+        }
+        await desk.take(context(folders: [.init(path: folder.path, branch: "work")]))
+        func run(began: Double?, session: String = "s", _ outcome: PluginEvent.Outcome = .finished) async -> String {
+            var event = PluginEvent(.commandFinished, agent: "p", session: session, at: now)
+            (event.command, event.outcome, event.began) = ("./ship.sh", outcome, began.map { now.timeIntervalSince1970 + $0 })
+            event.output = (7...10).map { "https://github.com/o/r/pull/\($0)" }.joined(separator: "\n") + "\nhttps://github.com/x/y/pull/7"
+            await desk.take(event)
+            return event.id
+        }
+        func opened() -> [(cause: String?, update: PullRequestUpdate)] { told.withLock { $0.filter { $0.update.opened != nil } } }
+        // It was there before the command ran, that is not known, or another session's command printed it.
+        _ = await run(began: -10)
+        _ = await run(began: nil)
+        _ = await run(began: -60, session: "another")
+        try await settle()
+        #expect(opened().isEmpty)
+        // A script may open one and fail at something after it.
+        for outcome in [PluginEvent.Outcome.finished, .failed] {
+            told.withLock { $0 = [] }
+            let id = await run(began: -60, outcome)
+            try await wait { !opened().isEmpty }
+            #expect(opened().map(\.cause) == [id])
+            #expect(opened().map(\.update.opened) == [[url]])
+        }
+        #expect(!gitHub.requests.contains { $0.parts.contains { $0["owner"] == "x" } })
+    }
+
+    /// The app last saw the folder on its default branch, and the remote has a name from before the
+    /// repository was moved: neither is as it was when the script opened its pull request.
+    @Test func oneAScriptOpenedIsFoundOnABranchItMadeAndInARepositoryThatWasMoved() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: folder.path) != nil) }
+        try git("init", "--quiet", "--initial-branch=work")
+        try git("remote", "add", "origin", "https://github.com/old/r.git")
+        let now = Date()
+        let gitHub = FakeGitHub { request in
+            FakeGitHub.batch(request) { variables in
+                guard variables["number"] != nil else { return "{\"nameWithOwner\":\"o/r\"}" }
+                let pull = FakeGitHub.pull(7, with: ["createdAt": "\"\((now - 30).ISO8601Format())\"", "headRefName": "\"work\""])
+                return "{\"pullRequest\":\(pull)}"
+            }
+        }
+        let desk = PullRequestDesk(client: gitHub.client()) { [told] update in
+            guard let read = try? PullRequestUpdate(update.content) else { return }
+            told.withLock { $0.append((update.cause, read)) }
+        }
+        await desk.take(context(folders: [.init(path: folder.path, branch: "main", isDefaultBranch: true)]))
+        var event = PluginEvent(.commandFinished, agent: "p", session: "s", at: now)
+        (event.command, event.outcome, event.output) = ("./ship.sh", .finished, url)
+        event.began = now.timeIntervalSince1970 - 60
+        await desk.take(event)
+        try await wait { told.withLock { $0.contains { $0.update.opened != nil } } }
+        #expect(told.withLock { $0.compactMap(\.update.opened) } == [[url]])
+    }
+
     @Test func aCheckReturnsOnceGitHubWasAsked() async throws {
         let desk = desk()
         await desk.take(context(pulls: [url]))

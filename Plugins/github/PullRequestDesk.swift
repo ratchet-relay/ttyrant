@@ -1,5 +1,6 @@
 import Foundation
 import GitHubAPI
+import LocalGit
 import PluginKit
 
 /// Decides what is looked up of pull requests, and when, from what happens in
@@ -86,10 +87,13 @@ actor PullRequestDesk {
         case .sessionStarted, .turnEnded:
             if rules.followsAgents { await refresh(event.agent, since: date) }
         case .commandFinished:
-            guard event.outcome == .finished, let command = event.command else { return }
+            guard let command = event.command else { return }
+            let isKnownToOpen = event.outcome == .finished && ShellText.opensPullRequest(command)
+            if !isKnownToOpen { findOpened(by: event) }
+            guard event.outcome == .finished else { return }
             // Only what it opened: other commands print pull requests it
             // merely looked at, or name the command without running it.
-            if ShellText.opensPullRequest(command) {
+            if isKnownToOpen {
                 let opened = PullRequestURL.opened(in: event.output ?? "")
                 if !opened.isEmpty { tell(.init(opened: opened), cause: event.id) }
                 for url in opened { self.opened[url] = date }
@@ -105,6 +109,45 @@ actor PullRequestDesk {
             monitor.refresh()
         case .sessionEnded, .promptSent, .branchChanged, .appDeactivated:
             break
+        }
+    }
+
+    /// Tells of the pull requests that a command opened without its words
+    /// saying so, as one that runs a script. It has to have printed the URL
+    /// of one made while it ran, on a branch its session works in: Claude is
+    /// told what becomes of it, and is not to be woken for somebody else's.
+    private func findOpened(by event: PluginEvent) {
+        guard rules.followsAgents, rules.pace.isAutomatic, counter?.pause == nil, client.budget?.pause() == nil,
+            let began = event.began, let agent = event.agent, let session = event.session
+        else { return }
+        let printed = PullRequestURL.opened(in: [event.output, event.errors].compactMap(\.self).joined(separator: "\n"))
+        guard !printed.isEmpty else { return }
+        // GitHub's clock and this Mac's need not agree to the second.
+        let ran = Date(timeIntervalSince1970: began - 5)...Date(timeIntervalSince1970: max(began, event.time) + 5)
+        // GitHub's answer is not to hold up the events that follow.
+        Task {
+            let folders = context.agents.filter { $0.id == agent && $0.session == session }.flatMap(\.folders)
+            var branches = await Self.branches(of: spots(in: folders), and: Set(folders.map(\.path) + [event.folder].compactMap(\.self)))
+            guard !branches.isEmpty else { return }
+            let lookup = PullRequestLookup(client: client)
+            func isTheirs(_ url: String) -> Bool {
+                PullRequestURL(url).map { found in branches.contains { $0.base.isSame(as: found.repository) } } ?? false
+            }
+            if !printed.allSatisfy(isTheirs) {
+                // One was renamed since the remote was added, or it is another repository's.
+                let names = await lookup.names(of: Set(branches.map(\.base)))
+                branches += branches.compactMap { branch in names[branch.base].map { .init(base: $0, head: branch.head) } }
+            }
+            let urls = printed.filter(isTheirs)
+            guard !urls.isEmpty else { return }
+            let origins = await lookup.origins(of: urls)
+            let opened = urls.filter { url in
+                guard let origin = origins[url] else { return false }
+                return ran.contains(origin.created) && branches.contains { origin.isOf($0) }
+            }
+            guard !opened.isEmpty else { return }
+            for url in opened { self.opened[url] = Date(timeIntervalSince1970: event.time) }
+            tell(.init(opened: opened), cause: event.id)
         }
     }
 
@@ -137,9 +180,11 @@ actor PullRequestDesk {
 
     // MARK: Where to look
 
-    private func spots(of agents: [PluginContext.Agent]) -> Set<Spot> {
+    private func spots(of agents: [PluginContext.Agent]) -> Set<Spot> { spots(in: agents.flatMap(\.folders)) }
+
+    private func spots(in folders: [PluginContext.Folder]) -> Set<Spot> {
         // The default branch has no pull request of its own.
-        Set(agents.flatMap(\.folders).compactMap { folder in
+        Set(folders.compactMap { folder in
             folder.isDefaultBranch ? nil : folder.branch.map { Spot(folder: folder.path, branch: $0) }
         })
     }
@@ -160,6 +205,22 @@ actor PullRequestDesk {
             }
         }
         lookups.merge(found) { $1 }
+    }
+
+    /// Where the pull requests of these are, and of the branches that are
+    /// checked out in the folders now: a command may just have made its own,
+    /// which the app does not know of yet.
+    private static func branches(of spots: Set<Spot>, and folders: Set<String>) async -> [PullRequestBranch] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let present = folders.compactMap { folder in
+                    Git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: folder)
+                        .map { Spot(folder: folder, branch: String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }
+                }
+                let found = spots.union(present).compactMap { PullRequestBranch($0.branch, in: $0.folder) }
+                continuation.resume(returning: Array(Set(found)))
+            }
+        }
     }
 
     private func places(of agent: String) -> Set<PullRequestPlace> {
