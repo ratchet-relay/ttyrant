@@ -1235,7 +1235,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     /// from the start, as a restored one is.
     func newTab(resuming session: ClaudeSession) {
         let saved = SavedState.Pane(id: PaneID(), directory: nil, claudeSession: session)
-        let pane = restoredPane(saved.id, saved)
+        let pane = TerminalPane(
+            id: saved.id, directory: saved.directory, appearance: app?.appearance ?? Appearance(),
+            startupCommand: saved.resumeCommand, extraEnvironment: ["TTYRANT_PAST_SESSION": session.id])
         panes[saved.id] = pane
         wire(pane, saved.id)
         resuming[saved.id] = saved

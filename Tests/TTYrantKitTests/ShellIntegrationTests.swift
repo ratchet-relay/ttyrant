@@ -195,6 +195,14 @@ import Testing
         #expect(process.terminationStatus == 0)
     }
 
+    /// The folder of a job in the background, with Claude's state in it.
+    private func job(_ name: String, in scratch: URL, movedFrom: String? = nil) throws -> URL {
+        let folder = scratch.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(["movedFromSessionId": movedFrom]).write(to: folder.appendingPathComponent("state.json"))
+        return folder
+    }
+
     /// Everything Claude runs in the background with a pane's settings reports
     /// for that pane: the session that was moved, a copy, and an empty one that
     /// waits. Only the one the pane shows may take it or give it up.
@@ -203,43 +211,55 @@ import Testing
         defer { try? FileManager.default.removeItem(at: scratch) }
         let transcript = scratch.appendingPathComponent("first.jsonl")
         try #"{"type":"user"}"#.write(to: transcript, atomically: true, encoding: .utf8)
-        func job(_ id: String, movedFrom: String? = nil) throws -> URL {
-            let folder = scratch.appendingPathComponent(id)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try JSONEncoder().encode(["sessionId": id, "movedFromSessionId": movedFrom].compactMapValues { $0 })
-                .write(to: folder.appendingPathComponent("state.json"))
-            return folder
-        }
-        func start(_ id: String, _ job: URL? = nil) throws {
-            let input = #"{"session_id":"\#(id)","transcript_path":"\#(transcript.path)"}"#
+        func start(_ id: String, _ source: String, _ job: URL? = nil) throws {
+            let input = #"{"hook_event_name":"SessionStart","source":"\#(source)","session_id":"\#(id)","transcript_path":"\#(transcript.path)"}"#
             try hook("ttyrant-session", "start", integration, input: input, job: job)
         }
+        func end(_ id: String, _ reason: String, _ job: URL?) throws {
+            let input = #"{"hook_event_name":"SessionEnd","reason":"\#(reason)","session_id":"\#(id)"}"#
+            try hook("ttyrant-session", "end", integration, input: input, job: job)
+        }
         var shown: String? { integration.claudeSession(inPane: "pane-1")?.id }
+        let waiting = try job("waiting", in: scratch), copy = try job("copy", in: scratch)
+        func others() throws {
+            try start("waiting", "startup", waiting)
+            try start("copy", "fork", copy)
+        }
 
-        try start("first")
-        try start("waiting", job("waiting"))
-        try start("copy", job("copy"))
+        // They do not take a pane without a session either.
+        try others()
+        #expect(shown == nil)
+        try start("first", "startup")
+        try others()
         #expect(shown == "first")
         if !isInState {
-            try (#"{"type":"user"}"# + "\n" + #"{"type":"continued-in","continuedInSessionId":"moved"}"#)
+            try (#"{"type":"user"}"# + "\n" + #"{"type":"continued-in","continuedInSessionId":"moved-and-more"}"#)
                 .write(to: transcript, atomically: true, encoding: .utf8)
         }
-        let moved = try job("moved", movedFrom: isInState ? "first" : nil)
-        try start("moved", moved)
-        #expect(shown == "moved")
-        try start("waiting", job("waiting"))
-        try hook("ttyrant-session", "end", integration, input: #"{"session_id":"copy"}"#, job: job("copy"))
-        #expect(shown == "moved")
-        try hook("ttyrant-session", "end", integration, input: #"{"session_id":"moved"}"#, job: moved)
+        let moved = try job("moved", in: scratch, movedFrom: isInState ? "first" : nil)
+        try start("moved-and-more", "fork", moved)
+        #expect(shown == "moved-and-more")
+        try others()
+        try end("copy", "prompt_input_exit", copy)
+        #expect(shown == "moved-and-more")
+
+        // A `/clear` in there, twice, and a restart by Claude.
+        for (id, ended, source) in [("second", "clear", "clear"), ("third", "clear", "clear"), ("third", "other", "resume")] {
+            try end(shown ?? "", ended, moved)
+            try others()
+            try start(id, source, moved)
+            #expect(shown == id)
+        }
+        // The user stopped it.
+        try end("third", "prompt_input_exit", moved)
         #expect(shown == nil)
         // A Claude started in the pane has it, whatever was there.
-        try start("moved", moved)
-        try start("later")
+        try start("later", "startup")
         #expect(shown == "later")
     }
 
     @Test func theAppHearsOnlyOfTheSessionThatThePaneShows() async throws {
-        let (integration, scratch) = try installed()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-jobs-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: scratch) }
         // The socket's path has to be short.
         let short = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString.prefix(8))")
@@ -249,15 +269,29 @@ import Testing
         let heard = Heard()
         let listener = try AgentListener(path: app.agentSocket.path) { event, _ in heard.add(event.sessionID) }
         defer { listener.stop() }
-        try hook("ttyrant-session", "start", app, input: #"{"session_id":"shown"}"#)
-        func say(_ id: String, _ job: URL?) throws {
-            try hook("ttyrant-hook", "", app, input: #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(id)"}"#, job: job)
+        let moved = try job("moved", in: scratch, movedFrom: "first"), copy = try job("copy", in: scratch)
+        func input(_ id: String, _ event: String, _ source: String = "") -> String {
+            #"{"hook_event_name":"\#(event)","source":"\#(source)","session_id":"\#(id)"}"#
         }
-        try say("shown", nil)
-        try say("other", scratch)
-        try say("shown", scratch)
-        for _ in 0..<100 where heard.all.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(heard.all == ["shown", "shown"])
+        func say(_ id: String, _ event: String = "UserPromptSubmit", _ source: String = "", _ job: URL? = nil) throws {
+            try hook("ttyrant-hook", "", app, input: input(id, event, source), job: job)
+        }
+        try hook("ttyrant-session", "start", app, input: input("first", "SessionStart", "startup"))
+        try say("first")
+        try say("copy", "SessionStart", "fork", copy)
+        // This hook and the one that keeps the file run at once: either can be first.
+        try say("moved", "SessionStart", "fork", moved)
+        try hook("ttyrant-session", "start", app, input: input("moved", "SessionStart", "fork"), job: moved)
+        try say("copy", "UserPromptSubmit", "", copy)
+        try say("moved", "UserPromptSubmit", "", moved)
+        try say("cleared", "SessionStart", "clear", moved)
+        try say("cleared", "UserPromptSubmit", "", moved)
+        try hook("ttyrant-session", "end", app, input: #"{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#, job: moved)
+        try say("copy", "UserPromptSubmit", "", copy)
+        try say("cleared", "SessionEnd", "", moved)
+        let expected = ["first", "moved", "moved", "cleared", "cleared", "cleared"]
+        for _ in 0..<100 where heard.all.count < expected.count { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(heard.all == expected)
     }
 
     private final class Heard: @unchecked Sendable {
@@ -481,6 +515,27 @@ import Testing
             environment: isSaved ? ["TTYRANT_SAVED_SESSION": id("1")] : [:])
         let resumed = started.hasPrefix("--resume ") ? "--resume " + id(started.suffix(1)) : started
         #expect(found.started == [resumed])
+    }
+
+    /// `/clear` was used in the session after it moved: its job has the id from
+    /// the move, and another session. What the app knew can be either of the
+    /// first two. A conversation picked in a search is resumed as it is.
+    @Test(arguments: ["old", "moved", "past", "by hand"]) func shimFindsASessionThatWasClearedInTheBackground(known: String) throws {
+        let moved = "0000beef-0000-4000-8000-0000000000bb", now = "00000000-0000-4000-8000-0000000000cc"
+        let asked = known == "old" ? Self.session : moved
+        let variable = ["past": "TTYRANT_PAST_SESSION", "by hand": "UNUSED"][known] ?? "TTYRANT_SAVED_SESSION"
+        let found = try opened(
+            ["--resume", asked],
+            agents: #"echo '[{"id":"0000beef","kind":"background","sessionId":"\#(now)","cwd":"/made/up"}]'"#,
+            attach: "sleep 3; seen; exit 0",
+            transcripts: [
+                Self.session: #"{"type":"continued-in","continuedInSessionId":"\#(moved)"}"# + "\n",
+                moved: #"{"type":"user"}"# + "\n",
+            ], environment: [variable: asked])
+        let isFollowed = variable == "TTYRANT_SAVED_SESSION"
+        #expect(found.started == [isFollowed ? "attach 0000beef" : "--resume \(moved)"])
+        // The app hears of the session it is now.
+        #expect(found.session?.id == (isFollowed ? now : nil))
     }
 
     /// The moved session ended between the look and the attach.

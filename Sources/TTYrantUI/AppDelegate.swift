@@ -235,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastDocks = state?.lastDocks
         let restored = (state?.windows ?? []).filter { restoreWindow($0) }
         if restored.isEmpty { openWindow() }
+        agents.knowsPanes = true
         TerminalPane.didClose = { [history] in history.remove($0.rawValue.uuidString) }
         if !historySetting.isOn {
             history.removeAll()

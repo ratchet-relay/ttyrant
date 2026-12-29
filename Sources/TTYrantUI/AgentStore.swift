@@ -300,6 +300,26 @@ final class AgentStore {
     func setGroups(_ groups: [PaneGroup]) {
         if self.groups != groups { self.groups = groups }
         change { $0.paneOrder = groups.flatMap(\.panes) }
+        // A tab on its way to another window is in none for a moment.
+        if knowsPanes { Task { keepOnlyKnownPanes() } }
+    }
+
+    /// Whether every pane there is is in the groups: not before the windows
+    /// are back after a launch. From then on there are no agents without a
+    /// pane. A session in the background goes on when its pane closes.
+    var knowsPanes = false {
+        didSet { keepOnlyKnownPanes() }
+    }
+
+    private func keepOnlyKnownPanes() {
+        guard knowsPanes else { return }
+        let known = Set(roster.paneOrder)
+        guard roster.agents.contains(where: { !known.contains($0.paneID) }) else { return }
+        // Only what the roster has is saved.
+        if saving != nil { saveNow() }
+        change { roster in
+            for agent in roster.agents where !known.contains(agent.paneID) { roster.remove(paneID: agent.paneID) }
+        }
     }
 
     /// The rows of the agents' details that the user has opened, so that they
@@ -327,6 +347,7 @@ final class AgentStore {
     private static func foldKey(_ group: WorkspaceID?) -> String { group?.rawValue.uuidString ?? noWorkspace }
 
     func apply(_ event: AgentEvent, reply: AgentReply? = nil, at date: Date = Date()) {
+        if knowsPanes, !roster.paneOrder.contains(event.paneID) { return }
         if event.name == AgentEvent.newsWait {
             // No report: the roster is not to hear of it.
             if let reply { pullWatch.wait(pane: event.paneID, session: event.sessionID, reply: reply) }
@@ -1608,16 +1629,6 @@ final class AgentStore {
             ShellIntegration.standard.log("agent dropped pane=\(name) state=\(agent.state.rawValue)")
         }
         change { $0.remove(paneID: name) }
-    }
-
-    /// Drops the agents of panes that are gone.
-    func keep(only panes: Set<PaneID>) {
-        let live = Set(panes.map(\.rawValue.uuidString))
-        change { roster in
-            for agent in roster.agents where !live.contains(agent.paneID) {
-                roster.remove(paneID: agent.paneID)
-            }
-        }
     }
 }
 
