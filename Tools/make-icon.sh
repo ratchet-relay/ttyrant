@@ -1,31 +1,28 @@
 #!/bin/sh
-# Draws the app icon's artwork into App/AppIcon.icon, which Xcode builds the icon from, and
-# the pictures made from that icon. To change the background, edit the file in Icon Composer
-# or its icon.json, and run this again. Needs Xcode 26 or later.
+# Draws the app icon and writes every size the asset catalog wants, and the icon of macOS 15.
 set -e
 cd "$(dirname "$0")/.."
+set_dir=App/Assets.xcassets/AppIcon.appiconset
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-swift Tools/draw-icon.swift App/AppIcon.icon/Assets/artwork.png
-
-# A build with no bundle sets its own Dock icon, and nothing shapes that one: it carries the
-# rounded picture that Xcode makes for macOS 15.
-resources=$work/Icon.bundle/Contents/Resources
-mkdir -p "$resources"
-xcrun actool "$PWD/App/AppIcon.icon" --compile "$resources" --app-icon AppIcon --platform macosx \
-    --minimum-deployment-target 15.0 --output-partial-info-plist "$work/info.plist" >/dev/null
-# Without an Info.plist the bundle's Assets.car, which has the large sizes, is not read.
-plutil -create xml1 "$work/Icon.bundle/Contents/Info.plist"
-plutil -insert CFBundleIdentifier -string com.ttyrant.icon "$work/Icon.bundle/Contents/Info.plist"
-cat >"$work/extract.swift" <<'SWIFT'
-import AppKit
-let icon = Bundle(path: CommandLine.arguments[1])!.image(forResource: "AppIcon")!
-let picture = icon.representations.first { $0.pixelsWide == 512 }!
-let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil)!
-try! NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
-    .write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
-SWIFT
-swift "$work/extract.swift" "$work/Icon.bundle" Sources/TTYrantUI/Resources/AppIcon.png
-
-swift Tools/draw-plugin-logo.swift Plugins/github/mark.svg Plugins/github/logo.png
-swift Tools/draw-plugin-logo.swift Plugins/jira/mark.svg Plugins/jira/logo.png 1868db
+# The app's icon fills its square; the system gives it the shape.
+master=$work/icon.png
+swift Tools/draw-icon.swift "$master" --full-bleed
+for size in 16 32 128 256 512; do
+    sips -z $size $size "$master" --out "$set_dir/icon_${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z $double $double "$master" --out "$set_dir/icon_${size}@2x.png" >/dev/null
+done
+# macOS 15 does not shape an icon, so it has a file of its own, rounded and with a white frame.
+# Support/Info.plist says which system takes which.
+swift Tools/draw-icon.swift "$work/framed.png" --framed
+mkdir "$work/framed.iconset"
+for size in 16 32 128 256 512; do
+    double=$((size * 2))
+    sips -z $size $size "$work/framed.png" --out "$work/framed.iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z $double $double "$work/framed.png" --out "$work/framed.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns -o App/AppIconFramed.icns "$work/framed.iconset"
+# A build with no bundle sets its own Dock icon, and nothing shapes that
+# one: it is drawn with the rounded body.
+swift Tools/draw-icon.swift "$work/shaped.png"
+sips -z 512 512 "$work/shaped.png" --out Sources/TTYrantUI/Resources/AppIcon.png >/dev/null
