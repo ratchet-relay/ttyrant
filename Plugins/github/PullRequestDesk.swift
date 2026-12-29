@@ -1,5 +1,6 @@
 import Foundation
 import GitHubAPI
+import LocalGit
 import PluginKit
 
 /// Decides what is looked up of pull requests, and when, from what happens in
@@ -125,17 +126,21 @@ actor PullRequestDesk {
         let ran = Date(timeIntervalSince1970: began - 5)...Date(timeIntervalSince1970: max(began, event.time) + 5)
         // GitHub's answer is not to hold up the events that follow.
         Task {
-            let spots = spots(of: context.agents.filter { $0.id == agent && $0.session == session })
-            // The command may have pushed the branch, and to another place.
-            await lookUp(spots, again: true)
-            let branches = spots.compactMap { spot -> PullRequestBranch? in
-                if case .branch(let branch) = lookups[spot]?.place { branch } else { nil }
-            }
-            // Those of other repositories need no asking.
-            let urls = printed.filter { url in
+            let folders = context.agents.filter { $0.id == agent && $0.session == session }.flatMap(\.folders)
+            var branches = await Self.branches(of: spots(in: folders), and: Set(folders.map(\.path) + [event.folder].compactMap(\.self)))
+            guard !branches.isEmpty else { return }
+            let lookup = PullRequestLookup(client: client)
+            func isTheirs(_ url: String) -> Bool {
                 PullRequestURL(url).map { found in branches.contains { $0.base.isSame(as: found.repository) } } ?? false
             }
-            guard !urls.isEmpty, let origins = try? await PullRequestLookup(client: client).origins(of: urls) else { return }
+            if !printed.allSatisfy(isTheirs) {
+                // One was renamed since the remote was added, or it is another repository's.
+                let names = await lookup.names(of: Set(branches.map(\.base)))
+                branches += branches.compactMap { branch in names[branch.base].map { .init(base: $0, head: branch.head) } }
+            }
+            let urls = printed.filter(isTheirs)
+            guard !urls.isEmpty else { return }
+            let origins = await lookup.origins(of: urls)
             let opened = urls.filter { url in
                 guard let origin = origins[url] else { return false }
                 return ran.contains(origin.created) && branches.contains { origin.isOf($0) }
@@ -175,9 +180,11 @@ actor PullRequestDesk {
 
     // MARK: Where to look
 
-    private func spots(of agents: [PluginContext.Agent]) -> Set<Spot> {
+    private func spots(of agents: [PluginContext.Agent]) -> Set<Spot> { spots(in: agents.flatMap(\.folders)) }
+
+    private func spots(in folders: [PluginContext.Folder]) -> Set<Spot> {
         // The default branch has no pull request of its own.
-        Set(agents.flatMap(\.folders).compactMap { folder in
+        Set(folders.compactMap { folder in
             folder.isDefaultBranch ? nil : folder.branch.map { Spot(folder: folder.path, branch: $0) }
         })
     }
@@ -198,6 +205,22 @@ actor PullRequestDesk {
             }
         }
         lookups.merge(found) { $1 }
+    }
+
+    /// Where the pull requests of these are, and of the branches that are
+    /// checked out in the folders now: a command may just have made its own,
+    /// which the app does not know of yet.
+    private static func branches(of spots: Set<Spot>, and folders: Set<String>) async -> [PullRequestBranch] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let present = folders.compactMap { folder in
+                    Git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: folder)
+                        .map { Spot(folder: folder, branch: String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }
+                }
+                let found = spots.union(present).compactMap { PullRequestBranch($0.branch, in: $0.folder) }
+                continuation.resume(returning: Array(Set(found)))
+            }
+        }
     }
 
     private func places(of agent: String) -> Set<PullRequestPlace> {

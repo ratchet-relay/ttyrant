@@ -39,6 +39,7 @@ import Testing
     private func watch(defaults: UserDefaults? = nil) -> PullRequestWatch {
         let gitHub = FakeGitHub(pulls: { [state] _ in [FakeGitHub.pull(7, state.withLock { $0 }, title: "Do as I say")] })
         let watch = PullRequestWatch(defaults: defaults)
+        watch.grace = 0
         watch.agent = { [weak self] in self?.agents[$0] }
         let answers = Answers()
         var pace = PullRequestMonitor.Pace()
@@ -170,6 +171,33 @@ import Testing
         let off = try hook()
         watch.wait(pane: "p", session: "s", reply: off.reply)
         #expect(await heard(off.end) == "")
+    }
+
+    /// GitHub is asked whose a script's is, and can answer after the turn has ended.
+    @Test func aHookWaitsForAMomentForWhatIsStillToBeFound() async throws {
+        gitHub(says: "OPEN")
+        try finishATurn(opening: false)
+        let watch = watch()
+        watch.grace = 60
+        let waiting = try hook()
+        watch.wait(pane: "p", session: "s", reply: waiting.reply)
+        askAnew()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(watch.waitingPanes == ["p"])
+        watch.opened([url])
+        agents.note(opened: [url], session: "s", turn: nil, paneID: "p")
+        gitHub(says: "MERGED")
+        #expect(await heard(waiting.end).contains("was merged"))
+
+        // Nothing came: it is hung up on by itself.
+        try finishATurn(opening: false)
+        agents.remove(pullRequest: url, earlier: false, paneID: "p")
+        watch.grace = 0.2
+        let none = try hook()
+        watch.wait(pane: "p", session: "s", reply: none.reply)
+        #expect(watch.waitingPanes == ["p"])
+        #expect(await heard(none.end) == "")
+        #expect(watch.waitingPanes.isEmpty)
     }
 
     /// The hook outlives a `/clear`, and would wake the new session.

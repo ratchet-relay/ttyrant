@@ -88,6 +88,36 @@ struct PluginFeedTests {
         #expect(commands().first.map { $0.time > start.timeIntervalSince1970 + 50 } == true)
     }
 
+    /// Claude gives no notice of these, and lists them no more. One of a subagent that
+    /// still runs may be left out of the session's list, and is not over for that.
+    @Test func aBackgroundCommandOfASubagentIsToldOnceItIsNotListed() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-task-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "opened\n".write(to: file, atomically: true, encoding: .utf8)
+        let store = AgentStore()
+        let heard = listen(to: store.feed)
+        func commands() -> [PluginEvent] { heard.events.filter { $0.name == .commandFinished } }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
+        store.apply(try hook(#"{"hook_event_name":"UserPromptSubmit","prompt":"Go","session_id":"s","prompt_id":"t"}"#))
+        for (task, agent) in [("b1", #""agent_id":"a1","#), ("b2", "")] {
+            store.apply(try hook(
+                #"{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"s","prompt_id":"t",\#(agent)"tool_input":{"command":"push \#(task)"},"tool_response":{"backgroundTaskId":"\#(task)","backgroundOutputPath":"\#(file.path)"}}"#))
+        }
+        for json in [
+            #"{"hook_event_name":"SubagentStop","session_id":"s","agent_id":"a2","background_tasks":[]}"#,
+            #"{"hook_event_name":"SubagentStop","session_id":"s","agent_id":"a1","background_tasks":[{"id":"b1","type":"shell","status":"running"}]}"#,
+            #"{"hook_event_name":"Stop","session_id":"s","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#,
+        ] { store.apply(try hook(json)) }
+        try await settle()
+        #expect(commands().isEmpty)
+        store.apply(try hook(#"{"hook_event_name":"Stop","session_id":"s","background_tasks":[]}"#))
+        await waitUntil { !commands().isEmpty }
+        try await settle()
+        // The session's own waits for its notice.
+        #expect(commands().map(\.command) == ["push b1"])
+        #expect(commands().first?.output == "opened\n")
+    }
+
     @Test func whatIsNoCommandAndWhatTheUserDidNotAskAreNotTold() throws {
         let read = try hook(
             #"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/a"},"tool_response":{}}"#)

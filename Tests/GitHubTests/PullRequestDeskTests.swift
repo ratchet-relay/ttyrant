@@ -205,6 +205,34 @@ import Testing
         #expect(!gitHub.requests.contains { $0.parts.contains { $0["owner"] == "x" } })
     }
 
+    /// The app last saw the folder on its default branch, and the remote has a name from before the
+    /// repository was moved: neither is as it was when the script opened its pull request.
+    @Test func oneAScriptOpenedIsFoundOnABranchItMadeAndInARepositoryThatWasMoved() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func git(_ arguments: String...) throws { try #require(Git.run(arguments, in: folder.path) != nil) }
+        try git("init", "--quiet", "--initial-branch=work")
+        try git("remote", "add", "origin", "https://github.com/old/r.git")
+        let now = Date()
+        let gitHub = FakeGitHub { request in
+            FakeGitHub.batch(request) { variables in
+                guard variables["number"] != nil else { return "{\"nameWithOwner\":\"o/r\"}" }
+                let pull = FakeGitHub.pull(7, with: ["createdAt": "\"\((now - 30).ISO8601Format())\"", "headRefName": "\"work\""])
+                return "{\"pullRequest\":\(pull)}"
+            }
+        }
+        let desk = PullRequestDesk(client: gitHub.client()) { [told] update in
+            guard let read = try? PullRequestUpdate(update.content) else { return }
+            told.withLock { $0.append((update.cause, read)) }
+        }
+        await desk.take(context(folders: [.init(path: folder.path, branch: "main", isDefaultBranch: true)]))
+        var event = PluginEvent(.commandFinished, agent: "p", session: "s", at: now)
+        (event.command, event.outcome, event.output) = ("./ship.sh", .finished, url)
+        event.began = now.timeIntervalSince1970 - 60
+        await desk.take(event)
+        try await wait { told.withLock { $0.contains { $0.update.opened != nil } } }
+        #expect(told.withLock { $0.compactMap(\.update.opened) } == [[url]])
+    }
+
     @Test func aCheckReturnsOnceGitHubWasAsked() async throws {
         let desk = desk()
         await desk.take(context(pulls: [url]))

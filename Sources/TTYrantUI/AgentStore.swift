@@ -121,7 +121,17 @@ final class AgentStore {
     @ObservationIgnored private var commandTurns: [(event: String, pane: String, session: String, turn: Int?)] = []
     /// Commands that run in the background, oldest first: the plugins are told
     /// of each once it is over, as the work of the turn that started it.
-    @ObservationIgnored private var backgroundCommands: [(task: String, told: PluginEvent, session: String?, turn: Int?)] = []
+    @ObservationIgnored private var backgroundCommands: [BackgroundCommand] = []
+
+    private struct BackgroundCommand {
+        var task: String
+        var told: PluginEvent
+        var session: String?
+        var turn: Int?
+        /// Which subagent started it.
+        var subagent: String?
+        var outputPath: String?
+    }
     /// When they were last checked, for the few views that show it.
     let checks = PullRequestChecks()
     /// The branches each pane's session worked in, by pane.
@@ -380,7 +390,9 @@ final class AgentStore {
         if let told = PluginFeed.event(event, at: date) {
             let session = event.sessionID ?? roster[event.paneID]?.sessionID
             if told.name == .commandFinished, let task = event.startedTask {
-                backgroundCommands.append((task.id, told, session, roster.turn(of: event)))
+                backgroundCommands.append(.init(
+                    task: task.id, told: told, session: session, turn: roster.turn(of: event), subagent: event.subagentID,
+                    outputPath: event.taskOutputPath))
                 // Not every one is heard of again, such as those of a Claude that has quit.
                 if backgroundCommands.count > 1000 { backgroundCommands.removeFirst(500) }
             } else {
@@ -427,19 +439,42 @@ final class AgentStore {
         feed.onEvent(told)
     }
 
-    /// Tells the plugins of the background commands that Claude hears are
-    /// over, also in the middle of a turn. What they printed is in a file.
+    /// Tells the plugins of the background commands that are over. Claude hears
+    /// so of the session's own, also in the middle of a turn. Of a subagent's
+    /// there is no word: they are gone from the list of what still runs.
     private func tellOfBackgroundCommands(endedBy event: AgentEvent, at date: Date) {
-        guard event.name == "UserPromptSubmit", !backgroundCommands.isEmpty else { return }
-        for ended in Agent.TaskNotification.all(in: event.prompt ?? "") {
-            guard let index = backgroundCommands.firstIndex(where: { $0.task == ended.taskID && $0.told.agent == event.paneID })
-            else { continue }
-            let command = backgroundCommands.remove(at: index)
+        guard !backgroundCommands.isEmpty else { return }
+        if event.name == "UserPromptSubmit" {
+            for ended in Agent.TaskNotification.all(in: event.prompt ?? "") {
+                let outcome: PluginEvent.Outcome =
+                    ended.status == "completed" ? .finished : ended.status == "failed" ? .failed : .interrupted
+                tellOfBackgroundCommands(outcome, outputPath: ended.outputPath, at: date) {
+                    $0.task == ended.taskID && $0.told.agent == event.paneID
+                }
+            }
+        } else if let running = event.backgroundTasks.map({ Set($0.map(\.id)) }) {
+            // How it ended is not said: what it printed has to tell.
+            tellOfBackgroundCommands(.finished, outputPath: nil, at: date) { command in
+                guard let subagent = command.subagent, command.told.agent == event.paneID, !running.contains(command.task)
+                else { return false }
+                // One that still runs may have work that only its own list has.
+                return event.subagentID.map { $0 == subagent } ?? !running.contains(subagent)
+            }
+        }
+    }
+
+    private func tellOfBackgroundCommands(
+        _ outcome: PluginEvent.Outcome, outputPath: String?, at date: Date, where isOver: (BackgroundCommand) -> Bool
+    ) {
+        let over = backgroundCommands.filter(isOver)
+        backgroundCommands.removeAll(where: isOver)
+        for command in over {
             var told = command.told
             told.time = date.timeIntervalSince1970
-            told.outcome = ended.status == "completed" ? .finished : ended.status == "failed" ? .failed : .interrupted
+            told.outcome = outcome
+            let path = outputPath ?? command.outputPath
             Task { [weak self] in
-                told.output = await Task.detached(priority: .utility) { ended.output() }.value
+                told.output = await Task.detached(priority: .utility) { path.flatMap { Agent.TaskNotification.output(at: $0) } }.value
                 self?.tell(told, session: command.session, turn: command.turn)
             }
         }

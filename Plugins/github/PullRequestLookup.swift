@@ -92,7 +92,7 @@ struct PullRequestLookup {
     }
 
     /// Where these come from, by their URLs, without those GitHub did not say it of.
-    func origins(of urls: [String]) async throws -> [String: Origin] {
+    func origins(of urls: [String]) async -> [String: Origin] {
         struct Answer: Decodable {
             struct Found: Decodable {
                 struct Owner: Decodable { var login: String }
@@ -105,15 +105,15 @@ struct PullRequestLookup {
             var pullRequest: Found?
         }
         let asked = urls.compactMap { url in PullRequestURL(url).map { (url: url, reference: $0) } }
-        let answers: [Result<Answer, GitHubError>] = try await client.asking(for: "Finding pull requests for branches").batch(
+        let answers: [Result<Answer, GitHubError>] = await byOwner(
             asked.map { asked in
-                .init(
+                (asked.reference.repository.owner, .init(
                     """
                     repository(owner: $owner, name: $name) {
                       pullRequest(number: $number) { createdAt headRefName isCrossRepository headRepositoryOwner { login } }
                     }
                     """, ["owner": asked.reference.repository.owner, "name": asked.reference.repository.name],
-                    numbers: ["number": asked.reference.number])
+                    numbers: ["number": asked.reference.number]))
             })
         var origins: [String: Origin] = [:]
         for (asked, answer) in zip(asked, answers) {
@@ -125,6 +125,40 @@ struct PullRequestLookup {
                 head: .branch(found.headRefName, owner: found.isCrossRepository ? found.headRepositoryOwner?.login : nil)))
         }
         return origins
+    }
+
+    /// What GitHub calls these now, which a remote may have by an earlier name. Without those it did not say it of.
+    func names(of repositories: Set<GitHubRepository>) async -> [GitHubRepository: GitHubRepository] {
+        struct Answer: Decodable { var nameWithOwner: String }
+        let asked = Array(repositories)
+        let answers: [Result<Answer, GitHubError>] = await byOwner(asked.map {
+            ($0.owner, .init("repository(owner: $owner, name: $name) { nameWithOwner }", ["owner": $0.owner, "name": $0.name]))
+        })
+        var names: [GitHubRepository: GitHubRepository] = [:]
+        for (repository, answer) in zip(asked, answers) {
+            guard let parts = try? answer.get().nameWithOwner.split(separator: "/"), parts.count == 2 else { continue }
+            names[repository] = GitHubRepository(owner: String(parts[0]), name: String(parts[1]))
+        }
+        return names
+    }
+
+    /// Asks for all of them in one query, or for each owner's by themselves
+    /// when one refuses: that is not the others' refusal.
+    private func byOwner<Answer: Decodable>(_ parts: [(owner: String, part: GitHubClient.Part)]) async -> [Result<Answer, GitHubError>] {
+        let client = client.asking(for: "Finding pull requests for branches")
+        do {
+            return try await client.batch(parts.map(\.part))
+        } catch {
+            let error = error as? GitHubError ?? .unreachable
+            var answers: [Result<Answer, GitHubError>] = parts.map { _ in .failure(error) }
+            let owners = Dictionary(grouping: parts.indices) { parts[$0].owner.lowercased() }
+            guard case .refused = error, owners.count > 1 else { return answers }
+            for indices in owners.values {
+                let own: [Result<Answer, GitHubError>] = await byOwner(indices.map { parts[$0] })
+                for (index, answer) in zip(indices, own) { answers[index] = answer }
+            }
+            return answers
+        }
     }
 
     /// With the checks that did not fit in the answer.

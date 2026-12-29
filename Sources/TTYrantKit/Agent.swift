@@ -45,6 +45,8 @@ public struct AgentEvent: Equatable, Sendable {
     public var backgroundTasks: [Agent.BackgroundTask]?
     /// Background work a tool call started, on `PostToolUse`.
     public var startedTask: Agent.BackgroundTask?
+    /// The file that gets what it prints, for a shell command.
+    public var taskOutputPath: String?
     /// The shell command that is over, whole, on `PostToolUse` and `PostToolUseFailure`.
     public var command: String?
     /// What it printed. Claude Code has a command's errors in here too.
@@ -135,6 +137,7 @@ public struct AgentEvent: Equatable, Sendable {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
             if let id = response["backgroundTaskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "shell", description: description)
+                taskOutputPath = response["backgroundOutputPath"] as? String
             } else if let id = response["taskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "monitor", description: description)
             } else if let id = response["agentId"] as? String, response["status"] as? String == "async_launched" {
@@ -330,7 +333,12 @@ public struct Agent: Equatable, Identifiable, Sendable {
         /// The end of what it printed, where a command says what came of it.
         /// Nil when that cannot be read.
         public func output(limit: UInt64 = 256 << 10) -> String? {
-            guard let outputPath, let file = FileHandle(forReadingAtPath: outputPath) else { return nil }
+            outputPath.flatMap { Self.output(at: $0, limit: limit) }
+        }
+
+        /// The same of a command that no notification came of.
+        public static func output(at path: String, limit: UInt64 = 256 << 10) -> String? {
+            guard let file = FileHandle(forReadingAtPath: path) else { return nil }
             defer { try? file.close() }
             guard let size = try? file.seekToEnd(), (try? file.seek(toOffset: size - min(size, limit))) != nil,
                 let data = try? file.readToEnd() ?? Data()
