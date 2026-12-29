@@ -294,6 +294,34 @@ import Testing
         #expect(heard.all == expected)
     }
 
+    /// It was moved in one pane, or has the id of a wrong one from before the
+    /// stand-in gave it along, and is attached in another.
+    @Test func aSessionReportsForThePaneItIsAttachedIn() async throws {
+        let short = FileManager.default.temporaryDirectory.appendingPathComponent("tt-\(UUID().uuidString.prefix(8))")
+        let app = ShellIntegration(root: short)
+        try app.install()
+        defer { try? FileManager.default.removeItem(at: short) }
+        let heard = Heard()
+        let listener = try AgentListener(path: app.agentSocket.path) { event, _ in heard.add(event.paneID) }
+        defer { listener.stop() }
+        let moved = try job("moved", in: short)
+        try FileManager.default.createDirectory(at: app.sessionsDirectory, withIntermediateDirectories: true)
+        // Attached in one pane, closed since, and then in another.
+        for (pane, age) in [("pane-3", 60.0), ("pane-2", 0)] {
+            let file = app.sessionsDirectory.appendingPathComponent("\(pane).json")
+            try #"{"session_id":"s","job":"moved"}"#.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date() - age], ofItemAtPath: file.path)
+        }
+        try hook("ttyrant-session", "start", app, input: #"{"hook_event_name":"SessionStart","source":"startup","session_id":"own"}"#)
+        let clear = #"{"hook_event_name":"SessionStart","source":"clear","session_id":"cleared"}"#
+        try hook("ttyrant-hook", "", app, input: clear, job: moved)
+        try hook("ttyrant-session", "start", app, input: clear, job: moved)
+        for _ in 0..<100 where heard.all.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(heard.all == ["pane-2"])
+        #expect(app.claudeSession(inPane: "pane-2")?.id == "cleared")
+        #expect(app.claudeSession(inPane: "pane-1")?.id == "own")
+    }
+
     private final class Heard: @unchecked Sendable {
         private let lock = NSLock()
         private var sessions: [String?] = []

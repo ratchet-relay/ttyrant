@@ -564,6 +564,17 @@ public struct ShellIntegration: Sendable {
         # came from in the new job's state, and the new one in the old conversation.
         # The end of the pane's own can find its file gone already.
         is_of_pane() {
+            # The pane it was last attached in, which need not be the one that it
+            # was moved in and has the id of.
+            pane=
+            for file in "$root"/sessions/*.json; do
+                grep -qF "\"job\":\"$job\"" "$file" 2>/dev/null || continue
+                [ -n "$pane" ] && [ "$pane" -nt "$file" ] || pane=$file
+            done
+            if [ -n "$pane" ]; then
+                TTYRANT_PANE_ID=$(basename "$pane" .json)
+                return 0
+            fi
             pane=$root/sessions/$TTYRANT_PANE_ID.json
             held=$(jq -r '.session_id // ""' "$pane" 2>/dev/null)
             case $(printf '%s' "$said" | jq -r '"\(.hook_event_name) \(.source)"') in
@@ -575,7 +586,7 @@ public struct ShellIntegration: Sendable {
                     ;;
                 "SessionEnd "*) [ -n "$held" ] || return 0 ;;
             esac
-            [ "$(jq -r .job "$pane" 2>/dev/null)" = "$job" ]
+            return 1
         }
 
         # Set for the hooks of a session in the background.
@@ -641,7 +652,6 @@ public struct ShellIntegration: Sendable {
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) hook $1 pane=${TTYRANT_PANE_ID:-none}" >>"$root/restore.log"
         [ -n "$TTYRANT_PANE_ID" ] || exit 0
         dir=$root/sessions
-        file=$dir/$TTYRANT_PANE_ID.json
         said=$(cat)
         if [ -n "$job" ]; then
             is_of_pane || exit 0
@@ -652,6 +662,7 @@ public struct ShellIntegration: Sendable {
             esac
         fi
 
+        file=$dir/$TTYRANT_PANE_ID.json
         case $1 in
             start)
                 mkdir -p "$dir" && printf '%s\n' "$said" >"$file.$$" && mv -f "$file.$$" "$file"
