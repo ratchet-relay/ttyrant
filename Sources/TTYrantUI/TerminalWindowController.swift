@@ -1161,9 +1161,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         }
     }
 
-    /// Opens the directory of the pane that has the keyboard in Finder.
+    /// Opens the directory the status bar shows in Finder.
     func openActiveDirectoryInFinder() {
-        guard let directory = activePane?.currentDirectory else { return }
+        guard let directory = activeWorkingDirectory else { return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
             NSSound.beep()
@@ -1172,9 +1172,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
     }
 
-    func split(_ axis: SplitAxis, startupCommand: String? = nil) {
+    /// Splits the active pane. The new one starts in `directory`, or else in the active pane's own.
+    func split(_ axis: SplitAxis, directory: String? = nil, startupCommand: String? = nil) {
         guard let tab = layout.selected else { return }
-        let new = makePane(directory: activePane?.currentDirectory, startupCommand: startupCommand)
+        let new = makePane(directory: directory ?? activePane?.currentDirectory, startupCommand: startupCommand)
         layout.update(tab.id) { $0.splitActivePane(along: axis, adding: new) }
         refresh()
     }
@@ -2446,8 +2447,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     }
 
     private func updateStatusBar() {
-        let directory = activePane?.currentDirectory
-        statusBar.show(directory: directory)
         showCommandStatus()
         agentsModel.activePane = activePaneName
         agentsModel.tab = layout.selected.map { Self.subject($0.id) }
@@ -2455,18 +2454,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
         agentsModel.subjectPane = (activePane as? ReviewPane)?.model.agentPane ?? (activePane as? SubagentPane)?.model.agentPane
         showAgentStatus()
         markActivePaneSeen()
-        // Git is asked in the background about wherever the active pane works.
-        git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
         countWorktreePanes()
     }
 
     /// The active pane's agent, at the status bar's right end: its model and
-    /// how full its context is.
+    /// how full its context is. And at the left end where the pane works,
+    /// which the agent decides.
     func showAgentStatus() {
         // An agent starting or ending in a pane changes its tab's icon.
         tabBar.update(items: tabItems(), selected: layout.selectedTab)
-        // An agent may have moved into another working tree.
-        git.track(directory: layout.selected.flatMap { workingDirectory(of: $0.activePane) })
+        // An agent may have moved into another working tree. The folder and
+        // the branch are of one place, so both are told of it here; git is
+        // asked in the background.
+        let directory = activeWorkingDirectory
+        statusBar.show(directory: directory)
+        git.track(directory: directory)
         countWorktreePanes()
         putBackTickets()
         if let roster = app?.agents.roster { forgetPages(roster) }
@@ -2491,17 +2493,24 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func showGitStatus() {
         gitModel.status = git.status
         if let status = git.status { diffs.follow(status) }
-        statusBar.show(branch: git.status?.headName)
+        statusBar.show(branch: git.branch)
         countWorktreePanes()
     }
 
     // MARK: Worktrees
 
-    /// Where a pane's work happens, for git: its agent's directory when
+    /// Where the active pane's work happens: the folder in the status bar,
+    /// and where git is asked.
+    var activeWorkingDirectory: String? { layout.selected.flatMap { workingDirectory(of: $0.activePane) } }
+
+    /// Where a pane's work happens: its agent's directory when
     /// Claude runs there and is in a repository (it may have gone into
     /// another working tree while the shell stayed put), else the shell's.
+    /// With the shell at its prompt, an agent is one left in the background.
     func workingDirectory(of id: PaneID) -> String? {
-        if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory, Self.isInRepository(agent) {
+        if let agent = app?.agents.roster[id.rawValue.uuidString]?.directory,
+            (panes[id] as? TerminalPane)?.hasForegroundJob == true, Self.isInRepository(agent)
+        {
             return agent
         }
         return panes[id]?.currentDirectory

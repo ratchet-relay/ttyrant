@@ -87,7 +87,7 @@ import TTYrantKit
 
     /// Claude may work in another working tree than the shell it was
     /// started from: git follows Claude there, and the shell elsewhere.
-    @Test func gitFollowsThePanesAgentIntoItsRepository() throws {
+    @Test func gitFollowsThePanesAgentIntoItsRepository() async throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("ttyrant-follow-\(UUID().uuidString)").resolvingSymlinksInPath()
         let tree = base.appendingPathComponent("repo-b7/src")
@@ -102,7 +102,9 @@ import TTYrantKit
 
         let controller = makeWindow()
         defer { close(controller) }
+        controller.newTab(directory: base.path, startupCommand: sleepsForGood)
         let pane = try #require(controller.layout.selected?.activePane)
+        #expect(await waitUntil { (controller.activePane as? TerminalPane)?.busyWith == "sleep" })
         let shell = controller.workingDirectory(of: pane)
         func claude(in directory: URL) throws {
             let json = #"{"hook_event_name":"UserPromptSubmit","cwd":"\#(directory.path)"}"#
@@ -112,6 +114,99 @@ import TTYrantKit
         #expect(controller.workingDirectory(of: pane) == tree.path)
         try claude(in: plain)
         #expect(controller.workingDirectory(of: pane) == shell)
+    }
+
+    /// The folder and the branch in the status bar are of the same place: the
+    /// agent's while it runs, the shell's before and after.
+    @Test func theStatusBarShowsTheFolderAndBranchOfOnePlace() async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-place-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo").path
+        // As Claude makes them: a working tree inside the main one.
+        let inner = repo + "/.claude/worktrees/inner"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try #require(await git(["init", "--quiet", "--initial-branch=trunk"], in: repo) != nil)
+        try #require(
+            await git(
+                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "--quiet", "--allow-empty", "-m", "First"], in: repo) != nil)
+        try #require(await git(["worktree", "add", "--quiet", "-b", "side", inner], in: repo) != nil)
+
+        let controller = makeWindow()
+        defer { close(controller) }
+        // Its shell starts in the repository, and reports that at its first
+        // prompt. The agent is one that a subshell started somewhere else.
+        // With `exec` the job is named `sleep` in every shell: bash keeps the subshell in front.
+        controller.newTab(directory: repo, startupCommand: "(cd '\(inner)' && exec \(sleepsForGood))")
+        let bar = controller.statusBar
+        let pane = try #require(controller.activePane as? TerminalPane)
+        let name = try #require(controller.activePaneName)
+        func shown(_ path: String) -> String { PathDisplay.abbreviated(path, home: NSHomeDirectory()) }
+        func hook(_ event: String, in directory: String) throws {
+            let json = #"{"hook_event_name":"\#(event)","cwd":"\#(directory)"}"#
+            app.agents.apply(try #require(AgentEvent(message: Data("\(name)\n\(json)".utf8))))
+            controller.showAgentStatus()
+        }
+        func shell(in directory: String) {
+            pane.terminalEngine(pane.engine, didChangeDirectory: directory)
+        }
+
+        #expect(await waitUntil { bar.shownPath == shown(repo) })
+        #expect(await waitUntil { bar.shownBranch == "trunk" })
+
+        #expect(await waitUntil { pane.busyWith == "sleep" })
+        // The agent starts elsewhere: the old branch goes at once, before git answers.
+        try hook("SessionStart", in: inner)
+        #expect(bar.shownPath == shown(inner))
+        #expect(bar.shownBranch == nil)
+        // The Git panel stays as it is meanwhile, with what is typed in it.
+        #expect(controller.gitModel.status?.branch == "trunk")
+        #expect(await waitUntil { bar.shownBranch == "side" })
+
+        // It changes folder, and the shell's own report does not take the bar back.
+        try hook("UserPromptSubmit", in: repo)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+        try hook("UserPromptSubmit", in: inner)
+        shell(in: repo)
+        #expect(bar.shownPath == shown(inner))
+        #expect(bar.shownBranch == "side")
+
+        try hook("SessionEnd", in: inner)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+
+        // One in the background does not take the bar from the shell in use.
+        pane.send(text: "\u{3}")
+        #expect(await waitUntil { !pane.hasForegroundJob })
+        try hook("PreToolUse", in: inner)
+        #expect(bar.shownPath == shown(repo))
+        #expect(bar.shownBranch == "trunk")
+    }
+
+    /// A shortcut's command runs in the folder the status bar names, the
+    /// agent's, while a plain split starts where the shell is.
+    @Test(arguments: ShellCommand.Place.allCases)
+    func aShortcutsCommandRunsInTheFolderOnShow(place: ShellCommand.Place) async throws {
+        let base = try realTemporaryDirectory().appendingPathComponent("ttyrant-shortcut-\(UUID().uuidString)")
+        let shell = base.appendingPathComponent("shell").path, tree = base.appendingPathComponent("tree").path
+        for path in [shell, tree + "/.git"] {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: base) }
+        let controller = makeWindow()
+        defer { close(controller) }
+        controller.newTab(directory: shell, startupCommand: sleepsForGood)
+        let pane = try #require(controller.activePane as? TerminalPane)
+        let name = try #require(controller.activePaneName)
+        #expect(await waitUntil { pane.busyWith == "sleep" })
+        let json = #"{"hook_event_name":"UserPromptSubmit","cwd":"\#(tree)"}"#
+        app.agents.apply(try #require(AgentEvent(message: Data("\(name)\n\(json)".utf8))))
+        #expect(controller.activeWorkingDirectory == tree)
+
+        let result = base.appendingPathComponent("result")
+        app.run(ShellCommand("pwd -P > '\(result.path)'", in: place), in: controller)
+        #expect(await waitUntil { (try? String(contentsOf: result, encoding: .utf8)) == tree + "\n" })
     }
 
     @Test func switchingTabsShowsTheOtherTabAndLeavesPanesRunning() throws {

@@ -1058,14 +1058,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Runs a keybinding's shell command where it says, from the active pane's directory.
-    private func run(_ command: ShellCommand) {
+    func run(_ command: ShellCommand, in controller: TerminalWindowController?) {
         guard !command.command.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        let controller = activeController
-        let directory = controller?.activePane?.currentDirectory
+        // The folder the status bar shows.
+        let directory = controller?.activeWorkingDirectory
         switch command.place {
         case .tab: controller?.newTab(directory: directory, startupCommand: command.command)
-        case .splitRight: controller?.split(.horizontal, startupCommand: command.command)
-        case .splitDown: controller?.split(.vertical, startupCommand: command.command)
+        case .splitRight: controller?.split(.horizontal, directory: directory, startupCommand: command.command)
+        case .splitDown: controller?.split(.vertical, directory: directory, startupCommand: command.command)
         case .background:
             let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
             Task.detached {
@@ -1158,7 +1158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pane.send(text: text)
             return true
         case .runCommand(let command):
-            run(command)
+            run(command, in: activeController)
             return true
         case .action(let action):
             // The key of a dimmed menu item would go on to the terminal.
