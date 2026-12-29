@@ -7,11 +7,15 @@ import TTYrantKit
 /// status follows edits, commits and fetches without anyone asking.
 @MainActor
 final class GitMonitor {
-    /// Called when `status` changes.
+    /// Called when `status` or `branch` changes.
     var onChange: (() -> Void)?
     /// The repository the tracked directory is in, or nil when it is in none
     /// or nothing is known yet.
     private(set) var status: GitStatus?
+    /// The branch of the tracked directory; nil while git is still asked
+    /// about a working tree inside the one `status` is of.
+    var branch: String? { isInnerTree ? nil : status?.headName }
+    private var isInnerTree = false
 
     /// Whether files git does not track are listed. A change asks git again.
     var showsUntracked = true {
@@ -38,14 +42,35 @@ final class GitMonitor {
             if let known = cache[directory] {
                 show(known)
             } else if let status, !(directory + "/").hasPrefix(status.root + "/") {
-                // Somewhere else, and nothing known about it yet. Inside the
-                // same repository the status on show is still the right one.
+                // Somewhere else, and nothing known about it yet.
                 show(nil)
+            } else if let status {
+                // Inside the same working tree the status on show is still the
+                // right one. In one inside that, only the branch goes: the Git
+                // panel stays, with what is typed in it, until git answers.
+                let isInner = !Self.isInWorkingTree(directory, root: status.root)
+                if isInner != isInnerTree {
+                    isInnerTree = isInner
+                    onChange?()
+                }
             }
             refresh()
         } else {
             show(nil)
         }
+    }
+
+    /// Whether a directory is in the working tree at `root`, and not in
+    /// another one that lies inside it, as Claude's own worktrees do. The
+    /// directory is as a program reported it: one with `..` may lead out.
+    nonisolated static func isInWorkingTree(_ directory: String, root: String) -> Bool {
+        guard (directory + "/").hasPrefix(root + "/") else { return false }
+        var path = root
+        for name in directory.dropFirst(root.count).split(separator: "/") {
+            path += "/" + name
+            if name == ".." || FileManager.default.fileExists(atPath: path + "/.git") { return false }
+        }
+        return true
     }
 
     /// Asks git again. One question at a time: a change that comes while git
@@ -82,7 +107,8 @@ final class GitMonitor {
 
     private func show(_ new: GitStatus?) {
         watch(new?.watchPaths ?? [])
-        guard new != status else { return }
+        guard new != status || isInnerTree else { return }
+        isInnerTree = false
         status = new
         onChange?()
     }

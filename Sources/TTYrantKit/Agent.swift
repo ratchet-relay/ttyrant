@@ -1459,13 +1459,13 @@ public struct AgentRoster: Equatable, Sendable {
         let worktrees = agent.worktrees
         let previousSession = agent.sessionID
         agent.sessionID = event.sessionID ?? agent.sessionID
-        agent.directory = event.directory ?? agent.directory
         agent.permissionMode = event.permissionMode ?? agent.permissionMode
         agent.transcriptPath = event.transcriptPath ?? agent.transcriptPath
         if let session = event.sessionID, let transcript = event.transcriptPath { agent.transcripts[session] = transcript }
         if let model = event.model, let window = event.contextWindow, !event.isLargeVariant { knownWindows[model] = window }
-        // A subagent's calls name its own model and window, not the session's.
+        // A subagent's calls name its own directory, model and window, not the session's.
         if event.subagentID == nil {
+            agent.directory = event.directory ?? agent.directory
             agent.model = event.model ?? agent.model
             agent.contextPercent = event.contextPercent ?? agent.contextPercent
             var tokens = event.contextTokens
