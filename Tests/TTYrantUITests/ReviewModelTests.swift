@@ -244,7 +244,9 @@ import Testing
     }
 
     /// How wide the review is in a pane: a wide one lists the keys beside it.
-    private static func room(in width: CGFloat) -> CGFloat { width >= 760 ? width - 184 : width }
+    private static func room(in width: CGFloat) -> CGFloat {
+        width >= 760 ? width - ReviewKeys.width(font: Appearance().appFont) : width
+    }
 
     /// Whether the review has the start of a file at the top, or as near to it as it can.
     private func isAt(_ key: String, _ model: ReviewModel, _ scroll: NSScrollView) -> Bool {
