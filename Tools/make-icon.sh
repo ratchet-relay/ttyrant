@@ -12,13 +12,14 @@ compile() { # source, folder for the result, oldest macOS
         --output-partial-info-plist "$2/partial.plist" >/dev/null
 }
 
-# macOS 26 and later: the icon fills its square, and the system gives it the shape.
+# macOS 26 and later: the icon fills its square, and the system gives it the shape. The white
+# frame follows that shape.
 cp -R Tools/AppIcon.icon "$work/AppIcon.icon"
 mkdir "$work/AppIcon.icon/Assets"
 swift Tools/draw-icon.swift "$work/AppIcon.icon/Assets/artwork.png" --full-bleed
 compile "$work/AppIcon.icon" "$work/layered" 26.0
 
-# macOS 15 does not shape an icon, so it has one of its own, rounded and with a white frame.
+# macOS 15 does not shape an icon, so it has one of its own, rounded and with the same frame.
 swift Tools/draw-icon.swift "$work/framed.png" --framed
 set_dir=$work/Framed.xcassets/AppIcon.appiconset
 mkdir -p "$set_dir" "$work/framed.iconset"
