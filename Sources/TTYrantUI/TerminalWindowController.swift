@@ -2504,7 +2504,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, TabB
     private func showGitStatus() {
         gitModel.status = git.status
         if let status = git.status { diffs.follow(status) }
-        statusBar.show(branch: git.status?.headName)
+        statusBar.show(branch: git.branch)
         countWorktreePanes()
     }
 

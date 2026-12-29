@@ -153,6 +153,8 @@ import TTYrantKit
         try hook("SessionStart", in: inner)
         #expect(bar.shownPath == shown(inner))
         #expect(bar.shownBranch == nil)
+        // The Git panel stays as it is meanwhile, with what is typed in it.
+        #expect(controller.gitModel.status?.branch == "trunk")
         #expect(await waitUntil { bar.shownBranch == "side" })
 
         // It changes folder, and the shell's own report does not take the bar back.
