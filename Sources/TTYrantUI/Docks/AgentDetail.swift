@@ -403,9 +403,10 @@ struct AgentDetailBody: View {
                     }
                 }
             }
-            if !agent.tasks.isEmpty {
+            let tasks = agent.otherTasks
+            if !tasks.isEmpty {
                 block("Running in the background") {
-                    ForEach(agent.tasks) { task in
+                    ForEach(tasks) { task in
                         Text(task.line)
                             .foregroundStyle(Color.part(.text))
                             .lineLimit(2)
