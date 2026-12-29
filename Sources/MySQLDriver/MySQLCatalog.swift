@@ -183,9 +183,15 @@ extension MySQLConnection {
     // MARK: Asking
 
     func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withTaskCancellationHandler {
-            try await onQueue { try self.withinLimits(body) }
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue {
+                self.stopRequest = stop
+                defer { self.stopRequest = nil }
+                return try self.withinLimits(body)
+            }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
@@ -375,7 +381,8 @@ extension MySQLConnection {
                         method: (row["INDEX_TYPE"] ?? "").lowercased(), constraint: enforcing.contains(name) ? name : nil,
                         comment: row["INDEX_COMMENT"].flatMap(Self.unlessEmpty),
                         // MariaDB's word for it is IGNORED.
-                        attributes: row["IS_VISIBLE"] == "NO" ? "INVISIBLE" : row["IGNORED"] == "YES" ? "IGNORED" : nil))
+                        attributes: row["IS_VISIBLE"] == "NO" ? "INVISIBLE" : row["IGNORED"] == "YES" ? "IGNORED" : nil,
+                        isInUse: row["IS_VISIBLE"] != "NO" && row["IGNORED"] != "YES"))
             }
             // A spatial index says 32 for a length it does not have.
             let length = row["INDEX_TYPE"] == "SPATIAL" ? nil : row["SUB_PART"].flatMap { Int($0) }

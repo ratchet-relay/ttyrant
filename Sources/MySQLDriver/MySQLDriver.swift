@@ -463,6 +463,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     private let lock = NSLock()
     private var isRunning = false
     private var userCanceled = false
+    /// Of what `reading` runs now. Set and read on `queue`.
+    var stopRequest: StopRequest?
 
     let summary: String
     let database: String?
@@ -707,10 +709,13 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         results[last].skippedRest = true
     }
 
-    func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    /// With `isCleanup`, it runs after a stop as well.
+    func runBlocking(_ sql: String, rowLimit: Int, isCleanup: Bool = false) throws -> [QueryResult] {
         let mysql = try open()
         startRunning()
         defer { lock.withLock { isRunning = false } }
+        // From here on a stop reaches the statement itself.
+        if !isCleanup { try stopRequest?.check() }
         return try send(sql, mysql, rowLimit: rowLimit)
     }
 

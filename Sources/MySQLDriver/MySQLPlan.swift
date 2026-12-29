@@ -32,19 +32,23 @@ extension MySQLConnection {
 
     /// These last for the session, as there is no setting for one transaction.
     private func setLimits(_ limits: ReadLimits) throws {
+        try setTimeLimits(limits)
+        _ = try runBlocking("SET SESSION TRANSACTION READ ONLY", rowLimit: 0)
+        guard !isMariaDB else { return }
+        // MySQL gives sizes as they were up to a day ago, and has two ways to
+        // write a plan. Versions without these settings have neither.
+        for setting in ["information_schema_stats_expiry = 0", "explain_json_format_version = 1"] {
+            do { _ = try runBlocking("SET SESSION \(setting)", rowLimit: 0) } catch let error as DatabaseError where error.kind == .query {}
+        }
+    }
+
+    private func setTimeLimits(_ limits: ReadLimits) throws {
         let time = isMariaDB ? "max_statement_time = \(limits.seconds)" : "max_execution_time = \(limits.seconds * 1000)"
         _ = try runBlocking(
             """
             SET SESSION \(time), SESSION lock_wait_timeout = \(limits.lockSeconds),
                 SESSION innodb_lock_wait_timeout = \(limits.lockSeconds)
             """, rowLimit: 0)
-        _ = try runBlocking("SET SESSION TRANSACTION READ ONLY", rowLimit: 0)
-        guard !isMariaDB else { return }
-        // MySQL gives sizes as they were up to a day ago, and has two ways to
-        // write a plan. Versions without these settings have neither.
-        for setting in ["information_schema_stats_expiry = 0", "explain_json_format_version = 1"] {
-            _ = try? runBlocking("SET SESSION \(setting)", rowLimit: 0)
-        }
     }
 
     /// Sets the limits anew, as a function that planning ran can have changed
@@ -109,15 +113,14 @@ extension MySQLConnection {
         }
         _ = try runBlocking("START TRANSACTION READ ONLY", rowLimit: 0)
         defer {
-            _ = try? runBlocking("ROLLBACK", rowLimit: 0)
-            _ = try? runBlocking("DEALLOCATE PREPARE ttyrant_plan", rowLimit: 0)
+            _ = try? runBlocking("ROLLBACK", rowLimit: 0, isCleanup: true)
+            _ = try? runBlocking("DEALLOCATE PREPARE ttyrant_plan", rowLimit: 0, isCleanup: true)
         }
         for (place, literal) in literals.enumerated() {
             _ = try runBlocking("SET @ttyrant_value_\(place) = \(literal)", rowLimit: 0)
         }
-        _ = try runBlocking("SET @ttyrant_plan = \(Self.literal("EXPLAIN FORMAT=JSON " + statement.text))", rowLimit: 0)
         do {
-            _ = try runBlocking("PREPARE ttyrant_plan FROM @ttyrant_plan", rowLimit: 0)
+            try prepare("EXPLAIN FORMAT=JSON " + statement.text)
         } catch var error as DatabaseError {
             error.position = Self.position(of: error.message, in: statement.text, dialect: dialect).map { $0 + statement.offset }
             if !error.isMessageFreeOfValues { MySQLPlan.describe(&error, in: sql) }
@@ -130,8 +133,22 @@ extension MySQLConnection {
         } catch let error as DatabaseError where error.code == "1210" {
             throw Self.ownError("Each parameter of the statement needs a sample value, and there can be no others.", code: "1210")
         }
-        let steps = try MySQLPlan.steps(fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect))
+        var allowed: Set<MySQLPlan.Access>?
+        if isMariaDB {
+            try prepare("EXPLAIN " + statement.text)
+            allowed = Set(try records("EXECUTE ttyrant_plan\(using)").map { .init(table: $0["TABLE"], key: $0["KEY"]) })
+        }
+        let steps = try MySQLPlan.steps(
+            fromJSON: text ?? "", names: MySQLTableNames(in: statement.text, dialect: dialect), allowed: allowed)
         return QueryPlan(steps: steps, dependsOnValues: !values.isEmpty)
+    }
+
+    /// Sets the time limits anew after it, as MariaDB can run a function
+    /// while it prepares, and that can have changed them.
+    private func prepare(_ sql: String) throws {
+        _ = try runBlocking("SET @ttyrant_plan = \(Self.literal(sql))", rowLimit: 0)
+        _ = try runBlocking("PREPARE ttyrant_plan FROM @ttyrant_plan", rowLimit: 0)
+        if let limits { try setTimeLimits(limits) }
     }
 }
 
@@ -195,15 +212,34 @@ enum MySQLPlan {
         }
     }
 
-    static func steps(fromJSON text: String, names: MySQLTableNames) throws -> [QueryPlan.Step] {
+    /// A table as the plan names it, and the index it is read by.
+    struct Access: Hashable {
+        var table: String?
+        var key: String?
+    }
+
+    /// With `allowed`, no other table or index is named. MariaDB does not
+    /// mark a double quote in a value, so a value from a row can pass for a
+    /// part of the plan. In a plan that is a table of its own it cannot.
+    static func steps(fromJSON text: String, names: MySQLTableNames, allowed: Set<Access>? = nil) throws -> [QueryPlan.Step] {
         guard let block = PlanJSON(text)?.object?["query_block"]?.object else {
             throw MySQLConnection.ownError(
                 "The server's plan could not be read. Older versions of MariaDB do not mark a double quote inside a value: try values without one.")
         }
-        var steps = Reader(names: names).steps(of: "query_block", .object(block))
-        // Only the whole query's cost has the sorting in it.
-        if steps.count == 1, let whole = cost(of: block) { steps[0].cost = whole }
-        return steps
+        var names = names
+        names.keepOwnNames(in: tableNames(in: .object(block)))
+        return Reader(names: names, allowed: allowed).steps(of: "query_block", .object(block))
+    }
+
+    private static func tableNames(in value: PlanJSON) -> [String] {
+        switch value {
+        case .array(let list): list.flatMap(tableNames)
+        case .object(let node):
+            node.members.flatMap { member in
+                (member.key == "table" ? [member.value.object?["table_name"]?.string].compactMap { $0 } : []) + tableNames(in: member.value)
+            }
+        default: []
+        }
     }
 
     /// MySQL's, of a query or of reading one table however often, or
@@ -217,27 +253,49 @@ enum MySQLPlan {
 
     private struct Reader {
         let names: MySQLTableNames
+        let allowed: Set<Access>?
 
         /// Objects that only hold others: the steps in them take their place.
         private static let holders: Set = [
             "query_block", "materialized", "materialized_from_subquery", "query_specifications", "subqueries",
         ]
 
-        func steps(of key: String, _ value: PlanJSON) -> [QueryPlan.Step] {
-            if case .array(let list) = value {
-                guard key == "nested_loop" else { return list.flatMap { steps(of: key, $0) } }
-                return joined(list.compactMap(\.object).flatMap(children))
+        /// What a query reads itself, and its subqueries.
+        private struct Parts {
+            var own: [QueryPlan.Step] = []
+            var subqueries: [QueryPlan.Step] = []
+            var all: [QueryPlan.Step] { own + subqueries }
+
+            init(own: [QueryPlan.Step] = [], subqueries: [QueryPlan.Step] = []) {
+                self.own = own
+                self.subqueries = subqueries
             }
-            guard let node = value.object else { return [] }
-            if key == "table" { return [table(node)] }
+
+            init(_ several: [Parts]) {
+                self.init(own: several.flatMap(\.own), subqueries: several.flatMap(\.subqueries))
+            }
+        }
+
+        func steps(of key: String, _ value: PlanJSON) -> [QueryPlan.Step] { parts(of: key, value).all }
+
+        private func parts(of key: String, _ value: PlanJSON) -> Parts {
+            if case .array(let list) = value {
+                guard key == "nested_loop" else { return Parts(list.map { parts(of: key, $0) }) }
+                let each = Parts(list.compactMap(\.object).map(children))
+                return Parts(own: joined(each.own), subqueries: each.subqueries)
+            }
+            guard let node = value.object else { return Parts() }
+            if key == "table" { return Parts(own: [table(node)]) }
             var inner = children(of: node)
             // An order that an index gives costs no step.
             let isHolder =
                 Self.holders.contains(key) || key.hasSuffix("_subqueries")
                 || (key == "ordering_operation" && node["using_filesort"] == .bool(false))
             if isHolder {
-                if inner.isEmpty, let message = node["message"]?.string { return [.init(.other, name: message)] }
-                if !inner.isEmpty { inner[0].details += details(node).filter { $0.label != "select id" } }
+                if inner.all.isEmpty, let message = node["message"]?.string { return Parts(own: [.init(.other, name: message)]) }
+                if !inner.own.isEmpty { inner.own[0].details += details(node).filter { $0.label != "select id" } }
+                // Only the whole query's cost has the sorting in it.
+                if key == "query_block", inner.own.count == 1, let whole = MySQLPlan.cost(of: node) { inner.own[0].cost = whole }
                 return inner
             }
             let role: QueryPlan.Step.Role =
@@ -246,11 +304,11 @@ enum MySQLPlan {
                 case "grouping_operation": .aggregate
                 default: .other
                 }
-            return [
+            return Parts(own: [
                 .init(
                     role, name: key.replacingOccurrences(of: "_", with: " "), cost: MySQLPlan.cost(of: node),
-                    details: details(node), steps: inner)
-            ]
+                    details: details(node), steps: inner.all)
+            ])
         }
 
         private func joined(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] {
@@ -261,14 +319,16 @@ enum MySQLPlan {
         /// of MariaDB have the tables of a join side by side, some in an
         /// object of their own, such as `block-nl-join`. What reads no table
         /// is no part of the join: MySQL has a query's windows beside its table.
-        private func children(of node: PlanJSON.Object) -> [QueryPlan.Step] {
+        private func children(of node: PlanJSON.Object) -> Parts {
             let members = node.members.filter { $0.key != "cost_info" }
             let subqueries = members.filter { $0.key.contains("subqueries") }
             let own = members.filter { !$0.key.contains("subqueries") }
             let isJoin = members.contains { $0.key == "table" }
-            let read = own.filter { !isJoin || holdsTable($0.key, $0.value) }.flatMap { steps(of: $0.key, $0.value) }
-            let others = own.filter { isJoin && !holdsTable($0.key, $0.value) }.flatMap { steps(of: $0.key, $0.value) }
-            return others + (isJoin ? joined(read) : read) + subqueries.flatMap { steps(of: $0.key, $0.value) }
+            let read = Parts(own.filter { !isJoin || holdsTable($0.key, $0.value) }.map { parts(of: $0.key, $0.value) })
+            let others = Parts(own.filter { isJoin && !holdsTable($0.key, $0.value) }.map { parts(of: $0.key, $0.value) })
+            return Parts(
+                own: others.own + (isJoin ? joined(read.own) : read.own),
+                subqueries: others.subqueries + read.subqueries + subqueries.flatMap { steps(of: $0.key, $0.value) })
         }
 
         private func holdsTable(_ key: String, _ value: PlanJSON) -> Bool {
@@ -283,16 +343,21 @@ enum MySQLPlan {
             let access = node["access_type"]?.string ?? "table"
             let alias = node["table_name"]?.string
             let isDerived = alias?.hasPrefix("<") == true || node["materialized_from_subquery"] != nil || node["materialized"] != nil
-            let table = isDerived ? nil : alias.map(names.table)
-            let index = node["key"]?.string
+            let key = node["key"]?.string
+            let isKnown = allowed?.contains { $0.table == alias } ?? true
+            let table = isDerived || !isKnown ? nil : alias.map(names.table)
+            var index = allowed?.contains(.init(table: alias, key: key)) ?? true ? key : nil
+            // MariaDB's name for a hash it makes itself, with the index after
+            // a colon where it reads by one: `#hash#$hj:orders_id`.
+            if let name = index, name.hasPrefix("#hash#") { index = name.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) }
             var details = details(node, without: ["access_type", "key"])
             if table?.name == alias { details.removeAll { $0.label == "table name" } }
-            let role: QueryPlan.Step.Role = access == "ALL" || access == "index" ? .scan : index == nil ? .other : .indexLookup
+            let role: QueryPlan.Step.Role = ["ALL", "index", "hash_ALL", "hash_index"].contains(access) ? .scan : index == nil ? .other : .indexLookup
             let examined = (node["rows_examined_per_scan"] ?? node["rows"])?.double
             return .init(
                 role, name: access, table: table?.name, schema: table?.schema, index: index, cost: MySQLPlan.cost(of: node),
                 rowCount: examined.map { $0 * (node["filtered"]?.double ?? 100) / 100 },
-                details: details, steps: children(of: node))
+                details: details, steps: children(of: node).all)
         }
 
         /// What it says itself, and not what is said inside it.
@@ -321,10 +386,20 @@ struct MySQLTableNames {
 
     /// By name in lower case; nil for one that stands for several.
     private var tables: [String: Table?] = [:]
+    /// How often the query gives each name.
+    private var counts: [String: Int] = [:]
 
     /// The table a plan means; the name itself where the query does not say,
     /// as for one that a view reads.
     func table(_ name: String) -> Table { (tables[name.lowercased()] ?? nil) ?? Table(name: name) }
+
+    /// A view that is merged into the query brings its own names. One that
+    /// the plan has more often than the query gives it may be of either.
+    mutating func keepOwnNames(in plan: [String]) {
+        for (name, places) in Dictionary(grouping: plan, by: { $0.lowercased() }) where places.count > counts[name] ?? 0 {
+            tables[name] = nil
+        }
+    }
 
     private enum Piece: Equatable {
         case word(String)
@@ -340,7 +415,7 @@ struct MySQLTableNames {
     ]
     /// What follows a table and is no name for it.
     private static let followsTable: Set = [
-        "on", "using", "use", "force", "ignore", "partition", "join", "inner", "cross", "left", "right", "natural",
+        "from", "on", "using", "use", "force", "ignore", "partition", "join", "inner", "cross", "left", "right", "natural",
         "straight_join", "outer", "tablesample",
     ]
 
@@ -364,6 +439,8 @@ struct MySQLTableNames {
                 // A subquery in place of a table has a name too, which is no table's.
                 if places[places.count - 1] == .beforeTable { places[places.count - 1] = .afterTable }
             case .sign(0x2C) where place == .afterTable: places[places.count - 1] = .beforeTable
+            // Right after `select` it is no join.
+            case .word(let word) where word.lowercased() == "straight_join" && place != .afterTable: break
             case .word(let word) where ["from", "join", "straight_join"].contains(word.lowercased()):
                 places[places.count - 1] = .beforeTable
             case .word(let word) where Self.endsTables.contains(word.lowercased()): places[places.count - 1] = .other
@@ -381,6 +458,7 @@ struct MySQLTableNames {
                     index = next
                 }
                 let key = alias.lowercased()
+                counts[key, default: 0] += 1
                 if let known = tables[key], known != table { tables[key] = .some(nil) } else { tables[key] = table }
                 places[places.count - 1] = .afterTable
             case .sign: break
