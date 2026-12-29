@@ -23,7 +23,7 @@ struct SessionWork: Equatable {
     /// waited for one sees it say so, where they were looking.
     var pulls: [Pull] = []
     var tickets: [Ticket] = []
-    /// That of the branch, when it is no session's.
+    /// That of the branch, when it is not known to be a session's.
     var branch: PullRequest?
     /// Those only mentioned, without any that is listed as an earlier one.
     var mentioned: [AgentTicket] = []

@@ -105,6 +105,7 @@ final class PluginFeed {
             told.output = event.output
             told.errors = event.errors
             told.outcome = event.name == "PostToolUse" ? .finished : .failed
+            told.began = event.duration.map { date.timeIntervalSince1970 - $0 }
             return told
         default: return nil
         }

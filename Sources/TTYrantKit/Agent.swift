@@ -45,12 +45,16 @@ public struct AgentEvent: Equatable, Sendable {
     public var backgroundTasks: [Agent.BackgroundTask]?
     /// Background work a tool call started, on `PostToolUse`.
     public var startedTask: Agent.BackgroundTask?
+    /// The file that gets what it prints, for a shell command.
+    public var taskOutputPath: String?
     /// The shell command that is over, whole, on `PostToolUse` and `PostToolUseFailure`.
     public var command: String?
     /// What it printed. Claude Code has a command's errors in here too.
     public var output: String?
     /// What is known to be its errors, and why the call failed.
     public var errors: String?
+    /// How long the call took, in seconds: for a command in the background, until it was there.
+    public var duration: TimeInterval?
 
     /// The name given to a call that is no report: a hook that stays on the
     /// line after a turn's end, for news to wake Claude with.
@@ -123,6 +127,7 @@ public struct AgentEvent: Equatable, Sendable {
         }
         if toolName == "Bash", name == "PostToolUse" || name == "PostToolUseFailure" {
             command = (json["tool_input"] as? [String: Any])?["command"] as? String
+            duration = (json["duration_ms"] as? NSNumber).map { $0.doubleValue / 1000 }
             let response = json["tool_response"] as? [String: Any]
             output = response?["stdout"] as? String
             let failed = [response?["stderr"], json["error"]].compactMap { $0 as? String }.filter { !$0.isEmpty }
@@ -132,6 +137,7 @@ public struct AgentEvent: Equatable, Sendable {
             let description = (json["tool_input"] as? [String: Any])?["description"] as? String
             if let id = response["backgroundTaskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "shell", description: description)
+                taskOutputPath = response["backgroundOutputPath"] as? String
             } else if let id = response["taskId"] as? String {
                 startedTask = Agent.BackgroundTask(id: id, kind: "monitor", description: description)
             } else if let id = response["agentId"] as? String, response["status"] as? String == "async_launched" {
@@ -310,14 +316,34 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var status: String?
         /// Claude's one line on it, such as `Background command "…" completed (exit code 0)`.
         public var summary: String?
+        /// The file with what it printed.
+        public var outputPath: String?
 
         /// Every notification in a prompt; empty when it is not one.
         public static func all(in prompt: String) -> [TaskNotification] {
             guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<task-notification>") else { return [] }
             return prompt.components(separatedBy: "<task-notification>").dropFirst().compactMap { block in
                 guard let id = field("task-id", in: block), !id.isEmpty else { return nil }
-                return TaskNotification(taskID: id, status: field("status", in: block), summary: field("summary", in: block))
+                return TaskNotification(
+                    taskID: id, status: field("status", in: block), summary: field("summary", in: block),
+                    outputPath: field("output-file", in: block))
             }
+        }
+
+        /// The end of what it printed, where a command says what came of it.
+        /// Nil when that cannot be read.
+        public func output(limit: UInt64 = 256 << 10) -> String? {
+            outputPath.flatMap { Self.output(at: $0, limit: limit) }
+        }
+
+        /// The same of a command that no notification came of.
+        public static func output(at path: String, limit: UInt64 = 256 << 10) -> String? {
+            guard let file = FileHandle(forReadingAtPath: path) else { return nil }
+            defer { try? file.close() }
+            guard let size = try? file.seekToEnd(), (try? file.seek(toOffset: size - min(size, limit))) != nil,
+                let data = try? file.readToEnd() ?? Data()
+            else { return nil }
+            return String(decoding: data, as: UTF8.self)
         }
 
         private static func field(_ name: String, in block: String) -> String? {

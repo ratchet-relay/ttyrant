@@ -254,6 +254,21 @@ import Testing
         #expect(throws: GitHubError.refused(.init(.singleSignOn, organization: "acme"))) { try found[theirs]?.get() }
     }
 
+    @Test func aRefusalOfOneOwnerLeavesWhereTheOthersComeFrom() async throws {
+        let gitHub = FakeGitHub { request in
+            if request.parts.contains(where: { $0["owner"] == "acme" }) {
+                return .init(status: 403, body: "{\"message\":\"Resource protected by organization SAML enforcement.\"}")
+            }
+            return FakeGitHub.batch(request) { _ in
+                "{\"pullRequest\":\(FakeGitHub.pull(1, with: ["createdAt": "\"2026-12-28T10:00:00Z\"", "headRefName": "\"work\""]))}"
+            }
+        }
+        let ours = "https://github.com/o/r/pull/1"
+        let found = await PullRequestLookup(client: gitHub.client()).origins(of: ["https://github.com/acme/r/pull/1", ours])
+        #expect(Array(found.keys) == [ours])
+        #expect(found[ours]?.branch.head == .branch("work", owner: nil))
+    }
+
     /// Only the refused owner's are asked about with the other sign-in, and
     /// only when it is the same user's.
     @Test(arguments: ["octocat", "hubot"]) func aRefusalOfTheWholeQueryIsAskedAgainWithTheOtherSignIn(_ other: String) async throws {

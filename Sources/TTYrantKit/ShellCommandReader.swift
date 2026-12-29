@@ -4,8 +4,8 @@ import Foundation
 /// commits in or pushes from. Not a shell: what it cannot follow, such as a
 /// folder in a variable, it takes to be any tree the command names.
 enum ShellCommandReader {
-    /// Whether a command commits or pushes from the working tree at `root`,
-    /// or publishes from it in one of the other ways `commands` lists, by
+    /// Whether a command commits in the working tree at `root`, takes commits
+    /// over into it or pushes from it, or publishes from it in one of the other ways `commands` lists, by
     /// going there (`cd`) or naming it (`git -C`). Reading a tree is not
     /// working in it, and neither is writing about it in a message or a file.
     ///
@@ -34,7 +34,7 @@ enum ShellCommandReader {
                     guard ["-C", "-c", "--git-dir", "--work-tree"].contains(option), let value = words.popFirst() else { continue }
                     if option == "-C" { place = joined(place, value) }
                 }
-                guard let verb = words.first, ["commit", "push"].contains(verb) else { continue }
+                guard let verb = words.first, working.contains(verb), !words.contains(where: idle.contains) else { continue }
             default:
                 guard commands.contains(where: { $0.first == program && words.starts(with: $0.dropFirst()) }) else { continue }
             }
@@ -47,6 +47,11 @@ enum ShellCommandReader {
         }
         return false
     }
+
+    /// What git does that is work in a tree.
+    private static let working: Set<String> = ["commit", "push", "cherry-pick", "revert", "am", "merge", "rebase"]
+    /// Options with which it is none: giving up, and catching up with what others did.
+    private static let idle: Set<String> = ["--abort", "--quit", "--ff-only"]
 
     /// Words that may stand before a statement's command.
     private static let leading: Set<String> = [

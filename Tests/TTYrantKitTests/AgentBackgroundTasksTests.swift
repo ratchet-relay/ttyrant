@@ -50,6 +50,21 @@ import Testing
         #expect(Agent.TaskNotification.all(in: "please read <task-notification> docs").isEmpty)
     }
 
+    @Test func readsTheEndOfWhatACommandPrinted() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ttyrant-task-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "first last".write(to: file, atomically: true, encoding: .utf8)
+        let note = try #require(Agent.TaskNotification.all(
+            in: "<task-notification>\n<task-id>b1</task-id>\n<output-file>\(file.path)</output-file>\n</task-notification>").first)
+        #expect(note.outputPath == file.path)
+        #expect(note.output() == "first last")
+        #expect(note.output(limit: 4) == "last")
+        try Data().write(to: file)
+        #expect(note.output() == "")
+        try FileManager.default.removeItem(at: file)
+        #expect(note.output() == nil)
+    }
+
     @Test func aTurnThatLeavesWorkRunningWaitsOnItAndNotTheUser() throws {
         var roster = AgentRoster()
         roster.apply(try event(#"{"hook_event_name":"UserPromptSubmit","prompt":"run the tests"}"#))
