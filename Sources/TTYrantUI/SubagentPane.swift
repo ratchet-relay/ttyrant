@@ -74,7 +74,15 @@ final class SubagentModel {
     }
 
     private func sync() {
-        guard let live, live != subagent else { return }
+        guard let live else {
+            // Its turn is gone, and it has stopped or its agent is gone too.
+            if subagent.isRunning {
+                subagent.ended = Date()
+                follow()
+            }
+            return
+        }
+        guard live != subagent else { return }
         let stood = subagent.isRunning
         subagent = live
         // Started again, or stopped: its last words may not be written yet.

@@ -739,8 +739,7 @@ final class AgentStore {
     private func loadSubagent(_ event: AgentEvent) {
         let pane = event.paneID
         guard event.name != "SubagentStart", let id = event.subagentID, let transcript = event.transcriptPath,
-            let known = roster[pane]?.turns.last(where: { $0.subagents.contains { $0.id == id } })?
-                .subagents.first(where: { $0.id == id }),
+            let known = roster[pane]?.subagent(id),
             known.description == nil, known.model == nil, subagentsLoading.insert(id).inserted
         else { return }
         Task.detached(priority: .utility) { [weak self] in

@@ -246,7 +246,7 @@ public struct Agent: Equatable, Identifiable, Sendable {
         public var model: String?
         public var started: Date
         public var ended: Date?
-        /// Its latest tool calls, the newest last. Kept in its turn only.
+        /// Its latest tool calls, the newest last.
         public var tools: [ToolCall] = []
         /// How many tool calls it made, `tools` holding only the latest.
         public var toolCount = 0
@@ -588,6 +588,17 @@ public struct Agent: Equatable, Identifiable, Sendable {
         /// The commands it ran that failed.
         public var failedCommands: [ToolCall] { tools.filter { $0.failed && $0.name == "Bash" } }
 
+        /// Adds a subagent, or has the one it knows by that id run again: it
+        /// was sent more work after it was done. Gives it as the turn has it.
+        mutating func start(_ subagent: Subagent) -> Subagent {
+            guard let known = subagents.firstIndex(where: { $0.id == subagent.id }) else {
+                subagents.append(subagent)
+                return subagent
+            }
+            subagents[known].ended = nil
+            return subagents[known]
+        }
+
         /// How many tool calls a turn keeps.
         public static let toolHistory = 300
 
@@ -860,8 +871,8 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     /// Its latest tool calls, the newest last.
     public var recentTools: [ToolCall] = []
-    /// The subagents running now, without their tool calls. Each turn keeps
-    /// its own, done or not, in `Turn.subagents`.
+    /// The subagents running now. Each turn keeps its own, done or not, in
+    /// `Turn.subagents`: these are here whatever happens to their turns.
     public var subagents: [Subagent] = []
     /// The background work still running. A turn that ends with some is not
     /// waiting on the user: Claude goes on by itself when the work is done.
@@ -903,19 +914,32 @@ public struct Agent: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Changes a subagent where its turn keeps it: the latest turn that has
-    /// it, as one sent more work in a later turn is in both.
+    /// Changes a subagent among those running and where its turn keeps it:
+    /// the latest turn that has it, as one sent more work in a later turn is
+    /// in both. A cleared turn is kept up too, for Undo to bring back.
     private mutating func changeSubagent(_ id: String?, _ body: (inout Subagent) -> Void) {
-        guard let id, let turn = turns.lastIndex(where: { $0.subagents.contains { $0.id == id } }),
-            let index = turns[turn].subagents.firstIndex(where: { $0.id == id })
-        else { return }
-        body(&turns[turn].subagents[index])
+        guard let id else { return }
+        if let index = subagents.firstIndex(where: { $0.id == id }) { body(&subagents[index]) }
+        func change(in turns: inout [Turn]) -> Bool {
+            guard let turn = turns.lastIndex(where: { $0.subagents.contains { $0.id == id } }),
+                let index = turns[turn].subagents.firstIndex(where: { $0.id == id })
+            else { return false }
+            body(&turns[turn].subagents[index])
+            return true
+        }
+        if !change(in: &turns) { _ = change(in: &clearedTurns) }
     }
 
-    /// A subagent by its id, from the latest turn that has it.
+    /// A subagent by its id: from the latest turn that has it, else from
+    /// those running, as its turn may be gone.
     public func subagent(_ id: String) -> Subagent? {
         turns.last { $0.subagents.contains { $0.id == id } }?.subagents.first { $0.id == id }
+            ?? subagents.first { $0.id == id }
     }
+
+    /// The background work to list apart from the subagents: the shell
+    /// commands, the monitors, and any subagent nothing is known of.
+    public var otherTasks: [BackgroundTask] { tasks.filter { subagent($0.id) == nil } }
 
     /// The transcript of the session a subagent was started in, which its
     /// own sits beside: a `/clear` since then began another.
@@ -926,25 +950,23 @@ public struct Agent: Equatable, Identifiable, Sendable {
 
     mutating func start(subagent event: AgentEvent, at date: Date) {
         guard let id = event.subagentID else { return }
-        let subagent = Subagent(id: id, type: event.subagentType, started: date)
-        if !subagents.contains(where: { $0.id == id }) { subagents.append(subagent) }
+        var subagent = Subagent(id: id, type: event.subagentType, started: date)
+        defer { if !subagents.contains(where: { $0.id == id }) { subagents.append(subagent) } }
         // The turn whose prompt led to it. An event that names no prompt is
         // taken for the latest turn's; one whose turn is gone, for none's.
         let owner = event.promptID.map { prompt in turns.lastIndex { $0.promptID == prompt } } ?? turns.indices.last
-        guard let owner else { return }
-        if let known = turns[owner].subagents.firstIndex(where: { $0.id == id }) {
-            // Sent more work after it was done.
-            turns[owner].subagents[known].ended = nil
-        } else {
-            turns[owner].subagents.append(subagent)
+        if let owner {
+            subagent = turns[owner].start(subagent)
+        } else if let cleared = clearedTurns.lastIndex(where: { $0.promptID == event.promptID }) {
+            subagent = clearedTurns[cleared].start(subagent)
         }
     }
 
     /// Claude's own helpers stop without ever having started: they are not
     /// the turn's, and nothing is kept of them.
     mutating func stop(subagent id: String?, at date: Date) {
-        subagents.removeAll { $0.id == id }
         changeSubagent(id) { $0.ended = $0.ended ?? date }
+        subagents.removeAll { $0.id == id }
     }
 
     /// Every subagent is over, whatever its hooks said: another session begins.
@@ -960,9 +982,6 @@ public struct Agent: Equatable, Identifiable, Sendable {
     mutating func note(_ file: SubagentFile, subagent id: String) {
         let sessionModel = model
         changeSubagent(id) { $0.note(file, sessionModel: sessionModel) }
-        for index in subagents.indices where subagents[index].id == id {
-            subagents[index].note(file, sessionModel: sessionModel)
-        }
     }
 
     /// Marks a tool call as failed, in the recent calls, in its turn and in
@@ -1539,13 +1558,13 @@ public struct AgentRoster: Equatable, Sendable {
                 agent.rootsBySession = [:]
                 agent.roots = []
             }
-            // A compaction can come in the middle of a turn; any other start
-            // means the last turn is over.
+            // A compaction can come in the middle of a turn, and with
+            // subagents at work; any other start means the last turn is over.
             if event.reason != "compact" {
                 agent.end(turn: .interrupted, message: nil, at: date)
                 agent.endSubagents(at: date)
+                agent.subagents = []
             }
-            agent.subagents = []
             agent.approvals = []
             agent.question = nil
             agent.reviewsPlan = false

@@ -90,8 +90,81 @@ import Testing
         try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a"}"#, to: &roster, at: 1)
         try apply(#"{"hook_event_name":"SessionStart","source":"compact"}"#, to: &roster, at: 2)
         #expect(roster["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
         try apply(#"{"hook_event_name":"SessionStart","source":"clear"}"#, to: &roster, at: 3)
+        #expect(roster["p"]?.subagents.isEmpty == true)
         #expect(roster["p"]?.turns[0].subagents.map(\.ended) == [start + 3])
+    }
+
+    /// One in the background, whose turn is over, with a call made.
+    private func rosterWithOneAtWork() throws -> AgentRoster {
+        var roster = AgentRoster()
+        try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"one","prompt_id":"1"}"#, to: &roster, at: 0)
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","agent_type":"Explore","prompt_id":"1"}"#, to: &roster, at: 1)
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Read","prompt_id":"1"}"#, to: &roster, at: 2)
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent","status":"running","description":"Look"},{"id":"s","type":"shell","status":"running"}]}"#,
+            to: &roster, at: 3)
+        return roster
+    }
+
+    @Test func oneAtWorkIsKeptWhenItsTurnIsClearedAndUndoBringsItBackAsItIs() throws {
+        var roster = try rosterWithOneAtWork()
+        roster.removeFinishedTurns(paneID: "p")
+        try apply(#"{"hook_event_name":"PreToolUse","agent_id":"a","tool_name":"Grep","prompt_id":"1"}"#, to: &roster, at: 4)
+        try apply(#"{"hook_event_name":"PostToolUseFailure","agent_id":"a","tool_name":"Grep"}"#, to: &roster, at: 5)
+        #expect(roster["p"]?.turns.isEmpty == true)
+        #expect(roster["p"]?.subagent("a")?.tools.map(\.name) == ["Read", "Grep"])
+        #expect(roster["p"]?.subagent("a")?.tools.map(\.failed) == [false, true])
+        #expect(roster["p"]?.subagent("a")?.toolCount == 2)
+
+        var stopped = roster
+        roster.undoClearingTurns(paneID: "p")
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.turns.map { $0.subagents.map(\.id) } == [["a"]])
+        #expect(roster["p"]?.turns[0].subagents == roster["p"]?.subagents)
+
+        // Stopped while its turn was cleared: nothing is left of it but in Undo.
+        try apply(#"{"hook_event_name":"SubagentStop","agent_id":"a","prompt_id":"1"}"#, to: &stopped, at: 6)
+        #expect(stopped["p"]?.subagent("a") == nil)
+        var again = stopped
+        stopped.undoClearingTurns(paneID: "p")
+        #expect(stopped["p"]?.turns[0].subagents.map(\.ended) == [start + 6])
+        #expect(stopped["p"]?.turns[0].subagents.map(\.toolCount) == [2])
+
+        // Sent more work while its turn was cleared.
+        try apply(#"{"hook_event_name":"SubagentStart","agent_id":"a","prompt_id":"1"}"#, to: &again, at: 7)
+        #expect(again["p"]?.subagent("a")?.toolCount == 2)
+        again.undoClearingTurns(paneID: "p")
+        #expect(again["p"]?.turns[0].subagents.map(\.isRunning) == [true])
+        #expect(again["p"]?.subagents.count == 1)
+    }
+
+    @Test func oneAtWorkIsKeptWhenItsTurnIsRemovedOrPushedOut() throws {
+        var removed = try rosterWithOneAtWork()
+        removed.remove(turn: try #require(removed["p"]?.turns.first).id, paneID: "p")
+        #expect(removed["p"]?.subagent("a")?.toolCount == 1)
+
+        var pushed = try rosterWithOneAtWork()
+        for turn in 0..<Agent.turnHistory {
+            try apply(#"{"hook_event_name":"UserPromptSubmit","prompt":"next","prompt_id":"n\#(turn)"}"#, to: &pushed, at: 10)
+        }
+        #expect(pushed["p"]?.turns.contains { !$0.subagents.isEmpty } == false)
+        #expect(pushed["p"]?.subagent("a")?.toolCount == 1)
+    }
+
+    /// A subagent in the background is listed with the subagents alone.
+    @Test func backgroundWorkIsListedApartFromTheSubagents() throws {
+        var roster = try rosterWithOneAtWork()
+        #expect(roster["p"]?.tasks.map(\.id) == ["a", "s"])
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["s"])
+        roster.removeFinishedTurns(paneID: "p")
+        #expect(roster["p"]?.subagents.map(\.id) == ["a"])
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["s"])
+        // One whose start was not seen is listed nowhere else.
+        try apply(
+            #"{"hook_event_name":"Stop","background_tasks":[{"id":"b","type":"subagent","status":"running"}]}"#, to: &roster, at: 4)
+        #expect(roster["p"]?.otherTasks.map(\.id) == ["b"])
     }
 
     @Test func onlyTheLatestCallsAreKeptAndAllAreCounted() throws {

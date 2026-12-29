@@ -98,6 +98,39 @@ import Testing
         #expect(again.activity == model.activity)
     }
 
+    /// A tab goes on following through a compaction and the clearing of the
+    /// turn, and sees the subagent stop though nothing is kept of it then.
+    @Test func followsOneWhoseTurnIsCleared() async throws {
+        let store = AgentStore()
+        func apply(_ name: String, subagent: String? = nil, tool: String? = nil, reason: String? = nil) {
+            var event = AgentEvent(paneID: "p", name: name)
+            event.sessionID = "s"
+            event.subagentID = subagent
+            event.toolName = tool
+            event.reason = reason
+            store.apply(event)
+        }
+        apply("UserPromptSubmit")
+        apply("SubagentStart", subagent: "a")
+        apply("Stop")
+        let model = SubagentModel(
+            agentPane: "p", subagent: try #require(store.roster["p"]?.subagent("a")), agentTitle: "repo",
+            sessionTranscript: nil, store: store, pace: .milliseconds(20))
+        defer { model.stop() }
+
+        apply("SessionStart", reason: "compact")
+        #expect(store.removeFinishedTurns(paneID: "p") == 1)
+        apply("PreToolUse", subagent: "a", tool: "Grep")
+        try await wait { model.subagent.toolCount == 1 }
+        #expect(model.subagent.isRunning)
+        #expect(model.subagent.toolCount == 1)
+
+        apply("SubagentStop", subagent: "a")
+        try await wait { !model.subagent.isRunning }
+        #expect(!model.subagent.isRunning)
+        #expect(model.subagent.tools.map(\.name) == ["Grep"])
+    }
+
     @Test func oneSavedWhileItRanComesBackOver() throws {
         var subagent = Agent.Subagent(id: "a", type: "Explore", started: Date(timeIntervalSince1970: 10))
         subagent.tools = [Agent.ToolCall(id: 1, name: "Grep", detail: nil, date: Date(timeIntervalSince1970: 15), isSubagent: true)]
