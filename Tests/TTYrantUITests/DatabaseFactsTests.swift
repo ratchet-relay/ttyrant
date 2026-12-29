@@ -112,12 +112,12 @@ private struct LookingDriver: DatabaseDriver {
         #expect(!String(decoding: encoded, as: UTF8.self).contains(secret))
     }
 
-    @Test func aReviewsErrorHasTheCodeAndNotTheServersWords() async throws {
+    @Test func aReviewsErrorHasNeitherTheServersWordsNorItsCode() async throws {
         let store = store()
         let error = await #expect(throws: ReviewError.self) {
             try await store.reviewPlan("a", database: nil, schema: nil, "bad")
         }
-        #expect(error?.code == "22P02" && error?.connection == "Shop")
+        #expect(error?.code == nil && error?.connection == "Shop")
         #expect(error?.message.contains(secret) == false)
         #expect(calls.all.last == "close")
     }

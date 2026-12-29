@@ -381,10 +381,12 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// this one database it has not, or does not let the user into. Another
     /// may work; for any other failure, trying again only repeats it.
     public var refusesOnlyDatabase = false
-    /// The driver knows that `message` quotes no row: its own words, or the
-    /// server's for a code that is about the statement alone, such as a
-    /// syntax error. Nothing is known of `detail` and `hint`.
+    /// The driver knows that `message` quotes no row, as its own words do
+    /// not. Nothing is known of `detail` and `hint`.
     public var isMessageFreeOfValues = false
+    /// What a review is told in place of a `message` that may quote a row.
+    /// See `setMessageForReview`.
+    public private(set) var messageForReview: String?
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was
@@ -405,6 +407,23 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     }
 
     public var description: String { message }
+
+    /// Says what is wrong with `sql`, for a review. A server can run a
+    /// function while it only reads a statement, and that can fail with any
+    /// text under any code. So `problem` is the driver's own sentence, without
+    /// its period, and what it is about is quoted from `sql`: a name if it is
+    /// there as a whole word, and else what is at `position`.
+    public mutating func setMessageForReview(_ problem: String, in sql: String, name: String? = nil) {
+        var about = ""
+        if let name, sql.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }).contains(where: { $0 == name }) {
+            about = ": “\(name)”"
+        } else if let position, position > 0 {
+            let rest = String(String.UnicodeScalarView(sql.unicodeScalars.dropFirst(position - 1).prefix(40)))
+            let line = rest.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces)
+            about = line.isEmpty ? "" : ", at “\(line)”"
+        }
+        messageForReview = problem + about + "."
+    }
 }
 
 /// One named thing in a database and what is inside it: a schema and its

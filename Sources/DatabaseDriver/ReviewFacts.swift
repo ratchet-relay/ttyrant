@@ -153,7 +153,8 @@ public struct ReviewError: Error, Codable, Equatable, Sendable {
     /// The name of the saved connection.
     public var connection: String
     public var message: String
-    /// The database's own code for it.
+    /// The database's own code for it, where the message says what it is. A
+    /// function can fail under any code, one made from a row too.
     public var code: String?
 
     public init(connection: String, _ error: any Error) {
@@ -162,9 +163,9 @@ public struct ReviewError: Error, Codable, Equatable, Sendable {
             message = error is CancellationError ? "It was stopped." : "It failed."
             return
         }
-        code = error.code
-        if error.isMessageFreeOfValues {
-            message = error.message
+        if let known = error.isMessageFreeOfValues ? error.message : error.messageForReview {
+            message = known
+            code = error.code
         } else {
             message =
                 switch error.kind {

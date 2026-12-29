@@ -36,7 +36,21 @@ import Testing
             code: "22P02", resultsBefore: [QueryResult(rows: [[secret]])])
         let hidden = ReviewError(connection: "Shop", error)
         #expect(!(try json(hidden).contains(secret)))
-        #expect(hidden.code == "22P02" && hidden.connection == "Shop")
+        // A function chooses its code, so that can be made from a row as well.
+        #expect(hidden.code == nil && hidden.connection == "Shop")
+
+        error.position = 8
+        error.setMessageForReview("There is no such column", in: "select emial\nfrom orders")
+        let told = ReviewError(connection: "Shop", error)
+        #expect(told.message == "There is no such column, at “emial”." && told.code == "22P02")
+        error.setMessageForReview("There is no such table", in: "select 1 from orders", name: "orders")
+        #expect(error.messageForReview == "There is no such table: “orders”.")
+        // What the statement does not say is not repeated.
+        error.setMessageForReview("There is no such table", in: "select 1 from reorders", name: secret)
+        #expect(error.messageForReview?.contains(secret) == false)
+        error.position = 99
+        error.setMessageForReview("It has a syntax error", in: "select")
+        #expect(error.messageForReview == "It has a syntax error.")
 
         error.message = "syntax error at or near \"form\""
         error.isMessageFreeOfValues = true
