@@ -468,7 +468,8 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     let summary: String
     let database: String?
-    let isMariaDB: Bool
+    /// Set only as it opens, but by the tests, which have no MariaDB.
+    var isMariaDB: Bool
 
     /// The library sets up its own state once, before the first connection.
     static let libraryReady: Void = { _ = mysql_server_init(0, nil, nil) }()

@@ -2245,8 +2245,7 @@ struct MySQLPlanTests {
         try await looking(in: "plan_names") { (_, looker) async throws in
             let plan = try await looker.plan("select * from orders o where o.customer = 7 order by email", values: [])
             #expect(!plan.dependsOnValues && plan.steps.count == 1)
-            // Older versions of MariaDB give no costs.
-            #expect((plan.steps.first?.cost ?? 0) > 0 || looker.summary.contains("MariaDB 10"))
+            #expect((plan.steps.first?.cost ?? 0) > 0)
             #expect(all(plan.steps).contains { $0.role == .sort })
             let lookup = try #require(all(plan.steps).first { $0.table != nil })
             #expect(lookup.table == "orders" && lookup.role == .indexLookup && lookup.index == "orders_customer")
@@ -2293,7 +2292,7 @@ struct MySQLPlanTests {
         try await looking(in: "plan_single") { (writer, looker) async throws in
             for sql in [
                 "select 1; delete from orders", "analyze select * from orders", "analyze table orders", "for connection 1",
-                "/*! for connection 1 */", "/*!80000 analyze */ select 1", "/*M! analyze */ select 1", "format=tree select 1",
+                "/*! for connection 1 */", "/*!80000 analyze */ select 1", "format=tree select 1",
                 "commit", "orders", "", "drop table orders", "set session transaction read write", "call nothing()",
             ] {
                 let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
@@ -2343,7 +2342,7 @@ struct MySQLPlanTests {
         }
     }
 
-    /// MariaDB marks no quote in a plan, and writes the values of a row it has read into it.
+    /// The server writes the values of a row it has read into a plan, and marks their quotes.
     @Test func aRowCannotPassForAPartOfThePlan() async throws {
         let rows = [
             "create table users (id int primary key, email varchar(90))", "create table logs (id int, email varchar(90))",
@@ -2360,25 +2359,14 @@ struct MySQLPlanTests {
         }
     }
 
-    @Test func aLimitLiftedWhilePreparingIsSetAgain() async throws {
+    @Test func aFunctionDoesNotLiftTheTimeLimit() async throws {
         try await looking(in: "plan_lifts", limits: ReadLimits(seconds: 1)) { (writer, looker) async throws in
-            let setting = writer.summary.contains("MariaDB") ? "max_statement_time" : "max_execution_time"
             _ = try await writer.run(
-                "create function lifts(a int) returns int deterministic no sql begin set session \(setting) = 0; return 1; end", rowLimit: 1)
+                "create function lifts(a int) returns int deterministic no sql begin set session max_execution_time = 0; return 1; end", rowLimit: 1)
             let error = await #expect(throws: DatabaseError.self) {
                 try await looker.plan("select * from (select sleep(8) x limit 1) t where 'a' like 'a' escape lifts(1)", values: [])
             }
             #expect(error?.message == "It was stopped after 1 second.")
-            guard writer.summary.contains("MariaDB") else { return }
-            // Lifted by the plan as JSON, and slow while the one as a table is prepared.
-            _ = try await writer.run(
-                """
-                create function slows(a int) returns int deterministic no sql begin
-                if @later = a then do sleep(8); end if; if a = 1 then set @later = 2, session max_statement_time = 0; end if; return 1; end
-                """, rowLimit: 1)
-            let start = ContinuousClock.now
-            _ = try? await looker.plan("select * from (select slows(1) x limit 1) t where 'a' like 'a' escape slows(2)", values: [])
-            #expect(ContinuousClock.now - start < .seconds(5))
         }
     }
 
@@ -2420,19 +2408,33 @@ struct MySQLPlanTests {
             let sql = "select o.id, (select count(*) from digits) n from orders o join digits d on d.d = o.customer"
             let plan = try await looker.plan(sql, values: [])
             #expect(plan.steps.first?.role == .join)
-            #expect((plan.steps.first?.cost ?? 0) > 0 || looker.summary.contains("MariaDB 10"))
+            #expect((plan.steps.first?.cost ?? 0) > 0)
         }
     }
 
     @Test func anInvisibleIndexIsNotInUse() async throws {
         try await looking(in: "plan_index") { (writer, looker) async throws in
-            let word = looker.summary.contains("MariaDB") ? "ignored" : "invisible"
-            _ = try await writer.run("alter table orders alter index orders_email \(word)", rowLimit: 1)
+            _ = try await writer.run("alter table orders alter index orders_email invisible", rowLimit: 1)
             let table = CatalogObject(kind: .table, name: "orders")
             let review = ReviewTable(connection: "", table: table, description: try await looker.describe(table), statistics: .init())
             #expect(Dictionary(uniqueKeysWithValues: review.indexes.map { ($0.name, $0.isInUse) })
                 == review.indexes.reduce(into: [:]) { $0[$1.name] = $1.name != "orders_email" })
         }
+    }
+
+    /// Its plans could pass a row on to a review.
+    @Test func mariaDBIsNotLookedAt() async throws {
+        var settings = try #require(TestServer.shared).settings
+        settings["database"] = "mysql"
+        let connection = try #require(try await driver.connect(settings) as? MySQLConnection)
+        try await connection.onQueue { connection.isMariaDB = true }
+        let error = await #expect(throws: DatabaseError.self) { try await connection.restrict(to: ReadLimits()) }
+        #expect(error?.message == "Plans and table sizes are not available for MariaDB." && error?.isMessageFreeOfValues == true)
+        // Not on a connection that was not restricted either.
+        await #expect(throws: DatabaseError.self) { try await connection.plan("select 1", values: []) }
+        await #expect(throws: DatabaseError.self) { try await connection.statistics(of: CatalogObject(kind: .table, name: "user")) }
+        #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
+        await connection.close()
     }
 
     @Test func windowsAreNoJoin() async throws {
@@ -2455,10 +2457,7 @@ struct MySQLPlanTests {
         try await looking(in: "plan_writes", [function]) { (writer, looker) async throws in
             let sql = "select * from (select writes(5) x limit 1) t join orders o on o.id = t.x"
             _ = try await writer.run("explain format=json \(sql)", rowLimit: 9)
-            // MariaDB runs it; MySQL 8.4 does not here, and refuses it all the same.
-            if writer.summary.contains("MariaDB") {
-                #expect(try await value("select count(*) > 0 from digits where d = 99", writer) == "1")
-            }
+            // MySQL does not run it here, and refuses it all the same.
             _ = try await writer.run("delete from digits where d = 99", rowLimit: 1)
             let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
             #expect(error?.code == "1792" && error?.isMessageFreeOfValues == true)
@@ -2487,13 +2486,11 @@ struct MySQLPlanTests {
             }
             let isQuoted = try await leak(
                 "select * from orders where id = extractvalue(1, concat('~', (select email from orders where id = 7)))")
-            // MariaDB runs this one while it prepares, and MySQL does not.
-            let isToldEarly = try await leak("select * from orders where email like 'a' escape tells(7)")
-            #expect(isToldEarly == looker.summary.contains("MariaDB"))
-            // A function can say anything under any code.
-            let isTold = try await leak("select * from (select tells(7) x limit 1) t")
-            // MySQL 8.4 plans without running the function, and MariaDB refuses the first.
-            #expect(looker.summary.contains("MariaDB") ? isTold : isQuoted)
+            #expect(isQuoted)
+            // A function can say anything under any code. None is run here, while it prepares or plans.
+            for sql in ["select * from orders where email like 'a' escape tells(7)", "select * from (select tells(7) x limit 1) t"] {
+                #expect(try await !leak(sql), "\(sql)")
+            }
         }
     }
 
@@ -2607,57 +2604,21 @@ struct MySQLPlanTests {
 
     @Test func aPlansObjectsOfAnUnknownKindAreStillSteps() throws {
         let text = #"""
-            {"query_block": {"select_id": 1, "cost": 2.5, "const_condition": "'x' is not null", "brand_new": {"flag": true,
-             "nested_loop": [{"table": {"table_name": "c", "access_type": "ref", "key": "k", "rows": 10, "filtered": 50}},
-             {"block-nl-join": {"table": {"table_name": "<derived2>", "access_type": "ALL", "rows": 3}}}]}}}
+            {"query_block": {"select_id": 1, "cost_info": {"query_cost": "2.50"}, "message": "x", "brand_new": {"flag": true, "off": false,
+             "nested_loop": [{"table": {"table_name": "c", "access_type": "ref", "key": "k", "rows_examined_per_scan": 10, "filtered": "50.00",
+             "attached_condition": "c.n = 'O\"Brien'"}}, {"newer_join": {"table": {"table_name": "<derived2>", "access_type": "ALL"}}}]}}}
             """#
         let steps = try MySQLPlan.steps(fromJSON: text, names: MySQLTableNames(in: "select 1 from cust c"))
         #expect(steps.map(\.name) == ["brand new"] && steps[0].cost == 2.5 && steps[0].role == .other)
-        #expect(steps[0].details == [.init("flag", "yes"), .init("cost", "2.5"), .init("const condition", "'x' is not null")])
+        #expect(steps[0].details == [.init("flag", "yes"), .init("message", "x"), .init("query cost", "2.50")])
         let join = try #require(steps[0].steps.first)
         #expect(join.role == .join && join.steps.map(\.table) == ["cust", nil])
         #expect(join.steps[0].index == "k" && join.steps[0].rowCount == 5)
-        #expect(join.steps[1].name == "block-nl-join" && join.steps[1].steps[0].role == .scan)
-        // As MariaDB 10.6 writes a join, and a quote.
-        let old = #"""
-            {"query_block": {"select_id": 1, "table": {"table_name": "c", "access_type": "ALL", "attached_condition": "c.n = 'O\'Brien'"},
-             "table": {"table_name": "b", "access_type": "ref", "key": "k"}, "subqueries": [{"query_block": {"select_id": 2,
-             "table": {"message": "No tables used"}}}]}}
-            """#
-        let both = try MySQLPlan.steps(fromJSON: old, names: MySQLTableNames(in: "select 1 from cust c, b"))
-        #expect(both.map(\.role) == [.join, .other] && both[0].steps.map(\.table) == ["cust", "b"])
-        #expect(both[0].steps[0].details.contains(.init("attached condition", "c.n = 'O'Brien'")))
-        #expect(throws: DatabaseError.self) { try MySQLPlan.steps(fromJSON: "{", names: MySQLTableNames(in: "")) }
-    }
-
-    @Test func aHashJoinReadsNoIndex() throws {
-        func step(_ access: String, _ key: String) throws -> QueryPlan.Step {
-            let text = #"{"query_block": {"table": {"table_name": "b", "access_type": "\#(access)", "key": "\#(key)", "rows": 9}}}"#
-            return try #require(MySQLPlan.steps(fromJSON: text, names: MySQLTableNames(in: "select 1 from b")).first)
+        #expect(join.steps[0].details.contains(.init("attached condition", "c.n = 'O\"Brien'")))
+        #expect(join.steps[1].name == "newer join" && join.steps[1].steps[0].role == .scan)
+        for bad in ["", "{", "{}", "[]"] {
+            #expect(throws: DatabaseError.self) { try MySQLPlan.steps(fromJSON: bad, names: MySQLTableNames(in: "")) }
         }
-        #expect(try step("hash_ALL", "#hash#$hj").role == .scan && step("hash_ALL", "#hash#$hj").index == nil)
-        #expect(try step("hash_index", "#hash#$hj:b_id").role == .scan && step("hash_index", "#hash#$hj:b_id").index == "b_id")
-        #expect(try step("hash_range", "#hash#$hj:b_id").role == .indexLookup)
-    }
-
-    /// As MariaDB writes both.
-    @Test func aFilterAndMergedIndexesAreCheckedAgainstThePlanAsATable() throws {
-        func index(_ table: String, _ row: [String: String]) throws -> QueryPlan.Step {
-            try #require(
-                MySQLPlan.steps(
-                    fromJSON: #"{"query_block": {"table": {"table_name": "o", \#(table)}}}"#, names: MySQLTableNames(in: "select 1 from orders o"),
-                    allowed: Set(MySQLPlan.accesses(row))
-                ).first)
-        }
-        let filter = #""access_type": "range", "key": "price", "rowid_filter": {"range": {"key": "customer"}}"#
-        #expect(try index(filter, ["TABLE": "o", "TYPE": "range|filter", "KEY": "price|customer"]).index == "price")
-        #expect(try index(filter, ["TABLE": "o", "TYPE": "range", "KEY": "price|customer"]).index == nil)
-        let merge = #""access_type": "index_merge", "index_merge": {"union": [{"range": {"key": "price"}}, {"range": {"key": "day"}}]}"#
-        let step = try index(merge, ["TABLE": "o", "TYPE": "index_merge", "KEY": "price,day"])
-        #expect(step.index == "union(price,day)" && step.role == .indexLookup && step.table == "orders")
-        #expect(try index(merge, ["TABLE": "o", "TYPE": "index_merge", "KEY": "price,other"]).index == nil)
-        let old = #""access_type": "index_merge", "index_merge": {"union": {"intersect": {"range": {"key": "a"}, "range": {"key": "b"}}, "range": {"key": "c"}}}"#
-        #expect(try index(old, ["TABLE": "o", "TYPE": "index_merge", "KEY": "a,b,c"]).index == "union(intersect(a,b),c)")
     }
 
     @Test func aNameInAWithQueryCountsForEachTimeItIsRead() {
@@ -2677,26 +2638,5 @@ struct MySQLPlanTests {
         // It would double with each.
         let many = (1...60).map { "c\($0) as (select 1 from c\($0 - 1) a, c\($0 - 1) b)" }.joined(separator: ", ")
         #expect(names("with c0 as (select 1 from orders o), \(many) select 1 from c60", ["o", "o"]) == ["orders", "orders"])
-    }
-
-    @Test func onlyANameThatIsAllowedIsGiven() throws {
-        let text = #"{"query_block": {"table": {"table_name": "b", "access_type": "ALL", "key": "x"}, "table": {"table_name": "c", "access_type": "ref", "key": "k"}}}"#
-        let steps = try MySQLPlan.steps(
-            fromJSON: text, names: MySQLTableNames(in: "select 1 from b, c"), allowed: [.init(table: "b", key: nil), .init(table: "d", key: "k")])
-        #expect(steps[0].steps.map(\.table) == ["b", nil] && steps[0].steps.map(\.index) == [nil, nil])
-    }
-
-    @Test func aPlansJSONIsReadInItsOrder() {
-        #expect(
-            PlanJSON(#" {"b": [1, -2.5e3, "x\u00e9\ud83d\ude00\n\"\\"], "a": {}, "b": null, "c": [true, false, []]} "#)
-                == .object(.init(members: [
-                    .init(key: "b", value: .array([.number("1"), .number("-2.5e3"), .string("xé😀\n\"\\")])),
-                    .init(key: "a", value: .object(.init())), .init(key: "b", value: .null),
-                    .init(key: "c", value: .array([.bool(true), .bool(false), .array([])])),
-                ])))
-        for bad in ["", "{", "[1", "[1,]", #"{"a" 1}"#, #""a"#, #""\u12"#, "{} x", "nope", #"{"a": "say "u7""}"#] {
-            #expect(PlanJSON(bad) == nil, "\(bad)")
-        }
-        #expect(PlanJSON(String(repeating: "[", count: 100_000)) == nil)
     }
 }

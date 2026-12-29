@@ -58,7 +58,7 @@ It is written in Swift with AppKit, and it runs only on macOS.
   keys, unique and check constraints, triggers, comment and options, in a
   designer tab that shows its SQL before it runs. Vacuum, analyze, reindex, optimize or check a table, as its
   server can, and read what the server says. Create and edit functions and procedures
-  the same way, call them from a query tab filled in for you, or drop them. Create, edit, refresh and drop views. MySQL tabs reach MariaDB servers too. A connection can go
+  the same way, call them from a query tab filled in for you, or drop them. Create, edit, refresh and drop views. A connection can go
   through an SSH tunnel, opened with your own `ssh` and its config.
 - **Right-click.** Open or copy the link or file under the pointer, write to an email
   address or add it to your contacts, open the man page of a selected command, search
@@ -155,7 +155,7 @@ but not to a patch of the one before, which is behind `main`.
 | `Sources/TTYrantKit` | Models with no AppKit: config, layout, agents |
 | `Sources/TerminalEngine` | The PTY and the engine protocol |
 | `Sources/SwiftTermEngine` | The engine, built on a vendored SwiftTerm |
-| `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL and MariaDB via a static MariaDB Connector/C |
+| `Sources/DatabaseDriver`, `Sources/PostgresDriver`, `Sources/MySQLDriver` | Database access; Postgres via a static libpq, MySQL via a static MariaDB Connector/C |
 | `Sources/PluginKit`, `Sources/PluginHost` | The messages between the app and a plugin; starting, asking and stopping plugins |
 | `Plugins/GitHubAPI` | Asks GitHub's API, for the GitHub Integration plugin |
 | `Sources/SettingFields` | The fields a database connection and a plugin's settings are drawn from |
