@@ -31,7 +31,7 @@ let package = Package(
         // Our patched copy of 1.99.6; see Vendor/SwiftTerm/VENDORED.md. Only SwiftTermEngine may import it.
         .package(path: "Vendor/SwiftTerm"),
         // Checks for, downloads and installs new releases; see decisions.md, "Updates".
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
         // Reads a text with a TextMate grammar; see Vendor/shiki-swift/VENDORED.md. Only GrammarSyntax may import it.
         .package(path: "Vendor/shiki-swift"),
     ],

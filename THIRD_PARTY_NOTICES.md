@@ -6,10 +6,10 @@ license, and all of them are compatible with the GPL-3.0.
 | Component | Version | License | Where | License text |
 |---|---|---|---|---|
 | [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) | 1.99.6, patched | MIT | `Vendor/SwiftTerm`, compiled into the app | [`Vendor/SwiftTerm/LICENSE`](Vendor/SwiftTerm/LICENSE) |
-| [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.11.0 | MIT, with notices for its bundled parts | Swift package, embedded as `Sparkle.framework` | [LICENSE at 2.11.0](https://github.com/sparkle-project/Sparkle/blob/2.11.0/LICENSE) |
-| [PostgreSQL](https://www.postgresql.org) (libpq) | 18.4 | PostgreSQL License | `Vendor/libpq`, linked statically | [`Vendor/libpq/LICENSE-PostgreSQL.txt`](Vendor/libpq/LICENSE-PostgreSQL.txt) |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.11.1 | MIT, with notices for its bundled parts | Swift package, embedded as `Sparkle.framework` | [LICENSE at 2.11.1](https://github.com/sparkle-project/Sparkle/blob/2.11.1/LICENSE) |
+| [PostgreSQL](https://www.postgresql.org) (libpq) | 18.7 | PostgreSQL License | `Vendor/libpq`, linked statically | [`Vendor/libpq/LICENSE-PostgreSQL.txt`](Vendor/libpq/LICENSE-PostgreSQL.txt) |
 | [MariaDB Connector/C](https://mariadb.com/docs/connectors/mariadb-connector-c) | 3.4.12 | LGPL-2.1-or-later, with one file under a 2-clause BSD license | `Vendor/mariadb`, linked statically | [`Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt`](Vendor/mariadb/LICENSE-MariaDB-Connector-C.txt) |
-| [OpenSSL](https://www.openssl.org) | 3.6.2 | Apache License 2.0 | `Vendor/openssl`, linked statically, used by libpq and Connector/C | [`Vendor/openssl/LICENSE-OpenSSL.txt`](Vendor/openssl/LICENSE-OpenSSL.txt) |
+| [OpenSSL](https://www.openssl.org) | 3.5.10 | Apache License 2.0 | `Vendor/openssl`, linked statically, used by libpq and Connector/C | [`Vendor/openssl/LICENSE-OpenSSL.txt`](Vendor/openssl/LICENSE-OpenSSL.txt) |
 | [Swift Markdown](https://github.com/swiftlang/swift-markdown) | 0.9.0 | Apache License 2.0, with its NOTICE | Swift package, compiled into the app | [LICENSE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/LICENSE.txt) and [NOTICE.txt](https://github.com/swiftlang/swift-markdown/blob/0.9.0/NOTICE.txt) at 0.9.0 |
 | [cmark-gfm](https://github.com/swiftlang/swift-cmark) (swift-cmark) | 0.9.0 | BSD 2-Clause, with MIT parts | Swift package Swift Markdown uses, compiled into the app | [COPYING at 0.9.0](https://github.com/swiftlang/swift-cmark/blob/0.9.0/COPYING) |
 | [Iconaut](https://github.com/iconaut-design/icons) | 2.8.0 | MIT | `Sources/TTYrantUI/Resources/Icons`, the app's icons | [`Vendor/iconaut/LICENSE`](Vendor/iconaut/LICENSE) |

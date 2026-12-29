@@ -14,8 +14,8 @@ set -eu
 # Archives carry no build times, so the same sources make the same bytes.
 export ZERO_AR_DATE=1
 
-postgres=18.4
-postgres_sum=81a81ec695fb0c7901407defaa1d2f7973617154cf27ba74e3a7ab8e64436094
+postgres=18.7
+postgres_sum=441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd
 # The app's deployment target, as in Package.swift.
 macos=15.0
 
