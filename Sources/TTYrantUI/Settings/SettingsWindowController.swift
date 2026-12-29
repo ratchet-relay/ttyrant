@@ -325,6 +325,7 @@ final class SettingsPlace {
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let place = SettingsPlace()
+    private let appearance: AppearanceStore
 
     init(
         keybindings: KeybindingStore, appearance: AppearanceStore, agents: AgentStore,
@@ -360,8 +361,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName("Settings")
         // The saved frame can have the width of an earlier version.
         window.setContentSize(NSSize(width: width, height: window.contentRect(forFrameRect: window.frame).height))
+        self.appearance = appearance
         super.init(window: window)
         window.delegate = self
+        followTheme()
+    }
+
+    /// Light or dark as the theme is, as the terminal windows are, now and
+    /// whenever the settings change. The sheets on the window follow it.
+    private func followTheme() {
+        withObservationTracking {
+            window?.appearance = appearance.appearance.windowAppearance
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followTheme() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
