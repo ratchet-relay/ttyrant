@@ -2193,3 +2193,450 @@ struct MySQLDatabaseTests {
         await connection.close()
     }
 }
+
+/// Table sizes and plans, on a connection held to looking. Each test has a
+/// database of its own.
+@Suite(.enabled(if: TestServer.shared != nil, "no MySQL server: it is not installed, or aMySQLServerStarts says why"))
+struct MySQLPlanTests {
+    private let driver = MySQLDriver()
+    private let secret = "ann@example.com"
+
+    /// Runs `sql` in a new database, then `test` with a connection that may
+    /// do anything and one held to looking, both on that database.
+    private func looking(
+        in database: String, limits: ReadLimits = ReadLimits(), _ statements: [String] = [],
+        _ test: (_ writer: any DatabaseConnection, _ looker: any DatabaseConnection) async throws -> Void
+    ) async throws {
+        var settings = try #require(TestServer.shared).settings
+        let maker = try await driver.connect(settings)
+        _ = try await maker.run("drop database if exists \(database); create database \(database)", rowLimit: 1)
+        await maker.close()
+        settings["database"] = database
+        let writer = try await driver.connect(settings)
+        for sql in orders + statements { _ = try await writer.run(sql, rowLimit: 9) }
+        let looker = try await driver.connect(settings)
+        try await looker.restrict(to: limits)
+        do { try await test(writer, looker) } catch {
+            await looker.close()
+            await writer.close()
+            throw error
+        }
+        await looker.close()
+        await writer.close()
+    }
+
+    private func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+
+    private func value(_ sql: String, _ connection: any DatabaseConnection) async throws -> String? {
+        try await connection.run(sql, rowLimit: 1).last?.rows.first?.first ?? nil
+    }
+
+    private let orders = [
+        "create table digits (d int)", "insert into digits values (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)",
+        "create table orders (id int primary key, customer int, email varchar(50), key orders_customer (customer), key orders_email (email))",
+        """
+        insert into orders select n, n % 500, concat('u', n) from
+            (select a.d + b.d * 10 + c.d * 100 + e.d * 1000 n from digits a, digits b, digits c, digits e) numbers
+        """,
+        "update orders set email = 'ann@example.com' where id = 7", "analyze table orders",
+    ]
+
+    @Test func aPlanNamesItsTablesAndIndexes() async throws {
+        try await looking(in: "plan_names") { (_, looker) async throws in
+            let plan = try await looker.plan("select * from orders o where o.customer = 7 order by email", values: [])
+            #expect(!plan.dependsOnValues && plan.steps.count == 1)
+            #expect((plan.steps.first?.cost ?? 0) > 0)
+            #expect(all(plan.steps).contains { $0.role == .sort })
+            let lookup = try #require(all(plan.steps).first { $0.table != nil })
+            #expect(lookup.table == "orders" && lookup.role == .indexLookup && lookup.index == "orders_customer")
+            #expect((lookup.rowCount ?? 0) > 5 && (lookup.rowCount ?? 0) < 60)
+
+            let scan = try await looker.plan("select * from `orders` where concat(email, '') = 'x'", values: [])
+            #expect(all(scan.steps).contains { $0.role == .scan && $0.table == "orders" })
+            let join = try await looker.plan(
+                "select a.customer, count(*) from orders a join plan_names.digits as b on a.customer = b.d group by a.customer",
+                values: [])
+            #expect(all(join.steps).contains { $0.role == .join })
+            #expect(Set(all(join.steps).compactMap(\.table)) == ["orders", "digits"])
+            let inner = try await looker.plan(
+                "select * from digits x where d > (select avg(y.customer) from orders y) union select 1", values: [])
+            #expect(Set(all(inner.steps).compactMap(\.table)) == ["orders", "digits"])
+            #expect(try await looker.plan("select 1", values: []).steps.map(\.name) == ["No tables used"])
+        }
+    }
+
+    @Test func parametersTakeTheirSampleValues() async throws {
+        try await looking(in: "plan_params") { (_, looker) async throws in
+            let sql = "select * from orders where customer = ? and id > ? limit ?"
+            let plan = try await looker.plan(sql, values: [.number("7"), .number("-1.5"), .number("3")])
+            #expect(plan.dependsOnValues)
+            // Alone or merged with another.
+            #expect(all(plan.steps).contains { $0.index?.contains("orders_customer") == true })
+            // A number would not find a text in its index.
+            func index(_ value: SampleValue) async throws -> String? {
+                all(try await looker.plan("select * from orders where email = ?", values: [value]).steps).compactMap(\.index).first
+            }
+            #expect(try await index(.text("it's \\ u7")) == "orders_email")
+            #expect(try await index(.number("7")) == nil)
+            for values in [[], [SampleValue.number("7")], Array(repeating: .number("1"), count: 4)] {
+                let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: values) }
+                #expect(error?.isMessageFreeOfValues == true && error?.message.contains("sample value") == true)
+            }
+            await #expect(throws: DatabaseError.self) {
+                try await looker.plan("select ?", values: [.number("1; drop table orders")])
+            }
+        }
+    }
+
+    @Test func oneQueryOnlyAndNoneIsRun() async throws {
+        try await looking(in: "plan_single") { (writer, looker) async throws in
+            for sql in [
+                "select 1; delete from orders", "analyze select * from orders", "analyze table orders", "for connection 1",
+                "/*! for connection 1 */", "/*!80000 analyze */ select 1", "format=tree select 1",
+                "commit", "orders", "", "drop table orders", "set session transaction read write", "call nothing()",
+            ] {
+                let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
+                #expect(error?.isMessageFreeOfValues == true, "\(sql)")
+            }
+            // The server starts a comment at `--` before any control character.
+            for mark in ["\r", "\u{0B}", "\u{0C}", "\u{01}", "\u{1F}", "\u{7F}"] {
+                for hidden in ["for connection 5", "delete from orders"] {
+                    let error = await #expect(throws: DatabaseError.self) {
+                        try await looker.plan("--\(mark)select\n\(hidden)", values: [])
+                    }
+                    #expect(error?.isMessageFreeOfValues == true && error?.code == nil, "\(mark.debugDescription) \(hidden)")
+                }
+            }
+            #expect(try await looker.plan("--\r\nselect 1", values: []).steps.count == 1)
+            for sql in ["update orders set email = ''", "delete from orders", "insert into digits values (1)", "replace into digits values (1)"] {
+                let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
+                #expect(error?.message == driver.capabilities.planning?.changesRefusal)
+            }
+            await #expect(throws: DatabaseError.self) {
+                try await looker.plan("with a as (select 1 x) delete from orders where id in (select x from a)", values: [])
+            }
+            #expect(try await value("select count(*) from orders", writer) == "10000")
+            let error = await #expect(throws: DatabaseError.self) {
+                try await looker.plan("select *\nform orders where id = 1", values: [])
+            }
+            #expect(error?.code == "1064" && error?.position == 10)
+            #expect(error?.messageForReview == "It has a syntax error, at “form orders where id = 1”.")
+            for (sql, message) in [
+                ("select emial from orders", "There is no such column: “emial”."),
+                ("select * from nothing", "There is no such table: “nothing”."),
+                ("select nofn(id) from orders", "There is no such function: “nofn”."),
+            ] {
+                let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+                #expect(error?.messageForReview == message)
+            }
+        }
+    }
+
+    @Test func aBackslashIsReadAsTheSessionReadsIt() async throws {
+        try await looking(in: "plan_backslash") { (_, looker) async throws in
+            let sql = #"select * from orders where email = 'C:\' and customer = 'a;b'"#
+            await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+            let mysql = try #require(looker as? MySQLConnection)
+            _ = try await mysql.onQueue { try mysql.runBlocking("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'", rowLimit: 0) }
+            #expect(try await !looker.plan(sql, values: []).steps.isEmpty)
+        }
+    }
+
+    /// The server writes the values of a row it has read into a plan, and marks their quotes.
+    @Test func aRowCannotPassForAPartOfThePlan() async throws {
+        let rows = [
+            "create table users (id int primary key, email varchar(90))", "create table logs (id int, email varchar(90))",
+            #"insert into users values (7, 'x", "key": "TEXT FROM A ROW", "table": {"table_name": "MORE TEXT"}, "z": "')"#,
+            "insert into logs select id, email from orders",
+        ]
+        try await looking(in: "plan_injected", rows) { (_, looker) async throws in
+            let plan = try await looker.plan("select * from users u join logs o on o.email = u.email where u.id = 7", values: [])
+            let review = String(decoding: try JSONEncoder().encode(ReviewPlan(connection: "", plan: plan)), as: UTF8.self)
+            #expect(!review.contains("TEXT"))
+            let steps = all(plan.steps)
+            #expect(steps.contains { $0.table == "users" && $0.index == "PRIMARY" })
+            #expect(steps.contains { $0.table == "logs" && $0.index == nil && $0.role == .scan })
+        }
+    }
+
+    @Test func aFunctionDoesNotLiftTheTimeLimit() async throws {
+        try await looking(in: "plan_lifts", limits: ReadLimits(seconds: 1)) { (writer, looker) async throws in
+            _ = try await writer.run(
+                "create function lifts(a int) returns int deterministic no sql begin set session max_execution_time = 0; return 1; end", rowLimit: 1)
+            let error = await #expect(throws: DatabaseError.self) {
+                try await looker.plan("select * from (select sleep(8) x limit 1) t where 'a' like 'a' escape lifts(1)", values: [])
+            }
+            #expect(error?.message == "It was stopped after 1 second.")
+        }
+    }
+
+    @Test func aMergedViewsTableIsNotTakenForAnother() async throws {
+        let view = ["create table logs (id int, email varchar(50))", "insert into logs select id, email from orders",
+            "create view that_view as select o.id, o.email from logs o"]
+        try await looking(in: "plan_view", view) { (_, looker) async throws in
+            let steps = all(try await looker.plan("select * from orders o join that_view v on v.id = o.id", values: []).steps)
+            #expect(steps.compactMap(\.table) == ["o", "o"])
+        }
+    }
+
+    @Test func aTableKeepsItsNameWhereAnAliasIsThereTwice() async throws {
+        let parts = [
+            "create table parts (id int, k int) partition by hash (id) partitions 2",
+            "insert into parts select id, customer from orders",
+        ]
+        try await looking(in: "plan_twice", parts) { (_, looker) async throws in
+            for (sql, tables) in [
+                ("with c as (select * from orders o where o.customer < 3) select * from c a join c b on a.id = b.customer", ["orders", "orders"]),
+                ("select * from (select customer, count(*) n from orders o group by customer) o where o.n > 5", ["orders"]),
+                ("select * from parts partition (p0, p1) as p where p.k = 3", ["parts"]),
+            ] {
+                #expect(all(try await looker.plan(sql, values: []).steps).compactMap(\.table) == tables, "\(sql)")
+            }
+        }
+    }
+
+    @Test func mergedIndexesAreAllNamed() async throws {
+        try await looking(in: "plan_merge") { (_, looker) async throws in
+            let steps = all(try await looker.plan("select * from orders where customer = 5 or email = 'u7'", values: []).steps)
+            let step = try #require(steps.first { $0.table == "orders" })
+            #expect(step.role == .indexLookup && step.index?.contains("orders_customer") == true && step.index?.contains("orders_email") == true)
+        }
+    }
+
+    @Test func aSubqueryLeavesTheCostInPlace() async throws {
+        try await looking(in: "plan_cost") { (_, looker) async throws in
+            let sql = "select o.id, (select count(*) from digits) n from orders o join digits d on d.d = o.customer"
+            let plan = try await looker.plan(sql, values: [])
+            #expect(plan.steps.first?.role == .join)
+            #expect((plan.steps.first?.cost ?? 0) > 0)
+        }
+    }
+
+    @Test func anInvisibleIndexIsNotInUse() async throws {
+        try await looking(in: "plan_index") { (writer, looker) async throws in
+            _ = try await writer.run("alter table orders alter index orders_email invisible", rowLimit: 1)
+            let table = CatalogObject(kind: .table, name: "orders")
+            let review = ReviewTable(connection: "", table: table, description: try await looker.describe(table), statistics: .init())
+            #expect(Dictionary(uniqueKeysWithValues: review.indexes.map { ($0.name, $0.isInUse) })
+                == review.indexes.reduce(into: [:]) { $0[$1.name] = $1.name != "orders_email" })
+        }
+    }
+
+    /// Its plans could pass a row on to a review.
+    @Test func mariaDBIsNotLookedAt() async throws {
+        var settings = try #require(TestServer.shared).settings
+        settings["database"] = "mysql"
+        let connection = try #require(try await driver.connect(settings) as? MySQLConnection)
+        try await connection.onQueue { connection.isMariaDB = true }
+        let error = await #expect(throws: DatabaseError.self) { try await connection.restrict(to: ReadLimits()) }
+        #expect(error?.message == "Plans and table sizes are not available for MariaDB." && error?.isMessageFreeOfValues == true)
+        // Not on a connection that was not restricted either.
+        await #expect(throws: DatabaseError.self) { try await connection.plan("select 1", values: []) }
+        await #expect(throws: DatabaseError.self) { try await connection.statistics(of: CatalogObject(kind: .table, name: "user")) }
+        #expect(try await connection.run("select 1", rowLimit: 1).first?.rows == [["1"]])
+        await connection.close()
+    }
+
+    @Test func windowsAreNoJoin() async throws {
+        try await looking(in: "plan_windows") { (_, looker) async throws in
+            let one = "select id, row_number() over (partition by customer order by id) n, rank() over (order by email) from orders"
+            let alone = all(try await looker.plan(one, values: []).steps)
+            #expect(!alone.contains { $0.role == .join } && alone.compactMap(\.table) == ["orders"])
+            let two = "select o.id, row_number() over (order by o.email) n from orders o join digits d on d.d = o.customer"
+            let join = try #require(all(try await looker.plan(two, values: []).steps).first { $0.role == .join })
+            #expect(Set(all(join.steps).compactMap(\.table)) == ["orders", "digits"])
+        }
+    }
+
+    /// Planning runs a derived table that has one row, and the functions in it.
+    @Test func aFunctionRunByPlanningCannotWrite() async throws {
+        let function = """
+            create function writes(a int) returns int deterministic modifies sql data
+            begin insert into digits values (99); return a; end
+            """
+        try await looking(in: "plan_writes", [function]) { (writer, looker) async throws in
+            let sql = "select * from (select writes(5) x limit 1) t join orders o on o.id = t.x"
+            _ = try await writer.run("explain format=json \(sql)", rowLimit: 9)
+            // MySQL does not run it here, and refuses it all the same.
+            _ = try await writer.run("delete from digits where d = 99", rowLimit: 1)
+            let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+            #expect(error?.code == "1792" && error?.isMessageFreeOfValues == true)
+            #expect(try await value("select count(*) from digits where d = 99", writer) == "0")
+        }
+    }
+
+    @Test func noValueFromARowReachesAReview() async throws {
+        let function = """
+            create function tells(a int) returns int deterministic reads sql data begin
+              declare found varchar(50); select email into found from orders where id = a;
+              signal sqlstate '45000' set mysql_errno = 1064, message_text = found; return 1; end
+            """
+        try await looking(in: "plan_leaks", [function]) { (_, looker) async throws in
+            func json(_ value: some Encodable) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+            let plan = try await looker.plan(
+                "select * from orders a join orders b on b.email = a.email where a.id = 7", values: [])
+            #expect(!(try json(ReviewPlan(connection: "", plan: plan)).contains(secret)))
+            #expect(all(plan.steps).filter { $0.table == "orders" }.count == 2)
+            func leak(_ sql: String) async throws -> Bool {
+                do { _ = try await looker.plan(sql, values: []) } catch let error as DatabaseError {
+                    #expect(!(try json(ReviewError(connection: "", error)).contains(secret)))
+                    return error.message.contains(secret)
+                }
+                return false
+            }
+            let isQuoted = try await leak(
+                "select * from orders where id = extractvalue(1, concat('~', (select email from orders where id = 7)))")
+            #expect(isQuoted)
+            // A function can say anything under any code. None is run here, while it prepares or plans.
+            for sql in ["select * from orders where email like 'a' escape tells(7)", "select * from (select tells(7) x limit 1) t"] {
+                #expect(try await !leak(sql), "\(sql)")
+            }
+        }
+    }
+
+    @Test func planningEndsAtItsLimits() async throws {
+        let table = CatalogObject(kind: .table, name: "orders")
+        try await looking(in: "plan_limits", limits: ReadLimits(seconds: 1, lockSeconds: 1)) { (writer, looker) async throws in
+            let late = await #expect(throws: DatabaseError.self) {
+                try await looker.plan("select * from (select sleep(20) x limit 1) t", values: [])
+            }
+            #expect(late?.kind == .query && late?.message == "It was stopped after 1 second.")
+            #expect(late?.isMessageFreeOfValues == true)
+            // MySQL would take the hint's time over the session's.
+            for hint in ["MAX_EXECUTION_TIME(9000)", "no_icp(t) set_var(max_execution_time = 9000)"] {
+                let error = await #expect(throws: DatabaseError.self) {
+                    try await looker.plan("select /*+ \(hint) */ * from (select sleep(20) x limit 1) t", values: [])
+                }
+                #expect(error?.message.contains("hint") == true)
+            }
+            #expect(try await !looker.plan("select /*+ NO_ICP(orders) */ * from orders", values: []).steps.isEmpty)
+        }
+        try await looking(in: "plan_locks", limits: ReadLimits(seconds: 15, lockSeconds: 1)) { (writer, looker) async throws in
+            _ = try await writer.run("lock tables orders write", rowLimit: 1)
+            let error = await #expect(throws: DatabaseError.self) { try await looker.plan("select * from orders", values: []) }
+            #expect(error?.message == "The table is locked. It was given up after 1 second.")
+            #expect(error?.isMessageFreeOfValues == true)
+            _ = try await writer.run("unlock tables", rowLimit: 1)
+            #expect(try await looker.statistics(of: table).rowCount != nil)
+        }
+    }
+
+    @Test func aPlanCanBeStopped() async throws {
+        try await looking(in: "plan_stop", limits: ReadLimits(seconds: 15)) { (_, looker) async throws in
+            let planning = Task { try await looker.plan("select * from (select sleep(20) x limit 1) t", values: []) }
+            try await Task.sleep(for: .milliseconds(500))
+            planning.cancel()
+            let start = ContinuousClock.now
+            let error = await #expect(throws: DatabaseError.self) { try await planning.value }
+            #expect(error?.kind == .canceled)
+            #expect(ContinuousClock.now - start < .seconds(5))
+            // Before its first statement: no other one runs.
+            let early = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await looker.plan("select * from (select sleep(20) x limit 1) t", values: [])
+            }
+            early.cancel()
+            let second = ContinuousClock.now
+            let stopped = await #expect(throws: DatabaseError.self) { try await early.value }
+            #expect(stopped?.kind == .canceled && ContinuousClock.now - second < .seconds(5))
+            #expect(try await looker.plan("select 1", values: []).steps.count == 1)
+        }
+    }
+
+    @Test func lookingAndRunningAreApart() async throws {
+        try await looking(in: "plan_apart") { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) { try await looker.run("select 1", rowLimit: 1) }
+            await #expect(throws: DatabaseError.self) { try await looker.maintain("analyze table orders") { _ in } }
+            await #expect(throws: DatabaseError.self) {
+                try await looker.fetch("select 1", batchSize: 1, limit: 1) { _, _ in true }
+            }
+            await #expect(throws: DatabaseError.self) { try await writer.plan("select 1", values: []) }
+            await #expect(throws: DatabaseError.self) {
+                try await writer.statistics(of: CatalogObject(kind: .table, name: "orders"))
+            }
+            #expect(try await looker.describe(CatalogObject(kind: .table, name: "orders")).columns.count == 3)
+        }
+    }
+
+    @Test func aTablesSizeAndRows() async throws {
+        try await looking(in: "sizes", ["create view seen as select * from orders"]) { (writer, looker) async throws in
+            func statistics(_ name: String, _ kind: CatalogObject.Kind = .table) async throws -> TableStatistics {
+                try await looker.statistics(of: CatalogObject(kind: kind, name: name))
+            }
+            let counted = try await statistics("orders")
+            // The server counts a few pages picked at random.
+            let before = try #require(counted.rowCount)
+            #expect((5000...20000).contains(before) && (counted.bytes ?? 0) > 500_000)
+            #expect(try await statistics("seen", .view) == TableStatistics())
+            // Read before it grew, and not from what the server kept then.
+            _ = try await writer.run("select TABLE_ROWS from information_schema.TABLES where TABLE_NAME = 'orders'", rowLimit: 9)
+            for offset in [10000, 20000, 40000] {
+                _ = try await writer.run("insert into orders select id + \(offset), customer, email from orders", rowLimit: 1)
+            }
+            _ = try await writer.run("analyze table orders", rowLimit: 9)
+            #expect((try await statistics("orders").rowCount ?? 0) > 3 * before)
+            let missing = await #expect(throws: DatabaseError.self) { try await statistics("nothing") }
+            #expect(missing?.isMessageFreeOfValues == true)
+        }
+    }
+}
+
+@Suite struct MySQLTableNamesTests {
+    private func names(_ sql: String, _ asked: String...) -> [String] {
+        let names = MySQLTableNames(in: sql)
+        return asked.map { let table = names.table($0); return (table.schema.map { $0 + "." } ?? "") + table.name }
+    }
+
+    @Test func aTableIsFoundByTheNameAQueryGivesIt() {
+        #expect(names("select a.x, b c from cust a, shop.ord as b where a.id = b.id", "a", "b", "c") == ["cust", "shop.ord", "c"])
+        #expect(names("select 1 from cust", "cust", "other") == ["cust", "other"])
+        #expect(names("select 1 from `odd ``one` `T 1` left join y using (id)", "T 1", "y") == ["odd `one", "y"])
+        #expect(names("select 1 from a x join b y on f(x.i, y.i) = 1 and y.j in (1, 2), c z", "x", "y", "z") == ["a", "b", "c"])
+        #expect(names("select 1 from (a x, b y) join c use index (i) where 1", "x", "y", "c", "i") == ["a", "b", "c", "i"])
+        #expect(names("select 1 from (select q.i from a q) d /* from no n */ where s = ' from no n'", "q", "d", "n") == ["a", "d", "n"])
+        #expect(names("SELECT 1 FROM a T WHERE i IN (SELECT i FROM b U)", "t", "u") == ["a", "b"])
+        #expect(names("select straight_join o.id, x.name from orders o join cust x on x.id = o.c", "o", "x") == ["orders", "cust"])
+        #expect(names("select 1 from orders o straight_join cust x on x.id = o.c straight_join t y", "o", "x", "y") == ["orders", "cust", "t"])
+        #expect(names("select 1 from parts partition (p0, p1) as p join t partition (p0) join c x", "p", "t", "x") == ["parts", "t", "c"])
+        // One name for two tables says nothing.
+        #expect(names("select 1 from a t union select 1 from b t", "t") == ["t"])
+    }
+
+    @Test func aPlansObjectsOfAnUnknownKindAreStillSteps() throws {
+        let text = #"""
+            {"query_block": {"select_id": 1, "cost_info": {"query_cost": "2.50"}, "message": "x", "brand_new": {"flag": true, "off": false,
+             "nested_loop": [{"table": {"table_name": "c", "access_type": "ref", "key": "k", "rows_examined_per_scan": 10, "filtered": "50.00",
+             "attached_condition": "c.n = 'O\"Brien'"}}, {"newer_join": {"table": {"table_name": "<derived2>", "access_type": "ALL"}}}]}}}
+            """#
+        let steps = try MySQLPlan.steps(fromJSON: text, names: MySQLTableNames(in: "select 1 from cust c"))
+        #expect(steps.map(\.name) == ["brand new"] && steps[0].cost == 2.5 && steps[0].role == .other)
+        #expect(steps[0].details == [.init("flag", "yes"), .init("message", "x"), .init("query cost", "2.50")])
+        let join = try #require(steps[0].steps.first)
+        #expect(join.role == .join && join.steps.map(\.table) == ["cust", nil])
+        #expect(join.steps[0].index == "k" && join.steps[0].rowCount == 5)
+        #expect(join.steps[0].details.contains(.init("attached condition", "c.n = 'O\"Brien'")))
+        #expect(join.steps[1].name == "newer join" && join.steps[1].steps[0].role == .scan)
+        for bad in ["", "{", "{}", "[]"] {
+            #expect(throws: DatabaseError.self) { try MySQLPlan.steps(fromJSON: bad, names: MySQLTableNames(in: "")) }
+        }
+    }
+
+    @Test func aNameInAWithQueryCountsForEachTimeItIsRead() {
+        func names(_ sql: String, _ plan: [String]) -> [String] {
+            var names = MySQLTableNames(in: sql)
+            names.keepOwnNames(in: plan)
+            return plan.map { names.table($0).name }
+        }
+        #expect(names("with c as (select 1 from orders o) select 1 from c a join c b", ["o", "o"]) == ["orders", "orders"])
+        #expect(names("with c (x, y) as (select 1 from orders o), d as (select 1 from c, c e) select 1 from d, d f", ["o", "o", "o", "o"])
+            == ["orders", "orders", "orders", "orders"])
+        #expect(names("with c as (select 1 from orders o) select 1 from c", ["o", "o"]) == ["o", "o"])
+        #expect(names("with recursive c as (select 1 from orders o union all select 1 from c join digits d) select 1 from c", ["o", "d"]) == ["orders", "digits"])
+        // MySQL gives what a query reads of itself as a table.
+        #expect(MySQLTableNames(in: "with recursive c as (select 1 n union select n from c x) select 1 from c").isWithQuery("X"))
+        #expect(!MySQLTableNames(in: "with orders as (select 1 from orders) select 1 from orders").isWithQuery("orders"))
+        // It would double with each.
+        let many = (1...60).map { "c\($0) as (select 1 from c\($0 - 1) a, c\($0 - 1) b)" }.joined(separator: ", ")
+        #expect(names("with c0 as (select 1 from orders o), \(many) select 1 from c60", ["o", "o"]) == ["orders", "orders"])
+    }
+}

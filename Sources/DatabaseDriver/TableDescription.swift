@@ -189,13 +189,18 @@ public struct TableDescription: Equatable, Sendable {
         public var definition: String?
         /// As `Column.attributes`.
         public var attributes: String?
+        /// Whether the server finds rows with it. Not one that is hidden from
+        /// its planner, nor one it did not finish making: that one does not
+        /// keep its columns unique either.
+        public var isInUse: Bool
 
         public init(
             name: String, parts: [Part], includedColumns: [String] = [], isUnique: Bool = false, method: String,
             predicate: String? = nil, constraint: String? = nil, comment: String? = nil, definition: String? = nil,
-            attributes: String? = nil
+            attributes: String? = nil, isInUse: Bool = true
         ) {
             self.attributes = attributes
+            self.isInUse = isInUse
             self.name = name
             self.parts = parts
             self.includedColumns = includedColumns
@@ -359,6 +364,10 @@ public struct DriverCapabilities: Equatable, Sendable {
     /// values, which `DatabaseConnection.databaseChoices()` reads; nil where
     /// databases cannot be made and dropped.
     public var databaseOptions: [ColumnChoices.TableOption]?
+    /// What `DatabaseConnection.plan` takes; nil where there are no plans.
+    public var planning: PlanSupport?
+    /// Whether `DatabaseConnection.statistics(of:)` answers.
+    public var hasTableStatistics: Bool
 
     public init(
         truncateOptions: [Option] = [], dropOptions: [Option] = [], refreshOptions: [Option] = [],
@@ -371,7 +380,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         uniqueIndexesAreConstraints: Bool = false, canDisableTriggers: Bool = false, hasTriggerComments: Bool = false,
         triggersRunFunctions: Bool = false, canEditRoutines: Bool = false, routineSyntax: RoutineSyntax? = nil,
         hasOverloads: Bool = false, duplicateParts: [TableDuplicate.Part]? = nil,
-        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil
+        maintenance: [TableMaintenance] = [], databaseOptions: [ColumnChoices.TableOption]? = nil,
+        planning: PlanSupport? = nil, hasTableStatistics: Bool = false
     ) {
         self.truncateOptions = truncateOptions
         self.dropOptions = dropOptions
@@ -402,6 +412,8 @@ public struct DriverCapabilities: Equatable, Sendable {
         self.duplicateParts = duplicateParts
         self.maintenance = maintenance
         self.databaseOptions = databaseOptions
+        self.planning = planning
+        self.hasTableStatistics = hasTableStatistics
     }
 }
 

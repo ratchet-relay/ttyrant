@@ -1,0 +1,268 @@
+import DatabaseDriver
+import Foundation
+
+/// Table sizes and query plans, on a connection held to looking.
+extension PostgresConnection {
+    /// Nothing is set for the session: behind a pooler such as PgBouncer it
+    /// may be another client's next. Each transaction sets its own limits.
+    func restrict(to limits: ReadLimits) async throws {
+        try await onQueue { self.limits = limits }
+    }
+
+    /// What follows a `begin` to keep its transaction within the limits, and
+    /// to put the schema chosen in front of the search path.
+    var limitSettings: String {
+        guard let limits else { return "" }
+        let path = lookingSchema.map {
+            """
+            ; select pg_catalog.set_config('search_path', pg_catalog.concat_ws(', ', pg_catalog.quote_ident(\(Self.literal($0))),
+                nullif(pg_catalog.current_setting('search_path'), '')), true)
+            """
+        }
+        return "; " + Self.timeSettings(limits) + (path ?? "")
+    }
+
+    private static func timeSettings(_ limits: ReadLimits) -> String {
+        "set local statement_timeout = '\(limits.seconds)s'; set local lock_timeout = '\(limits.lockSeconds)s'"
+    }
+
+    /// Sets the time limits anew, as a function that parsing ran can have
+    /// changed them.
+    private func limitTime() throws {
+        if let limits { _ = try runBlocking(Self.timeSettings(limits), rowLimit: 0) }
+    }
+
+    /// `run` and its like are not for a connection held to looking.
+    func checkMayRun() throws {
+        guard limits != nil else { return }
+        throw Self.ownError("This connection only reads table sizes and plans.")
+    }
+
+    private func checkIsRestricted() throws {
+        guard limits == nil else { return }
+        throw Self.ownError("Table sizes and plans are read on a connection of their own.")
+    }
+
+    private static func ownError(_ message: String) -> DatabaseError {
+        var error = DatabaseError(kind: .query, message: message)
+        error.isMessageFreeOfValues = true
+        return error
+    }
+
+    /// Says which limit it was that ended a statement, if one did.
+    static func explain(_ limits: ReadLimits, in error: inout DatabaseError) {
+        func time(_ seconds: Int) -> String { "\(seconds) \(seconds == 1 ? "second" : "seconds")" }
+        switch error.code {
+        case "57014": error.message = "It was stopped after \(time(limits.seconds))."
+        case "55P03": error.message = "The table is locked. It was given up after \(time(limits.lockSeconds))."
+        default: return
+        }
+        error.isMessageFreeOfValues = true
+    }
+
+    // MARK: Statistics
+
+    func statistics(of table: CatalogObject) async throws -> TableStatistics {
+        try await reading {
+            try self.checkIsRestricted()
+            return try self.withFullNames(find: { try self.relation(table) }) { try self.statistics(ofRelation: $0) }
+        }
+    }
+
+    /// The rows are counted as the planner does it: those per page when the
+    /// table was last analyzed, times the pages it has now. That count is -1,
+    /// or 0 pages before version 14, where it never was. An empty file has no rows.
+    private func statistics(ofRelation oid: String) throws -> TableStatistics {
+        let found = try rows(
+            """
+            with recursive tree(oid) as (
+                select \(oid)::oid
+                union all
+                select i.inhrelid from tree join pg_inherits i on i.inhparent = tree.oid
+                    join pg_class c on c.oid = i.inhrelid where c.relispartition
+            ), part as (
+                select c.relkind, c.reltuples::float8 as tuples, c.relpages,
+                       case when c.relkind in ('r', 'm') then pg_relation_size(c.oid) end as size,
+                       case when c.relkind in ('r', 'm') then pg_total_relation_size(c.oid) end as total
+                from tree join pg_class c on c.oid = tree.oid where c.relkind <> 'p'
+            ), counted as (
+                select total, case when relkind in ('r', 'm') and size = 0 then 0
+                                   when tuples < 0 then null
+                                   when relkind = 'f' then nullif(tuples, 0)
+                                   when relpages > 0
+                                       then tuples / relpages * (size / current_setting('block_size')::float8)
+                              end as count
+                from part
+            )
+            select case when count(*) = count(count) then round(coalesce(sum(count), 0))::bigint end,
+                   case when count(*) = count(total) then coalesce(sum(total), 0)::bigint end
+            from counted
+            """)
+        let row = found.first ?? []
+        return TableStatistics(
+            rowCount: row.first.flatMap { $0 }.flatMap(Int.init), bytes: row.last.flatMap { $0 }.flatMap(Int.init))
+    }
+
+    // MARK: Plans
+
+    func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan {
+        try await reading {
+            try self.checkIsRestricted()
+            return try self.planBlocking(sql)
+        }
+    }
+
+    /// The server first parses the statement alone. That takes one only, so
+    /// what follows `EXPLAIN` after that is one too. It keeps no name: a
+    /// pooler may rename a statement, or give the next message to another
+    /// server connection.
+    private func planBlocking(_ sql: String) throws -> QueryPlan {
+        _ = try runBlocking("begin read only" + limitSettings, rowLimit: 1, isCancelable: false)
+        defer { _ = try? runBlocking("rollback", rowLimit: 0, isCancelable: false) }
+        let reading = howTextIsRead
+        do {
+            _ = try runBlocking(sql, rowLimit: 0, parsesOnly: true)
+        } catch var error as DatabaseError where error.kind == .query && !error.isMessageFreeOfValues {
+            PostgresPlan.describe(&error, in: sql)
+            throw error
+        }
+        let parameters = try parameterCountOfParsed()
+        // Parsing can run a function, and that can change how a string is
+        // read: what was one statement could be several now.
+        guard howTextIsRead == reading else { throw Self.ownError("This statement changes settings, and is not planned.") }
+
+        try limitTime()
+        let text: String?
+        var isMadeForNulls = false
+        do {
+            if parameters == 0 {
+                text = try rows("explain (format json, verbose) \(sql)").first?.first ?? nil
+            } else if serverVersion >= 160000 {
+                text = try rows("explain (generic_plan, format json, verbose) \(sql)").first?.first ?? nil
+            } else {
+                text = try explainForAnyValue(sql, parameters)
+                isMadeForNulls = true
+            }
+        } catch let error as DatabaseError where error.code == "42601" && error.position != nil {
+            // It has been parsed, so this is of `EXPLAIN`: it takes no such statement.
+            throw Self.ownError("Only a statement that reads or changes rows has a plan.")
+        }
+        let steps = try PostgresPlan.steps(fromJSON: text ?? "")
+        guard !steps.isEmpty else { throw Self.ownError("Only a statement that reads or changes rows has a plan.") }
+        return QueryPlan(steps: steps, dependsOnValues: isMadeForNulls && PostgresPlan.leavesPartitionsOut(steps))
+    }
+
+    /// Before version 16 a plan for any value is one of a named statement,
+    /// and that is given values all the same. The plan has no use for them,
+    /// but for leaving out partitions.
+    private func explainForAnyValue(_ sql: String, _ parameters: Int) throws -> String? {
+        // The setting is new in version 12.
+        guard serverVersion >= 120000 else {
+            throw Self.ownError("Before PostgreSQL 12, a statement with parameters cannot be planned. Write values in their place.")
+        }
+        let name = "ttyrant_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        _ = try runBlocking("set local plan_cache_mode = force_generic_plan", rowLimit: 0)
+        _ = try runBlocking("prepare \(name) as \(sql)", rowLimit: 0)
+        // A rollback does not take the name back. In one message with it, as
+        // a pooler may send the next one elsewhere.
+        defer { _ = try? runBlocking("rollback; deallocate \(name)", rowLimit: 0, isCancelable: false) }
+        try limitTime()
+        let nulls = Array(repeating: "null", count: parameters).joined(separator: ", ")
+        do {
+            return try rows("explain (format json, verbose) execute \(name)(\(nulls))").first?.first ?? nil
+        } catch let error as DatabaseError where ["23502", "23514"].contains(error.code) {
+            throw Self.ownError(
+                "Before PostgreSQL 16, a statement cannot be planned when a parameter's type refuses null. Write values in place of the parameters.")
+        }
+    }
+}
+
+/// Reads what `EXPLAIN (FORMAT JSON)` says.
+enum PostgresPlan {
+    /// What is wrong with a statement that the server could not parse. Not in
+    /// the server's words: a type's check runs then, and what it says can
+    /// quote a row, with no sign that a function said it.
+    static func describe(_ error: inout DatabaseError, in sql: String) {
+        let problem: String? =
+            switch error.code {
+            case "42601": error.position == nil ? "It has a syntax error, or is more than one statement" : "It has a syntax error"
+            case "42P01": "There is no such table"
+            case "42703": "There is no such column"
+            case "42883": "There is no function or operator for these types"
+            case "42704": "There is no such type or object"
+            case "3F000": "There is no such schema"
+            case "42702": "More than one table has this column"
+            case "42725": "More than one function or operator fits"
+            case "42712": "Two tables have the same name here"
+            case "42803": "It groups rows wrongly"
+            case "42804": "The types do not match"
+            case "42P18": "The type of a parameter cannot be told"
+            case "42P02": "There is no such parameter"
+            case "42P10": "A column is referred to wrongly"
+            case "22P02": "A value is not of its type"
+            default: nil
+            }
+        if let problem { error.setMessageForReview(problem, in: sql) }
+    }
+
+    /// Whether partitions were left out when the plan was about to be run,
+    /// which goes by the values of its parameters.
+    static func leavesPartitionsOut(_ steps: [QueryPlan.Step]) -> Bool {
+        steps.contains { step in
+            step.details.contains { $0.label == "Subplans Removed" && $0.value != "0" } || leavesPartitionsOut(step.steps)
+        }
+    }
+
+    /// Empty for a statement that has no plan.
+    static func steps(fromJSON text: String) throws -> [QueryPlan.Step] {
+        guard let statements = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any] else {
+            throw DatabaseError(kind: .query, message: "The server's plan could not be read.")
+        }
+        // More than one where a rule rewrites the statement.
+        return statements.compactMap { (($0 as? [String: Any])?["Plan"] as? [String: Any]).map(step) }
+    }
+
+    /// What has a field of its own in a step.
+    private static let ownKeys: Set = [
+        "Node Type", "Relation Name", "Schema", "Index Name", "Total Cost", "Plan Rows", "Plans",
+    ]
+
+    private static func step(_ node: [String: Any]) -> QueryPlan.Step {
+        let name = node["Node Type"] as? String ?? ""
+        return QueryPlan.Step(
+            role(name, node), name: name, table: node["Relation Name"] as? String, schema: node["Schema"] as? String,
+            index: node["Index Name"] as? String, cost: (node["Total Cost"] as? NSNumber)?.doubleValue,
+            rowCount: (node["Plan Rows"] as? NSNumber)?.doubleValue,
+            details: node.filter { !ownKeys.contains($0.key) }.sorted { $0.key < $1.key }.compactMap { key, value in
+                self.text(value).map { .init(key, $0) }
+            },
+            steps: (node["Plans"] as? [[String: Any]] ?? []).map(step))
+    }
+
+    private static func role(_ name: String, _ node: [String: Any]) -> QueryPlan.Step.Role {
+        switch name {
+        case "Seq Scan", "Sample Scan": .scan
+        // Without a condition, or an order by distance, it reads the whole index.
+        case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
+            node["Index Cond"] == nil && node["Order By"] == nil ? .scan : .indexLookup
+        // The rows that the bitmap index scans inside it found.
+        case "Bitmap Heap Scan": .indexLookup
+        case "Nested Loop", "Hash Join", "Merge Join": .join
+        case "Sort", "Incremental Sort": .sort
+        case "Aggregate", "Group": .aggregate
+        default: .other
+        }
+    }
+
+    /// Nil for what is off, which most nodes say of several things.
+    private static func text(_ value: Any) -> String? {
+        if let number = value as? NSNumber {
+            guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return number.stringValue }
+            return number.boolValue ? "yes" : nil
+        }
+        if let text = value as? String { return text }
+        if let list = value as? [String] { return list.joined(separator: ", ") }
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+}

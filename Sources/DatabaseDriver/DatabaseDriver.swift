@@ -204,6 +204,22 @@ public protocol DatabaseConnection: Sendable {
     /// comes with its partitions, which its rows need somewhere to go.
     func ddlAroundRows(of table: CatalogObject) async throws -> TableScriptAroundRows
 
+    /// Holds this connection to looking from now on: nothing it runs can
+    /// change the database, and nothing keeps the server busy past the
+    /// limits. For a connection of its own, closed after, as what planning
+    /// takes (an advisory lock) can outlast its transaction. Throws where
+    /// the driver cannot promise that.
+    func restrict(to limits: ReadLimits) async throws
+
+    /// How much a table holds. Only on a connection held to looking.
+    func statistics(of table: CatalogObject) async throws -> TableStatistics
+
+    /// How the server would run one statement, which it does not run; it may
+    /// still run functions and subqueries in it to plan. Only on a connection
+    /// held to looking. `DriverCapabilities.planning` says which statements
+    /// it takes and whether `values`, in the order of the parameters, are needed.
+    func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan
+
     /// The statements that have the counters behind a table's columns go on
     /// from where they are; empty when its rows see to that by themselves.
     /// Read after the rows, so none of them is past its counter.
@@ -274,6 +290,14 @@ extension DatabaseConnection {
         changing routine: CatalogObject, from original: RoutineDefinition, to definition: String
     ) async throws {}
     public func setSchema(_ name: String) async throws {}
+    public func restrict(to limits: ReadLimits) async throws { throw Self.cannotLook }
+    public func statistics(of table: CatalogObject) async throws -> TableStatistics { throw Self.cannotLook }
+    public func plan(_ sql: String, values: [SampleValue]) async throws -> QueryPlan { throw Self.cannotLook }
+    private static var cannotLook: DatabaseError {
+        var error = DatabaseError(kind: .query, message: "Table sizes and query plans are not available for this kind of database.")
+        error.isMessageFreeOfValues = true
+        return error
+    }
     public func currentDatabase() async -> String? { database }
 
     /// Runs the query whole and hands its rows over in batches: for a
@@ -357,6 +381,12 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     /// this one database it has not, or does not let the user into. Another
     /// may work; for any other failure, trying again only repeats it.
     public var refusesOnlyDatabase = false
+    /// The driver knows that `message` quotes no row, as its own words do
+    /// not. Nothing is known of `detail` and `hint`.
+    public var isMessageFreeOfValues = false
+    /// What a review is told in place of a `message` that may quote a row.
+    /// See `setMessageForReview`.
+    public private(set) var messageForReview: String?
     /// The results of the statements that ran before the one that failed.
     public var resultsBefore: [QueryResult]
     /// True when what those statements did, or the later ones of them, was
@@ -377,6 +407,23 @@ public struct DatabaseError: Error, Equatable, Sendable, CustomStringConvertible
     }
 
     public var description: String { message }
+
+    /// Says what is wrong with `sql`, for a review. A server can run a
+    /// function while it only reads a statement, and that can fail with any
+    /// text under any code. So `problem` is the driver's own sentence, without
+    /// its period, and what it is about is quoted from `sql`: a name if it is
+    /// there as a whole word, and else what is at `position`.
+    public mutating func setMessageForReview(_ problem: String, in sql: String, name: String? = nil) {
+        var about = ""
+        if let name, sql.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }).contains(where: { $0 == name }) {
+            about = ": “\(name)”"
+        } else if let position, position > 0 {
+            let rest = String(String.UnicodeScalarView(sql.unicodeScalars.dropFirst(position - 1).prefix(40)))
+            let line = rest.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces)
+            about = line.isEmpty ? "" : ", at “\(line)”"
+        }
+        messageForReview = problem + about + "."
+    }
 }
 
 /// One named thing in a database and what is inside it: a schema and its

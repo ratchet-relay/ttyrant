@@ -182,16 +182,22 @@ extension MySQLConnection {
 
     // MARK: Asking
 
-    private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withTaskCancellationHandler {
-            try await onQueue(body)
+    func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue {
+                self.stopRequest = stop
+                defer { self.stopRequest = nil }
+                return try self.withinLimits(body)
+            }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
 
     /// The rows by column name, in upper case, without the ones that are NULL.
-    private func records(_ sql: String) throws -> [[String: String]] {
+    func records(_ sql: String) throws -> [[String: String]] {
         guard let result = try runBlocking(sql, rowLimit: .max).first else { return [] }
         let names = result.columns.map { $0.name.uppercased() }
         return result.rows.map { row in
@@ -226,7 +232,7 @@ extension MySQLConnection {
 
     /// In hexadecimal, which reads the same whatever the session's SQL mode
     /// makes of backslashes.
-    private static func literal(_ text: String) -> String {
+    static func literal(_ text: String) -> String {
         "_utf8mb4 X'" + text.utf8.map { String(format: "%02X", $0) }.joined() + "'"
     }
 
@@ -237,7 +243,7 @@ extension MySQLConnection {
         let name = Self.literal(table.name)
         let here = "TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(name)"
         guard let about = try records("SELECT * FROM information_schema.TABLES WHERE \(here)").first else {
-            throw DatabaseError(kind: .query, message: "There is no \(table.kind.rawValue) \(table.name).")
+            throw Self.missing(table)
         }
         let isView = about["TABLE_TYPE"]?.hasSuffix("VIEW") == true
         let collation = about["TABLE_COLLATION"]
@@ -285,6 +291,10 @@ extension MySQLConnection {
         description.foreignKeys = try foreignKeys(schema: schema, table: name)
         description.triggers = try triggers(of: table)
         return description
+    }
+
+    static func missing(_ table: CatalogObject) -> DatabaseError {
+        ownError("There is no \(table.kind.rawValue) \(table.name).")
     }
 
     private static func unlessEmpty(_ text: String) -> String? { text.isEmpty ? nil : text }
@@ -371,7 +381,8 @@ extension MySQLConnection {
                         method: (row["INDEX_TYPE"] ?? "").lowercased(), constraint: enforcing.contains(name) ? name : nil,
                         comment: row["INDEX_COMMENT"].flatMap(Self.unlessEmpty),
                         // MariaDB's word for it is IGNORED.
-                        attributes: row["IS_VISIBLE"] == "NO" ? "INVISIBLE" : row["IGNORED"] == "YES" ? "IGNORED" : nil))
+                        attributes: row["IS_VISIBLE"] == "NO" ? "INVISIBLE" : row["IGNORED"] == "YES" ? "IGNORED" : nil,
+                        isInUse: row["IS_VISIBLE"] != "NO" && row["IGNORED"] != "YES"))
             }
             // A spatial index says 32 for a length it does not have.
             let length = row["INDEX_TYPE"] == "SPATIAL" ? nil : row["SUB_PART"].flatMap { Int($0) }

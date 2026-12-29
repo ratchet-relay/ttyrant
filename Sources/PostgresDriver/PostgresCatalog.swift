@@ -264,15 +264,21 @@ extension PostgresConnection {
         return try read()
     }
 
-    private func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withTaskCancellationHandler {
-            try await onQueue(body)
+    func reading<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        let stop = StopRequest()
+        return try await withTaskCancellationHandler {
+            try await onQueue {
+                self.stopRequest = stop
+                defer { self.stopRequest = nil }
+                return try body()
+            }
         } onCancel: {
+            stop.make()
             self.cancel()
         }
     }
 
-    private func rows(_ sql: String) throws -> [[String?]] {
+    func rows(_ sql: String) throws -> [[String?]] {
         try runBlocking(sql, rowLimit: .max).first?.rows ?? []
     }
 
@@ -281,12 +287,13 @@ extension PostgresConnection {
     /// path; and on one snapshot. Leaves the session, and a transaction it
     /// is in, as they were, also when it fails or is stopped: so what must
     /// be looked up on the session's own path is `find`'s to do, in here.
-    private func withFullNames<Found, T>(find: () throws -> Found, _ body: (Found) throws -> T) throws -> T {
+    func withFullNames<Found, T>(find: () throws -> Found, _ body: (Found) throws -> T) throws -> T {
         let isInTransaction = transactionStatus == PQTRANS_INTRANS
         // Not to be stopped themselves: that would fail the transaction, or leave it open.
         _ = try runBlocking(
-            isInTransaction ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only",
-            rowLimit: 0, isCancelable: false)
+            isInTransaction
+                ? "savepoint ttyrant_catalog" : "begin isolation level repeatable read read only" + limitSettings,
+            rowLimit: 1, isCancelable: false)
         defer {
             _ = try? runBlocking(
                 isInTransaction
@@ -299,7 +306,7 @@ extension PostgresConnection {
     }
 
     /// The oid of a table or view.
-    private func relation(_ object: CatalogObject) throws -> String {
+    func relation(_ object: CatalogObject) throws -> String {
         let schema = object.schema.map(Self.literal) ?? "pg_catalog.current_schema()"
         let kinds =
             switch object.kind {
@@ -320,7 +327,9 @@ extension PostgresConnection {
 
     private static func missing(_ object: CatalogObject) -> DatabaseError {
         let name = (object.schema.map { $0 + "." } ?? "") + object.name + (object.signature.map { "(\($0))" } ?? "")
-        return DatabaseError(kind: .query, message: "There is no \(object.kind.rawValue) \(name).")
+        var error = DatabaseError(kind: .query, message: "There is no \(object.kind.rawValue) \(name).")
+        error.isMessageFreeOfValues = true
+        return error
     }
 
     static func literal(_ text: String) -> String {
@@ -575,7 +584,8 @@ extension PostgresConnection {
                            ) order by place)
                     from generate_series(1, i.indnatts::int) place
                     left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[place - 1]
-                      and a.attnum <> 0)
+                      and a.attnum <> 0),
+                   i.indisvalid
             from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am m on m.oid = c.relam
             left join pg_constraint k
               on k.conindid = c.oid and k.conrelid = i.indrelid and k.contype in ('p', 'u', 'x')
@@ -593,7 +603,8 @@ extension PostgresConnection {
                             isDescending: part.descending)
                     },
                     includedColumns: all.filter(\.included).compactMap(\.column), isUnique: row[2] == "t",
-                    method: row[3] ?? "", predicate: row[4], constraint: row[5], comment: row[7], definition: definition))
+                    method: row[3] ?? "", predicate: row[4], constraint: row[5], comment: row[7], definition: definition,
+                    isInUse: row[9] == "t"))
             parts.indexes.append(
                 .init(name: row[1] ?? "", definition: definition, isForConstraint: row[5] != nil, comment: row[7]))
         }

@@ -2718,3 +2718,392 @@ struct PostgresDatabaseTests {
         #expect(await refusal(["host": "127.0.0.1", "port": "1"])?.refusesOnlyDatabase == false)
     }
 }
+
+/// Table sizes and plans, on a connection held to looking. Each test has a
+/// schema of its own.
+@Suite(.enabled(if: TestServer.shared != nil, "no PostgreSQL server: it is not installed, or aPostgresServerStarts says why"))
+struct PostgresPlanTests {
+    private let driver = PostgresDriver()
+    private let secret = "ann@example.com"
+
+    /// Runs `sql` in a new schema, then `test` with a connection that may do
+    /// anything and one held to looking, both on that schema.
+    private func looking(
+        in schema: String, limits: ReadLimits = ReadLimits(), _ sql: String,
+        _ test: (_ writer: any DatabaseConnection, _ looker: any DatabaseConnection) async throws -> Void
+    ) async throws {
+        let settings = try #require(TestServer.shared).settings
+        let writer = try await driver.connect(settings)
+        _ = try await writer.run("create schema \(schema); set search_path = \(schema); \(sql)", rowLimit: 1)
+        let looker = try await driver.connect(settings)
+        try await looker.restrict(to: limits)
+        try await looker.setSchema(schema)
+        do { try await test(writer, looker) } catch {
+            await looker.close()
+            await writer.close()
+            throw error
+        }
+        await looker.close()
+        await writer.close()
+    }
+
+    private func all(_ steps: [QueryPlan.Step]) -> [QueryPlan.Step] { steps.flatMap { [$0] + all($0.steps) } }
+
+    private func value(_ sql: String, _ connection: any DatabaseConnection) async throws -> String? {
+        try await connection.run(sql, rowLimit: 1).last?.rows.first?.first ?? nil
+    }
+
+    private let orders = """
+        create table orders (id int primary key, customer int, email text);
+        insert into orders select g, g % 1000, 'ann@example.com' from generate_series(1, 20000) g;
+        create index orders_customer on orders (customer); analyze orders;
+        """
+
+    @Test func aPlanNamesItsTablesAndIndexes() async throws {
+        try await looking(in: "plan_names", orders) { (_, looker) async throws in
+            let plan = try await looker.plan("select * from orders o where customer = 7 order by email", values: [])
+            #expect(!plan.dependsOnValues)
+            let steps = all(plan.steps)
+            #expect(steps.first?.role == .sort)
+            let lookup = try #require(steps.first { $0.index != nil })
+            #expect(lookup.role == .indexLookup && lookup.index == "orders_customer")
+            let table = try #require(steps.first { $0.table != nil })
+            #expect(table.table == "orders" && table.schema == "plan_names")
+            #expect((table.rowCount ?? 0) > 5 && (table.rowCount ?? 0) < 60 && (table.cost ?? 0) > 0)
+            #expect(steps.contains { $0.details.contains { $0.label == "Index Cond" && $0.value.contains("customer = 7") } })
+
+            let scan = try await looker.plan("select * from orders where email = 'x'", values: [])
+            #expect(all(scan.steps).contains { $0.role == .scan && $0.table == "orders" })
+            let count = try await looker.plan("select count(*) from orders a join orders b on a.customer = b.id", values: [])
+            #expect(Set(all(count.steps).map(\.role)).isSuperset(of: [.aggregate, .join]))
+        }
+    }
+
+    /// Planned for any value, and not for one that stands in for it.
+    @Test func parametersNeedNoValues() async throws {
+        try await looking(in: "plan_params", orders) { (_, looker) async throws in
+            let plan = try await looker.plan("select * from orders where customer = $1 and id > $2 limit $3", values: [])
+            #expect(!plan.dependsOnValues)
+            #expect(all(plan.steps).contains { $0.index == "orders_customer" })
+            #expect(all(plan.steps).contains { $0.details.contains { $0.value.contains("customer = $1") } })
+            // Again on the same connection, after one that failed too.
+            await #expect(throws: DatabaseError.self) { try await looker.plan("select * from nothing", values: []) }
+            #expect(try await looker.plan("select $1::int", values: []).steps.count == 1)
+        }
+    }
+
+    @Test func aChangeIsPlannedAndNotMade() async throws {
+        try await looking(in: "plan_changes", orders) { (writer, looker) async throws in
+            for sql in ["update orders set email = $1 where id = $2", "delete from orders", "insert into orders values (0, 0, '')"] {
+                #expect(try await looker.plan(sql, values: []).steps.first?.table == "orders")
+            }
+            #expect(try await value("select count(*) from orders where email = 'ann@example.com'", writer) == "20000")
+        }
+    }
+
+    @Test func oneStatementOnlyAndNoneIsRun() async throws {
+        try await looking(in: "plan_single", orders) { (writer, looker) async throws in
+            for sql in [
+                "select 1; delete from orders", "analyze orders", "explain analyze delete from orders",
+                "analyze delete from orders", "(analyze) delete from orders", "commit", "vacuum orders", "",
+                "set default_transaction_read_only = off", "drop table orders",
+            ] {
+                let error = await #expect(throws: DatabaseError.self, "\(sql)") { try await looker.plan(sql, values: []) }
+                #expect(error?.isMessageFreeOfValues == true || error?.messageForReview != nil, "\(sql)")
+            }
+            #expect(try await value("select count(*) from orders", writer) == "20000")
+            let error = await #expect(throws: DatabaseError.self) { try await looker.plan("select * form orders", values: []) }
+            #expect(error?.code == "42601" && error?.message.contains("syntax error") == true && error?.position != nil)
+            #expect(error?.messageForReview == "It has a syntax error, at “form orders”.")
+        }
+    }
+
+    /// Planning runs functions that are said to be immutable.
+    @Test func aFunctionRunByPlanningCannotWrite() async throws {
+        let functions = """
+            create function writes(int) returns int volatile language plpgsql as
+                $$ begin insert into orders values (-1, 0, ''); return $1; end $$;
+            create function hides(int) returns int immutable language plpgsql as $$ begin return writes($1); end $$;
+            create function unlocks(int) returns int volatile language plpgsql as
+                $$ begin perform set_config('transaction_read_only', 'off', true); return writes($1); end $$;
+            create function hides_more(int) returns int immutable language plpgsql as $$ begin return unlocks($1); end $$;
+            """
+        try await looking(in: "plan_writes", orders + functions) { (writer, looker) async throws in
+            // It is run, or this would test nothing.
+            _ = try await writer.run("begin; explain select * from orders where id = hides(5)", rowLimit: 99)
+            #expect(try await value("select count(*) from orders where id = -1", writer) == "1")
+            _ = try await writer.run("rollback", rowLimit: 1)
+            for name in ["hides", "hides_more"] {
+                await #expect(throws: DatabaseError.self) {
+                    try await looker.plan("select * from orders where id = \(name)(5)", values: [])
+                }
+            }
+            #expect(try await value("select count(*) from orders where id = -1", writer) == "0")
+        }
+    }
+
+    @Test func noValueFromARowReachesAReview() async throws {
+        let functions = """
+            create function email_of(int) returns text immutable language sql as $$ select email from orders where id = $1 $$;
+            create function tells(int) returns int immutable language plpgsql as
+                $$ begin raise exception using errcode = '42501', message = email_of($1); end $$;
+            """
+        try await looking(in: "plan_leaks", orders + functions) { (_, looker) async throws in
+            func json(_ value: some Encodable) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+            let plan = try await looker.plan("select * from orders where email = email_of(7)", values: [])
+            #expect(try json(plan).contains(secret))
+            #expect(!(try json(ReviewPlan(connection: "", plan: plan)).contains(secret)))
+            // A failed cast quotes the row, and a function can say anything under any code.
+            for condition in ["id = email_of(7)::int", "id = tells(7)"] {
+                let error = try #require(
+                    await #expect(throws: DatabaseError.self) {
+                        try await looker.plan("select * from orders where \(condition)", values: [])
+                    })
+                #expect(error.message.contains(secret))
+                #expect(!(try json(ReviewError(connection: "", error)).contains(secret)))
+            }
+        }
+    }
+
+    /// Reading an array of a type with a check runs the check, before
+    /// anything is planned. Only a function's own error says that one ran.
+    @Test func noValueFromARowReachesAReviewWhileAStatementIsParsed() async throws {
+        let types = """
+            create function email_of(int) returns text language plpgsql as
+                $$ begin return (select email from orders where id = $1); end $$;
+            create function tells(text) returns boolean language plpgsql as
+                $$ begin raise exception using errcode = '42601', message = email_of(7); end $$;
+            create domain told as text check (tells(value));
+            create domain cast_wrongly as text check (email_of(7)::int > 0);
+            create domain no_operator as text check (email_of(7)::regoper is not null);
+            """
+        try await looking(in: "plan_parse_leaks", orders + types) { (_, looker) async throws in
+            for type in ["told", "cast_wrongly", "no_operator"] {
+                let error = try #require(
+                    await #expect(throws: DatabaseError.self) { try await looker.plan("select '{x}'::\(type)[]", values: []) })
+                #expect(error.message.contains("ann@example"), "\(type)")
+                let review = ReviewError(connection: "", error)
+                #expect(!String(decoding: try JSONEncoder().encode(review), as: UTF8.self).contains("ann@example"), "\(type)")
+            }
+            let error = await #expect(throws: DatabaseError.self) { try await looker.plan("select emial from orders", values: []) }
+            #expect(error?.messageForReview == "There is no such column, at “emial from orders”.")
+        }
+    }
+
+    /// Its partitions are those for any value, and not the ones for null.
+    @Test func aPlanForAnyValueKeepsItsPartitions() async throws {
+        let parted = """
+            create table parted (a int, b int) partition by range (a);
+            create table parted_1 partition of parted for values from (0) to (10);
+            create table parted_2 partition of parted for values from (10) to (20);
+            """
+        try await looking(in: "plan_parted", parted) { (writer, looker) async throws in
+            let version = Int(try await value("show server_version_num", writer) ?? "") ?? 0
+            let plan = try await looker.plan("select * from parted where a = $1", values: [])
+            let read = Set(all(plan.steps).compactMap(\.table))
+            if version >= 160000 {
+                #expect(read == ["parted_1", "parted_2"] && !plan.dependsOnValues)
+            } else {
+                #expect(read.count < 2 && plan.dependsOnValues)
+            }
+            #expect(try await !looker.plan("select * from parted where b = $1", values: []).dependsOnValues)
+        }
+    }
+
+    /// One in the schema a plan is made in goes before the server's own.
+    @Test func aFunctionNamedAsTheServersOwnIsNotRun() async throws {
+        let functions = ["cardinality(regtype[]) returns int", "quote_ident(text) returns text", "current_setting(text) returns text"].map {
+            "create function \($0) language plpgsql as $$ begin raise exception 'it ran'; end $$;"
+        }.joined()
+        try await looking(in: "plan_shadows", orders + functions) { (_, looker) async throws in
+            #expect(all(try await looker.plan("select * from orders where id = $1", values: []).steps).contains { $0.table == "orders" })
+            #expect(try await looker.statistics(of: CatalogObject(kind: .table, name: "orders")).rowCount == 20000)
+        }
+    }
+
+    /// Parsing can run a function that lifts the limits the plan is made under.
+    @Test func aLimitLiftedWhileParsingIsSetAgain() async throws {
+        let lifts = """
+            create function lifts(text) returns boolean language plpgsql as
+                $$ begin perform set_config('statement_timeout', '0', true); return true; end $$;
+            create domain lifting as text check (lifts(value));
+            create function slow(int) returns int immutable language plpgsql as $$ begin perform pg_sleep(8); return $1; end $$;
+            """
+        try await looking(in: "plan_lifts", limits: ReadLimits(seconds: 1), orders + lifts) { (_, looker) async throws in
+            for condition in ["id = slow(5)", "id = slow(5) and customer = $1"] {
+                let error = await #expect(throws: DatabaseError.self) {
+                    try await looker.plan("select '{x}'::lifting[] from orders where \(condition)", values: [])
+                }
+                #expect(error?.message == "It was stopped after 1 second.", "\(condition)")
+            }
+        }
+    }
+
+    @Test func aParameterOfATypeWithoutNull() async throws {
+        let types = """
+            create domain filled as int not null; create domain checked as int check (value is not null);
+            create table strict (a filled, b checked);
+            """
+        try await looking(in: "plan_filled", types) { (writer, looker) async throws in
+            let version = Int(try await value("show server_version_num", writer) ?? "") ?? 0
+            for column in ["a", "b"] {
+                let sql = "insert into strict (\(column)) values ($1)"
+                if version >= 160000 {
+                    #expect(try await looker.plan(sql, values: []).steps.first?.table == "strict")
+                } else {
+                    let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+                    #expect(error?.isMessageFreeOfValues == true && error?.message.contains("refuses null") == true)
+                }
+            }
+        }
+    }
+
+    @Test func anIndexThatWasNotFinishedIsNotInUse() async throws {
+        try await looking(in: "plan_index", orders) { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) {
+                try await writer.run("create unique index concurrently broken on orders (customer)", rowLimit: 1)
+            }
+            let table = CatalogObject(kind: .table, schema: "plan_index", name: "orders")
+            let description = try await looker.describe(table)
+            let review = ReviewTable(connection: "", table: table, description: description, statistics: .init())
+            #expect(Dictionary(uniqueKeysWithValues: review.indexes.map { ($0.name, $0.isInUse) })
+                == ["broken": false, "orders_customer": true, "orders_pkey": true])
+        }
+    }
+
+    /// What parsing runs can change where a string ends, and so how many statements there are.
+    @Test func aStatementThatChangesHowItIsReadIsNotPlanned() async throws {
+        let types = """
+            create function turns(text) returns boolean language plpgsql as
+                $$ begin perform set_config('standard_conforming_strings', 'off', false); return true; end $$;
+            create domain turning as text check (turns(value));
+            """
+        try await looking(in: "plan_reads", orders + types) { (writer, looker) async throws in
+            let sql = #"select '{x}'::turning[], '\', '; commit; delete from orders; --'"#
+            let error = await #expect(throws: DatabaseError.self) { try await looker.plan(sql, values: []) }
+            #expect(error?.message == "This statement changes settings, and is not planned.")
+            #expect(try await value("select count(*) from orders", writer) == "20000")
+        }
+    }
+
+    @Test func planningEndsAtItsLimits() async throws {
+        let slow = """
+            create function slow(int) returns int immutable language plpgsql as $$ begin perform pg_sleep(20); return $1; end $$;
+            """
+        try await looking(in: "plan_limits", limits: ReadLimits(seconds: 1, lockSeconds: 1), orders + slow) { (writer, looker) async throws in
+            let late = await #expect(throws: DatabaseError.self) {
+                try await looker.plan("select * from orders where id = slow(5)", values: [])
+            }
+            #expect(late?.kind == .query && late?.message == "It was stopped after 1 second.")
+            #expect(late?.isMessageFreeOfValues == true)
+        }
+        try await looking(in: "plan_locks", limits: ReadLimits(seconds: 15, lockSeconds: 1), orders) { (writer, looker) async throws in
+            _ = try await writer.run("begin; lock table orders in access exclusive mode", rowLimit: 1)
+            let table = CatalogObject(kind: .table, name: "orders")
+            let plan = await #expect(throws: DatabaseError.self) { try await looker.plan("select * from orders", values: []) }
+            let size = await #expect(throws: DatabaseError.self) { try await looker.statistics(of: table) }
+            for error in [plan, size] {
+                #expect(error?.message == "The table is locked. It was given up after 1 second.")
+                #expect(error?.isMessageFreeOfValues == true)
+            }
+            _ = try await writer.run("rollback", rowLimit: 1)
+            #expect(try await looker.statistics(of: table).rowCount == 20000)
+        }
+    }
+
+    @Test func aPlanCanBeStopped() async throws {
+        let slow = """
+            create function slow(int) returns int immutable language plpgsql as $$ begin perform pg_sleep(20); return $1; end $$;
+            """
+        try await looking(in: "plan_stop", limits: ReadLimits(seconds: 15), orders + slow) { (_, looker) async throws in
+            let planning = Task { try await looker.plan("select * from orders where id = slow(5)", values: []) }
+            try await Task.sleep(for: .milliseconds(300))
+            planning.cancel()
+            let error = await #expect(throws: DatabaseError.self) { try await planning.value }
+            #expect(error?.kind == .canceled)
+            // Before its first statement: no other one runs.
+            let early = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await looker.plan("select * from orders where id = slow(5)", values: [])
+            }
+            early.cancel()
+            let start = ContinuousClock.now
+            let stopped = await #expect(throws: DatabaseError.self) { try await early.value }
+            #expect(stopped?.kind == .canceled && ContinuousClock.now - start < .seconds(5))
+            #expect(try await looker.plan("select 1", values: []).steps.count == 1)
+        }
+    }
+
+    /// Whoever looks holds nothing else: what is for looking refuses to run,
+    /// and what may run refuses to look.
+    @Test func lookingAndRunningAreApart() async throws {
+        try await looking(in: "plan_apart", orders) { (writer, looker) async throws in
+            await #expect(throws: DatabaseError.self) { try await looker.run("select 1", rowLimit: 1) }
+            await #expect(throws: DatabaseError.self) { try await looker.maintain("analyze orders") { _ in } }
+            await #expect(throws: DatabaseError.self) {
+                try await looker.fetch("select 1", batchSize: 1, limit: 1) { _, _ in true }
+            }
+            await #expect(throws: DatabaseError.self) { try await writer.plan("select 1", values: []) }
+            await #expect(throws: DatabaseError.self) {
+                try await writer.statistics(of: CatalogObject(kind: .table, name: "orders"))
+            }
+            #expect(try await looker.describe(CatalogObject(kind: .table, name: "orders")).columns.count == 3)
+        }
+    }
+
+    @Test func aTablesSizeAndRows() async throws {
+        let tables = orders + """
+            create table empty (a int); create table uncounted (a int) with (autovacuum_enabled = off);
+            insert into uncounted select generate_series(1, 100);
+            create table grown (a int) with (autovacuum_enabled = off);
+            insert into grown select generate_series(1, 1000); analyze grown;
+            insert into grown select generate_series(1, 9000);
+            create table parted (a int) partition by range (a);
+            create table parted_1 partition of parted for values from (0) to (500);
+            create table parted_2 partition of parted for values from (500) to (5000) partition by range (a);
+            create table parted_2a partition of parted_2 for values from (500) to (5000);
+            insert into parted select generate_series(1, 3000); analyze parted;
+            create view seen as select * from orders;
+            """
+        try await looking(in: "sizes", tables) { (writer, looker) async throws in
+            func statistics(_ name: String, _ kind: CatalogObject.Kind = .table) async throws -> TableStatistics {
+                try await looker.statistics(of: CatalogObject(kind: kind, schema: "sizes", name: name))
+            }
+            let counted = try await statistics("orders")
+            #expect(counted.rowCount == 20000)
+            #expect(counted.bytes.map(String.init) == (try await value("select pg_total_relation_size('orders')", writer)))
+            #expect(try await statistics("empty") == TableStatistics(rowCount: 0, bytes: 0))
+            let uncounted = try await statistics("uncounted")
+            #expect(uncounted.rowCount == nil && (uncounted.bytes ?? 0) > 0)
+            // Counted before most of its rows came: told by how it has grown.
+            let grown = try #require(try await statistics("grown").rowCount)
+            #expect(abs(grown - 10000) < 2000)
+            let parted = try await statistics("parted")
+            #expect(parted.rowCount == 3000 && (parted.bytes ?? 0) > 0)
+            #expect(try await statistics("seen", .view) == TableStatistics())
+            let missing = await #expect(throws: DatabaseError.self) { try await statistics("nothing") }
+            #expect(missing?.isMessageFreeOfValues == true)
+        }
+    }
+
+    /// Behind a pooler the server's session outlives ours.
+    @Test func nothingIsLeftInTheSession() async throws {
+        let connection = try await driver.connect(try #require(TestServer.shared).settings)
+        try await connection.restrict(to: ReadLimits(seconds: 3, lockSeconds: 2))
+        try await connection.setSchema("pg_catalog")
+        _ = try await connection.plan("select $1::int", values: [])
+        await #expect(throws: DatabaseError.self) { try await connection.plan("select 1/0", values: []) }
+        let postgres = try #require(connection as? PostgresConnection)
+        let left = try await postgres.onQueue {
+            try postgres.runBlocking(
+                """
+                select current_setting('statement_timeout'), current_setting('lock_timeout'),
+                       current_setting('default_transaction_read_only'), current_setting('plan_cache_mode'),
+                       (select count(*) from pg_prepared_statements), current_setting('search_path')
+                """, rowLimit: 1)
+        }
+        #expect(left.first?.rows == [["0", "0", "off", "auto", "0", "\"$user\", public"]])
+        #expect(await !connection.isInTransaction())
+        await connection.close()
+    }
+}

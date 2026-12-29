@@ -104,7 +104,9 @@ public struct MySQLDriver: DatabaseDriver {
             ],
             databaseOptions: [
                 .init(id: "charset", label: "Character Set"), .init(id: "collation", label: "Collation", isLongList: true),
-            ])
+            ],
+            planning: PlanSupport(parameters: .sampleValues, changesRefusal: MySQLPlan.changesRefusal),
+            hasTableStatistics: true)
     }
 
     public func statement(creatingDatabase name: String, options: [String: String]) throws -> String {
@@ -453,15 +455,21 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     /// The result an export is reading, between `startFetch` and `endFetch`.
     private var fetching: UnsafeMutablePointer<MYSQL_RES>?
     private var fetchingBinary: [Bool] = []
+    /// What `restrict` was given; nil on a connection that may do anything.
+    /// Read and set on `queue`.
+    var limits: ReadLimits?
 
     /// Guards what `cancel` shares with a running query.
     private let lock = NSLock()
     private var isRunning = false
     private var userCanceled = false
+    /// Of what `reading` runs now. Set and read on `queue`.
+    var stopRequest: StopRequest?
 
     let summary: String
     let database: String?
-    let isMariaDB: Bool
+    /// Set only as it opens, but by the tests, which have no MariaDB.
+    var isMariaDB: Bool
 
     /// The library sets up its own state once, before the first connection.
     static let libraryReady: Void = { _ = mysql_server_init(0, nil, nil) }()
@@ -499,7 +507,10 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
 
     func run(_ sql: String, rowLimit: Int) async throws -> [QueryResult] {
         try await withTaskCancellationHandler {
-            try await onQueue { try self.runScript(sql, rowLimit: rowLimit) }
+            try await onQueue {
+                try self.checkMayRun()
+                return try self.runScript(sql, rowLimit: rowLimit)
+            }
         } onCancel: {
             self.cancel()
         }
@@ -641,7 +652,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         }
     }
 
-    private func open() throws -> UnsafeMutablePointer<MYSQL> {
+    func open() throws -> UnsafeMutablePointer<MYSQL> {
         guard let mysql else { throw DatabaseError(kind: .connection, message: "The connection is closed.") }
         return mysql
     }
@@ -654,7 +665,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     /// How the session reads strings now.
-    private static func dialect(of mysql: UnsafeMutablePointer<MYSQL>) -> SQLDialect {
+    static func dialect(of mysql: UnsafeMutablePointer<MYSQL>) -> SQLDialect {
         var dialect = SQLDialect.mysql
         if mysql.pointee.server_status & UInt32(SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0 {
             dialect.stringsUseBackslashEscapes = false
@@ -699,10 +710,13 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
         results[last].skippedRest = true
     }
 
-    func runBlocking(_ sql: String, rowLimit: Int) throws -> [QueryResult] {
+    /// With `isCleanup`, it runs after a stop as well.
+    func runBlocking(_ sql: String, rowLimit: Int, isCleanup: Bool = false) throws -> [QueryResult] {
         let mysql = try open()
         startRunning()
         defer { lock.withLock { isRunning = false } }
+        // From here on a stop reaches the statement itself.
+        if !isCleanup { try stopRequest?.check() }
         return try send(sql, mysql, rowLimit: rowLimit)
     }
 
@@ -795,6 +809,7 @@ final class MySQLConnection: DatabaseConnection, @unchecked Sendable {
     }
 
     private func startFetch(_ sql: String) throws -> [QueryResult.Column] {
+        try checkMayRun()
         let mysql = try open()
         try execute("START TRANSACTION READ ONLY", mysql)
         // One statement only: no second one can slip a write in.
@@ -1080,6 +1095,6 @@ extension SQLDialect {
         identifierQuotes: [QuotePair("`", "`")],
         stringQuotes: ["'", "\""],
         stringsUseBackslashEscapes: true,
-        // `--` starts a comment only when a space or tab follows it.
-        lineCommentStarts: ["-- ", "--\t", "#"])
+        // `--` starts a comment only when a space or a control character follows it.
+        lineCommentStarts: ["-- ", "--\t", "#", "--\r", "--\u{0B}", "--\u{0C}"])
 }

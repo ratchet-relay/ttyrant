@@ -109,6 +109,20 @@ private struct MemoryDriver: DatabaseDriver {
         #expect(CatalogObject(CatalogNode(name: "public", kind: "schema")) == nil)
     }
 
+    /// A driver that says nothing of plans refuses, and is never asked on a
+    /// connection that could still change something.
+    @Test func aDriverWithoutPlansSaysSo() async throws {
+        let driver = MemoryDriver(tables: [:])
+        #expect(driver.capabilities.planning == nil && !driver.capabilities.hasTableStatistics)
+        let connection = try await driver.connect(ConnectionSettings(["name": "pantry"]))
+        let error = await #expect(throws: DatabaseError.self) { try await connection.restrict(to: ReadLimits()) }
+        #expect(error?.isMessageFreeOfValues == true)
+        await #expect(throws: DatabaseError.self) { try await connection.plan("select from fruit", values: []) }
+        await #expect(throws: DatabaseError.self) {
+            try await connection.statistics(of: CatalogObject(kind: .table, name: "fruit"))
+        }
+    }
+
     @Test func anErrorSaysWhereInTheQueryItIs() async throws {
         let connection = try await MemoryDriver(tables: [:]).connect(ConnectionSettings(["name": "empty"]))
         let error = await #expect(throws: DatabaseError.self) {

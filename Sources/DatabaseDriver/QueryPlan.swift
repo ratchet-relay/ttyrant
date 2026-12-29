@@ -1,0 +1,134 @@
+/// How much a table holds, as far as its server knows.
+public struct TableStatistics: Codable, Equatable, Sendable {
+    /// About how many rows it has; nil when the server has not counted yet.
+    public var rowCount: Int?
+    /// What it takes on disk with its indexes, a partitioned one with all
+    /// its partitions; nil when this user may not know.
+    public var bytes: Int?
+
+    public init(rowCount: Int? = nil, bytes: Int? = nil) {
+        self.rowCount = rowCount
+        self.bytes = bytes
+    }
+}
+
+/// How a server would run a statement, by its own estimate. It holds all the
+/// server says, values from rows among it: what may not have those gets a
+/// `ReviewPlan`.
+public struct QueryPlan: Codable, Equatable, Sendable {
+    public struct Step: Codable, Equatable, Sendable {
+        /// What a step does, in words every database shares.
+        public enum Role: String, Codable, Equatable, Sendable {
+            /// Reads all of a table, or all of an index.
+            case scan
+            /// Finds rows through an index.
+            case indexLookup
+            case join
+            case sort
+            case aggregate
+            case other
+
+            /// One this version does not know is `other`.
+            public init(from decoder: any Decoder) throws {
+                self = Role(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+            }
+        }
+
+        /// Something else the server says of a step, for a person to read.
+        public struct Detail: Codable, Equatable, Sendable {
+            /// In the server's words, such as `Filter`.
+            public var label: String
+            public var value: String
+
+            public init(_ label: String, _ value: String) {
+                self.label = label
+                self.value = value
+            }
+        }
+
+        public var role: Role
+        /// What the server calls it, such as `Bitmap Heap Scan`.
+        public var name: String
+        /// The table it reads or changes, by its own name where the server
+        /// gives that, and else by the one the statement gives it.
+        public var table: String?
+        /// The schema of `table`, where the server says.
+        public var schema: String?
+        public var index: String?
+        /// What it costs with the steps inside it, in the server's own unit:
+        /// to be compared within one plan only.
+        public var cost: Double?
+        /// About how many rows it gives each time it runs.
+        public var rowCount: Double?
+        public var details: [Detail]
+        /// The steps it takes its rows from.
+        public var steps: [Step]
+
+        public init(
+            _ role: Role, name: String, table: String? = nil, schema: String? = nil, index: String? = nil,
+            cost: Double? = nil, rowCount: Double? = nil, details: [Detail] = [], steps: [Step] = []
+        ) {
+            self.role = role
+            self.name = name
+            self.table = table
+            self.schema = schema
+            self.index = index
+            self.cost = cost
+            self.rowCount = rowCount
+            self.details = details
+            self.steps = steps
+        }
+    }
+
+    public var steps: [Step]
+    /// Whether it was made for the sample values given, and other values
+    /// could have another plan.
+    public var dependsOnValues: Bool
+
+    public init(steps: [Step], dependsOnValues: Bool = false) {
+        self.steps = steps
+        self.dependsOnValues = dependsOnValues
+    }
+}
+
+/// A sample value for a parameter of a statement to be planned. A number is
+/// told from a text, as a server may not use an index for the wrong one.
+public enum SampleValue: Codable, Equatable, Sendable {
+    case null
+    /// As SQL writes it, so that no digit is lost.
+    case number(String)
+    case text(String)
+}
+
+/// What a driver can plan.
+public struct PlanSupport: Codable, Equatable, Sendable {
+    public enum Parameters: String, Codable, Equatable, Sendable {
+        /// Planned for any value; sample values are not used.
+        case anyValue
+        /// Each needs a sample value.
+        case sampleValues
+    }
+
+    public var parameters: Parameters
+    /// Why statements that change rows are not planned, as a sentence for
+    /// the user; nil where they are.
+    public var changesRefusal: String?
+
+    public init(parameters: Parameters, changesRefusal: String? = nil) {
+        self.parameters = parameters
+        self.changesRefusal = changesRefusal
+    }
+}
+
+/// How long a connection that only looks may keep its server busy.
+public struct ReadLimits: Codable, Equatable, Sendable {
+    /// For one statement, in seconds.
+    public var seconds: Int
+    /// For one wait for a lock, in seconds.
+    public var lockSeconds: Int
+
+    public init(seconds: Int = 5, lockSeconds: Int = 1) {
+        self.seconds = seconds
+        self.lockSeconds = lockSeconds
+    }
+}
