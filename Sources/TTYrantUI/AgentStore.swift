@@ -366,8 +366,13 @@ final class AgentStore {
         // Git and the transcript are asked at the ends of a turn, and now
         // and then during one.
         let ends = ["SessionStart", "Stop", "StopFailure", "Interrupt"].contains(event.name)
-        loadUsage(pane: event.paneID, now: ends, at: date)
-        if ends, event.name != "SessionStart" || event.reason == "compact" { loadLateUsage(pane: event.paneID) }
+        // The name is in the transcript, which Claude makes only just after
+        // it reports a session's first prompt.
+        let awaitsName = event.name == "UserPromptSubmit" && roster[event.paneID]?.sessionName == nil
+        loadUsage(pane: event.paneID, now: ends || awaitsName, at: date)
+        if awaitsName || ends && (event.name != "SessionStart" || event.reason == "compact") {
+            loadLateUsage(pane: event.paneID)
+        }
         loadSubagent(event)
         loadGit(pane: event.paneID, now: ends, at: date)
         loadPulls(pane: event.paneID, now: ends, at: date)
@@ -684,14 +689,15 @@ final class AgentStore {
         }
     }
 
-    /// When a transcript is looked at again after a turn's end, in seconds
-    /// from one look to the next.
+    /// When a transcript is looked at again after a turn's end, or after a
+    /// prompt to a session with no name yet, in seconds from one look to the next.
     private static let lateLooks = [0.25, 0.75, 2]
     /// The looks still to come after each pane's latest turn.
     @ObservationIgnored private var lateUsage: [String: Task<Void, Never>] = [:]
 
-    /// Reads the transcript again when it grows just after a turn's end or a
-    /// compaction: Claude may report either before it has written it down.
+    /// Reads the transcript again when it grows just after a turn's end, a
+    /// compaction or a prompt: Claude may report each before it has written
+    /// it down.
     private func loadLateUsage(pane: String) {
         lateUsage[pane]?.cancel()
         guard let transcript = roster[pane]?.transcriptPath else { return }
