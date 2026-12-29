@@ -1,0 +1,76 @@
+name: Vendored libraries
+
+# Checks every day whether a library built into the app has a security release that nobody
+# has looked at (Tools/check-vendored.py). Users cannot update OpenSSL, libpq or Sparkle
+# themselves: they need a release from us, and nothing else tells us when one is due.
+#
+# It checks `main` and the newest release/X.Y, which is what people have installed. GitHub
+# runs a schedule from `main` only, so this run checks out the release branch as well and
+# reads its versions and its Vendor/reviewed-advisories.txt with the script of `main`. Only
+# data is read from that branch, and none of its code runs.
+#
+# It needs no secret and writes nothing: the token it gives the script is the run's own,
+# read-only, and only so that GitHub answers more than 60 questions an hour. It is not a
+# required check: a new advisory must not block a pull request. GitHub mails a failed
+# scheduled run to whoever last changed the schedule. RELEASING.md says what to do then.
+on:
+  schedule:
+    - cron: "43 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  advisories:
+    name: advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prove that the check finds what it is for
+        run: python3 Tools/check-vendored.py --prove
+
+      - name: Find the newest release branch
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          branch=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/heads/release/" --jq '.[].ref' \
+            | sed -nE 's#^refs/heads/(release/[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -1)
+          echo "branch=$branch" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Checkout the release branch
+        if: steps.release.outputs.branch != '' && steps.release.outputs.branch != github.ref_name
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.branch }}
+          path: release-branch
+          persist-credentials: false
+
+      # One branch's failure does not keep the other from being checked.
+      - name: Check each branch
+        env:
+          BRANCH: ${{ github.ref_name }}
+          RELEASE: ${{ steps.release.outputs.branch }}
+        run: |
+          failed=
+          CHECKED_BRANCH="$BRANCH" python3 Tools/check-vendored.py || failed=1
+          if [ -d release-branch ]; then
+            CHECKED_BRANCH="$RELEASE" python3 Tools/check-vendored.py --root release-branch || failed=1
+          else
+            echo "There is no other release branch to check." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          [ -z "$failed" ]

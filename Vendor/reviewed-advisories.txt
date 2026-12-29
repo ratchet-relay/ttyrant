@@ -1,0 +1,43 @@
+# What Tools/check-vendored.py found for the libraries built into the app, and someone
+# has read. Anything it finds that is not here fails the daily check (RELEASING.md).
+#
+# A line is an ID, then the reason it does not concern the app as it is. The ID is the
+# advisory's (GHSA or CVE), or the release's as the check prints it (oniguruma-6.9.10).
+# A reason that starts "Fixed in <library> <version>" is checked: the line counts
+# only while our version of that library is that one or later. Any other reason
+# counts for every version, so say what it rests on.
+
+# Sparkle
+GHSA-gp69-q8j4-86h7 Fixed in Sparkle 2.11.1.
+GHSA-rw5q-p75w-q253 Fixed in Sparkle 2.11.0.
+GHSA-gcjm-h3jh-p2vc Only for updates shipped as a package. Ours is the app in a disk image (Tools/appcast.sh).
+GHSA-3x7w-j75x-ppq5 Fixed in Sparkle 2.9.6.
+GHSA-4v99-qgq9-6pxp Fixed in Sparkle 2.9.6.
+GHSA-gmj2-gq3j-vqmj Fixed in Sparkle 2.9.5.
+GHSA-hg88-v3cw-3qrh Fixed in Sparkle 2.9.2.
+GHSA-g3hp-f6mg-559v Fixed in Sparkle 2.9.2.
+
+# SwiftTerm
+GHSA-45h2-xwcc-qjvw Fixed in SwiftTerm 1.99.5.
+GHSA-ggcc-64xw-85x4 Fixed in SwiftTerm 1.99.5.
+GHSA-4fp8-c22g-v2h2 Fixed in SwiftTerm 1.99.5.
+GHSA-5f3c-w4m7-9mfw Fixed in SwiftTerm 1.99.5.
+GHSA-9jmh-5x69-6m2p Fixed in SwiftTerm 1.99.5.
+GHSA-jq43-q8mx-r7mq The fix is commit a94e6b24 of 2022, which v1.99.6 has.
+
+# swift-cmark, by the advisories of cmark-gfm, which it is a fork of. swift-cmark 0.9.0
+# is cmark-gfm 0.29.0.gfm.13 (its CMakeLists.txt).
+GHSA-84x9-qqwv-3w4q Not fixed in swift-cmark 0.9.0, but only reached with CMARK_OPT_FOOTNOTES (src/inlines.c), which swift-markdown 0.9.0 never sets (CommonMarkConverter.swift). Read again when either changes.
+GHSA-w4qg-3vf7-m9x5 cmark-gfm fixed it in 0.29.0.gfm.12.
+GHSA-r8vr-c48j-fcc5 cmark-gfm fixed it in 0.29.0.gfm.10.
+GHSA-66g8-4hjf-77xh cmark-gfm fixed it in 0.29.0.gfm.10.
+GHSA-r572-jvj2-3m8p cmark-gfm fixed it in 0.29.0.gfm.7.
+GHSA-c944-cv5f-hpvr cmark-gfm fixed it in 0.29.0.gfm.7.
+GHSA-24f7-9frr-5h2r cmark-gfm fixed it in 0.29.0.gfm.7.
+GHSA-29g3-96g3-jg6c cmark-gfm fixed it in 0.29.0.gfm.7.
+GHSA-cgh3-p57x-9q7q cmark-gfm fixed it in 0.29.0.gfm.6.
+GHSA-mc3g-88wq-6f4x cmark-gfm fixed it in 0.29.0.gfm.3.
+GHSA-7gc6-9qr5-hc85 cmark-gfm fixed it in 0.29.0.gfm.1.
+
+# Oniguruma
+oniguruma-6.9.10 Stays at 6.9.8, the one VS Code uses (Vendor/shiki-swift/VENDORED.md). 6.9.9 and 6.9.10 have no CVE. Their memory fixes that were read (commits 25535521, 7860a7f0, 9ae7a363, e21e18fe) are in the pattern compiler, reached by a grammar's patterns and not by the text; 8a1bee61 needs the find-longest option.

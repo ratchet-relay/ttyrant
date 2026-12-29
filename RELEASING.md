@@ -117,3 +117,35 @@ A patch never adds a migration to a `FileFormat` (see
 number for a different change. The next minor version would then take the patch's
 file for its own and skip a migration the file needs. Fix the bug without changing
 the format, or release the next minor version sooner.
+
+## When the check for security releases fails
+
+`.github/workflows/vendored.yml` runs `Tools/check-vendored.py` every day, on `main` and
+on the newest `release/X.Y`. It fails when a library built into the app has an advisory
+or a release that nobody has looked at, and GitHub mails whoever last changed its
+schedule. The run's summary lists what it found, for each branch. Run it yourself with
+`Tools/check-vendored.py`, or with `--root` and another checkout.
+
+Read each thing it lists, then do one of two:
+
+- **It concerns the app:** update the library, as a patch if the version that is out
+  has it (see "Release a patch"). For OpenSSL, libpq and Connector/C that is the
+  `Tools/build-*.sh` of each, and libpq and Connector/C are built again after OpenSSL.
+- **It does not:** add a line to `Vendor/reviewed-advisories.txt`, on each branch that
+  failed: the ID as the check prints it, and the reason. Write "Fixed in Sparkle 2.11.1."
+  and the check holds us to that version or a later one. Any other reason counts for
+  every version from then on, so say what it rests on, such as the option we never set.
+
+The check does not judge by an advisory's version range: those are written by hand, and
+one of Sparkle's says only "All". So an advisory fixed long ago still needs its line.
+
+Other failures:
+
+- **A source did not answer, or answered in another form.** Run it again. If it still
+  fails, the source has moved or changed: fix the script. Do not take the source out
+  without another one for that library.
+- **A folder in `Vendor` or a package the script does not know.** Add it to `LIBRARIES`
+  in the script, with where its security fixes are published. FreeTDS, for one,
+  publishes its advisories on GitHub, and OSV does not have them.
+- **A version it cannot read.** A `VERSIONS` or `VENDORED.md` file changed its wording:
+  change the pattern in `LIBRARIES` to match.
